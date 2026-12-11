@@ -248,7 +248,8 @@ fn confirmation_never_redirects_to_a_survivor_or_replacement_and_is_one_shot() {
 fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdown() {
     use harbor_app::tab_manager::{TabManager, TerminalTabResources};
     use harbor_app::terminal_view::TerminalWidgetBridge;
-    use harbor_app::workspace::{WorkspaceUiController, tab_workspace};
+    use harbor_app::workspace::WorkspaceUiController;
+    use harbor_app_ui::workspace::tab_workspace;
     use harbor_widget::{
         input::event::{Key as WidgetKey, KeyboardEvent, Modifiers, UiEvent},
         renderer::Viewport,

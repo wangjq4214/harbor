@@ -1,5 +1,8 @@
 //! Application-specific glue for the debug-reloadable UI library.
 
+#[allow(unused_extern_crates)]
+extern crate harbor_dev_dylib;
+
 use harbor_app::workspace::MainWindowRootInputs;
 use harbor_widget::view::Component;
 use harbor_widget::winit::{WidgetHmrConfig, WidgetHmrWork};

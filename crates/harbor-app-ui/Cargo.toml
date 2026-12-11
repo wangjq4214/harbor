@@ -6,6 +6,21 @@ edition = "2024"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = []
+# Aligns `harbor-widget` feature unification with `harbor --features widget-hot-reload`
+# so switching between `hmr-build`, `hmr-watch`, and `hmr-run` never thrashes caches.
+hmr = ["harbor-widget/hmr", "dep:harbor-dev-dylib"]
+
 [dependencies]
-harbor-app = { path = "../harbor-app" }
+harbor-app = { workspace = true }
+harbor-config = { workspace = true }
+harbor-dev-dylib = { workspace = true, optional = true }
 harbor-widget = { workspace = true }
+
+[dev-dependencies]
+harbor-app = { workspace = true, features = ["test-support"] }
+harbor-terminal = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

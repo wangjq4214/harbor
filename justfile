@@ -125,12 +125,12 @@ dhat-analyze report="dhat-heap.json":
 
 # Build the reloadable application UI DLL.
 hmr-build:
-    cargo build -p harbor-app-ui
+    cargo build -p harbor-app-ui --features hmr
 
 # Rebuild the application UI DLL whenever reloadable composition changes.
 # Run this in one terminal and `just hmr-run` in another.
 hmr-watch: hmr-build
-    cargo watch -w crates/harbor-app/src/ui.rs -w crates/harbor-app-ui/src -x "build -p harbor-app-ui"
+    cargo watch -w crates/harbor-app-ui/src -x "build -p harbor-app-ui --features hmr"
 
 # Build the UI DLL and run the persistent Runtime Host with hot reload enabled.
 hmr-run: hmr-build

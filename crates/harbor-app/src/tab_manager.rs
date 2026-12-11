@@ -33,9 +33,8 @@ impl std::fmt::Display for TabId {
 pub struct TabIndex(u8);
 
 impl TabIndex {
-    #[cfg(test)]
     /// Creates a `TabIndex` if `index` is within the valid range 1..=9.
-    pub(crate) const fn new(index: u8) -> Option<Self> {
+    pub const fn new(index: u8) -> Option<Self> {
         if index >= 1 && index <= 9 {
             Some(Self(index))
         } else {
@@ -45,21 +44,20 @@ impl TabIndex {
 
     /// Creates a `TabIndex` for a known-valid digit in 1..=9.
     #[inline]
-    pub(crate) const fn from_valid_u8(index: u8) -> Self {
+    pub const fn from_valid_u8(index: u8) -> Self {
         debug_assert!(index >= 1 && index <= 9);
         Self(index)
     }
 
     /// Returns the 0-based index suitable for array/slice indexing.
     #[inline]
-    pub(crate) const fn to_zero_based(self) -> usize {
+    pub const fn to_zero_based(self) -> usize {
         (self.0 - 1) as usize
     }
 
-    #[cfg(test)]
     /// Returns the 1-based index (1..=9).
     #[inline]
-    pub(crate) const fn get(self) -> u8 {
+    pub const fn get(self) -> u8 {
         self.0
     }
 }
@@ -193,14 +191,14 @@ impl TerminalSession {
 /// Read-only product state for a tab rail or Host test.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabSnapshot {
-    pub(crate) id: TabId,
-    pub(crate) binding: PaneBinding,
-    pub(crate) title: String,
-    pub(crate) working_directory: Option<WorkingDirectoryMetadata>,
-    pub(crate) shell_integration: Option<ShellIntegrationMarker>,
-    pub(crate) unread: bool,
-    pub(crate) draw_id: ExternalDrawId,
-    pub(crate) active: bool,
+    pub id: TabId,
+    pub binding: PaneBinding,
+    pub title: String,
+    pub working_directory: Option<WorkingDirectoryMetadata>,
+    pub shell_integration: Option<ShellIntegrationMarker>,
+    pub unread: bool,
+    pub draw_id: ExternalDrawId,
+    pub active: bool,
 }
 
 impl TabSnapshot {

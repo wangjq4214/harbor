@@ -85,7 +85,7 @@ pub struct AppCommandRequest {
 }
 
 impl AppCommandRequest {
-    pub(crate) const fn popup(command: AppCommand, generation: u64) -> Self {
+    pub const fn popup(command: AppCommand, generation: u64) -> Self {
         Self {
             command,
             focus: TabFocusPolicy::Terminal,

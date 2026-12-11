@@ -1,6 +1,24 @@
-//! Debug-reloadable application widget composition boundary.
+//! Reloadable application UI presentation and composition boundary.
 
-use harbor_app::workspace::{MainWindowRootInputs, main_window_root};
+#[cfg(feature = "hmr")]
+#[allow(unused_extern_crates)]
+extern crate harbor_dev_dylib;
+
+#[cfg(test)]
+#[path = "../../../tests/support/gpu.rs"]
+mod test_gpu;
+
+pub(crate) mod appearance;
+pub mod confirmation;
+pub(crate) mod notifications;
+pub(crate) mod palette;
+pub(crate) mod quick_save;
+pub(crate) mod search_bar;
+pub(crate) mod split_authentication;
+pub(crate) mod tab_rail;
+pub mod workspace;
+
+use harbor_app::workspace::MainWindowRootInputs;
 use harbor_widget::view::Component;
 
 /// Builds a fresh application root for the active dynamic-library generation.
@@ -9,5 +27,5 @@ use harbor_widget::view::Component;
 /// library generation is unloaded.
 #[unsafe(no_mangle)]
 pub fn build_root(inputs: MainWindowRootInputs) -> Box<dyn Component> {
-    Box::new(main_window_root(inputs))
+    Box::new(workspace::main_window_root(inputs))
 }

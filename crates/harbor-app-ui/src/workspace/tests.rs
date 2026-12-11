@@ -1,0 +1,223 @@
+//! Integrated application workspace regressions.
+mod input;
+mod notifications;
+mod search;
+mod tabs;
+
+#[cfg(test)]
+pub(super) fn ctrl() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    }
+}
+use super::*;
+use crate::appearance::{GlassAppearance, glass_icon_button_style};
+use crate::search_bar::{popup_icon_button, search_bar};
+use harbor_app::command::{AppCommand, AppCommandRequest};
+use harbor_app::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
+use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
+use harbor_app::tab_view::{COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy};
+use harbor_app::workspace::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
+use harbor_terminal::Terminal;
+use harbor_widget::{Align, FocusHandle, LucideIcon, Portal, TextField, layout::Rect};
+use std::sync::{Arc, Mutex};
+
+mod palette {
+    pub use harbor_app::workspace::PaletteState;
+}
+use harbor_widget::{
+    ConstrainedBox, DecoratedBox, Row,
+    fiber::FiberId,
+    input::event::{
+        Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase, UiEvent,
+    },
+    layout::Point,
+    renderer::Viewport,
+    runtime::Runtime,
+    scene::primitive::{ExternalDrawId, Primitive},
+};
+use std::{any::TypeId, sync::atomic::AtomicBool, time::Instant};
+
+fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
+    TabSnapshot {
+        id: TabId(id),
+        binding: PaneBinding {
+            workspace: TabId(id),
+            pane: PaneId(id),
+            session: SessionId(id),
+        },
+        title: format!("Terminal {id}"),
+        unread,
+        draw_id: ExternalDrawId::new(id),
+        working_directory: None,
+        shell_integration: None,
+        active,
+    }
+}
+
+#[allow(clippy::arc_with_non_send_sync)]
+fn bridge(draw_id: u64) -> TerminalWidgetBridge {
+    TerminalWidgetBridge::new(
+        ExternalDrawId::new(draw_id),
+        Arc::new(Mutex::new(Terminal::new_headless(4, 20))),
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+fn controller(width: f64, snapshots: Vec<TabSnapshot>, active_draw: u64) -> WorkspaceUiController {
+    WorkspaceUiController::new(snapshots, bridge(active_draw), width)
+}
+
+fn mount(controller: WorkspaceUiController, width: u32, height: u32) -> Runtime {
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(Viewport::new(width, height, 1.0));
+    runtime.set_root(tab_workspace(controller, false));
+    runtime.update(Instant::now());
+    runtime
+}
+#[derive(Clone)]
+struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn fiber_ids(runtime: &Runtime) -> Vec<FiberId> {
+    let mut pending = vec![runtime.root_id().expect("workspace root")];
+    let mut ids = Vec::new();
+    while let Some(id) = pending.pop() {
+        let fiber = runtime.arena().get(id).expect("live fiber");
+        pending.extend_from_slice(fiber.children());
+        ids.push(id);
+    }
+    ids
+}
+
+fn tab_rows(runtime: &Runtime) -> Vec<FiberId> {
+    let mut rows: Vec<_> = fiber_ids(runtime)
+        .into_iter()
+        .filter(|id| {
+            let fiber = runtime.arena().get(*id).expect("live fiber");
+            let children = fiber.children();
+            let slot_wrapped = fiber
+                .key()
+                .is_some_and(|key| key.text() == harbor_widget::CONTENT_SLOT_KEY);
+            (fiber.widget_type() == TypeId::of::<Row>() || slot_wrapped)
+                && children.last().is_some_and(|child| {
+                    let child = runtime.arena().get(*child).unwrap();
+                    (child.widget_type() == TypeId::of::<ConstrainedBox>() && children.len() == 3)
+                        || (children.len() == 1
+                            && child.widget_type() == TypeId::of::<harbor_widget::SizedBox>()
+                            && child.children().first().is_some_and(|stack| {
+                                runtime.arena().get(*stack).unwrap().widget_type()
+                                    == TypeId::of::<harbor_widget::Stack>()
+                            }))
+                })
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        let left_y = runtime
+            .arena()
+            .get(*left)
+            .unwrap()
+            .layout_rect()
+            .unwrap()
+            .min
+            .y;
+        let right_y = runtime
+            .arena()
+            .get(*right)
+            .unwrap()
+            .layout_rect()
+            .unwrap()
+            .min
+            .y;
+        left_y.total_cmp(&right_y)
+    });
+    rows
+}
+
+fn move_pointer(runtime: &mut Runtime, position: Point) {
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        position,
+        PointerPhase::Move,
+        PointerButton::Left,
+        7,
+    )));
+    runtime.update(Instant::now());
+}
+
+fn close_is_visible(runtime: &Runtime, row: FiberId) -> bool {
+    let rect = runtime.arena().get(row).unwrap().layout_rect().unwrap();
+    let delta = runtime.pending_delta().unwrap();
+    delta.added.iter().chain(&delta.modified).any(|item| {
+            matches!(&item.primitive, Primitive::Icon { icon: harbor_widget::LucideIcon::X, rect: icon_rect, color }
+                if rect.contains(icon_rect.min) && color.a > 0.0)
+        })
+}
+
+fn search_panel_rect(runtime: &Runtime) -> Rect {
+    fiber_ids(runtime)
+        .into_iter()
+        .find_map(|id| {
+            let fiber = runtime.arena().get(id).unwrap();
+            let rect = fiber.layout_rect()?;
+            (fiber.widget_type() == TypeId::of::<DecoratedBox>()
+                && rect.size().height == SEARCH_PANEL_HEIGHT)
+                .then_some(rect)
+        })
+        .expect("floating search card")
+}
+
+fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
+    let delta = runtime.pending_delta().unwrap();
+    let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+    items
+        .iter()
+        .filter_map(|item| match item.primitive {
+            Primitive::BackdropMaterial {
+                rect,
+                sigma: 2.0,
+                refraction,
+                corner_radii,
+                ..
+            } if rect.size() == harbor_widget::layout::Size::new(32.0, 32.0) => {
+                assert_eq!(refraction.width(), 6.0);
+                assert_eq!(refraction.displacement(), 2.0);
+                assert_eq!(corner_radii, [12.0; 4]);
+                let alpha = items
+                    .iter()
+                    .find_map(|item| match item.primitive {
+                        Primitive::RoundedQuad {
+                            rect: surface,
+                            color,
+                            ..
+                        } if surface == rect => Some(color.a),
+                        _ => None,
+                    })
+                    .expect("glass has a translucent surface");
+                Some((rect, alpha))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+mod profile_chooser;
+mod quick_save;
+
+mod palette_support;
+
+mod palette_commands;
+mod palette_input;
+mod palette_layout;
+mod palette_render;
+mod palette_scroll;
+mod popups;
+mod terminal_actions;

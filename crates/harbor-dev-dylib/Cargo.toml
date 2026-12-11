@@ -1,0 +1,15 @@
+[package]
+name = "harbor-dev-dylib"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["dylib"]
+test = false
+doctest = false
+
+[dependencies]
+harbor-dev-windows-dylib = { path = "../harbor-dev-windows-dylib" }
+tracing-subscriber = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

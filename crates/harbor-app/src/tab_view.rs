@@ -10,26 +10,24 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(crate) mod ui;
-
-pub(crate) const EXPANDED_BREAKPOINT_DP: f32 = 900.0;
+pub const EXPANDED_BREAKPOINT_DP: f32 = 900.0;
 const EXPANDED_RAIL_WIDTH: f32 = 200.0;
-pub(crate) const COMPACT_RAIL_WIDTH: f32 = 56.0;
+pub const COMPACT_RAIL_WIDTH: f32 = 56.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RailPresentation {
+pub enum RailPresentation {
     Expanded,
     Compact,
 }
 impl RailPresentation {
-    pub(crate) fn for_logical_width(width: f64) -> Self {
+    pub fn for_logical_width(width: f64) -> Self {
         if width.is_finite() && width >= f64::from(EXPANDED_BREAKPOINT_DP) {
             Self::Expanded
         } else {
             Self::Compact
         }
     }
-    fn width(self) -> f32 {
+    pub fn width(self) -> f32 {
         match self {
             Self::Expanded => EXPANDED_RAIL_WIDTH,
             Self::Compact => COMPACT_RAIL_WIDTH,
@@ -58,19 +56,21 @@ pub enum TabFocusPolicy {
 }
 
 #[derive(Clone)]
-pub(crate) struct TabUiState {
-    pub(crate) snapshots: Vec<TabSnapshot>,
-    pub(crate) active_bridge: Option<TerminalWidgetBridge>,
-    pub(crate) layout: Option<crate::pane_layout::PaneLayout>,
-    pub(crate) presentation: RailPresentation,
+pub struct TabUiState {
+    pub snapshots: Vec<TabSnapshot>,
+    pub active_bridge: Option<TerminalWidgetBridge>,
+    pub layout: Option<crate::pane_layout::PaneLayout>,
+    pub presentation: RailPresentation,
 }
 
 /// Tab-only projection. Global notices/keybindings and the action inbox belong to the workspace.
 #[derive(Clone)]
 pub struct TabUiController {
-    pub(crate) state: Signal<TabUiState>,
+    #[doc(hidden)]
+    pub state: Signal<TabUiState>,
     tab_focus: Arc<Mutex<HashMap<TabId, FocusHandle>>>,
-    pub(crate) scroll: ScrollController,
+    #[doc(hidden)]
+    pub scroll: ScrollController,
 }
 
 impl TabUiController {
@@ -145,5 +145,13 @@ impl TabUiController {
 
     pub fn tab_focus(&self, id: TabId) -> Option<FocusHandle> {
         self.tab_focus.lock().ok()?.get(&id).copied()
+    }
+
+    pub fn state(&self) -> &Signal<TabUiState> {
+        &self.state
+    }
+
+    pub fn scroll(&self) -> &ScrollController {
+        &self.scroll
     }
 }

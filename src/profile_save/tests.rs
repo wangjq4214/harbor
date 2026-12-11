@@ -132,8 +132,9 @@ fn real_flow_to_writer_to_accepted_catalog_retains_disk_only_failure_and_retries
         command::{AppCommand, AppCommandRequest},
         tab_manager::TerminalTabResources,
         terminal_view::TerminalWidgetBridge,
-        workspace::{WorkspaceUiController, tab_workspace},
+        workspace::WorkspaceUiController,
     };
+    use harbor_app_ui::workspace::tab_workspace;
     use harbor_widget::{
         ComponentExt as _,
         input::event::{Key, KeyboardEvent, Modifiers, UiEvent},

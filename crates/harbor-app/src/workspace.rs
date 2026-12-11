@@ -1,45 +1,48 @@
-//! Application workspace composition and Host-published global UI state.
+//! Application workspace state and Host-published global UI controller.
 
 use crate::{
-    appearance::{GlassAppearance, glass_icon_button_style},
     command::{AppCommand, AppCommandRequest, ResolvedKeybindings},
-    notifications::{ConfigurationNoticeSource, ConfigurationNotices, configuration_notification},
+    notifications::{ConfigurationNoticeSource, ConfigurationNotices},
     tab_manager::TabSnapshot,
-    tab_view::{TabFocusPolicy, TabUiController, ui::tab_rail},
-    terminal_view::{TerminalDecorationPreset, TerminalWidgetBridge, terminal_widget},
+    tab_view::{TabFocusPolicy, TabUiController},
+    terminal_view::TerminalWidgetBridge,
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, ComponentExt as _, CrossAxisAlignment,
-    Expanded, Focus, FocusHandle, FocusScope, Insets, LayoutObserver, LucideIcon, Portal, Row,
-    ShortcutMap, SizedBox, Store, TextEditingController, TextField,
-    layout::Rect,
-    scene::primitive::Color,
-    view::{BuildCx, Component, View},
-    widgets::{layout_observer::LayoutChangedCallback, padding::Padding, stack::Stack},
+    FocusHandle, LayoutObserver, Store, TextEditingController, layout::Rect, view::BuildCx,
+    widgets::layout_observer::LayoutChangedCallback,
 };
 mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
 mod split_authentication;
-#[cfg(test)]
-use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, search_bar};
-use search_bar::{SearchUiState, popup_icon_button};
+pub use palette::{
+    PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState,
+    availability as palette_availability, candidates as palette_candidates,
+};
+pub use quick_save::{
+    ProjectReview, QuickSaveDraft, QuickSaveLifetime, QuickSaveState, QuickSaveSubmission,
+};
+pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
+pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
-struct WorkspaceUiState {
-    keybindings: Option<ResolvedKeybindings>,
-    profiles: std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>,
-    profiles_revision: u64,
-    notices: ConfigurationNotices,
-    popups: crate::popups::PopupSlot,
+pub struct WorkspaceUiState {
+    pub keybindings: Option<ResolvedKeybindings>,
+    pub(crate) profiles:
+        std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>,
+    pub(crate) profiles_revision: u64,
+    pub notices: ConfigurationNotices,
+    pub popups: crate::popups::PopupSlot,
 }
 
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
 #[derive(Clone)]
 pub struct WorkspaceUiController {
-    store: Store<WorkspaceUiState, AppCommandRequest>,
-    tabs: TabUiController,
+    #[doc(hidden)]
+    pub store: Store<WorkspaceUiState, AppCommandRequest>,
+    #[doc(hidden)]
+    pub tabs: TabUiController,
     terminal_focus: FocusHandle,
     pane_focus: std::rc::Rc<
         std::cell::RefCell<std::collections::HashMap<crate::tab_manager::SessionId, FocusHandle>>,
@@ -145,12 +148,44 @@ impl WorkspaceUiController {
         }
     }
 
+    pub fn is_popup_generation_current(&self, generation: u64) -> bool {
+        self.store.state().read().popups.is_current(generation)
+    }
+
     pub fn popup_is_open(&self) -> bool {
         self.store.state().read().popups.active().is_some()
     }
 
-    pub(crate) fn dispatcher(&self) -> harbor_widget::Dispatcher<AppCommandRequest> {
+    pub fn dispatcher(&self) -> harbor_widget::Dispatcher<AppCommandRequest> {
         self.store.dispatcher()
+    }
+
+    pub fn watch_state(&self, cx: &mut BuildCx) -> WorkspaceUiState {
+        self.store.watch(cx).clone()
+    }
+
+    pub fn palette_focus(&self) -> FocusHandle {
+        self.palette_focus
+    }
+
+    pub fn allocation_observer(&self) -> LayoutObserver {
+        self.allocation.observer()
+    }
+
+    pub fn open_custom_popup<T: crate::popups::Popup>(
+        &self,
+        make: impl FnOnce(u64) -> T,
+    ) -> FocusHandle {
+        let mut focus = None;
+        self.update_state(|state| {
+            focus = Some(state.popups.open(make));
+            true
+        });
+        focus.expect("custom popup opened")
+    }
+
+    pub fn close_popup_generation(&self, generation: u64) -> bool {
+        self.update_state(|state| state.popups.close(generation))
     }
 
     pub fn open_confirmation(
@@ -219,10 +254,7 @@ impl WorkspaceUiController {
         self.close_confirmation(generation)
     }
 
-    #[cfg(test)]
-    pub(crate) fn store_confirmation_scroll_for_test(
-        &self,
-    ) -> Option<harbor_widget::ScrollController> {
+    pub fn confirmation_scroll_controller(&self) -> Option<harbor_widget::ScrollController> {
         self.store
             .state()
             .read()
@@ -358,8 +390,6 @@ impl WorkspaceUiController {
     }
 }
 
-#[cfg(test)]
-mod tests;
 /// Stable application-owned inputs used to construct the main-window root.
 #[derive(Clone)]
 pub struct MainWindowRootInputs {
@@ -385,183 +415,6 @@ impl MainWindowRootInputs {
     }
 }
 
-pub fn tab_workspace(
-    controller: WorkspaceUiController,
-    backdrop_available: bool,
-) -> impl Component {
-    tab_workspace_with_fallback(
-        controller,
-        backdrop_available,
-        harbor_config::WindowBackdropStyle::default().fallback,
-    )
-}
-
-pub fn tab_workspace_with_fallback(
-    controller: WorkspaceUiController,
-    backdrop_available: bool,
-    backdrop_fallback: [f32; 3],
-) -> impl Component {
-    main_window_root(MainWindowRootInputs::new(
-        controller,
-        backdrop_available,
-        backdrop_fallback,
-        crate::command::resolve_keybindings(&harbor_config::RawKeybindings::default()).keybindings,
-    ))
-}
-
-/// Builds the static main-window root from the same stable inputs used by HMR.
-pub fn main_window_root(inputs: MainWindowRootInputs) -> impl Component {
-    move |cx: &mut BuildCx| render_tab_workspace(cx, &inputs)
-}
-
-fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View {
-    let state = props.controller.store.watch(cx).clone();
-    cx.track(&props.controller.tabs.state);
-    let tab_state = props.controller.tabs.state.read().clone();
-    let dispatcher = props.controller.store.dispatcher();
-    let action_dispatcher = dispatcher.clone();
-    let active_bridge = tab_state
-        .active_bridge
-        .clone()
-        .expect("workspace has an active terminal until window exit");
-    let root = root_padding(props.backdrop_available, props.backdrop_fallback);
-    let bindings = state.keybindings.as_ref().unwrap_or(&props.keybindings);
-    let shortcuts = if state
-        .popups
-        .active()
-        .is_some_and(|popup| popup.blocks_shortcuts())
-    {
-        ShortcutMap::new()
-    } else {
-        shortcuts(bindings)
-    };
-    let command_bridge = active_bridge.clone();
-    let actions = ActionHandler::new(move |command| {
-        let outcome = command_outcome(command, &command_bridge);
-        if outcome == ActionOutcome::Consumed {
-            action_dispatcher.dispatch(AppCommandRequest::shortcut(command));
-        }
-        outcome
-    });
-
-    let dismiss_dispatcher = dispatcher.clone();
-    let notification = state.notices.message().map(|message| {
-        let revision = state.notices.revision;
-        let top_offset = state
-            .popups
-            .active()
-            .map_or(0.0, |popup| popup.notification_inset());
-        configuration_notification(state.notices.title(), message, top_offset, move || {
-            dismiss_dispatcher.dispatch(AppCommandRequest {
-                command: AppCommand::DismissNotification(revision),
-                focus: TabFocusPolicy::PreserveRail,
-                source: crate::command::CommandSource::Direct,
-            })
-        })
-    });
-    harbor_widget::view! { Stack::new() => {
-        root => {
-            FocusScope::new() => {
-                actions => {
-                    shortcuts => {
-                        Row::new() => {
-                            tab_rail(cx, &tab_state, &props.controller.tabs, dispatcher);
-                            terminal_panel(
-                                cx,
-                                &props.controller,
-                                active_bridge,
-                                tab_state.layout.as_ref(),
-                                &state.popups,
-                                bindings,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(notification) = notification {
-            notification.keyed(format!("configuration-notification-{}", state.notices.revision));
-        }
-    } }
-}
-
-fn terminal_panel(
-    cx: &mut BuildCx,
-    controller: &WorkspaceUiController,
-    active_bridge: TerminalWidgetBridge,
-    layout: Option<&crate::pane_layout::PaneLayout>,
-    popups: &crate::popups::PopupSlot,
-    bindings: &ResolvedKeybindings,
-) -> View {
-    harbor_widget::view! { Expanded::new() => {
-        harbor_widget::Column::new() => {
-            Expanded::new().keyed("terminal-surface") => {
-                controller.allocation.observer() => {
-                    if let Some(layout) = layout {
-                        layout.build(cx, controller);
-                    } else {
-                        TerminalDecorationPreset::container() => {
-                            Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
-                        }
-                    }
-                }
-            }
-            if let Some(popup) = popups.active() {
-                popup.build(cx, controller, bindings, popups.generation().unwrap());
-            }
-        }
-    } }
-}
-
-/// Main-window root styling without attaching widget children by hand.
-pub(crate) fn root_padding(backdrop_available: bool, fallback_rgb: [f32; 3]) -> Padding {
-    // Product/native colors are sRGB; widget colors feed a linear-light shader.
-    let fallback = fallback_rgb.map(|channel| {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    if backdrop_available {
-        Padding::all(4.0).unwrap()
-    } else {
-        Padding::all(4.0)
-            .unwrap()
-            .background(Color {
-                r: fallback[0],
-                g: fallback[1],
-                b: fallback[2],
-                a: 1.0,
-            })
-            .expect("finite background")
-    }
-}
-
-fn shortcuts(keybindings: &ResolvedKeybindings) -> ShortcutMap<AppCommand> {
-    keybindings
-        .bindings()
-        .fold(ShortcutMap::new(), |shortcuts, (chord, command)| {
-            shortcuts.bind(chord, command)
-        })
-}
-
-fn command_outcome(command: AppCommand, bridge: &TerminalWidgetBridge) -> ActionOutcome {
-    match command {
-        AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
-            ActionOutcome::PassThrough
-        }
-        AppCommand::PageUp
-        | AppCommand::PageDown
-        | AppCommand::ScrollToTop
-        | AppCommand::ScrollToBottom
-            if bridge.is_alt_screen() =>
-        {
-            ActionOutcome::PassThrough
-        }
-        _ => ActionOutcome::Consumed,
-    }
-}
 #[derive(Clone)]
 pub(crate) struct TerminalAllocationMailbox {
     latest: Arc<Mutex<Option<Rect>>>,

@@ -310,7 +310,7 @@ fn mounted_native_mixed_panes_route_markers_under_output_resize_and_close() {
     ui.sync_panes(&tabs, 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 600, 1.0));
-    runtime.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+    runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
     runtime.update(Instant::now());
     let root = tempfile::tempdir().unwrap();
     let reports: Vec<_> = (0..3)
@@ -663,7 +663,7 @@ fn pending_authentication_host_resize_preserves_late_prompt_and_identity() {
     let focus = ui.show_split_authentication(target, bridge);
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(1500, 900, 1.5));
-    rt.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+    rt.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
     rt.request_focus(&focus);
     rt.update(Instant::now());
     let deadline = Instant::now() + Duration::from_secs(10);
