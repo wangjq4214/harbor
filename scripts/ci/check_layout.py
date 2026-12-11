@@ -13,6 +13,7 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_TOP_LEVEL_DIRS = frozenset(
     {
+        ".cargo",
         ".github",
         ".grimoire",
         "assets",
