@@ -18,12 +18,11 @@ fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_mu
             runtime.set_root(move |cx: &mut BuildCx| {
                 let state = root.store.watch(cx).clone();
                 let palette = state.popups.get::<palette::PaletteState>().unwrap();
-                let panel = harbor_app::popups::Popup::build(
-                    palette,
+                let panel = crate::palette::render(
                     cx,
                     &root,
                     &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
-                    0,
+                    palette,
                 );
                 Stack::new()
                     .push_child(View::leaf(TestBackdrop))
@@ -324,9 +323,10 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
             let root = controller.clone();
             runtime.set_root(move |cx: &mut BuildCx| {
                 let state = root.store.watch(cx).clone();
-                let panel = state.popups.active().unwrap().build(
+                let panel = render_popup(
                     cx,
                     &root,
+                    state.popups.active_ref().unwrap(),
                     &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
                     state.popups.generation().unwrap(),
                 );
@@ -678,13 +678,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 runtime.set_root(move |cx: &mut BuildCx| {
                     let state = root.store.watch(cx).clone();
                     let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-                    let panel = harbor_app::popups::Popup::build(
-                        overlay,
-                        cx,
-                        &root,
-                        &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
-                        generation,
-                    );
+                    let panel = crate::confirmation::render(cx, &root, overlay, generation);
                     Stack::new()
                         .push_child(View::leaf(TestBackdrop))
                         .push_child(panel)
@@ -803,13 +797,7 @@ fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_wid
     runtime.set_root(move |cx: &mut BuildCx| {
         let state = root.store.watch(cx).clone();
         let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-        let panel = harbor_app::popups::Popup::build(
-            overlay,
-            cx,
-            &root,
-            &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
-            generation,
-        );
+        let panel = crate::confirmation::render(cx, &root, overlay, generation);
         Stack::new()
             .push_child(View::leaf(TestBackdrop))
             .push_child(panel)
