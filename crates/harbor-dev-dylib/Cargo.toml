@@ -5,6 +5,8 @@ edition = "2024"
 
 [lib]
 crate-type = ["dylib"]
+test = false
+doctest = false
 
 [dependencies]
 harbor-dev-windows-dylib = { path = "../harbor-dev-windows-dylib" }
