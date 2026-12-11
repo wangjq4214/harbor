@@ -210,7 +210,7 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
             || true,
         ),
     ));
-    let test_bridge = crate::terminal_view::TerminalWidgetBridge::new(
+    let test_bridge = harbor_app::terminal_view::TerminalWidgetBridge::new(
         1,
         engine,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -247,7 +247,7 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
             key: "q".to_owned(),
         }],
     );
-    controller.publish_keybindings(crate::command::validate_keybindings(&raw).unwrap());
+    controller.publish_keybindings(harbor_app::command::validate_keybindings(&raw).unwrap());
     controller.report_configuration_result("Configuration reloaded".to_owned());
     runtime.update(Instant::now());
     assert!(

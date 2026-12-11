@@ -3,37 +3,15 @@ use super::*;
 use crate::tab_manager::PaneBinding;
 
 #[derive(Clone)]
-struct SplitAuthentication {
-    target: PaneBinding,
-    bridge: TerminalWidgetBridge,
-    focus: FocusHandle,
-    allocation: Arc<Mutex<Option<Rect>>>,
+pub struct SplitAuthentication {
+    pub target: PaneBinding,
+    pub bridge: TerminalWidgetBridge,
+    pub focus: FocusHandle,
+    pub allocation: Arc<Mutex<Option<Rect>>>,
 }
 impl crate::popups::Popup for SplitAuthentication {
-    fn build(
-        &self,
-        _cx: &mut BuildCx,
-        ui: &WorkspaceUiController,
-        _: &ResolvedKeybindings,
-        generation: u64,
-    ) -> View {
-        let dispatcher = ui.store.dispatcher();
-        let target = self.target;
-        let allocation = self.allocation.clone();
-        let observe = harbor_widget::LayoutObserver::new(move |rect| {
-            *allocation.lock().expect("authentication allocation") = Some(rect);
-        });
-        harbor_widget::view! { FocusScope::new().modal(true) => { harbor_widget::Column::new() => {
-            harbor_widget::Row::new() => {
-                harbor_widget::TextLabel::new("Starting split — authenticate in this reserved session");
-                harbor_widget::Button::text("Cancel").on_click(move |_| {
-                    dispatcher.dispatch(AppCommandRequest::popup(AppCommand::CancelSplit(target), generation));
-                });
-            }
-            SizedBox::height(240.0).expect("valid authentication height") => {
-                observe => { Focus::new().focus_handle(self.focus) => { terminal_widget(self.bridge.clone()); } }
-            }
-        } } }
+    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
+        Some(crate::popups::ActivePopupRef::SplitAuthentication(self))
     }
     fn focus(&self) -> FocusHandle {
         self.focus

@@ -390,8 +390,9 @@ fn palette_reload_fifo_applies_once_and_rejected_candidate_keeps_effective_bindi
         command::{AppCommandRequest, CommandSource, resolve_keybindings},
         tab_manager::{TabManager, TerminalTabResources},
         terminal_view::TerminalWidgetBridge,
-        workspace::{WorkspaceUiController, tab_workspace},
+        workspace::WorkspaceUiController,
     };
+    use harbor_app_ui::workspace::tab_workspace;
     use harbor_widget::{
         input::event::{Key, KeyboardEvent, Modifiers, UiEvent},
         renderer::Viewport,

@@ -13,5 +13,13 @@ default = []
 hmr = ["harbor-widget/hmr"]
 
 [dependencies]
-harbor-app = { path = "../harbor-app" }
+harbor-app = { workspace = true }
+harbor-config = { workspace = true }
 harbor-widget = { workspace = true }
+
+[dev-dependencies]
+harbor-app = { workspace = true, features = ["test-support"] }
+harbor-terminal = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

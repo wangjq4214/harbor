@@ -6,16 +6,35 @@ use harbor_widget::{
 };
 use std::{any::Any, rc::Rc};
 
+/// Typed reference to the active popup state for presentation crates (`harbor-app-ui`).
+///
+/// Using vtable dispatch avoids cross-`cdylib` `TypeId` downcasts while keeping
+/// presentation rendering out of `harbor-app`.
+pub enum ActivePopupRef<'a> {
+    Search(&'a crate::workspace::SearchUiState),
+    Confirmation(&'a crate::confirmation::ConfirmationOverlayState),
+    Palette(&'a crate::workspace::PaletteState),
+    QuickSave(&'a crate::workspace::QuickSaveState),
+    SplitAuthentication(&'a crate::workspace::SplitAuthentication),
+    Custom(&'a dyn Popup),
+}
+
 /// Application consumers supply their own content, focus and retirement behavior.
 /// No terminal/session/command effects are executed by the slot itself.
-pub(crate) trait Popup: Any {
+pub trait Popup: Any {
+    fn as_active_ref(&self) -> Option<ActivePopupRef<'_>> {
+        None
+    }
+    /// Fallback builder for custom/test popups not rendered by `harbor-app-ui`.
     fn build(
         &self,
-        cx: &mut BuildCx,
-        ui: &WorkspaceUiController,
-        bindings: &ResolvedKeybindings,
-        generation: u64,
-    ) -> View;
+        _cx: &mut BuildCx,
+        _ui: &WorkspaceUiController,
+        _bindings: &ResolvedKeybindings,
+        _generation: u64,
+    ) -> View {
+        panic!("Popup::build called without a harbor-app-ui renderer")
+    }
     fn focus(&self) -> FocusHandle;
     fn close(&self);
     fn blocks_shortcuts(&self) -> bool {
@@ -35,7 +54,7 @@ struct ActivePopup {
 /// Clones are publication snapshots, not independently owned popup lifetimes.
 /// Only explicit close/replacement retires a lifetime, never dropping a snapshot.
 #[derive(Clone, Default)]
-pub(crate) struct PopupSlot {
+pub struct PopupSlot {
     active: Option<ActivePopup>,
     generation: u64,
 }
@@ -56,6 +75,15 @@ impl PopupSlot {
 
     pub fn active(&self) -> Option<&dyn Popup> {
         self.active.as_ref().map(|active| active.content.as_ref())
+    }
+
+    pub fn active_ref(&self) -> Option<ActivePopupRef<'_>> {
+        let popup = self.active()?;
+        Some(
+            popup
+                .as_active_ref()
+                .unwrap_or(ActivePopupRef::Custom(popup)),
+        )
     }
 
     pub fn open<T: Popup>(&mut self, make: impl FnOnce(u64) -> T) -> FocusHandle {

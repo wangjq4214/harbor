@@ -836,6 +836,7 @@ dependencies = [
  "dhat",
  "dirs",
  "harbor-app",
+ "harbor-app-ui",
  "harbor-config",
  "harbor-pty",
  "harbor-terminal",
@@ -876,7 +877,12 @@ name = "harbor-app-ui"
 version = "0.1.0"
 dependencies = [
  "harbor-app",
+ "harbor-config",
+ "harbor-terminal",
  "harbor-widget",
+ "pollster",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

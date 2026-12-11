@@ -1,9 +1,9 @@
 //! Tab rail presentation and tab-specific controls.
 
-use super::{RailPresentation, TabCommand, TabUiController, TabUiState};
-use crate::{
+use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     tab_manager::TabSnapshot,
+    tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
@@ -55,7 +55,7 @@ pub(crate) fn tab_rail(
     harbor_widget::view! { SizedBox::width(state.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
-                ScrollView::new().controller(controller.scroll.clone()) => {
+                ScrollView::new().controller(controller.scroll().clone()) => {
                     Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
                         Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
                             for snapshot in state.snapshots.iter() {
@@ -187,7 +187,7 @@ fn rail_action(
 
 fn close_tab_button(
     cx: &mut BuildCx,
-    id: crate::tab_manager::TabId,
+    id: harbor_app::tab_manager::TabId,
     row_state: InteractionState,
     dispatcher: Dispatcher<AppCommandRequest>,
 ) -> impl Component + use<> {

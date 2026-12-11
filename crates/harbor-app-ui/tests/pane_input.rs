@@ -3,8 +3,9 @@ use harbor_app::{
     command::{AppCommand, AppCommandRequest, PaneCommand},
     tab_manager::{PaneBinding, TabManager, TerminalTabResources},
     terminal_view::TerminalWidgetBridge,
-    workspace::{WorkspaceUiController, tab_workspace},
+    workspace::WorkspaceUiController,
 };
+use harbor_app_ui::workspace::tab_workspace;
 use harbor_terminal::{Terminal, TextMetrics};
 use harbor_widget::{
     SplitAxis,

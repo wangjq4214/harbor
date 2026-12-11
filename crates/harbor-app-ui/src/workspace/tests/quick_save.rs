@@ -1,7 +1,7 @@
 //! Mounted quick-save flow: real editor, modal routing, one-shot Host admission.
 use super::palette_support::*;
 use super::*;
-use crate::{QuickSaveDraft, command::CommandSource};
+use harbor_app::{QuickSaveDraft, command::CommandSource};
 use harbor_config::{ProfileId, SessionProfile, ShellSettings};
 use harbor_widget::layout::Size;
 

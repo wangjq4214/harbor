@@ -366,7 +366,7 @@ mod pty {
         let mut f = Fixture::new();
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(1000, 500, 1.0));
-        runtime.set_root(harbor_app::workspace::tab_workspace(f.ui.clone(), false));
+        runtime.set_root(harbor_app_ui::workspace::tab_workspace(f.ui.clone(), false));
         runtime.update(Instant::now());
         for (index, palette_entry) in [false, true].into_iter().enumerate() {
             let accepted = w.settings(Some("configured"), Some("synthetic-override"), index);

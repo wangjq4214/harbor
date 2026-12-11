@@ -10,8 +10,7 @@ fn render(
 ) -> Vec<u8> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = viewport.physical_size;
-    let target =
-        crate::test_gpu::readback::target(device, "mixed pane clipping", width, height, format);
+    let target = test_gpu::readback::target(device, "mixed pane clipping", width, height, format);
     let view = target.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
     rt.prepare_text(queue);
@@ -25,12 +24,12 @@ fn render(
         viewport,
         false,
     );
-    crate::test_gpu::readback::read(
+    test_gpu::readback::read(
         device,
         queue,
         encoder,
         &target,
-        crate::test_gpu::readback::Rows::Tight,
+        test_gpu::readback::Rows::Tight,
     )
 }
 
@@ -38,7 +37,7 @@ fn render(
 #[ignore = "gpu: run the matching explicit test recipe"]
 #[allow(clippy::arc_with_non_send_sync)]
 fn mixed_panes_present_simultaneous_output_clip_and_suspend_hidden_draw_and_blink() {
-    let (device, queue) = crate::test_gpu::device();
+    let (device, queue) = test_gpu::device();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let fonts = load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -131,7 +130,7 @@ fn mixed_panes_present_simultaneous_output_clip_and_suspend_hidden_draw_and_blin
             targets[index].1.lock().unwrap().put_bytes(b"\x1b[2;3H");
             rt.request_focus(&ui.pane_focus(*binding));
             for request in ui.drain_actions() {
-                if let crate::command::AppCommand::Pane(command) = request.command {
+                if let harbor_app::command::AppCommand::Pane(command) = request.command {
                     tabs.execute_pane_command(command);
                 }
             }
@@ -246,7 +245,7 @@ fn mixed_panes_present_simultaneous_output_clip_and_suspend_hidden_draw_and_blin
 #[allow(clippy::arc_with_non_send_sync)]
 fn pending_authentication_late_prompt_is_visible_and_reachable() {
     use harbor_widget::input::event::ImePreedit;
-    let (device, queue) = crate::test_gpu::device();
+    let (device, queue) = test_gpu::device();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     for scale in [1.0, 1.5, 2.0] {
         let (mut tabs, panes, ui, _) = fixture();

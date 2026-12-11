@@ -18,7 +18,7 @@ fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_mu
             runtime.set_root(move |cx: &mut BuildCx| {
                 let state = root.store.watch(cx).clone();
                 let palette = state.popups.get::<palette::PaletteState>().unwrap();
-                let panel = crate::popups::Popup::build(
+                let panel = harbor_app::popups::Popup::build(
                     palette,
                     cx,
                     &root,
@@ -312,7 +312,7 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
             runtime.update(Instant::now());
             let baseline = render(&device, &queue, &mut runtime, viewport.clone(), format);
 
-            let focus = controller.open_quick_save(crate::QuickSaveDraft {
+            let focus = controller.open_quick_save(harbor_app::QuickSaveDraft {
                 source: SessionId(1),
                 launch: harbor_config::ShellSettings::default(),
                 project: Some(harbor_config::ProjectRecipe {
@@ -640,7 +640,7 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus_at_multiple_dpi() {
-    use crate::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+    use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
     let (device, queue) = crate::test_gpu::device();
     for request in [
         ConfirmationRequest::paste(
@@ -678,7 +678,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 runtime.set_root(move |cx: &mut BuildCx| {
                     let state = root.store.watch(cx).clone();
                     let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-                    let panel = crate::popups::Popup::build(
+                    let panel = harbor_app::popups::Popup::build(
                         overlay,
                         cx,
                         &root,
@@ -787,7 +787,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_width() {
-    use crate::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+    use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
     let (device, queue) = crate::test_gpu::device();
     let (_tabs, controller, mut runtime, _) = fixture();
     let format = wgpu::TextureFormat::Bgra8Unorm;
@@ -803,7 +803,7 @@ fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_wid
     runtime.set_root(move |cx: &mut BuildCx| {
         let state = root.store.watch(cx).clone();
         let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-        let panel = crate::popups::Popup::build(
+        let panel = harbor_app::popups::Popup::build(
             overlay,
             cx,
             &root,

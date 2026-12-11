@@ -35,7 +35,7 @@ fn palette_row_height_is_uniform_across_navigation_and_filtered_result_counts() 
             let (full_panel, first_row) = palette_geometry(&runtime);
             let row_height = first_row.size().height;
             assert_palette_title_centered(&runtime, first_row, "Reload configuration", 1);
-            let count = crate::command::command_registry()
+            let count = harbor_app::command::command_registry()
                 .iter()
                 .filter(|entry| entry.palette_visible)
                 .count();

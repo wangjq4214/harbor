@@ -546,7 +546,7 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
 
 #[test]
 fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
-    use crate::tab_manager::{TabManager, TerminalTabResources};
+    use harbor_app::tab_manager::{TabManager, TerminalTabResources};
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let mut tabs = TabManager::new();
     tabs.create_tab(|_, draw| {

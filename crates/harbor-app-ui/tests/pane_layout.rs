@@ -1,15 +1,23 @@
-use super::*;
-use crate::{
-    tab_manager::{TabManager, TerminalTabResources},
-    workspace::{WorkspaceUiController, tab_workspace},
+#[path = "../../../tests/support/gpu.rs"]
+mod test_gpu;
+
+use harbor_app::pane_layout::*;
+use harbor_app::{
+    tab_manager::{PaneBinding, TabManager, TerminalTabResources},
+    terminal_view::TerminalWidgetBridge,
+    workspace::WorkspaceUiController,
 };
+use harbor_app_ui::workspace::tab_workspace;
 use harbor_terminal::{Terminal, TerminalSize, TextMetrics};
 use harbor_widget::{
+    SplitAxis,
     input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent},
-    layout::{Point, Size},
+    layout::{Point, Rect, Size},
     renderer::Viewport,
     runtime::Runtime,
+    scene::primitive::ExternalDrawId,
 };
+use std::sync::{Arc, Mutex};
 use std::{sync::atomic::AtomicBool, time::Instant};
 
 #[allow(clippy::arc_with_non_send_sync)]
@@ -437,4 +445,5 @@ fn attachment_uses_original_workspace_after_switch_and_fair_pane_batches_converg
 }
 
 #[cfg(test)]
+#[path = "pane_layout/gpu.rs"]
 mod gpu;

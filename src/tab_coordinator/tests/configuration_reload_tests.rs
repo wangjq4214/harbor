@@ -97,7 +97,7 @@ impl Fixture {
         );
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(640, 320, 1.0));
-        runtime.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+        runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
         runtime.update(Instant::now());
         assert!(ui.latest_terminal_allocation().is_some());
         let clipboard = accepted.clipboard.clone();

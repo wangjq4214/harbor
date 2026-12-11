@@ -17,6 +17,7 @@ harbor-terminal = { path = "crates/harbor-terminal" }
 harbor-text = { path = "crates/harbor-text" }
 harbor-widget = { path = "crates/harbor-widget" }
 harbor-app = { path = "crates/harbor-app" }
+harbor-app-ui = { path = "crates/harbor-app-ui" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 
 # ── shared external deps (used by 2+ crates) ─────────────────────────────────
@@ -62,6 +63,7 @@ harbor-config = { workspace = true }
 harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true }
 harbor-app = { workspace = true }
+harbor-app-ui = { workspace = true }
 harbor-widget = { workspace = true, features = ["winit"] }
 
 # external

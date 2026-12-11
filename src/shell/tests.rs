@@ -34,7 +34,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
     ui.publish_panes(&tabs);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
-    runtime.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+    runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
     runtime.update(Instant::now());
 
     // On Windows the main HWND may already have focus without a Focused(true)
@@ -162,7 +162,7 @@ fn osc52_confirmation_opens_in_window_displaces_search_gates_pty_and_resolves_on
     // Mount into Runtime and verify PTY keystrokes remain suppressed while open.
     let mut runtime = harbor_widget::runtime::Runtime::new();
     runtime.set_viewport(harbor_widget::renderer::Viewport::new(1000, 700, 1.0));
-    runtime.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+    runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
     runtime.update(Instant::now());
     runtime.request_focus(&ui.terminal_focus());
     runtime.dispatch(harbor_widget::input::event::UiEvent::Keyboard(

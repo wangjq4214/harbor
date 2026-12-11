@@ -1,9 +1,10 @@
-use super::*;
+use harbor_app::terminal_view::*;
 use harbor_widget::layout::{Point, Rect, Size};
 use harbor_widget::renderer::Viewport;
 use harbor_widget::runtime::Runtime;
 use harbor_widget::scene::SceneItem;
 use harbor_widget::scene::primitive::{Color, Primitive};
+use harbor_widget::view::{BuildCx, Component, View};
 use harbor_widget::widgets::external_surface::ExternalSurface;
 use harbor_widget::widgets::padding::Padding;
 use harbor_widget::{BorderRadius, ClipBehavior, ControlFlowEffect, DecoratedBox, RuntimeEffects};
@@ -32,7 +33,7 @@ fn test_main_terminal_root(
     child: impl Component + Clone + 'static,
 ) -> impl Component {
     TestMainTerminalRoot {
-        root: crate::workspace::root_padding(
+        root: harbor_app_ui::workspace::root_padding(
             backdrop_available,
             harbor_config::WindowBackdropStyle::default().fallback,
         ),
@@ -117,7 +118,7 @@ fn should_expose_product_decoration_values() {
 
 #[test]
 fn should_apply_four_dp_inset_with_opaque_fallback_when_no_backdrop() {
-    let root = crate::workspace::root_padding(
+    let root = harbor_app_ui::workspace::root_padding(
         false,
         harbor_config::WindowBackdropStyle::default().fallback,
     );
@@ -140,7 +141,7 @@ fn should_apply_four_dp_inset_with_opaque_fallback_when_no_backdrop() {
 
 #[test]
 fn should_omit_root_background_when_backdrop_is_available() {
-    let root = crate::workspace::root_padding(
+    let root = harbor_app_ui::workspace::root_padding(
         true,
         harbor_config::WindowBackdropStyle::default().fallback,
     );

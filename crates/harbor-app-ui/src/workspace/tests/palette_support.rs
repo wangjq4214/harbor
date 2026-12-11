@@ -1,7 +1,7 @@
 //! Shared palette fixtures for sibling workspace suites.
 use super::*;
-pub(super) use crate::{
-    command::{CommandSource, command_availability, validate_keybindings},
+pub(super) use harbor_app::{
+    command::{command_availability, validate_keybindings},
     tab_manager::{TabManager, TerminalTabResources},
 };
 pub(super) use harbor_widget::{

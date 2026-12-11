@@ -43,7 +43,7 @@ fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Bytes) {
     let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
-    runtime.set_root(harbor_app::workspace::tab_workspace(ui.clone(), false));
+    runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
     runtime.update(Instant::now());
     runtime.request_focus(&ui.terminal_focus());
     (tabs, ui, runtime, bytes)

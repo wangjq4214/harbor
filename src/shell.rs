@@ -28,7 +28,7 @@ use harbor_app::tab_manager::TabManager;
 use harbor_app::workspace::MainWindowRootInputs;
 use harbor_app::workspace::WorkspaceUiController;
 #[cfg(not(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions)))]
-use harbor_app::workspace::main_window_root;
+use harbor_app_ui::workspace::main_window_root;
 use harbor_terminal::{Terminal, TerminalAppearance, TextMetrics, load_system_fonts};
 use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::view::{BuildCx, Component, View};

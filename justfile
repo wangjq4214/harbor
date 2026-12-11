@@ -130,7 +130,7 @@ hmr-build:
 # Rebuild the application UI DLL whenever reloadable composition changes.
 # Run this in one terminal and `just hmr-run` in another.
 hmr-watch: hmr-build
-    cargo watch -w crates/harbor-app-ui/src -w crates/harbor-app/src/appearance -w crates/harbor-app/src/workspace -w crates/harbor-app/src/tab_view/ui.rs -w crates/harbor-app/src/confirmation/preview.rs -x "build -p harbor-app-ui --features hmr"
+    cargo watch -w crates/harbor-app-ui/src -x "build -p harbor-app-ui --features hmr"
 
 # Build the UI DLL and run the persistent Runtime Host with hot reload enabled.
 hmr-run: hmr-build

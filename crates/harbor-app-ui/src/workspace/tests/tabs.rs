@@ -1077,7 +1077,8 @@ fn unchanged_global_publications_do_not_rebuild_the_workspace() {
 
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let bindings =
-        crate::command::validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap();
+        harbor_app::command::validate_keybindings(&harbor_config::RawKeybindings::default())
+            .unwrap();
     controller.publish_keybindings(bindings.clone());
     controller.open_search(SessionId(1));
     controller.publish_configuration_notice(
@@ -1163,7 +1164,7 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
             key: "q".into(),
         }],
     );
-    controller.publish_keybindings(crate::command::validate_keybindings(&raw).unwrap());
+    controller.publish_keybindings(harbor_app::command::validate_keybindings(&raw).unwrap());
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Reload,
         Some("invalid TOML".into()),

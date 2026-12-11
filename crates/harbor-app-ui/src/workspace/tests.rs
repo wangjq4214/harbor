@@ -12,10 +12,20 @@ pub(super) fn ctrl() -> Modifiers {
     }
 }
 use super::*;
-use crate::command::{AppCommand, AppCommandRequest};
-use crate::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex};
-use crate::tab_view::{COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy};
+use crate::appearance::{GlassAppearance, glass_icon_button_style};
+use crate::search_bar::{popup_icon_button, search_bar};
+use harbor_app::command::{AppCommand, AppCommandRequest};
+use harbor_app::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
+use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
+use harbor_app::tab_view::{COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy};
+use harbor_app::workspace::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 use harbor_terminal::Terminal;
+use harbor_widget::{Align, FocusHandle, LucideIcon, Portal, TextField, layout::Rect};
+use std::sync::{Arc, Mutex};
+
+mod palette {
+    pub use harbor_app::workspace::PaletteState;
+}
 use harbor_widget::{
     ConstrainedBox, DecoratedBox, Row,
     fiber::FiberId,

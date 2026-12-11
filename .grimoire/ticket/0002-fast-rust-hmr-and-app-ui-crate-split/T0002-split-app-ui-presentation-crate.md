@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0059](../../spec/0059-fast-rust-hmr-and-app-ui-crate-split.md) (Requirements 3, 4, 6), [ADR 0113](../../adr/0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md), [ADR 0064](../../adr/0064-widget-and-application-component-ownership.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Move pure application UI presentation out of `crates/harbor-app` into the reload
 
 ## Acceptance
 
-- [ ] Pure application UI presentation modules live in the reloadable UI crate boundary and no longer depend directly on `harbor-terminal`.
-- [ ] `harbor-app` retains business models, reducers, `tab_manager`, `pane_layout`, `resize`, `search`, `profiles`, `command`, and `harbor-terminal` integration.
-- [ ] Editing a presentation constant (e.g., color, padding, or label) in the reloadable UI crate and running `just hmr-build` recompiles only the reloadable UI crate, leaving `harbor-app`, `harbor-terminal`, and `harbor-widget` fresh.
-- [ ] All existing unit/architecture/UI tests in `just test`, `just hmr-test`, `just lint`, and `just layout-check` pass without behavior regressions.
+- [x] Pure application UI presentation modules live in the reloadable UI crate boundary and no longer depend directly on `harbor-terminal`.
+- [x] `harbor-app` retains business models, reducers, `tab_manager`, `pane_layout`, `resize`, `search`, `profiles`, `command`, and `harbor-terminal` integration.
+- [x] Editing a presentation constant (e.g., color, padding, or label) in the reloadable UI crate and running `just hmr-build` recompiles only the reloadable UI crate, leaving `harbor-app`, `harbor-terminal`, and `harbor-widget` fresh.
+- [x] All existing unit/architecture/UI tests in `just test`, `just hmr-test`, `just lint`, and `just layout-check` pass without behavior regressions.
 
 ## Out of Scope
 

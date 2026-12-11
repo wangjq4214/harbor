@@ -10,7 +10,7 @@ fn palette_build_queries_context_once_for_visible_rows_and_never_for_no_matches(
     let before = bridge.alt_screen_queries();
     runtime.update(Instant::now());
     assert!(
-        crate::command::command_registry()
+        harbor_app::command::command_registry()
             .iter()
             .filter(|entry| entry.palette_visible)
             .count()
@@ -321,7 +321,7 @@ fn palette_tab_navigation_numeric_bounds_and_final_close_use_existing_model_sema
         command_availability(
             AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(9))),
             &tabs.snapshots(),
-            crate::command::CommandContext::default(),
+            harbor_app::command::CommandContext::default(),
         )
         .is_err()
     );

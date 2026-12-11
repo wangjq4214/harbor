@@ -18,8 +18,6 @@ use harbor_widget::scene::primitive::{
     ExternalDrawContext, ExternalDrawFn, ExternalDrawId, ExternalDrawMode, ExternalImeFn,
     ExternalScheduleDemand, ExternalScheduleFn,
 };
-#[cfg(test)]
-use harbor_widget::view::{BuildCx, Component, View};
 use harbor_widget::widgets::external_surface::{ExternalInputFn, ExternalSurface};
 
 use harbor_widget::layout::{Point, Rect};
@@ -315,9 +313,9 @@ impl DecorationProjection {
 pub struct TerminalWidgetBridge {
     retired: Arc<AtomicBool>,
     decorations: Arc<Mutex<DecorationProjection>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     alt_screen_queries: Arc<std::sync::atomic::AtomicUsize>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     activity: Arc<[std::sync::atomic::AtomicUsize; 2]>,
     draw_id: ExternalDrawId,
     terminal: Arc<Mutex<Terminal>>,
@@ -376,11 +374,11 @@ impl TerminalWidgetBridge {
         activate_hyperlink: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Self {
         let retired = Arc::new(AtomicBool::new(false));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let activity: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let draw_activity = activity.clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let schedule_activity = activity.clone();
         let draw_retired = Arc::clone(&retired);
         let decorations = Arc::new(Mutex::new(DecorationProjection::default()));
@@ -394,7 +392,7 @@ impl TerminalWidgetBridge {
                 if draw_retired.load(Ordering::Acquire) {
                     return;
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 draw_activity[0].fetch_add(1, Ordering::Relaxed);
                 dispatch_matched_draw(draw_id, id, context, |target| {
                     let Some(renderer) = &draw_renderer else {
@@ -475,7 +473,7 @@ impl TerminalWidgetBridge {
             if schedule_retired.load(Ordering::Acquire) {
                 return ExternalScheduleDemand::empty();
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             schedule_activity[1].fetch_add(1, Ordering::Relaxed);
             schedule_demand_for_terminal(draw_id, id, &schedule_terminal, now)
         });
@@ -565,9 +563,9 @@ impl TerminalWidgetBridge {
         Self {
             retired,
             decorations,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             alt_screen_queries: Arc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             activity,
             draw_id,
             renderer,
@@ -580,17 +578,20 @@ impl TerminalWidgetBridge {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn decoration_ranges(&self) -> Vec<harbor_terminal::read_model::ContentRange> {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn decoration_ranges(&self) -> Vec<harbor_terminal::read_model::ContentRange> {
         self.decorations.lock().unwrap().ranges.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn alt_screen_queries(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn alt_screen_queries(&self) -> usize {
         self.alt_screen_queries.load(Ordering::Relaxed)
     }
-    #[cfg(test)]
-    pub(crate) fn activity(&self) -> (usize, usize) {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn activity(&self) -> (usize, usize) {
         (
             self.activity[0].load(Ordering::Relaxed),
             self.activity[1].load(Ordering::Relaxed),
@@ -653,7 +654,7 @@ impl TerminalWidgetBridge {
 
     /// Reports whether terminal input currently targets the alternate screen.
     pub fn is_alt_screen(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.alt_screen_queries.fetch_add(1, Ordering::Relaxed);
         !self.retired.load(Ordering::Acquire)
             && self.terminal.lock().is_ok_and(|mut terminal| {
@@ -665,7 +666,7 @@ impl TerminalWidgetBridge {
 }
 
 /// Creates the leaf widget that renders a terminal bridge without an extra component wrapper.
-pub(crate) fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
+pub fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
     ExternalSurface::new(bridge.draw_id())
         .on_draw(Arc::clone(&bridge.handler))
         .schedule_with(Arc::clone(&bridge.schedule))
@@ -730,10 +731,10 @@ pub(crate) fn schedule_demand_for_terminal(
 }
 
 /// Product appearance for the main Harbor terminal.
-pub(crate) struct TerminalDecorationPreset;
+pub struct TerminalDecorationPreset;
 
 impl TerminalDecorationPreset {
-    pub(crate) fn decoration() -> BoxDecoration {
+    pub fn decoration() -> BoxDecoration {
         let shadow = BoxShadow::new()
             .try_color(Color {
                 r: 0.0,
@@ -753,13 +754,10 @@ impl TerminalDecorationPreset {
             .shadow(shadow)
     }
 
-    pub(crate) fn container() -> DecoratedBox {
+    pub fn container() -> DecoratedBox {
         DecoratedBox::new(Self::decoration()).clip_behavior(ClipBehavior::AntiAlias)
     }
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod decoration_tests;
