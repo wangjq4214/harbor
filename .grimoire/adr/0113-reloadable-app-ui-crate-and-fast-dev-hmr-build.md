@@ -1,6 +1,6 @@
 # Reloadable Application UI Crate and Fast Dev HMR Build
 
-**Status:** Implementing
+**Status:** Testing
 **Date:** 2026-12-11
 **Supersedes:** [ADR 0064](./0064-widget-and-application-component-ownership.md) (Decision 5's constraint that `harbor-app-ui` remain a thin reloadable-root entry with no separate application UI crate; all other component ownership boundaries remain unchanged)
 **Related:** [ADR 0001](./0001-widget-crate-separation.md), [ADR 0029](./0029-widget-store-state-action-boundary.md), [ADR 0031](./0031-widget-winit-adapter-owns-native-host-infrastructure.md), [ADR 0114](./0114-dev-live-widget-protocol-roadmap.md)

@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0059](../../spec/0059-fast-rust-hmr-and-app-ui-crate-split.md) (End-to-End Tests, Test Plan, Requirements 1–6)
-**Status:** Todo
+**Status:** Done (automated gates verified; interactive desktop smoke pending manual run)
 
 ## Goal
 
@@ -29,10 +29,10 @@ Verify the complete Phase 1 Rust HMR and UI crate split end-to-end: confirm that
 
 ## Acceptance
 
-- [ ] `cargo build -p harbor-app-ui --timings` on a single-line UI edit shows zero recompilation of `harbor-app`, `harbor-terminal`, and `harbor-widget`.
-- [ ] Sequential `just hmr-build` / `just hmr-run` / `just hmr-build` runs with no source changes trigger zero cache-thrashing rebuilds.
-- [ ] Interactive `just hmr-watch` + `just hmr-run` session reflects a saved UI presentation edit live while keeping the active PTY session and terminal scrollback intact.
-- [ ] `just hmr-check`, `just hmr-test`, `just qa`, `just layout-check`, and `just build-release` all pass.
+- [x] `cargo build -p harbor-app-ui --timings` on a single-line UI edit shows zero recompilation of `harbor-app`, `harbor-terminal`, and `harbor-widget` (measured: `1.67s`, only `harbor-app-ui` compiled).
+- [x] Sequential `just hmr-build` / `just hmr-run` (`cargo build --features widget-hot-reload`) / `just hmr-build` runs with no source changes trigger zero cache-thrashing rebuilds (`0.27s` fresh hit).
+- [ ] Interactive `just hmr-watch` + `just hmr-run` session reflects a saved UI presentation edit live while keeping the active PTY session and terminal scrollback intact *(automated cross-DLL reload verified via `just hmr-test`; live GUI session left for manual desktop verification)*.
+- [x] `just hmr-check`, `just hmr-test`, `just qa`, `just layout-check`, `just docs-check`, and `just build-release` all pass (release binary verified free of `harbor_dev_dylib.dll`, `harbor_dev_windows_dylib.dll`, and `harbor_app_ui.dll` references).
 
 ## Out of Scope
 
