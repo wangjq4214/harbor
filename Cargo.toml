@@ -18,6 +18,7 @@ harbor-text = { path = "crates/harbor-text" }
 harbor-widget = { path = "crates/harbor-widget" }
 harbor-app = { path = "crates/harbor-app" }
 harbor-app-ui = { path = "crates/harbor-app-ui" }
+harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 
 # ── shared external deps (used by 2+ crates) ─────────────────────────────────
@@ -64,6 +65,7 @@ harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true }
 harbor-app = { workspace = true }
 harbor-app-ui = { workspace = true }
+harbor-dev-dylib = { workspace = true, optional = true }
 harbor-widget = { workspace = true, features = ["winit"] }
 
 # external
@@ -97,7 +99,7 @@ default = []
 backend-dx12 = ["harbor-widget/backend-dx12"]
 backend-vulkan = ["harbor-widget/backend-vulkan"]
 dhat-heap = ["dep:dhat"]
-widget-hot-reload = ["dep:hot-lib-reloader", "harbor-widget/hmr"]
+widget-hot-reload = ["dep:hot-lib-reloader", "dep:harbor-dev-dylib", "harbor-widget/hmr", "harbor-app-ui/hmr"]
 
 # Keep full debuginfo for workspace crates while shrinking PDBs and link time
 # for heavy third-party dependencies in dev/HMR builds.

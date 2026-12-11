@@ -1,5 +1,9 @@
 //! Reloadable application UI presentation and composition boundary.
 
+#[cfg(feature = "hmr")]
+#[allow(unused_extern_crates)]
+extern crate harbor_dev_dylib;
+
 #[cfg(test)]
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;

@@ -838,6 +838,7 @@ dependencies = [
  "harbor-app",
  "harbor-app-ui",
  "harbor-config",
+ "harbor-dev-dylib",
  "harbor-pty",
  "harbor-terminal",
  "harbor-widget",
@@ -878,6 +879,7 @@ version = "0.1.0"
 dependencies = [
  "harbor-app",
  "harbor-config",
+ "harbor-dev-dylib",
  "harbor-terminal",
  "harbor-widget",
  "pollster",
@@ -892,6 +894,23 @@ dependencies = [
  "dirs",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
+ "windows",
+]
+
+[[package]]
+name = "harbor-dev-dylib"
+version = "0.1.0"
+dependencies = [
+ "harbor-dev-windows-dylib",
+ "tracing-subscriber",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "harbor-dev-windows-dylib"
+version = "0.1.0"
+dependencies = [
  "windows",
 ]
 

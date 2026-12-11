@@ -10,11 +10,12 @@ crate-type = ["rlib", "cdylib"]
 default = []
 # Aligns `harbor-widget` feature unification with `harbor --features widget-hot-reload`
 # so switching between `hmr-build`, `hmr-watch`, and `hmr-run` never thrashes caches.
-hmr = ["harbor-widget/hmr"]
+hmr = ["harbor-widget/hmr", "dep:harbor-dev-dylib"]
 
 [dependencies]
 harbor-app = { workspace = true }
 harbor-config = { workspace = true }
+harbor-dev-dylib = { workspace = true, optional = true }
 harbor-widget = { workspace = true }
 
 [dev-dependencies]

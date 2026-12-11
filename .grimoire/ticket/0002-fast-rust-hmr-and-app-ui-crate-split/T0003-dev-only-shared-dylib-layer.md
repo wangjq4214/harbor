@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0059](../../spec/0059-fast-rust-hmr-and-app-ui-crate-split.md) (Requirements 5, 6), [ADR 0113](../../adr/0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,11 +29,11 @@ Introduce an opt-in dev-only `dylib` dependency layer for `widget-hot-reload` bu
 
 ## Acceptance
 
-- [ ] `just hmr-build` links `harbor_app_ui.dll` dynamically against the dev `dylib` layer rather than statically embedding `wgpu`/`winit`/`harbor-widget`.
-- [ ] `just hmr-test` passes (`hot_reload::tests::dynamic_generation_accepts_host_contract_and_builds_a_view` succeeds against the dynamically linked DLL).
-- [ ] `just hmr-check` passes (including the release check target without pulling dev `dylib` into release).
-- [ ] `just build-release` produces a statically linked release binary that does not require `harbor_dev_dylib.dll` or `harbor_app_ui.dll`.
-- [ ] `just layout-check` and `just qa` pass.
+- [x] `just hmr-build` links `harbor_app_ui.dll` dynamically against the dev `dylib` layer rather than statically embedding `wgpu`/`winit`/`harbor-widget`.
+- [x] `just hmr-test` passes (`hot_reload::tests::dynamic_generation_accepts_host_contract_and_builds_a_view` succeeds against the dynamically linked DLL).
+- [x] `just hmr-check` passes (including the release check target without pulling dev `dylib` into release).
+- [x] `just build-release` produces a statically linked release binary that does not require `harbor_dev_dylib.dll` or `harbor_app_ui.dll`.
+- [x] `just layout-check` and `just qa` pass.
 
 ## Out of Scope
 
