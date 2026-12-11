@@ -190,3 +190,58 @@ impl Color {
         Palette::default().resolve(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn indexed_mut_updates_normal_bright_and_extended_slots() {
+        let mut palette = Palette::default();
+        let red = Rgba::from_rgb8(0xaa, 0x11, 0x22);
+        let cyan = Rgba::from_rgb8(0x33, 0xbb, 0xcc);
+        let gray = Rgba::from_rgb8(0x44, 0x55, 0x66);
+
+        *palette.indexed_mut(3) = red;
+        *palette.indexed_mut(12) = cyan;
+        *palette.indexed_mut(240) = gray;
+
+        assert_eq!(palette.indexed(3), red);
+        assert_eq!(palette.normal[3], red);
+        assert_eq!(palette.indexed(12), cyan);
+        assert_eq!(palette.bright[4], cyan);
+        assert_eq!(palette.indexed(240), gray);
+        assert_eq!(palette.extended[240 - 16], gray);
+    }
+
+    #[test]
+    fn resolve_out_of_range_named_and_bright_fall_back_to_black() {
+        let palette = Palette::default();
+        let black = [0.0, 0.0, 0.0, 1.0];
+
+        assert_eq!(palette.resolve(Color::Named(8)), black);
+        assert_eq!(palette.resolve(Color::Named(255)), black);
+        assert_eq!(palette.resolve(Color::Bright(8)), black);
+        assert_eq!(palette.resolve(Color::Bright(200)), black);
+    }
+
+    #[test]
+    fn rgba_from_str_parses_hex_and_rejects_malformed_strings() {
+        assert_eq!(
+            Rgba::from_str("#112233"),
+            Ok(Rgba::from_rgb8(0x11, 0x22, 0x33))
+        );
+        assert_eq!(
+            Rgba::from_str("#11223344"),
+            Ok(Rgba::from_rgba8(0x11, 0x22, 0x33, 0x44))
+        );
+
+        for invalid in ["112233", "#123", "#1234567", "#gggggg", "#11223é"] {
+            assert!(
+                Rgba::from_str(invalid).is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+    }
+}

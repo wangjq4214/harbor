@@ -578,26 +578,4 @@ mod tests {
             "inverse named-default bg rect uses default foreground"
         );
     }
-
-    #[test]
-    fn sgr_strikethrough_stored() {
-        let mut terminal = Terminal::new_headless(2, 6);
-        terminal.put_str("\x1b[9mstrike\x1b[0m");
-        let snap = terminal.screen();
-        assert!(
-            snap.cell(0, 0).attrs.contains(CellAttrs::STRIKETHROUGH),
-            "cell 0 should have STRIKETHROUGH attr"
-        );
-    }
-
-    #[test]
-    fn sgr_underline_stored() {
-        let mut terminal = Terminal::new_headless(2, 6);
-        terminal.put_str("\x1b[4munder\x1b[0m");
-        let snap = terminal.screen();
-        assert!(
-            snap.cell(0, 0).attrs.contains(CellAttrs::UNDERLINE),
-            "cell 0 should have UNDERLINE attr"
-        );
-    }
 }

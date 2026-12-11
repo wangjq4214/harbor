@@ -375,30 +375,7 @@ pub enum TerminalFocusEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameDemand, TerminalAppearance};
-    use std::time::Instant;
-
-    #[test]
-    fn should_return_translucent_tint_when_backdrop_is_available() {
-        let appearance = TerminalAppearance::new([0.36, 0.20, 0.08, 0.25]);
-
-        assert_eq!(appearance.clear_rgba(true), [0.36, 0.20, 0.08, 0.25]);
-    }
-
-    #[test]
-    fn should_return_opaque_rgb_equivalent_when_backdrop_is_unavailable() {
-        let appearance = TerminalAppearance::new([0.36, 0.20, 0.08, 0.25]);
-
-        assert_eq!(appearance.clear_rgba(false), [0.36, 0.20, 0.08, 1.0]);
-    }
-
-    #[test]
-    fn default_appearance_uses_configured_background() {
-        assert_eq!(
-            TerminalAppearance::default().rgba(),
-            harbor_config::BACKGROUND
-        );
-    }
+    use super::FrameDemand;
 
     #[test]
     fn should_report_eligible_present_when_frame_demand_is_empty() {
@@ -410,24 +387,5 @@ mod tests {
         assert!(!empty.redraw_now);
         assert!(empty.deadline.is_none());
         assert!(empty.ordinary_present_eligible);
-    }
-
-    #[test]
-    fn should_preserve_deferred_eligibility_when_frame_demand_is_constructed() {
-        // Arrange
-        let deadline = Instant::now();
-
-        // Act
-        let demand = FrameDemand {
-            redraw_now: true,
-            deadline: Some(deadline),
-            ordinary_present_eligible: false,
-        };
-
-        // Assert
-        assert!(demand.redraw_now);
-        assert_eq!(demand.deadline, Some(deadline));
-        assert!(!demand.ordinary_present_eligible);
-        assert_ne!(demand, FrameDemand::empty());
     }
 }

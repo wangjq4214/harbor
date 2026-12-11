@@ -4,23 +4,36 @@ mod pty;
 use super::*;
 
 #[test]
-fn pty_size_from_terminal_clamps() {
-    let size = TerminalSize {
-        rows: 100,
-        cols: 200,
-    };
-    let pty_size = PtySize::from_terminal(size).unwrap();
-    assert_eq!(pty_size.rows, 100);
-    assert_eq!(pty_size.cols, 200);
+fn pty_size_from_terminal_accepts_bounds_and_rejects_overflow() {
+    let min = PtySize::from_terminal(TerminalSize { rows: 0, cols: 0 }).unwrap();
+    assert_eq!(min.rows, 0);
+    assert_eq!(min.cols, 0);
+
+    let max = PtySize::from_terminal(TerminalSize {
+        rows: i16::MAX as usize,
+        cols: i16::MAX as usize,
+    })
+    .unwrap();
+    assert_eq!(max.rows, i16::MAX);
+    assert_eq!(max.cols, i16::MAX);
 }
 
 #[test]
 fn pty_size_overflow_rejected() {
-    let size = TerminalSize {
-        rows: i16::MAX as usize + 1,
-        cols: 80,
-    };
-    assert!(PtySize::from_terminal(size).is_err());
+    assert!(
+        PtySize::from_terminal(TerminalSize {
+            rows: i16::MAX as usize + 1,
+            cols: 80,
+        })
+        .is_err()
+    );
+    assert!(
+        PtySize::from_terminal(TerminalSize {
+            rows: 24,
+            cols: i16::MAX as usize + 1,
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -59,4 +72,40 @@ fn reader_stop_acknowledges_after_normal_read_without_reentry() {
     );
     reader.join().unwrap();
     assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn shell_command_and_launch_provenance_debug_redact_environment_values() {
+    let secret = "SUPER_SECRET_TOKEN_98765";
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("API_TOKEN".into(), secret.into());
+
+    let cmd = ShellCommand {
+        executable_policy: ExecutablePolicy::Strict,
+        program: Some("pwsh.exe".into()),
+        args: vec!["-NoProfile".into()],
+        environment: env.clone(),
+        directory: None,
+    };
+    let prov = LaunchProvenance {
+        program: "pwsh.exe".into(),
+        args: vec!["-NoProfile".into()],
+        initial_directory: std::path::PathBuf::from("."),
+        configured_environment: env,
+    };
+
+    let cmd_dbg = format!("{cmd:?}");
+    let prov_dbg = format!("{prov:?}");
+    assert!(!cmd_dbg.contains(secret));
+    assert!(cmd_dbg.contains("<redacted>"));
+    assert!(!prov_dbg.contains(secret));
+    assert!(!prov_dbg.contains("API_TOKEN"));
+}
+
+#[test]
+fn reader_shutdown_wait_for_completion_times_out_until_completion_drops() {
+    let (shutdown, completion) = ReaderShutdown::new();
+    assert!(!shutdown.wait_for_completion(std::time::Duration::from_millis(10)));
+    drop(completion);
+    assert!(shutdown.wait_for_completion(std::time::Duration::from_millis(100)));
 }

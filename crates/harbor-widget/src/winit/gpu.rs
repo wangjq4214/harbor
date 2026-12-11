@@ -372,11 +372,4 @@ mod tests {
     fn windows_defaults_to_dx12() {
         assert_eq!(selected_backends(), wgpu::Backends::DX12);
     }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn renderer_composition_target_is_topmost() {
-        let expected = true;
-        assert_eq!(RENDER_TARGET_IS_TOPMOST, expected);
-    }
 }

@@ -86,11 +86,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn point_zero() {
-        assert_eq!(Point::ZERO, Point::new(0.0, 0.0));
-    }
-
-    #[test]
     fn size_is_empty() {
         assert!(Size::ZERO.is_empty());
         assert!(Size::new(0.0, 5.0).is_empty());

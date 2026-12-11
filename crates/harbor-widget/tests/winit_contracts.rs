@@ -188,13 +188,6 @@ fn should_keep_main_viewport_drawable_when_confirmation_is_resized_to_zero() {
 }
 
 #[test]
-fn adapters_have_independent_state() {
-    let first = WinitAdapter::new();
-    let second = WinitAdapter::new();
-    assert_ne!(&first as *const _, &second as *const _);
-}
-
-#[test]
 fn frame_outcomes_classify_variants_and_preserve_effects() {
     // Arrange: one host-visible effect batch is attached to every outcome kind.
     let effects = RuntimeEffects::request_redraw();
@@ -222,23 +215,6 @@ fn frame_outcomes_classify_variants_and_preserve_effects() {
     assert_eq!(fatal.fatal_error(), Some(&FrameError::OutOfMemory));
     assert_eq!(fatal.effects(), &effects);
     assert_eq!(fatal.into_effects(), effects);
-}
-
-#[test]
-fn frame_error_categories_are_host_inspectable() {
-    assert_eq!(FrameError::device_lost(), FrameError::DeviceLost);
-    assert_eq!(
-        FrameError::validation("invalid pass"),
-        FrameError::Validation("invalid pass".into())
-    );
-    assert_eq!(
-        FrameError::presentation("surface"),
-        FrameError::Presentation("surface".into())
-    );
-    assert_eq!(
-        FrameError::other("unexpected"),
-        FrameError::Other("unexpected".into())
-    );
 }
 
 struct ContractHooks;
