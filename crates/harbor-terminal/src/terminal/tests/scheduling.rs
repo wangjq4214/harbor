@@ -34,7 +34,7 @@ fn should_return_empty_frame_demand_when_headless() {
 }
 
 #[test]
-fn should_keep_empty_demand_after_cursor_move_when_headless() {
+fn should_request_redraw_without_deadline_after_cursor_move_when_headless() {
     // Arrange — CUP moves the cursor and resets engine-owned blink timing.
     let mut terminal = Terminal::new_headless(5, 10);
     let before = (terminal.screen().cursor_x(), terminal.screen().cursor_y());
@@ -70,7 +70,7 @@ fn should_keep_empty_demand_after_non_moving_print_when_headless() {
 }
 
 #[test]
-fn should_keep_empty_demand_after_input_write_when_headless() {
+fn should_request_redraw_without_deadline_after_input_write_when_headless() {
     // Arrange — KeyDown writes PTY input (would reset blink when a Cursor exists)
     let reader = ScriptedReader {
         chunks: std::collections::VecDeque::new(),

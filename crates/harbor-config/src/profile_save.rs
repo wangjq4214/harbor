@@ -129,4 +129,88 @@ mod tests {
         assert_eq!(loaded.settings.profiles.len(), 2);
         assert!(!format!("{loaded:?}").contains("literal $HOME"));
     }
+
+    #[test]
+    fn append_persists_valid_project_and_rejects_invalid_project() {
+        use crate::{AgentInvocation, ProjectEnvironment, ProjectRecipe};
+
+        let path = std::env::current_dir().unwrap().join("config.toml");
+        let project = ProjectRecipe {
+            environment: ProjectEnvironment::Wsl {
+                distribution: "Ubuntu".into(),
+            },
+            directory: "/home/dev/repo".into(),
+            agent: Some(AgentInvocation {
+                program: "codex".into(),
+                args: vec!["--model".into(), "gpt-5".into()],
+            }),
+        };
+        let mut profile = SessionProfile {
+            project: Some(project.clone()),
+            name: "WSL Codex".into(),
+            launch: ShellSettings {
+                program: Some("wsl.exe".into()),
+                args: vec![],
+                directory: None,
+                environment: Default::default(),
+            },
+        };
+
+        let (text, loaded) = append_profile(&path, "", &profile).unwrap();
+        let saved = loaded
+            .settings
+            .profiles
+            .get(&ProfileId::new("saved-1").unwrap())
+            .expect("saved-1 created when [profiles] was absent");
+        assert_eq!(saved.project.as_ref(), Some(&project));
+        assert_eq!(saved.name, "WSL Codex");
+
+        // Second save must increment past existing saved-1 without collision.
+        profile.name = "WSL Codex 2".into();
+        let (_text2, loaded2) = append_profile(&path, &text, &profile).unwrap();
+        assert!(
+            loaded2
+                .settings
+                .profiles
+                .contains_key(&ProfileId::new("saved-2").unwrap())
+        );
+
+        // Invalid project (relative path for WSL) must be rejected.
+        profile.name = "Invalid Project".into();
+        profile.project = Some(ProjectRecipe {
+            environment: ProjectEnvironment::LocalPwsh,
+            directory: "relative/path".into(),
+            agent: None,
+        });
+        assert!(append_profile(&path, "", &profile).is_err());
+    }
+
+    #[test]
+    fn append_rejects_invalid_names_missing_program_and_non_table_profiles() {
+        let path = std::env::current_dir().unwrap().join("config.toml");
+        let base = SessionProfile {
+            project: None,
+            name: "Valid".into(),
+            launch: ShellSettings {
+                program: Some("cmd.exe".into()),
+                ..Default::default()
+            },
+        };
+
+        for bad_name in ["", "   ", "bad\nname", "tab\tname"] {
+            let mut profile = base.clone();
+            profile.name = bad_name.into();
+            assert!(
+                append_profile(&path, "", &profile).is_err(),
+                "expected error for name {bad_name:?}"
+            );
+        }
+
+        let mut no_program = base.clone();
+        no_program.launch.program = None;
+        assert!(append_profile(&path, "", &no_program).is_err());
+
+        // Non-table `profiles` key in source document is rejected as invalid config/table.
+        assert!(append_profile(&path, "profiles = \"oops\"\n", &base).is_err());
+    }
 }

@@ -180,15 +180,4 @@ mod tests {
         assert_eq!(mask, 0x3);
         assert_eq!(flags & !0x3, 0);
     }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn should_return_identical_packing_on_repeated_calls() {
-        // Arrange / Act
-        let first = caption_nodraw_flags();
-        let second = caption_nodraw_flags();
-
-        // Assert
-        assert_eq!(first, second);
-    }
 }

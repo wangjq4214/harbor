@@ -1002,25 +1002,44 @@ fn should_leave_scrollback_unchanged_when_page_up_reaches_terminal_bridge() {
 }
 
 #[test]
-fn should_not_scroll_when_gate_suppresses_keydown() {
-    // Arrange
-    let terminal = headless_terminal(8, 40);
-    seed_scrollback(&mut terminal.lock().unwrap());
-    let gate = Arc::new(AtomicBool::new(true));
-    let mut rt = runtime_with_bridge(Arc::clone(&terminal), Arc::clone(&gate));
-    let offset_before = terminal.lock().unwrap().screen().view_offset();
+fn should_suppress_pty_keydown_when_gate_is_enabled() {
+    #[derive(Clone)]
+    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for CapturingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
-    // Act
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::PageUp,
+    let written = Arc::new(Mutex::new(Vec::new()));
+    #[allow(clippy::arc_with_non_send_sync)]
+    let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        8,
+        40,
+        std::io::empty(),
+        CapturingWriter(Arc::clone(&written)),
+        || true,
+    )));
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut rt = runtime_with_bridge(Arc::clone(&terminal), Arc::clone(&gate));
+
+    let _ = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: WidgetKey::Character('a'),
         modifiers: Modifiers::default(),
     }));
+    assert_eq!(written.lock().unwrap().as_slice(), b"a");
 
-    // Assert: gated non-wheel is swallowed without delivery or redraw wake.
-    assert_eq!(
-        terminal.lock().unwrap().screen().view_offset(),
-        offset_before
-    );
+    written.lock().unwrap().clear();
+    gate.store(true, std::sync::atomic::Ordering::Release);
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: WidgetKey::Character('b'),
+        modifiers: Modifiers::default(),
+    }));
+    assert!(written.lock().unwrap().is_empty());
     assert!(!effects.request_redraw);
 }
 

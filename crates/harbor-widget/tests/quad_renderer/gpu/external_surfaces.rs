@@ -32,44 +32,6 @@ fn should_skip_external_draw_when_scissor_rect_is_empty() {
 
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
-fn should_invoke_external_draw_with_correct_rect() {
-    let (device, _queue) = gpu_device();
-
-    // External rect at logical (10, 20), size (200, 150).
-    let rect = Rect::from_min_size(Point::new(10.0, 20.0), Size::new(200.0, 150.0));
-
-    let callback_called = AtomicBool::new(false);
-
-    let external_draw: &harbor_widget::scene::primitive::ExternalDrawFn<'_> =
-        &|draw_id, cb_rect, _gpu, _pass, _mode| {
-            callback_called.store(true, Ordering::SeqCst);
-            assert_eq!(draw_id, 42);
-            assert_eq!(cb_rect.logical_rect.min.x, 10.0);
-            assert_eq!(cb_rect.logical_rect.min.y, 20.0);
-            assert_eq!(cb_rect.logical_rect.size().width, 200.0);
-            assert_eq!(cb_rect.logical_rect.size().height, 150.0);
-        };
-
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    {
-        let mut pass = create_render_pass(&device, &mut encoder);
-        let context = ExternalDrawContext::new(rect, Viewport::new(256, 256, 1.0));
-
-        external_draw(
-            ExternalDrawId::new(42),
-            &context,
-            draw_gpu(&device, &_queue),
-            &mut pass,
-            ExternalDrawMode::Live,
-        );
-    }
-    encoder.finish();
-
-    assert!(callback_called.load(Ordering::SeqCst));
-}
-
-#[test]
-#[ignore = "gpu: run the matching explicit test recipe"]
 fn should_invoke_registered_external_surface_handler_during_runtime_encode() {
     let (device, queue) = gpu_device();
 

@@ -81,3 +81,98 @@ impl WorkspaceUiController {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popups::Popup;
+    use crate::tab_manager::{PaneId, SessionId, TabId, TabManager, TerminalTabResources};
+    use harbor_terminal::{Terminal, TextMetrics};
+    use harbor_widget::layout::{Point, Size};
+    use std::sync::atomic::AtomicBool;
+
+    fn controller() -> (WorkspaceUiController, PaneBinding, TerminalWidgetBridge) {
+        let mut tabs = TabManager::new();
+        tabs.create_tab(|_, draw| {
+            #[allow(clippy::arc_with_non_send_sync)]
+            let terminal = Arc::new(Mutex::new(Terminal::new_headless(24, 80)));
+            let bridge =
+                TerminalWidgetBridge::new(draw, terminal.clone(), Arc::new(AtomicBool::new(false)));
+            Ok(TerminalTabResources::new(terminal, bridge, "test"))
+        })
+        .unwrap();
+        let active_bridge = tabs.active_bridge().unwrap();
+        let ui = WorkspaceUiController::new(tabs.snapshots(), active_bridge, 1000.0);
+
+        let target = PaneBinding {
+            workspace: TabId(1),
+            pane: PaneId(2),
+            session: SessionId(3),
+        };
+        #[allow(clippy::arc_with_non_send_sync)]
+        let auth_terminal = Arc::new(Mutex::new(Terminal::new_headless(24, 80)));
+        let auth_bridge = TerminalWidgetBridge::new(
+            harbor_widget::scene::primitive::ExternalDrawId::new(99),
+            auth_terminal,
+            Arc::new(AtomicBool::new(false)),
+        );
+        (ui, target, auth_bridge)
+    }
+
+    #[test]
+    fn split_authentication_lifecycle_validates_target_and_advances_allocation_resize() {
+        let (ui, target, bridge) = controller();
+        let mismatched = PaneBinding {
+            session: SessionId(999),
+            ..target
+        };
+        let metrics = TextMetrics {
+            cell_width: 10.0,
+            line_height: 20.0,
+            ascent: 16.0,
+            underline_position: 17.0,
+            underline_thickness: 1.0,
+            strikethrough_position: 10.0,
+            strikethrough_thickness: 1.0,
+        };
+
+        let _focus = ui.show_split_authentication(target, bridge);
+        let auth = ui
+            .store
+            .state()
+            .read()
+            .popups
+            .get::<SplitAuthentication>()
+            .cloned()
+            .expect("split authentication popup active");
+        assert!(auth.blocks_shortcuts());
+
+        // Set mounted allocation to 400x200 => (400-32)/10 = 36 cols, (200-32)/20 = 8 rows.
+        *auth.allocation.lock().unwrap() =
+            Some(Rect::from_min_size(Point::ZERO, Size::new(400.0, 200.0)));
+
+        assert!(!ui.advance_split_authentication(mismatched, 1.0, (1000, 600), &metrics));
+        assert!(ui.advance_split_authentication(target, 1.0, (1000, 600), &metrics));
+        assert!(!ui.advance_split_authentication(target, 1.0, (1000, 600), &metrics));
+
+        // Mismatched close must leave popup open; matching close dismisses it.
+        ui.close_split_authentication(mismatched);
+        assert!(
+            ui.store
+                .state()
+                .read()
+                .popups
+                .get::<SplitAuthentication>()
+                .is_some()
+        );
+        ui.close_split_authentication(target);
+        assert!(
+            ui.store
+                .state()
+                .read()
+                .popups
+                .get::<SplitAuthentication>()
+                .is_none()
+        );
+    }
+}

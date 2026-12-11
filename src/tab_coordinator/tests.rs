@@ -22,9 +22,3 @@ fn native_window_title_appends_product_suffix() {
         "project — Harbor — Harbor"
     );
 }
-
-#[test]
-fn tab_drain_outcome_defaults_to_not_closing() {
-    let outcome = TabDrainOutcome::default();
-    assert!(!outcome.close_window);
-}

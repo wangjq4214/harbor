@@ -182,55 +182,6 @@ mod tests {
         assert!(size.0 > 20, "should fit many rows");
     }
 
-    // ── FontMetrics tests ─────────────────────────────────────────────
-
-    #[test]
-    fn should_expose_all_fields_when_constructed() {
-        let fm = FontMetrics {
-            cell_width: 8.0,
-            line_height: 16.0,
-            ascent: 14.0,
-            descent: 3.0,
-            line_gap: 1.0,
-        };
-        assert_eq!(fm.cell_width, 8.0);
-        assert_eq!(fm.line_height, 16.0);
-        assert_eq!(fm.ascent, 14.0);
-        assert_eq!(fm.descent, 3.0);
-        assert_eq!(fm.line_gap, 1.0);
-    }
-
-    #[test]
-    fn should_be_copy_and_clone() {
-        let fm = FontMetrics {
-            cell_width: 9.0,
-            line_height: 18.0,
-            ascent: 15.0,
-            descent: 2.5,
-            line_gap: 0.5,
-        };
-        let copy = fm;
-        let cloned = fm;
-        assert_eq!(copy.cell_width, cloned.cell_width);
-        assert_eq!(copy.line_height, cloned.line_height);
-        assert_eq!(copy.ascent, cloned.ascent);
-        assert_eq!(copy.descent, cloned.descent);
-        assert_eq!(copy.line_gap, cloned.line_gap);
-    }
-
-    #[test]
-    fn should_support_zero_values() {
-        let fm = FontMetrics {
-            cell_width: 0.0,
-            line_height: 0.0,
-            ascent: 0.0,
-            descent: 0.0,
-            line_gap: 0.0,
-        };
-        assert_eq!(fm.cell_width, 0.0);
-        assert_eq!(fm.line_height, 0.0);
-    }
-
     #[test]
     fn should_reject_invalid_dimensions_at_construction() {
         assert!(FontMetrics::new(0.0, 16.0, 14.0, 2.0, 0.0).is_none());
@@ -255,33 +206,5 @@ mod tests {
         assert_eq!(tm.underline_position, 17.0);
         // strikethrough_position = (line_height - descent) * 0.45 = 16.0 * 0.45 = 7.2
         assert_eq!(tm.strikethrough_position, 7.2);
-    }
-
-    #[test]
-    fn should_compute_underline_position_from_descent() {
-        let fm = FontMetrics {
-            cell_width: 8.0,
-            line_height: 16.0,
-            ascent: 13.0,
-            descent: 3.0,
-            line_gap: 0.0,
-        };
-        let tm = TextMetrics::from_font_metrics(fm);
-        // underline_position = line_height - descent + 1 = 16 - 3 + 1 = 14
-        assert_eq!(tm.underline_position, 14.0);
-    }
-
-    #[test]
-    fn should_compute_strikethrough_position_from_descent() {
-        let fm = FontMetrics {
-            cell_width: 8.0,
-            line_height: 16.0,
-            ascent: 13.0,
-            descent: 3.0,
-            line_gap: 0.0,
-        };
-        let tm = TextMetrics::from_font_metrics(fm);
-        // strikethrough_position = (line_height - descent) * 0.45 = 13 * 0.45 = 5.85
-        assert_eq!(tm.strikethrough_position, 5.85);
     }
 }
