@@ -97,6 +97,11 @@ backend-vulkan = ["harbor-widget/backend-vulkan"]
 dhat-heap = ["dep:dhat"]
 widget-hot-reload = ["dep:hot-lib-reloader", "harbor-widget/hmr"]
 
+# Keep full debuginfo for workspace crates while shrinking PDBs and link time
+# for heavy third-party dependencies in dev/HMR builds.
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 opt-level = 3
 strip = true

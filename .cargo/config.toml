@@ -1,0 +1,7 @@
+# Use Rust's bundled LLVM linker (`rust-lld`) on Windows MSVC for faster dev/HMR linking
+# without requiring an external LLVM installation.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"

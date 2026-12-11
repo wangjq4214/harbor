@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0059](../../spec/0059-fast-rust-hmr-and-app-ui-crate-split.md) (Requirements 1, 2, 3, 6), [ADR 0113](../../adr/0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,11 +30,11 @@ Eliminate feature-unification cache thrashing across `just hmr-*` commands, fix 
 
 ## Acceptance
 
-- [ ] `.cargo/config.toml` configures fast linking for Windows MSVC dev builds, and `just build` / `just hmr-build` succeed with it.
-- [ ] `[profile.dev.package."*"]` reduces third-party dev debuginfo while `[profile.release]` and `[profile.dhat]` remain unchanged.
-- [ ] Running `just hmr-build` followed by `just hmr-run` (or `just hmr-check`) and then `just hmr-build` again with no edits reports `harbor-widget` and `harbor-app` as fresh (zero recompilation).
-- [ ] `just hmr-watch` watches existing UI source files (no reference to the removed `crates/harbor-app/src/ui.rs`) and triggers a rebuild when an observed UI file is modified.
-- [ ] `just hmr-check` and `just hmr-test` pass.
+- [x] `.cargo/config.toml` configures fast linking for Windows MSVC dev builds, and `just build` / `just hmr-build` succeed with it.
+- [x] `[profile.dev.package."*"]` reduces third-party dev debuginfo while `[profile.release]` and `[profile.dhat]` remain unchanged.
+- [x] Running `just hmr-build` followed by `just hmr-run` (or `just hmr-check`) and then `just hmr-build` again with no edits reports `harbor-widget` and `harbor-app` as fresh (zero recompilation).
+- [x] `just hmr-watch` watches existing UI source files (no reference to the removed `crates/harbor-app/src/ui.rs`) and triggers a rebuild when an observed UI file is modified.
+- [x] `just hmr-check` and `just hmr-test` pass.
 
 ## Out of Scope
 
