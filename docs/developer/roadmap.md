@@ -26,16 +26,16 @@ These identifiers preserve references used by existing issues/specifications wit
 | --- | --- | --- |
 | N01 | Resize reflow | Implemented; integrated Windows and large-history cost closure remain. |
 | N02 | Unicode text correctness | Combining/VS/ZWJ and the no-wrap two-cell promotion repair are implemented; integrated native coverage remains. |
-| N03 | `chcp` / legacy Windows compatibility | [#154](https://github.com/wangjq4214/harbor/issues/154) is closed; [#171](https://github.com/wangjq4214/harbor/issues/171) still tracks overlapping code-page evidence and separate Kitty transport gates. Reconcile reusable evidence before repeating probes; closure alone is not a compatibility result. ConPTY remains UTF-8, not a GBK parser mode. |
+| N03 | `chcp` / legacy Windows compatibility | [#154](https://github.com/wangjq4214/harbor/issues/154) is closed and [#171](https://github.com/wangjq4214/harbor/issues/171) completed the 27-cell `cmd`/`pwsh`/`powershell` (`936`/`65001`/`437`) code-page matrix (`docs/verification/0171-conpty-codepage-extension-probes.md`). **Decision: GO (keep UTF-8 ConPTY architecture; 0 Harbor defects found).** Do not add a GBK parser mode. |
 | N04 | Configuration reload | Manual/watched reload and launch settings implemented; remaining integrated human/runtime acceptance. |
 | N05 | Command palette | Current catalog includes pane and named-profile flows; [historical native acceptance/readability work](../../.grimoire/spec/0030-command-palette.md#delivery-and-outstanding-acceptance) remains scoped. Appearance switching is deferred. |
 | N06 | Named session profiles | Implemented with scoped native verification; retain new-session-only launch policy and fail-visible named launches. |
 | N07 | Pane workspace | Implemented in PR #227; [Spec 0056 acceptance summary](../../.grimoire/spec/0056-pane-workspace.md#delivery-and-outstanding-acceptance) distinguishes local automated observations from pending native/remote acceptance. |
 | N08 | Scrollback search | Bounded current-session literal search delivered; retained acceptance/cost work and broader search scope remain separate. |
 | N09 | Shell-integration workflows | Opt-in context supports split-time environment/cwd inheritance with default-shell fallback; no zero-configuration/nested discovery or complete command-navigation workflow is claimed. |
-| N10 | Kitty keyboard | Not implemented; verify application-visible negotiation/input through ConPTY first. |
+| N10 | Kitty keyboard | Not implemented. [#171](https://github.com/wangjq4214/harbor/issues/171) **decision: LIMITED-SUPPORT FEASIBILITY** — probe-only bidirectional transport passed on Native `ENABLE_VIRTUAL_TERMINAL_INPUT` and direct WSL Ubuntu, failed on Classic Console Input (`!ENABLE_VIRTUAL_TERMINAL_INPUT`) and clean `tmux 3.2a`, and remains `NOT RUN` on SSH. |
 | N11 | Compatibility-driven extensions | Modern SGR, OSC palette, multi-encoding mouse and procedural boxes delivered as bounded slices, not full VT coverage. |
-| N12 | Kitty graphics | Not implemented; transport feasibility, static-image subset, limits and lifecycle need separate delivery. |
+| N12 | Kitty graphics | Not implemented. [#171](https://github.com/wangjq4214/harbor/issues/171) **decision: NO-GO on current `MAX_STRING_BYTES=4096` parser limits / LIMITED-TRANSPORT FEASIBILITY** — tiny (`<= 4096 B`) APC probes round-tripped on Native VT and direct WSL only; Classic Console Input mangled inbound APC replies (`0x5c`), `tmux 3.2a` consumed APC as pane title, and SSH remains `NOT RUN`. |
 | N13 | Theme and glass-style UI | Local primitives/search composition exist; unified product themes and chrome remain. |
 | N14 | Liquid-glass refraction prototype | Bounded local edge-refraction primitive exists; measured product-level go/no-go and broader visual work remain. |
 | N15 | History/performance budgets | Configurable dual history caps and 1024-byte text-unit protection implemented; closed by owner-approved waiver of remaining measurement/acceptance. [Spec 0031](../../.grimoire/spec/0031-bounded-history-and-performance-budgets.md#delivery-and-closure-summary) retains results/limits; panes remain separate under #158. |
@@ -44,9 +44,9 @@ These identifiers preserve references used by existing issues/specifications wit
 
 ## Probe tracking boundary
 
-Issue #154 is closed as completed, but its issue body/comments do not link a completed code-page result matrix. Issue #171 remains open and includes that matrix alongside separate keyboard and graphics transport investigations. Treat the code-page evidence as unverified here, not as either a demonstrated failure or a completed transport gate. Recover and check any earlier artifacts against the relevant Windows/ConPTY/application versions before rerunning only missing or inapplicable cases. Do not reopen #154 automatically or remove #171's acceptance criteria merely to align statuses.
+Issue #154 closed without a linked code-page matrix; #171 now supplies reproducible probe fixtures and local verification evidence (`docs/verification/0171-conpty-codepage-extension-probes.md`) for N03 (`cmd`/`pwsh`/`powershell` across `936`/`65001`/`437`) and separate N10/N12 transport feasibility (Native Classic vs. Native VT, direct WSL Ubuntu, and clean `tmux 3.2a`; SSH and SSH+tmux remain `NOT RUN`).
 
-Code-page findings cannot satisfy Kitty keyboard or APC graphics feasibility. Keep separate go/no-go/limited-support decisions for those paths; the existing capability-query probe is not evidence of Kitty negotiation or graphics delivery.
+Code-page passes do not authorize Kitty keyboard or graphics delivery, and probe-only diagnostic responders do not constitute product support. Keep separate go/no-go/limited-support gates for N03, N10, and N12.
 
 ## Next work
 
