@@ -567,3 +567,51 @@ fn history_invalid_live_candidates_never_expose_fallback_settings() {
         Some(std::io::ErrorKind::NotFound)
     );
 }
+
+#[test]
+fn loading_config_with_unknown_and_legacy_keys_never_mutates_file_bytes() {
+    let dir = test_directory();
+    let standard_path = dir.join("config.toml");
+    let portable_dir = dir.join("portable");
+    fs::create_dir_all(&portable_dir).unwrap();
+    fs::write(portable_dir.join(PORTABLE_MARKER), b"").unwrap();
+    let portable_path = config_path(Some(&portable_dir.join("harbor.exe")), || {
+        Some(standard_path.clone())
+    })
+    .unwrap();
+    assert_eq!(portable_path, portable_dir.join("config.toml"));
+
+    let original_bytes = b"# user comment preserved\r\nlegacy_top_level_key = true\r\n[font]\r\nsize = 20\r\nlegacy_font_hint = \"keep\"\r\n[history]\r\nmax_rows = 2500\r\n";
+
+    for path in [&standard_path, &portable_path] {
+        fs::write(path, original_bytes).unwrap();
+
+        let startup = load_from_path(path);
+        assert_eq!(startup.settings.font.size, 20.0);
+        assert_eq!(startup.settings.history.max_rows, 2500);
+        assert!(
+            startup
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Warning
+                    && d.message.contains("unknown setting")),
+            "expected unknown-key warning for {}",
+            path.display()
+        );
+        assert_eq!(
+            fs::read(path).unwrap(),
+            original_bytes,
+            "startup load must never rewrite {}",
+            path.display()
+        );
+
+        let reload = load_candidate_from_path(path).unwrap();
+        assert_eq!(reload.settings.font.size, 20.0);
+        assert_eq!(
+            fs::read(path).unwrap(),
+            original_bytes,
+            "reload load must never rewrite {}",
+            path.display()
+        );
+    }
+}

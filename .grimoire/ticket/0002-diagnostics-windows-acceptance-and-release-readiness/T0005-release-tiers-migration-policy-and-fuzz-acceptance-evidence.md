@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0059](../../spec/0059-diagnostics-windows-acceptance-and-release-readiness.md) (R5, E7, E8), [Spec 0023](../../spec/0023-windows-msi-and-portable-release.md), [ADR 0113](../../adr/0113-diagnostics-crash-reporting-and-release-readiness.md), and [Parser Fuzz Workflow](../../../.github/workflows/parser-fuzz.yml)
-**Status:** Open
+**Status:** Partially Verified (local gates PASS; external CI/UAC/manual gates NOT RUN)
 
 ## Goal
 
@@ -32,10 +32,10 @@ Establish documented non-mutating configuration migration guidance and Windows P
 
 ## Acceptance
 
-- [ ] `docs/app/configuration.md` and `docs/app/releases.md` clearly state the non-mutating configuration migration policy, Preview vs Daily-use release scopes, and explicit exclusions.
-- [ ] An automated test verifies `config.toml` remains byte-identical when loaded with unknown/legacy keys.
-- [ ] `docs/verification/` contains linked, revision-stamped evidence covering executed `parser-fuzz.yml` replay/campaign runs, Spec 0023 ordinary-user/UAC MSI & portable ZIP checks, live release asset smoke, resilience suite results, and Windows dogfood records.
-- [ ] `python scripts/docs/check_docs.py` and `python scripts/ci/check_layout.py` pass with zero broken links or layout errors.
+- [x] `docs/app/configuration.md` and `docs/app/releases.md` clearly state the non-mutating configuration migration policy, Preview vs Daily-use release scopes, and explicit exclusions.
+- [x] An automated test verifies `config.toml` remains byte-identical when loaded with unknown/legacy keys.
+- [ ] `docs/verification/` contains linked, revision-stamped evidence covering executed `parser-fuzz.yml` replay/campaign runs, Spec 0023 ordinary-user/UAC MSI & portable ZIP checks, live release asset smoke, resilience suite results, and Windows dogfood records. (Local gates are recorded as `PASS` in `docs/verification/0059-diagnostics-and-release-readiness.md`; remote GitHub Actions `parser-fuzz.yml`, UAC MSI lifecycle, live tag publication smoke, and interactive human Windows dogfood remain `NOT RUN` pending CI/elevated/manual execution.)
+- [x] `python scripts/docs/check_docs.py` and `python scripts/ci/check_layout.py` pass with zero broken links or layout errors.
 
 ## Out of Scope
 

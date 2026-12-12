@@ -57,3 +57,24 @@ Prerequisites: PowerShell 5.1+, stable Rust with `x86_64-pc-windows-msvc`, Visua
 ```
 
 Output goes to `target/dist/` by default. Use `-Format Msi` for MSI only or `-OutputDirectory <path>` to choose another output directory. Local packaging does not need GitHub credentials.
+
+## Release tiers and declared exclusions
+
+Harbor separates Windows releases into two readiness tiers so release notes accurately reflect verified coverage and explicit exclusions:
+
+### Windows Preview
+
+- **Scope:** Delivered core terminal engine, primary reflow, Unicode width/emoji/nerd-font rendering, live configuration reload, literal search, command palette, named profiles and quick save, split panes, bounded rolling logs and `crash-*.log` reporting, headless `harbor --diagnostics` and Command Palette diagnostic export, and validated x64 MSI / portable ZIP packaging.
+- **Declared exclusions:** Kitty keyboard/graphics protocols, full N09 shell-integration workflows, native Unix PTY support, and code signing / SmartScreen reputation (packages are unsigned).
+
+### Windows Daily-use
+
+- **Scope:** All **Windows Preview** requirements, plus completed Windows packaging and operational verification:
+  - Non-elevated current-user MSI install, administrator machine-wide MSI install launched by an ordinary user, same-scope upgrade across distinct binary versions, uninstall, opposite-scope block, and portable ZIP isolation/relocation/malformed-config checks.
+  - Live stable-tag GitHub release publication and downloaded-asset smoke checks.
+  - Archived executed `.github/workflows/parser-fuzz.yml` (`corpus-replay` and `scheduled-campaign`) and `windows-quality-gates.yml` passes.
+  - Passing failure-mode, redaction, ConPTY, and `dx12-warp` resilience verification plus representative Windows daily-use dogfood observations.
+
+### Configuration upgrades
+
+Upgrading Harbor **never automatically rewrites** user `config.toml` files (standard or `harbor.portable`). Unknown or removed ordinary keys trigger startup/reload warnings without modifying the file on disk. Review the [configuration migration policy](configuration.md#compatibility-and-non-mutating-migration) and back up `config.toml` before upgrading.
