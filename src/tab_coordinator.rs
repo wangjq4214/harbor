@@ -24,6 +24,35 @@ use harbor_app::{
     terminal_view::{TerminalWidgetBridge, terminal_size_from_allocation},
     workspace::WorkspaceUiController,
 };
+fn report_shell_exit_diagnostics(
+    workspace_ui: &WorkspaceUiController,
+    source: SessionId,
+    binding: Option<harbor_app::tab_manager::PaneBinding>,
+    shell_label: &str,
+    exit_code: Option<u32>,
+    close_window: bool,
+) {
+    let Some(code) = exit_code.filter(|&code| code != 0) else {
+        return;
+    };
+    tracing::warn!(
+        session = %source,
+        workspace = binding.map(|b| b.workspace.0),
+        pane = binding.map(|b| b.pane.0),
+        shell = %shell_label,
+        exit_code = code,
+        "shell process exited with non-zero status"
+    );
+    if !close_window {
+        workspace_ui.publish_configuration_notice(
+            harbor_app::notifications::ConfigurationNoticeSource::Operation,
+            Some(format!(
+                "Shell ({shell_label}) exited with code {code}. See harbor.log or Troubleshooting for details."
+            )),
+        );
+    }
+}
+
 /// Shared startup and accepted-generation conversion; never merges prior overrides.
 pub(crate) fn configured_shell(settings: &harbor_config::ShellSettings) -> ShellCommand {
     ShellCommand {
@@ -926,7 +955,30 @@ impl TabCoordinator {
     }
 
     pub(crate) fn close_exited_session(&mut self, source: SessionId) -> TabActionOutcome {
-        self.tabs.close_exited_session(source)
+        let binding = self.tabs.binding_for_session(source);
+        let shell_label = self
+            .tabs
+            .session_shell_label(source)
+            .unwrap_or("shell")
+            .to_owned();
+        let exit_code = self.tabs.session_terminal(source).and_then(|terminal| {
+            terminal
+                .lock()
+                .ok()
+                .and_then(|terminal| terminal.shell_exit_code())
+        });
+        let outcome = self.tabs.close_exited_session(source);
+        if outcome != TabActionOutcome::default() {
+            report_shell_exit_diagnostics(
+                &self.workspace_ui,
+                source,
+                binding,
+                &shell_label,
+                exit_code,
+                outcome.close_window,
+            );
+        }
+        outcome
     }
 
     pub(crate) fn process_output(

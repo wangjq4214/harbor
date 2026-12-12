@@ -20,6 +20,9 @@ impl Pty {
     pub(crate) fn process_exited(&self) -> bool {
         false // Unix PTY creation is not implemented.
     }
+    pub(crate) fn process_exit_code(&self) -> Option<u32> {
+        None // Unix PTY creation is not implemented.
+    }
     pub(crate) fn shutdown_receipt(&self) -> crate::ShutdownReceipt {
         unreachable!("Unix PTY creation is not implemented")
     }

@@ -754,3 +754,161 @@ fn pending_authentication_host_resize_preserves_late_prompt_and_identity() {
     tabs.close_active();
     wait_receipt(source_receipt.as_ref().unwrap());
 }
+
+#[cfg(windows)]
+mod pty {
+    use super::*;
+
+    fn spawn_exiting_cmd(
+        draw: ExternalDrawId,
+        source: SessionId,
+        events: mpsc::Sender<SessionId>,
+        exit_code: u32,
+    ) -> NativeResources {
+        let command = ShellCommand {
+            program: Some("cmd.exe".into()),
+            args: vec![
+                "/D".into(),
+                "/Q".into(),
+                "/C".into(),
+                format!("exit {exit_code}"),
+            ],
+            ..Default::default()
+        };
+        let endpoints =
+            PtyEndpoints::spawn_shell(harbor_pty::TerminalSize { rows: 12, cols: 80 }, &command)
+                .unwrap();
+        let receipt = endpoints.shutdown_receipt();
+        endpoints
+            .observe_exit(move || {
+                let _ = events.send(source);
+            })
+            .unwrap();
+        let terminal = Terminal::new_headless(12, 80)
+            .start_session_from_endpoints(endpoints, || true)
+            .unwrap();
+        #[allow(clippy::arc_with_non_send_sync)]
+        let terminal = Arc::new(Mutex::new(terminal));
+        let bridge =
+            TerminalWidgetBridge::new(draw, terminal.clone(), Arc::new(AtomicBool::new(false)));
+        NativeResources {
+            resources: TerminalTabResources::new(terminal, bridge, "cmd"),
+            receipt,
+        }
+    }
+
+    #[test]
+    #[ignore = "pty: Windows ConPTY with dedicated local cmd children"]
+    fn shell_exit_code_zero_closes_quietly_and_nonzero_emits_notice_while_window_stays_open() {
+        let (tx, rx) = mpsc::channel();
+        let mut tabs = TabManager::new();
+        let mut receipts = Vec::new();
+        // Keep one live background tab so the window stays open while the other tabs exit.
+        let survivor = tabs
+            .create_tab(|source, draw| {
+                let n = native(draw, source, tx.clone());
+                receipts.push(n.receipt);
+                Ok(n.resources)
+            })
+            .unwrap();
+        assert!(!survivor.close_window);
+
+        let zero_tab = tabs
+            .create_tab(|source, draw| {
+                let n = spawn_exiting_cmd(draw, source, tx.clone(), 0);
+                receipts.push(n.receipt);
+                Ok(n.resources)
+            })
+            .unwrap();
+        assert!(!zero_tab.close_window);
+        let zero_session = tabs.active_session_id().unwrap();
+
+        let nonzero_tab = tabs
+            .create_tab(|source, draw| {
+                let n = spawn_exiting_cmd(draw, source, tx.clone(), 42);
+                receipts.push(n.receipt);
+                Ok(n.resources)
+            })
+            .unwrap();
+        assert!(!nonzero_tab.close_window);
+        let nonzero_session = tabs.active_session_id().unwrap();
+
+        let ui =
+            WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut saw_zero = false;
+        let mut saw_nonzero = false;
+        while !(saw_zero && saw_nonzero) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for cmd exits");
+            if let Ok(exited) = rx.recv_timeout(remaining) {
+                if exited == zero_session {
+                    saw_zero = true;
+                } else if exited == nonzero_session {
+                    saw_nonzero = true;
+                }
+            }
+        }
+
+        // Wait until process_exited is observable on both sessions.
+        for session in [zero_session, nonzero_session] {
+            let term = tabs.session_terminal(session).unwrap();
+            while !term.lock().unwrap().shell_process_exited() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        assert_eq!(
+            tabs.session_terminal(zero_session)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .shell_exit_code(),
+            Some(0)
+        );
+        assert_eq!(
+            tabs.session_terminal(nonzero_session)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .shell_exit_code(),
+            Some(42)
+        );
+
+        let zero_binding = tabs.binding_for_session(zero_session);
+        let zero_outcome = tabs.close_exited_session(zero_session);
+        assert!(!zero_outcome.close_window);
+        report_shell_exit_diagnostics(&ui, zero_session, zero_binding, "cmd", Some(0), false);
+        assert!(
+            ui.store.state().read().notices.message().is_none(),
+            "exit 0 must close quietly without error notices"
+        );
+
+        let nonzero_binding = tabs.binding_for_session(nonzero_session);
+        let nonzero_outcome = tabs.close_exited_session(nonzero_session);
+        assert!(!nonzero_outcome.close_window);
+        report_shell_exit_diagnostics(
+            &ui,
+            nonzero_session,
+            nonzero_binding,
+            "cmd",
+            Some(42),
+            false,
+        );
+        let notice = ui
+            .store
+            .state()
+            .read()
+            .notices
+            .message()
+            .expect("non-zero exit should publish floating notice");
+        assert!(notice.contains("42"));
+
+        tabs.close_active();
+        for receipt in &receipts {
+            wait_receipt(receipt);
+        }
+    }
+}

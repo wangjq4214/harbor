@@ -703,6 +703,13 @@ impl TabManager {
         self.sessions.remove(index);
     }
 
+    pub fn session_shell_label(&self, id: SessionId) -> Option<&str> {
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.shell_fallback.as_str())
+    }
+
     /// Source-qualified shell exit reduction. EOF and OSC 133 command completion
     /// alone do not establish shell exit. Late duplicate wakes are harmless.
     pub fn close_exited_session(&mut self, session: SessionId) -> TabActionOutcome {

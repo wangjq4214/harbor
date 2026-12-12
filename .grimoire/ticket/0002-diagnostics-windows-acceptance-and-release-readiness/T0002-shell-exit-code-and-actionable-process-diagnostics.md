@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0059](../../spec/0059-diagnostics-windows-acceptance-and-release-readiness.md) (R2, E3), [ADR 0113](../../adr/0113-diagnostics-crash-reporting-and-release-readiness.md), and [ADR 0071](../../adr/0071-three-second-notifications-including-errors.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -29,9 +29,9 @@ Surface child shell exit codes across the PTY boundary so normal exits (`0`) con
 
 ## Acceptance
 
-- [ ] Child process exit `0` closes the pane/tab quietly with zero error notices.
-- [ ] Non-zero child exit code is retrieved through ConPTY, logged as a redacted structured event, and emits a 3-second floating notice showing the exit code when the main window remains open.
-- [ ] Focused `harbor-pty`, `harbor-terminal`, and `harbor` ConPTY tests (`scripts/dev/test_pty.ps1`) pass for both `0` and non-zero exit scenarios, plus workspace `fmt`/`clippy`.
+- [x] Child process exit `0` closes the pane/tab quietly with zero error notices.
+- [x] Non-zero child exit code is retrieved through ConPTY, logged as a redacted structured event, and emits a 3-second floating notice showing the exit code when the main window remains open.
+- [x] Focused `harbor-pty`, `harbor-terminal`, and `harbor` ConPTY tests (`scripts/dev/test_pty.ps1`) pass for both `0` and non-zero exit scenarios, plus workspace `fmt`/`clippy`.
 
 ## Out of Scope
 

@@ -458,6 +458,11 @@ impl Terminal {
     pub fn shell_process_exited(&self) -> bool {
         self.io.shell_process_exited()
     }
+
+    /// Returns the observed shell process exit code once the child has terminated.
+    pub fn shell_exit_code(&self) -> Option<u32> {
+        self.io.shell_exit_code()
+    }
     /// Whether reader EOF/disconnection is observed or the reader has already finished.
     /// Checks reader completion even before UI output draining. Headless terminals remain open.
     pub fn is_session_closed(&self) -> bool {
