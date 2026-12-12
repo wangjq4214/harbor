@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0059](../../spec/0059-diagnostics-windows-acceptance-and-release-readiness.md) (R3, E4, E5) and [ADR 0113](../../adr/0113-diagnostics-crash-reporting-and-release-readiness.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -33,10 +33,10 @@ Provide one host-owned, strictly redacted diagnostic bundle collector reachable 
 
 ## Acceptance
 
-- [ ] `harbor --diagnostics --output <dir>` runs headlessly without opening a window or spawning a PTY and writes a valid `summary.json` plus bounded log/crash tail copies.
-- [ ] Invoking `Export Diagnostics` from the Command Palette writes the same bundle structure without freezing terminal output and shows a 3-second floating notice with the destination path.
-- [ ] Exported `summary.json` and bundle files exclude terminal text, clipboard data, environment variable values, and raw `config.toml` text by default.
-- [ ] `python scripts/docs/check_docs.py`, `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and focused CLI/palette/redaction tests pass.
+- [x] `harbor --diagnostics --output <dir>` runs headlessly without opening a window or spawning a PTY and writes a valid `summary.json` plus bounded log/crash tail copies.
+- [x] Invoking `Export Diagnostics` from the Command Palette writes the same bundle structure without freezing terminal output and shows a 3-second floating notice with the destination path.
+- [x] Exported `summary.json` and bundle files exclude terminal text, clipboard data, environment variable values, and raw `config.toml` text by default.
+- [x] `python scripts/docs/check_docs.py`, `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and focused CLI/palette/redaction tests pass.
 
 ## Out of Scope
 

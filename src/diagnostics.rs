@@ -7,6 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod bundle;
+
+pub(crate) use bundle::{
+    CliAction, DEFAULT_BUNDLE_TAIL_BYTES, DiagnosticBundleInput, DiagnosticConfigNotice,
+    DiagnosticGpuSummary, export_diagnostic_bundle, parse_cli_args,
+};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 

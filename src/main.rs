@@ -43,6 +43,27 @@ fn main() -> Result<()> {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
 
+    match diagnostics::parse_cli_args(std::env::args_os().skip(1)) {
+        Ok(diagnostics::CliAction::ExportDiagnostics { output }) => {
+            let input = diagnostics::DiagnosticBundleInput::headless(output);
+            match diagnostics::export_diagnostic_bundle(&input) {
+                Ok(bundle_dir) => {
+                    println!("{}", bundle_dir.display());
+                    return Ok(());
+                }
+                Err(error) => {
+                    eprintln!("harbor --diagnostics failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(diagnostics::CliAction::RunApp) => {}
+        Err(error) => {
+            eprintln!("harbor: {error}");
+            std::process::exit(2);
+        }
+    }
+
     let _guard = diagnostics::init_tracing();
     diagnostics::install_panic_hook();
     tracing::trace!("starting harbor");

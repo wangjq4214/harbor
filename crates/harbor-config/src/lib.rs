@@ -186,6 +186,15 @@ pub fn default_config_path() -> Option<PathBuf> {
 const PORTABLE_MARKER: &str = "harbor.portable";
 const PORTABLE_CONFIG: &str = "config.toml";
 
+/// Returns whether Harbor is running in portable configuration mode
+/// (`harbor.portable` marker beside the executable).
+pub fn is_portable_mode() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(PORTABLE_MARKER).is_file()))
+        .unwrap_or(false)
+}
+
 fn config_path(
     executable: Option<&Path>,
     home_path: impl FnOnce() -> Option<PathBuf>,

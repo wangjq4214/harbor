@@ -125,3 +125,104 @@ fn utc_formatting_handles_known_epoch_timestamps() {
     assert_eq!(format_utc_compact(sample), "20231114-221320Z");
     assert_eq!(format_utc_iso(sample), "2023-11-14T22:13:20Z");
 }
+
+#[test]
+fn cli_parser_supports_diagnostics_and_optional_output_directory() {
+    use std::ffi::OsString;
+
+    let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+    assert_eq!(parse_cli_args(args(&[])), Ok(CliAction::RunApp));
+    assert_eq!(
+        parse_cli_args(args(&["--diagnostics"])),
+        Ok(CliAction::ExportDiagnostics { output: None })
+    );
+    assert_eq!(
+        parse_cli_args(args(&["--diagnostics", "--output", "C:\\temp\\diag"])),
+        Ok(CliAction::ExportDiagnostics {
+            output: Some(PathBuf::from("C:\\temp\\diag"))
+        })
+    );
+    assert_eq!(
+        parse_cli_args(args(&["--diagnostics", "--output=/tmp/diag"])),
+        Ok(CliAction::ExportDiagnostics {
+            output: Some(PathBuf::from("/tmp/diag"))
+        })
+    );
+
+    assert!(parse_cli_args(args(&["--output", "C:\\temp"])).is_err());
+    assert!(parse_cli_args(args(&["--diagnostics", "--output"])).is_err());
+    assert!(parse_cli_args(args(&["--unknown-flag"])).is_err());
+}
+
+#[test]
+fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction() {
+    let temp = tempfile::tempdir().unwrap();
+    let log_dir = temp.path().join("logs");
+    let output_dir = temp.path().join("out");
+    let conpty_dir = temp.path().join("conpty");
+    fs::create_dir_all(&log_dir).unwrap();
+    fs::create_dir_all(&conpty_dir).unwrap();
+    fs::write(conpty_dir.join("VERSION"), "1.22.260204002\n").unwrap();
+    fs::write(conpty_dir.join("conpty.dll"), b"dll").unwrap();
+
+    // Seed an oversized harbor.log (> 128 byte test cap) and a crash file.
+    let head = "UNIQUE_INITIAL_HEAD_MARKER_";
+    let tail = "RECENT_TAIL_MARKER_0123456789";
+    let mut big_log = String::from(head);
+    big_log.push_str(&"x".repeat(200));
+    big_log.push_str(tail);
+    fs::write(log_dir.join("harbor.log"), big_log.as_bytes()).unwrap();
+    let crash_path =
+        persist_crash_record_in_dir(&log_dir, "startup", "bad config", "details", 10).unwrap();
+
+    // Seed secret config.toml and verify raw contents never enter the bundle.
+    let config_path = temp.path().join("config.toml");
+    let config_secret = "CONFIG_SECRET_TOKEN_XYZ_999";
+    fs::write(
+        &config_path,
+        format!("# {config_secret}\n[shell.environment]\nAPI_KEY = \"{config_secret}\"\n"),
+    )
+    .unwrap();
+
+    let input = DiagnosticBundleInput {
+        log_dir: Some(log_dir),
+        output_parent: Some(output_dir),
+        config_path: Some(config_path),
+        portable: false,
+        config_diagnostics: vec![DiagnosticConfigNotice {
+            level: "warning",
+            message: "unknown key \"legacy_option\"".to_owned(),
+        }],
+        gpu: DiagnosticGpuSummary {
+            initialized: true,
+            adapter_name: Some("Mock \"GPU\"\\Adapter\nLine2".to_owned()),
+            backend: Some("Dx12".to_owned()),
+            device_type: Some("DiscreteGpu".to_owned()),
+        },
+        windows_build: Some(26100),
+        conpty_dir: Some(conpty_dir),
+        tail_cap_bytes: 128,
+    };
+
+    let bundle = export_diagnostic_bundle(&input).unwrap();
+    assert!(bundle.is_dir());
+
+    let summary_text = fs::read_to_string(bundle.join("summary.json")).unwrap();
+    assert!(summary_text.contains("\"harbor_version\":"));
+    assert!(summary_text.contains("\"version\": \"1.22.260204002\""));
+    assert!(summary_text.contains("\"windows_build\": 26100"));
+    assert!(summary_text.contains("\"truncated\": true"));
+    assert!(summary_text.contains("unknown key \\\"legacy_option\\\""));
+    assert!(summary_text.contains("Mock \\\"GPU\\\"\\\\Adapter\\nLine2"));
+    assert!(!summary_text.contains(config_secret));
+
+    let copied_log = fs::read_to_string(bundle.join("harbor.log")).unwrap();
+    assert!(copied_log.len() <= 128);
+    assert!(copied_log.contains(tail));
+    assert!(!copied_log.contains(head));
+
+    let crash_name = crash_path.file_name().unwrap();
+    assert!(bundle.join(crash_name).exists());
+    assert!(!bundle.join("config.toml").exists());
+}

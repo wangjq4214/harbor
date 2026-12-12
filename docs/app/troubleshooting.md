@@ -6,6 +6,13 @@
 
 When reporting a problem, include the Harbor version, Windows build, shell/application versions, configuration path, reproduction steps, and expected versus observed behavior. Mention display scaling, resize, active tab, ongoing output, or IME when relevant. Share only minimal, redacted logs/configuration; do not publish clipboard contents, secrets, or unrelated terminal output.
 
+You can export a redacted diagnostic bundle in two ways:
+
+- **Command Palette:** Run **Export diagnostics** (`app.export-diagnostics`). A 3-second floating notice shows the exported directory path.
+- **Headless CLI:** Run `harbor.exe --diagnostics` (optionally with `--output <dir>`), which runs without creating a window, GPU device, or PTY and prints the bundle path.
+
+Each bundle creates `<output>/harbor-diagnostics-<utc-timestamp>/` (defaulting to `<log_dir>/diagnostics/`) containing `summary.json` (version, build profile, OS/Windows build, bundled `conpty/VERSION` status, GPU adapter/backend summary when initialized, selected config path, `portable` flag, and sanitized config diagnostics) plus up to `256 KiB` tail copies of recent `harbor.log*` and `crash-*.log` files. Terminal screen/scrollback contents, clipboard contents, environment variable values, raw `config.toml` contents, and full custom shell arguments are excluded by default.
+
 Harbor writes size-bounded rolling JSON logs to `harbor.log` (5 MiB per file, up to 3 rotated files `harbor.log.1`..`harbor.log.3`) and retains up to 10 redacted `crash-*.log` files on panics or fatal startup/GPU failures:
 
 | Build | Location | Default filter |
