@@ -47,6 +47,7 @@ pub enum AppCommand {
     /// Internal coalesced query edit, absent from the configurable registry.
     SearchChanged,
     ReloadConfiguration,
+    ExportDiagnostics,
     /// Internal presentation intent, deliberately absent from the command registry.
     DismissNotification(u64),
 }
@@ -295,6 +296,13 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
         id: "app.save-current-session",
         label: "Save current session as preset…",
         command: AppCommand::SaveCurrentSession,
+        default_chords: Vec::new(),
+        palette_visible: true,
+    });
+    entries.push(CommandDescriptor {
+        id: "app.export-diagnostics",
+        label: "Export diagnostics",
+        command: AppCommand::ExportDiagnostics,
         default_chords: Vec::new(),
         palette_visible: true,
     });
@@ -578,6 +586,7 @@ pub fn command_availability(
     let active = snapshots.iter().find(|tab| tab.active);
     match command {
         AppCommand::ReloadConfiguration
+        | AppCommand::ExportDiagnostics
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
         | AppCommand::Tab(TabCommand::New) => Ok(()),
@@ -723,7 +732,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 34);
+        assert_eq!(registry.len(), 35);
         assert_eq!(
             registry
                 .iter()
@@ -903,5 +912,29 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn export_diagnostics_is_registered_in_palette_and_always_available() {
+        let entry = command_registry()
+            .into_iter()
+            .find(|entry| entry.command == AppCommand::ExportDiagnostics)
+            .expect("ExportDiagnostics must be registered");
+        assert_eq!(entry.id, "app.export-diagnostics");
+        assert_eq!(entry.label, "Export diagnostics");
+        assert!(entry.palette_visible);
+        assert!(palette_command_supported(AppCommand::ExportDiagnostics));
+
+        assert_eq!(
+            command_availability(
+                AppCommand::ExportDiagnostics,
+                &[],
+                CommandContext {
+                    alternate_screen: true,
+                    search_open: false,
+                },
+            ),
+            Ok(())
+        );
     }
 }

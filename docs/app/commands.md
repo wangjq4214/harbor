@@ -17,6 +17,7 @@ other layouts.
 | --- | --- | --- |
 | `app.command-palette` | Ctrl+Shift+P | Open/focus the command palette for existing application commands |
 | `app.reload-configuration` | Ctrl+Shift+R | Strict reload of the retained configuration path; independent of watcher |
+| `app.export-diagnostics` | None | Export a redacted diagnostic bundle (`summary.json` and bounded log/crash tails) |
 | `app.new-tab` | Ctrl+T | Create/activate an ordinary session using `[shell]` |
 | `app.open-profile` | None | Open the shared named-profile chooser |
 | `app.close-pane` | Ctrl+W | Close focused pane; last pane closes its tab |
@@ -53,7 +54,7 @@ Search commands consume their shortcuts even if no search or match is available;
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); terminal copy/paste and primary-buffer scrolling; and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Application appearance switching is not delivered. See [pane behavior and verification limits](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); terminal copy/paste and primary-buffer scrolling; and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Application appearance switching is not delivered. See [pane behavior and verification limits](panes.md).
 
 Type a **case-insensitive substring** of a display label or stable command ID (not fuzzy matching). An empty query exposes the catalog; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 

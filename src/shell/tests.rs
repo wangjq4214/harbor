@@ -330,3 +330,42 @@ fn recovery_waits_for_host_and_fatal_is_delegated_to_shell() {
     };
     assert!(main_frame_policy(&fatal, true).fatal);
 }
+
+#[cfg(windows)]
+mod gpu {
+    use super::*;
+
+    #[test]
+    #[ignore = "gpu: offscreen wgpu device fault handling"]
+    fn shared_gpu_fault_and_fatal_frame_outcome_trigger_clean_redacted_exit_without_dialog() {
+        let (_device, _queue) = crate::test_gpu::device();
+        let temp = tempfile::tempdir().unwrap();
+        let gate = Arc::new(AtomicBool::new(true));
+        let mut confirmations =
+            ConfirmationCoordinator::new(gate.clone(), harbor_config::Osc52WritePolicy::Confirm);
+
+        let fault = harbor_widget::winit::GpuFault {
+            kind: harbor_widget::winit::GpuFaultKind::DeviceLost,
+            message: "synthetic dx12-warp device fault".to_owned(),
+        };
+        let mut exited = false;
+        apply_gpu_fatal_policy(&fault, &mut confirmations, || {
+            assert!(!gate.load(std::sync::atomic::Ordering::Acquire));
+            exited = true;
+        });
+        assert!(exited);
+        assert!(!crate::diagnostics::should_show_fatal_dialog());
+
+        let crash_path = crate::diagnostics::persist_crash_record_in_dir(
+            temp.path(),
+            "gpu",
+            &fault.to_string(),
+            &format!("{fault:?}"),
+            crate::diagnostics::DEFAULT_MAX_CRASH_FILES,
+        )
+        .expect("crash record persisted");
+        let text = std::fs::read_to_string(&crash_path).unwrap();
+        assert!(text.contains("category: gpu"));
+        assert!(text.contains("synthetic dx12-warp device fault"));
+    }
+}

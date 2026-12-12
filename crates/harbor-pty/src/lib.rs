@@ -333,6 +333,11 @@ impl PtyControl {
     pub fn process_exited(&self) -> bool {
         self.pty.as_ref().is_some_and(RawPty::process_exited)
     }
+
+    /// Returns the exited child process exit code once the shell process has terminated.
+    pub fn process_exit_code(&self) -> Option<u32> {
+        self.pty.as_ref().and_then(RawPty::process_exit_code)
+    }
     /// Interrupts the reader thread's current blocking read without terminating the PTY.
     ///
     /// The reader protocol decides whether the interruption is a resize barrier or shutdown.

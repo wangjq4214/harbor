@@ -54,6 +54,7 @@ pub(crate) struct ActiveSession {
     tabs: TabCoordinator,
     pending_split: Option<pane_commands::PendingSplit>,
     workspace_ui: WorkspaceUiController,
+    event_proxy: EventLoopProxy<AppEvent>,
     show_pending: bool,
     startup_retry_deadline: Option<Instant>,
     main_host: WinitWindowHost,
@@ -125,6 +126,11 @@ impl ApplicationHandler<AppEvent> for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(error) = self.try_resume(event_loop) {
             tracing::error!(error = %format_args!("{error:#}"), "application error");
+            crate::diagnostics::report_fatal(
+                "startup",
+                &format!("{error:#}"),
+                &format!("{error:?}"),
+            );
             event_loop.exit();
         }
     }
@@ -197,7 +203,10 @@ impl ActiveSession {
     ) {
         self.workspace_ui.close_active_confirmation();
         // Cancel before exit: later queued input must never commit a pending approval.
-        apply_gpu_fatal_policy(&fault, &mut self.confirmations, || event_loop.exit());
+        apply_gpu_fatal_policy(&fault, &mut self.confirmations, || {
+            crate::diagnostics::report_fatal("gpu", &fault.to_string(), &format!("{fault:?}"));
+            event_loop.exit();
+        });
     }
 
     fn stop_for_gpu_fault(&mut self, event_loop: &ActiveEventLoop) -> bool {
@@ -708,6 +717,52 @@ impl ActiveSession {
                     }
                     merge_wait(&mut result.wait, self.main_host.request_frame().wait);
                 }
+                AppCommand::ExportDiagnostics => {
+                    let adapter = self.main_host.shared_gpu().adapter_info();
+                    let input = crate::diagnostics::DiagnosticBundleInput {
+                        log_dir: crate::diagnostics::active_log_dir(),
+                        output_parent: None,
+                        config_path: self.config.path().cloned(),
+                        portable: harbor_config::is_portable_mode(),
+                        config_diagnostics: self.config.diagnostics_snapshot(),
+                        gpu: crate::diagnostics::DiagnosticGpuSummary {
+                            initialized: true,
+                            adapter_name: Some(adapter.name),
+                            backend: Some(format!("{:?}", adapter.backend)),
+                            device_type: Some(format!("{:?}", adapter.device_type)),
+                        },
+                        windows_build: {
+                            let build = os_build();
+                            (build > 0).then_some(build)
+                        },
+                        conpty_dir: std::env::current_exe()
+                            .ok()
+                            .and_then(|exe| exe.parent().map(|dir| dir.join("conpty"))),
+                        tail_cap_bytes: crate::diagnostics::DEFAULT_BUNDLE_TAIL_BYTES,
+                    };
+                    let proxy = self.event_proxy.clone();
+                    if let Err(error) = std::thread::Builder::new()
+                        .name("harbor-diagnostics-export".into())
+                        .spawn(move || {
+                            let outcome = crate::diagnostics::export_diagnostic_bundle(&input);
+                            let _ = proxy.send_event(AppEvent::DiagnosticsExported(outcome));
+                        })
+                    {
+                        self.workspace_ui.publish_configuration_notice(
+                            harbor_app::notifications::ConfigurationNoticeSource::Command,
+                            Some(format!("Export diagnostics failed: {error}")),
+                        );
+                    }
+                    if from_palette {
+                        merge_wait(
+                            &mut result.wait,
+                            self.main_host
+                                .request_focus(&self.workspace_ui.terminal_focus())
+                                .wait,
+                        );
+                    }
+                    merge_wait(&mut result.wait, self.main_host.request_frame().wait);
+                }
                 AppCommand::Tab(command) => {
                     let outcome =
                         self.tabs
@@ -841,6 +896,17 @@ impl ActiveSession {
         let mut wait = self.reconcile_clipboard();
         match event {
             AppEvent::GpuWake => {} // Persistent Host observation above; no redraw needed.
+            AppEvent::DiagnosticsExported(outcome) => {
+                let message = match outcome {
+                    Ok(path) => format!("Diagnostics exported to {}", path.display()),
+                    Err(error) => format!("Export diagnostics failed: {error}"),
+                };
+                self.workspace_ui.publish_configuration_notice(
+                    harbor_app::notifications::ConfigurationNoticeSource::Command,
+                    Some(message),
+                );
+                merge_wait(&mut wait, self.main_host.request_frame().wait);
+            }
             AppEvent::TerminalOutputReady(tab_id) => {
                 merge_wait(&mut wait, self.process_terminal_output(event_loop, tab_id));
             }
@@ -1128,6 +1194,8 @@ impl ActiveSession {
             && let HostFrameOutcome::Fatal { error, .. } = outcome
         {
             tracing::error!(?error, "fatal main-window frame error");
+            let detail = format!("{error:?}");
+            crate::diagnostics::report_fatal("gpu", &detail, &detail);
             event_loop.exit();
         }
         if policy.schedule_hidden_retry {
@@ -1169,6 +1237,7 @@ impl Shell {
                 }
             }
         }
+        let startup_config_diagnostics = loaded.diagnostics.clone();
         let mut startup_notices = loaded
             .diagnostics
             .iter()
@@ -1302,11 +1371,16 @@ impl Shell {
         let mut session = ActiveSession {
             confirmations: ConfirmationCoordinator::new(input_gate, clipboard_policy),
             foreground_monitor: crate::clipboard::foreground_monitor::ForegroundMonitor::new(),
-            config: configuration::ConfigurationCoordinator::new(configuration_path, settings),
+            config: configuration::ConfigurationCoordinator::new(
+                configuration_path,
+                settings,
+                &startup_config_diagnostics,
+            ),
             quick_save_transaction: None,
             tabs,
             pending_split: None,
             workspace_ui,
+            event_proxy: self.event_proxy.clone(),
             show_pending: true,
             startup_retry_deadline: None,
             main_host,

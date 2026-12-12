@@ -252,6 +252,11 @@ impl SharedGpu {
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
+
+    /// Returns read-only metadata for the initialized GPU adapter.
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
 }
 
 /// One window's presentation surface and nonzero configuration.

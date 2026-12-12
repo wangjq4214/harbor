@@ -165,6 +165,7 @@ pub(super) struct ConfigurationCoordinator {
     feedback: crate::configuration_watch::ReloadFeedback,
     accepted_settings: harbor_config::Settings,
     effective_clipboard: harbor_config::ClipboardSettings,
+    latest_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     pending: Option<PendingReload>,
     reload_after_split: bool,
 }
@@ -173,6 +174,7 @@ impl ConfigurationCoordinator {
     pub(super) fn new(
         path: Option<std::path::PathBuf>,
         accepted_settings: harbor_config::Settings,
+        startup_diagnostics: &[harbor_config::Diagnostic],
     ) -> Self {
         let effective_clipboard = accepted_settings.clipboard.clone();
         Self {
@@ -181,6 +183,10 @@ impl ConfigurationCoordinator {
             feedback: Default::default(),
             accepted_settings,
             effective_clipboard,
+            latest_diagnostics: startup_diagnostics
+                .iter()
+                .map(crate::diagnostics::DiagnosticConfigNotice::from_config)
+                .collect(),
             pending: None,
             reload_after_split: false,
         }
@@ -206,6 +212,10 @@ impl ConfigurationCoordinator {
 
     pub(super) fn path(&self) -> Option<&std::path::PathBuf> {
         self.path.as_ref()
+    }
+
+    pub(super) fn diagnostics_snapshot(&self) -> Vec<crate::diagnostics::DiagnosticConfigNotice> {
+        self.latest_diagnostics.clone()
     }
 
     pub(super) fn has_pending(&self) -> bool {
@@ -416,6 +426,11 @@ impl ConfigurationCoordinator {
             report_palette,
             quick_save,
         } = pending;
+        self.latest_diagnostics = loaded
+            .diagnostics
+            .iter()
+            .map(crate::diagnostics::DiagnosticConfigNotice::from_config)
+            .collect();
         let mut wait = None;
         let save_guard = quick_save
             .as_ref()

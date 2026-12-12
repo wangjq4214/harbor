@@ -417,6 +417,14 @@ impl TerminalIo {
             .and_then(|pty| pty.control.as_ref())
             .is_some_and(PtyControl::process_exited)
     }
+
+    pub(crate) fn shell_exit_code(&self) -> Option<u32> {
+        self.session
+            .pty
+            .as_ref()
+            .and_then(|pty| pty.control.as_ref())
+            .and_then(PtyControl::process_exit_code)
+    }
     pub(crate) fn is_session_closed(&self) -> bool {
         self.session.closed_observed
             || self

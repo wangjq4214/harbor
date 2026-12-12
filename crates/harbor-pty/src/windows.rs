@@ -29,7 +29,7 @@ use ::windows::{
             Pipes::CreatePipe,
             Threading::{
                 CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
                 InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
                 STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
@@ -109,6 +109,18 @@ impl Pty {
         self._process.as_ref().is_some_and(|process| unsafe {
             WaitForSingleObject(process.handle(), 0) == WAIT_OBJECT_0
         })
+    }
+
+    pub(crate) fn process_exit_code(&self) -> Option<u32> {
+        let process = self._process.as_ref()?;
+        unsafe {
+            if WaitForSingleObject(process.handle(), 0) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0_u32;
+            GetExitCodeProcess(process.handle(), &mut code).ok()?;
+            Some(code)
+        }
     }
     pub(crate) fn shutdown_receipt(&self) -> crate::ShutdownReceipt {
         self.shutdown_receipt.clone()
@@ -573,7 +585,11 @@ fn terminate_process(process_info: &PROCESS_INFORMATION) {
 }
 
 fn shell_command_line(program: &OsStr, args: &[String]) -> Vec<u16> {
-    tracing::info!(?program, ?args, "selected shell command");
+    tracing::info!(
+        ?program,
+        argument_count = args.len(),
+        "selected shell command"
+    );
 
     let mut encoded = Vec::new();
     append_windows_argument(&mut encoded, &program.encode_wide().collect::<Vec<_>>());

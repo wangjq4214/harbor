@@ -18,6 +18,8 @@ pub(crate) enum AppEvent {
     ConfigurationWatch,
     /// Device-level work; not terminal invalidation or a redraw.
     GpuWake,
+    /// Background diagnostic bundle export finished on a worker thread.
+    DiagnosticsExported(Result<std::path::PathBuf, String>),
     /// Opaque adapter work transported to the owning main-window Host.
     #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
     WidgetHostWork(harbor_widget::winit::WidgetHmrWork),
@@ -35,7 +37,10 @@ pub(crate) fn external_invalidation_for_app_event(
 ) -> Option<ExternalInvalidation> {
     match event {
         AppEvent::TerminalOutputReady(_) => Some(ExternalInvalidation::new()),
-        AppEvent::OpenHyperlink(_, _) | AppEvent::ConfigurationWatch | AppEvent::GpuWake => None,
+        AppEvent::OpenHyperlink(_, _)
+        | AppEvent::ConfigurationWatch
+        | AppEvent::GpuWake
+        | AppEvent::DiagnosticsExported(_) => None,
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
         AppEvent::WidgetHostWork(_) => None,
     }

@@ -164,3 +164,11 @@ bindings = [{ modifiers = ["ctrl"], key = "n" }]
 ```
 
 Merge examples into one document without duplicate TOML table declarations. Save to the selected file and use [reload diagnostics](troubleshooting.md#configuration-did-not-change); an unnoticed syntax error at startup has different recovery semantics from a live rejection.
+
+## Compatibility and non-mutating migration
+
+Harbor **never automatically modifies, migrates, or rewrites** user `config.toml` files on startup, upgrade, or reload (in either home or `harbor.portable` locations). There is no `schema_version` field.
+
+- Existing valid keys retain backward-compatible behavior across upgrades.
+- Unknown or deprecated ordinary keys emit non-fatal warnings and are ignored while preserving the remaining valid settings.
+- When a future release introduces a breaking configuration change, upgrade instructions and manual TOML migration steps are documented here and in [releases](releases.md). Back up `config.toml` before upgrading across releases.
