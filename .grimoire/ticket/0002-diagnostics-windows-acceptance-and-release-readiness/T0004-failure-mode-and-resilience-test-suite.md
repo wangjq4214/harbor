@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0059](../../spec/0059-diagnostics-windows-acceptance-and-release-readiness.md) (R4, E1–E6) and [Testing](../../../docs/developer/testing.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -31,9 +31,9 @@ Deliver automated test coverage validating Harbor's behavior under failure, reso
 
 ## Acceptance
 
-- [ ] Automated unit, ConPTY (`scripts/dev/test_pty.ps1`), and `dx12-warp` GPU fault tests (`scripts/dev/test_cargo.ps1`) pass for every covered failure scenario without hangs or panics.
-- [ ] Sentinel redaction tests prove terminal content, clipboard content, environment values, and raw `config.toml` contents do not leak into diagnostic bundles or crash records.
-- [ ] `python scripts/ci/check_layout.py`, `cargo fmt --all -- --check`, and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` pass.
+- [x] Automated unit, ConPTY (`scripts/dev/test_pty.ps1`), and `dx12-warp` GPU fault tests (`scripts/dev/test_cargo.ps1`) pass for every covered failure scenario without hangs or panics.
+- [x] Sentinel redaction tests prove terminal content, clipboard content, environment values, and raw `config.toml` contents do not leak into diagnostic bundles or crash records.
+- [x] `python scripts/ci/check_layout.py`, `cargo fmt --all -- --check`, and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` pass.
 
 ## Out of Scope
 

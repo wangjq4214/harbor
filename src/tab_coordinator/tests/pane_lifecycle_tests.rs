@@ -911,4 +911,102 @@ mod pty {
             wait_receipt(receipt);
         }
     }
+
+    #[test]
+    #[ignore = "pty: Windows ConPTY sustained output and clean multi-pane shutdown"]
+    fn high_volume_pty_output_and_clean_multi_pane_shutdown_remain_bounded_and_hang_free() {
+        let (tx, _rx) = mpsc::channel();
+        let mut tabs = TabManager::new();
+        let mut receipts = Vec::new();
+
+        tabs.create_tab(|source, draw| {
+            let n = native(draw, source, tx.clone());
+            receipts.push(n.receipt);
+            Ok(n.resources)
+        })
+        .unwrap();
+        let first_pane = tabs.active_binding().unwrap();
+        let (split_pane, split_draw) = tabs.reserve_split_ids(first_pane).unwrap();
+        let split_res = native(split_draw, split_pane.session, tx.clone());
+        receipts.push(split_res.receipt);
+        tabs.attach_split(
+            first_pane,
+            split_pane,
+            split_draw,
+            split_res.resources,
+            harbor_widget::SplitAxis::Horizontal,
+        )
+        .unwrap();
+
+        tabs.create_tab(|source, draw| {
+            let n = native(draw, source, tx.clone());
+            receipts.push(n.receipt);
+            Ok(n.resources)
+        })
+        .unwrap();
+        let third_pane = tabs.active_binding().unwrap();
+
+        // Configure bounded history on the stressed pane and drive sustained output.
+        let stressed = shell(&tabs, first_pane);
+        {
+            let mut terminal = stressed.lock().unwrap();
+            let size = harbor_terminal::TerminalSize {
+                rows: terminal.screen().rows(),
+                cols: terminal.screen().cols(),
+            };
+            terminal
+                .prepare_configuration_with_history(
+                    size,
+                    harbor_config::HistoryLimits {
+                        max_rows: 100,
+                        max_bytes: 64 * 1024,
+                    },
+                )
+                .unwrap()
+                .commit(Default::default(), None, 1.0);
+        }
+        send(
+            &stressed,
+            "for /L %i in (1,1,400) do @echo HARBOR_STRESS_LINE_%i_0123456789ABCDEF\r",
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            tabs.process_output(first_pane.session);
+            tabs.process_output(split_pane.session);
+            tabs.process_output(third_pane.session);
+            let t = stressed.lock().unwrap();
+            let s = t.screen();
+            let text = s.selected_text(harbor_terminal::SelectionBounds {
+                start_row: s.history_start() + s.scroll_count() as u64,
+                start_col: 0,
+                end_row: s.history_start() + (s.scroll_count() + s.rows() - 1) as u64,
+                end_col: s.cols() - 1,
+            });
+            if text.contains("HARBOR_STRESS_LINE_400") {
+                assert!(
+                    s.scroll_count() <= 100,
+                    "scrollback exceeded bounded limit: {}",
+                    s.scroll_count()
+                );
+                assert!(
+                    s.history_start() > 0,
+                    "expected scrollback eviction to advance history_start"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out draining sustained PTY output"
+            );
+            drop(t);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Clean shutdown across all active tabs and split panes.
+        while !tabs.close_active().close_window {}
+        for receipt in &receipts {
+            wait_receipt(receipt);
+        }
+    }
 }

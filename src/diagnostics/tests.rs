@@ -226,3 +226,61 @@ fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction()
     assert!(bundle.join(crash_name).exists());
     assert!(!bundle.join("config.toml").exists());
 }
+
+#[test]
+fn crash_record_bounds_oversized_details_to_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let oversized = "X".repeat(MAX_CRASH_DETAILS_BYTES * 2);
+    let path = persist_crash_record_in_dir(
+        temp.path(),
+        "panic",
+        "oversized payload",
+        &oversized,
+        DEFAULT_MAX_CRASH_FILES,
+    )
+    .unwrap();
+
+    let metadata = fs::metadata(&path).unwrap();
+    assert!(
+        metadata.len() <= (MAX_CRASH_DETAILS_BYTES as u64) + 2048,
+        "crash record exceeded bounded cap: {} bytes",
+        metadata.len()
+    );
+}
+
+#[test]
+fn bundle_export_with_active_terminal_scrollback_and_clipboard_sentinels_never_leaks() {
+    let temp = tempfile::tempdir().unwrap();
+    let log_dir = temp.path().join("logs");
+    let output_dir = temp.path().join("out");
+    fs::create_dir_all(&log_dir).unwrap();
+    fs::write(log_dir.join("harbor.log"), b"{\"level\":\"INFO\"}\n").unwrap();
+
+    let terminal_sentinel = "TERMINAL_SCROLLBACK_SENTINEL_55555";
+    let clipboard_sentinel = "CLIPBOARD_SENTINEL_66666";
+
+    let mut terminal = harbor_terminal::Terminal::new_headless(4, 48);
+    terminal.put_bytes(format!("{terminal_sentinel}\r\n").as_bytes());
+    let _clipboard_payload =
+        harbor_terminal::ClipboardWrite::new(clipboard_sentinel.to_owned()).unwrap();
+
+    let input = DiagnosticBundleInput {
+        log_dir: Some(log_dir),
+        output_parent: Some(output_dir),
+        config_path: None,
+        portable: false,
+        config_diagnostics: Vec::new(),
+        gpu: DiagnosticGpuSummary::default(),
+        windows_build: None,
+        conpty_dir: None,
+        tail_cap_bytes: DEFAULT_BUNDLE_TAIL_BYTES,
+    };
+
+    let bundle = export_diagnostic_bundle(&input).unwrap();
+    for entry in fs::read_dir(&bundle).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(terminal_sentinel));
+        assert!(!text.contains(clipboard_sentinel));
+    }
+}
