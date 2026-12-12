@@ -77,6 +77,7 @@ A fixture completing does not establish visual or end-to-end acceptance.
 | --- | --- |
 | Manual rendering | `terminal/manual_rendering.sh`, `terminal/manual_rendering.ps1`, `terminal/manual_rendering.cmd`; visual inspection only, not automatic E2E acceptance |
 | Capability negotiation | `terminal/verify_capabilities.py` (POSIX tty in WSL/SSH); live ConPTY host and usage below |
+| Code-page & extension transport probes | `terminal/verify_extension_transport.py` (POSIX tty), `crates/harbor-terminal/examples/conpty_transport_probe.rs`, and `crates/harbor-pty/examples/conpty_native_child.rs`; probe-only diagnostics, not product support |
 | Resize and reflow | `terminal/resize_reflow_workload.ps1` |
 | Unicode and emoji | `terminal/verify_unicode_windows.ps1`, `terminal/verify_color_emoji_windows.ps1` |
 | SGR decorations | `terminal/verify_underlines_windows.ps1`, `terminal/verify_conceal_overline_windows.ps1`, `terminal/verify_modern_sgr_windows.ps1`, `terminal/verify_modern_sgr_neovim.lua` |
@@ -114,6 +115,13 @@ The `harbor` layer checks Harbor's exact bytes; the `tmux` layer checks DSR/CPR 
 For SSH, first authorize/provision a specific endpoint and place the probe there through your normal trusted process. Use a real allocated remote tty (`ssh -t`), observe TERM/locale/terminfo there, and run the same probe with a named full transport chain and explicit output path. `--keys --timeout 5` allows manual key input; automated `--vim` needs the live host's readiness-key injection. Noninteractive automated SSH should use `BatchMode=yes` and a bounded `ConnectTimeout`, with known host keys/authentication already configured. No fixture installs packages, copies credentials, changes remote configuration, or opens an SSH connection itself. Repeat with `--layer tmux` inside remote tmux. Until actually run, record SSH/tmux-over-SSH as NOT RUN; local tmux is not a substitute.
 
 Generated reports belong under `target/capabilities/` or another explicitly selected output directory, not tracked documentation. Retain them with the source revision/build, bundled ConPTY version and complete transport chain when handing off evidence. The old validation report/checklist paths and checklist-summary script were retired; current documentation checking is `python scripts/docs/check_docs.py`.
+
+## Code-Page and Extension Transport Probes (Probe-Only)
+
+For `#171` (N03/N10/N12) transport diagnostics, [the ConPTY transport probe host](../crates/harbor-terminal/examples/conpty_transport_probe.rs) captures bounded raw RX/TX ConPTY wire bytes and parses RX output through `harbor_parser::Parser` without modifying production `Screen` state. Its `--diagnostic-responder` and `--inject-kitty-keys` flags emit probe-only Kitty keyboard/graphics replies solely to test transport survival and are **not** product support.
+
+- Native Windows child fixture: `cargo build --locked -p harbor-pty --example conpty_native_child` (`codepage-probe` and `extension-probe` for `--input-mode classic|vt`).
+- POSIX WSL/SSH/tmux probe: [`verify_extension_transport.py`](terminal/verify_extension_transport.py) (`--layer harbor|tmux`, interactive POSIX tty required; SSH paths require an already-authorized remote endpoint).
 
 ## Adding Scripts
 

@@ -37,7 +37,10 @@ ConPTY can translate Windows console operations and input. What reaches Harbor n
 
 Primary live ConPTY resize intentionally preserves live-top producer geometry and may clip style-only overflow; history/non-ConPTY reflow and alternate rectangular resize differ. A missing ordinary trailing tail or clipped decoration after widening is not automatically a parser defect. See [retention concepts](concepts.md#blanks-and-retention), [styled-tail test](../../crates/harbor-terminal/tests/conpty_styled_tail_resize.rs).
 
-For mouse/input diagnosis, distinguish Windows applications reading classic console records from those reading VT bytes with `ENABLE_VIRTUAL_TERMINAL_INPUT`. The two input paths can produce different observations.
+For mouse/input diagnosis, distinguish Windows applications reading classic console records from those reading VT bytes with `ENABLE_VIRTUAL_TERMINAL_INPUT`. The two input paths can produce different observations. In `#171` probe measurements on bundled ConPTY `1.24.260710001`:
+
+- ConPTY keeps the Harbor-facing pipe UTF-8 and translates console handles (`WriteConsoleA`/`ReadConsoleA`/`WriteFile`/`ReadFile`) according to the active console code page (`936`, `65001`, `437`), including after live `chcp` changes, while `WriteConsoleW`/`ReadConsoleW` remain UTF-16/UTF-8. Applications emitting UTF-8 bytes while `ConsoleOutputCP != 65001` or redirecting through legacy Windows PowerShell 5.1 pipelines produce mojibake outside Harbor's parser.
+- Without `ENABLE_VIRTUAL_TERMINAL_INPUT`, ConPTY converts diagnostic Kitty CSI-u sequences into literal `vk=0` character `KEY_EVENT`s and swallows inbound APC sequences down to `0x5c` (`Alt+\`); `harbor-parser` also caps retained string/APC payloads at `MAX_STRING_BYTES = 4096`. Harbor does not implement or advertise Kitty keyboard or graphics support.
 
 ## WSL, SSH and tmux: paths, not blanket promises
 
