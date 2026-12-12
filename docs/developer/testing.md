@@ -125,6 +125,28 @@ unavailable notice when the run can still be associated with the current PR.
 default branch before `workflow_run` can publish comments. Local tests do not
 establish that GitHub has actually posted a comment.
 
+## Advisory PR coverage report
+
+The [coverage measurement workflow](../../.github/workflows/pr-coverage.yml) runs
+separately on every PR to `main`. It is **not** a dependency of `quality`, and
+coverage changes never block merging or enforce minimum thresholds.
+
+The report compares the exact PR base SHA against the candidate merge commit in
+the same `windows-latest` run using Harbor's default `--workspace` test suite
+with pinned ConPTY staged via [test_cargo.ps1](../../scripts/dev/test_cargo.ps1).
+Workspace totals and per-crate line, region, and function counts are collected
+through [coverage_report.py](../../scripts/ci/coverage_report.py).
+**Not measured:** `#[ignore]` `gpu::`, `pty::`, `native::`, and `perf::` suites.
+
+A [trusted coverage publisher](../../.github/workflows/pr-coverage-comment.yml)
+maintains one independent sticky bot comment per PR
+(`<!-- harbor-coverage:v1 ... -->`), separate from the performance comment. It
+runs on `ubuntu-latest` from `default_branch` only, validates bounded JSON
+artifacts (`<= 256 KiB`) and PR/run/attempt/SHA provenance against the GitHub
+API, and renders unavailable notices cleanly when measurements fail. **Rollout:**
+the publisher workflow and its scripts must first exist on `main` before
+`workflow_run` can publish comments.
+
 ## GPU selection
 
 All offscreen suites share [one test-only device fixture](../../tests/support/gpu.rs). An explicitly selected GPU test **fails** if its adapter/device is unavailable; it never returns early and counts as a pass.

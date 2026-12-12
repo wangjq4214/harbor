@@ -1,0 +1,427 @@
+"""Advisory coverage report and trusted sticky-comment tests; no network/Rust toolchain required."""
+
+import argparse
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import urllib.request
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+import coverage_report as report
+import publish_coverage_comment as publisher
+
+
+def metric(lines_cov, lines_cnt, regions_cov=None, regions_cnt=None, funcs_cov=None, funcs_cnt=None):
+    return {
+        "lines_covered": lines_cov,
+        "lines_count": lines_cnt,
+        "regions_covered": lines_cov if regions_cov is None else regions_cov,
+        "regions_count": lines_cnt if regions_cnt is None else regions_cnt,
+        "functions_covered": lines_cov if funcs_cov is None else funcs_cov,
+        "functions_count": lines_cnt if funcs_cnt is None else funcs_cnt,
+    }
+
+
+def sample_llvm_cov_json(root_dir, files):
+    entries = []
+    for rel_path, lc, lt, rc, rt, fc, ft in files:
+        entries.append(
+            {
+                "filename": str(Path(root_dir) / rel_path),
+                "summary": {
+                    "lines": {"covered": lc, "count": lt},
+                    "regions": {"covered": rc, "count": rt},
+                    "functions": {"covered": fc, "count": ft},
+                },
+            }
+        )
+    return json.dumps({"data": [{"files": entries}]})
+
+
+def sample_report():
+    base_crates = {
+        "harbor": metric(60, 100, 70, 100, 10, 20),
+        "harbor-app": metric(40, 100, 50, 100, 10, 20),
+    }
+    cand_crates = {
+        "harbor": metric(75, 100, 80, 100, 12, 20),
+        "harbor-app": metric(35, 100, 45, 100, 9, 20),
+    }
+    return {
+        "schema": 1,
+        "pr": 7,
+        "run_id": 91,
+        "run_number": 5,
+        "attempt": 1,
+        "base_sha": "1" * 40,
+        "head_sha": "2" * 40,
+        "merge_sha": "3" * 40,
+        "environment": {
+            "os": "Windows",
+            "cpu": "CPU",
+            "rustc": "rustc 1.99",
+            "llvm_cov": "cargo-llvm-cov 0.6.15",
+        },
+        "revisions": {
+            "base": {
+                "error": None,
+                "total": metric(100, 200, 120, 200, 20, 40),
+                "crates": base_crates,
+            },
+            "candidate": {
+                "error": None,
+                "total": metric(110, 200, 125, 200, 21, 40),
+                "crates": cand_crates,
+            },
+        },
+    }
+
+
+def archive(data):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr("report.json", json.dumps(data))
+    return stream.getvalue()
+
+
+class FakeGitHub:
+    repo = "owner/harbor"
+
+    def __init__(self):
+        self.data = sample_report()
+        self.run = {
+            "id": 91,
+            "run_number": 5,
+            "run_attempt": 1,
+            "event": "pull_request",
+            "status": "completed",
+            "head_sha": "2" * 40,
+            "repository": {"full_name": self.repo},
+            "pull_requests": [{"number": 7}],
+        }
+        self.pr = {
+            "number": 7,
+            "state": "open",
+            "head": {"sha": "2" * 40},
+            "base": {"sha": "1" * 40, "repo": {"full_name": self.repo}},
+            "merge_commit_sha": "3" * 40,
+        }
+        self.comments = []
+        self.writes = []
+        self.raw = None
+        self.no_artifact = False
+        self.reads = 0
+        self.advance_on_read = None
+
+    def request(self, path, method="GET", data=None, binary=False):
+        if path == "/actions/runs/91":
+            return copy.deepcopy(self.run)
+        if path == "/pulls/7":
+            self.reads += 1
+            if self.reads == self.advance_on_read:
+                self.pr["head"]["sha"] = "4" * 40
+            return copy.deepcopy(self.pr)
+        if path == "/actions/artifacts/6/zip":
+            return self.raw if self.raw is not None else archive(self.data)
+        if method in ("POST", "PATCH"):
+            self.writes.append((path, method, data))
+            if method == "POST":
+                self.comments.append(
+                    {
+                        "id": 100,
+                        "user": {"login": "github-actions[bot]", "type": "Bot"},
+                        "body": data["body"],
+                    }
+                )
+            else:
+                comment = next(c for c in self.comments if path.endswith("/" + str(c["id"])))
+                comment["body"] = data["body"]
+            return {}
+        raise AssertionError(f"unexpected request {path} {method}")
+
+    def pages(self, path, key=None):
+        if path == "/actions/runs/91/artifacts":
+            return (
+                []
+                if self.no_artifact
+                else [
+                    {
+                        "id": 6,
+                        "name": f"pr-coverage-data-{self.run['run_attempt']}",
+                        "size_in_bytes": 100,
+                        "expired": False,
+                    }
+                ]
+            )
+        if path == "/issues/7/comments":
+            return copy.deepcopy(self.comments)
+        if path.startswith("/commits/"):
+            return [{"number": 7}]
+        raise AssertionError(f"unexpected pages {path}")
+
+    def publish(self, attempt=None):
+        with contextlib.redirect_stdout(io.StringIO()):
+            publisher.publish(
+                self,
+                {
+                    "workflow_run": {
+                        "id": 91,
+                        "run_attempt": attempt or self.run["run_attempt"],
+                    }
+                },
+            )
+
+
+class CoverageReportTests(unittest.TestCase):
+    def test_parse_llvm_cov_groups_workspace_crates_and_ignores_external_or_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = sample_llvm_cov_json(
+                root,
+                [
+                    ("src/main.rs", 10, 20, 12, 24, 2, 4),
+                    ("src/diagnostics/bundle.rs", 30, 40, 35, 50, 4, 6),
+                    ("crates/harbor-app/src/command.rs", 50, 100, 60, 120, 5, 10),
+                    ("tests/diagnostics_resilience.rs", 99, 99, 99, 99, 9, 9),
+                    ("crates/harbor-app/tests/ignored.rs", 99, 99, 99, 99, 9, 9),
+                ],
+            )
+            payload = json.loads(raw)
+            payload["data"][0]["files"].append(
+                {
+                    "filename": str(root.parent / "external" / "dep.rs"),
+                    "summary": {
+                        "lines": {"covered": 5, "count": 5},
+                        "regions": {"covered": 5, "count": 5},
+                        "functions": {"covered": 1, "count": 1},
+                    },
+                }
+            )
+            total, crates = report.parse_llvm_cov_json(json.dumps(payload), root)
+            self.assertEqual(set(crates), {"harbor", "harbor-app"})
+            self.assertEqual(crates["harbor"], metric(40, 60, 47, 74, 6, 10))
+            self.assertEqual(crates["harbor-app"], metric(50, 100, 60, 120, 5, 10))
+            self.assertEqual(total, metric(90, 160, 107, 194, 11, 20))
+
+    def test_parse_llvm_cov_rejects_empty_or_malformed_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for bad in (
+                "{}",
+                json.dumps({"data": []}),
+                json.dumps({"data": [{"files": []}]}),
+                sample_llvm_cov_json(root, [("tests/only.rs", 1, 1, 1, 1, 1, 1)]),
+                sample_llvm_cov_json(root, [("src/main.rs", 11, 10, 1, 1, 1, 1)]),
+            ):
+                with self.subTest(bad=bad[:60]), self.assertRaises(ValueError):
+                    report.parse_llvm_cov_json(bad, root)
+
+    def test_validate_report_rejects_invalid_metrics_shas_and_errors(self):
+        for key, value in (
+            ("schema", True),
+            ("schema", 2),
+            ("pr", True),
+            ("pr", 0),
+            ("base_sha", "bad"),
+            ("merge_sha", "g" * 40),
+        ):
+            data = sample_report()
+            data[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                report.validate_report(data)
+
+        for bad_val in (True, -1, 201, 50.5, "50", None):
+            data = sample_report()
+            data["revisions"]["base"]["total"]["lines_covered"] = bad_val
+            with self.subTest(bad_val=bad_val), self.assertRaises(ValueError):
+                report.validate_report(data)
+
+        data = sample_report()
+        data["revisions"]["base"]["crates"]["../escape"] = metric(1, 1)
+        with self.assertRaises(ValueError):
+            report.validate_report(data)
+
+        data = sample_report()
+        data["revisions"]["candidate"]["error"] = "made up"
+        with self.assertRaises(ValueError):
+            report.validate_report(data)
+
+        data = sample_report()
+        data["revisions"]["candidate"]["error"] = "measurement failed"
+        with self.assertRaises(ValueError):
+            report.validate_report(data)
+
+    def test_render_report_shows_deltas_added_crates_scope_and_escapes_env(self):
+        data = sample_report()
+        data["revisions"]["candidate"]["crates"]["harbor-new"] = metric(10, 20, 10, 20, 2, 4)
+        data["environment"]["cpu"] = "@everyone\n| [link](https://evil.test) | <script>"
+        text = report.render_report(data)
+        self.assertIn("Test coverage changes (advisory)", text)
+        self.assertIn("do not block merging", text)
+        self.assertIn("50.00% (100/200)", text)
+        self.assertIn("55.00% (110/200)", text)
+        self.assertIn("+5.00 pp", text)
+        self.assertIn("`harbor` | 60.00% | 75.00% | +15.00 pp", text)
+        self.assertIn("`harbor-app` | 40.00% | 35.00% | -5.00 pp", text)
+        self.assertIn("`harbor-new` | — | 50.00% | —", text)
+        self.assertIn("default `--workspace` test suite", text)
+        self.assertIn("**Not measured:** `#[ignore]` `gpu::`, `pty::`, `native::`, and `perf::` suites.", text)
+        self.assertNotIn("@everyone", text)
+        self.assertNotIn("[link]", text)
+        self.assertNotIn("<script>", text)
+
+    def test_render_report_displays_typed_failure_cleanly(self):
+        data = sample_report()
+        data["revisions"]["base"] = {"error": "measurement failed", "total": None, "crates": {}}
+        text = report.render_report(data)
+        self.assertIn("Coverage comparison unavailable", text)
+        self.assertIn("| Base | measurement failed |", text)
+        self.assertIn("| Candidate | measured |", text)
+
+    def test_measure_orchestrates_base_and_candidate_and_records_partial_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_dir = root / "base"
+            cand_dir = root / "candidate"
+            for d in (base_dir, cand_dir):
+                (d / "scripts" / "dev").mkdir(parents=True)
+                (d / "scripts" / "dev" / "test_cargo.ps1").write_text("", encoding="utf-8")
+            event = root / "event.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "number": 7,
+                        "pull_request": {
+                            "base": {"sha": "1" * 40},
+                            "head": {"sha": "2" * 40},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = root / "out"
+            args = argparse.Namespace(event=event, base=base_dir, candidate=cand_dir, out=out)
+
+            def fake_command(arguments, **kwargs):
+                if arguments == ["rustc", "--version"]:
+                    return "rustc 1.99"
+                if arguments == ["cargo", "llvm-cov", "--version"]:
+                    return "cargo-llvm-cov 0.6.15"
+                if arguments[:2] == ["git", "rev-parse"]:
+                    return ("1" if kwargs["cwd"].name == "base" else "3") * 40
+                if arguments[:3] == ["cargo", "llvm-cov", "clean"]:
+                    return ""
+                if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
+                    return json.dumps({"LLVM_PROFILE_FILE": "tmp"})
+                if len(arguments) >= 5 and "test_cargo.ps1" in arguments[4]:
+                    if kwargs["cwd"].name == "base":
+                        raise RuntimeError("base test failed")
+                    return "ok"
+                if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                    return sample_llvm_cov_json(
+                        kwargs["cwd"], [("src/main.rs", 8, 10, 8, 10, 2, 2)]
+                    )
+                raise AssertionError(f"unexpected command: {arguments}")
+
+            env = {
+                "GITHUB_RUN_ID": "91",
+                "GITHUB_RUN_NUMBER": "5",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_SHA": "3" * 40,
+                "GITHUB_STEP_SUMMARY": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                report, "command", side_effect=fake_command
+            ), contextlib.redirect_stdout(io.StringIO()):
+                report.measure(args)
+
+            written = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(written["revisions"]["base"]["error"], "measurement failed")
+            self.assertIsNone(written["revisions"]["base"]["total"])
+            self.assertIsNone(written["revisions"]["candidate"]["error"])
+            self.assertEqual(written["revisions"]["candidate"]["total"], metric(8, 10, 8, 10, 2, 2))
+
+
+class PublisherTests(unittest.TestCase):
+    def test_creates_updates_and_preserves_independent_performance_comment(self):
+        api = FakeGitHub()
+        # Existing PR performance comment must not be treated as a coverage comment.
+        api.comments.append(
+            {
+                "id": 50,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": "<!-- harbor-performance:v1 run=91 number=5 attempt=1 -->\nperf",
+            }
+        )
+        api.publish()
+        self.assertEqual(len(api.writes), 1)
+        self.assertEqual(api.writes[0][1], "POST")
+        self.assertIn("<!-- harbor-coverage:v1 run=91 number=5 attempt=1 -->", api.comments[1]["body"])
+        self.assertEqual(api.comments[0]["body"], "<!-- harbor-performance:v1 run=91 number=5 attempt=1 -->\nperf")
+
+        api.run["run_attempt"] = 2
+        api.data["attempt"] = 2
+        api.publish(attempt=2)
+        self.assertEqual(api.writes[1][1], "PATCH")
+        self.assertIn("<!-- harbor-coverage:v1 run=91 number=5 attempt=2 -->", api.comments[1]["body"])
+
+    def test_rejects_stale_runs_attempts_and_pr_head_advances(self):
+        api = FakeGitHub()
+        api.comments.append(
+            {
+                "id": 100,
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": "<!-- harbor-coverage:v1 run=92 number=6 attempt=1 -->\nnewer",
+            }
+        )
+        api.publish()
+        self.assertEqual(api.writes, [])
+
+        api = FakeGitHub()
+        api.advance_on_read = 2
+        api.publish()
+        self.assertEqual(api.writes, [])
+
+        api = FakeGitHub()
+        api.run["pull_requests"] = []
+        api.publish()
+        self.assertEqual(len(api.writes), 1)
+
+    def test_missing_or_invalid_artifact_publishes_unavailable_notice(self):
+        for mutator in (
+            lambda api: setattr(api, "no_artifact", True),
+            lambda api: setattr(api, "raw", b"not a zip"),
+            lambda api: setattr(api, "raw", archive({"bad": True})),
+        ):
+            api = FakeGitHub()
+            mutator(api)
+            api.publish()
+            self.assertEqual(len(api.writes), 1)
+            self.assertIn("Coverage data unavailable", api.comments[0]["body"])
+
+    def test_redirect_blocks_http_and_strips_auth_cross_host(self):
+        handler = publisher.SafeRedirect()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/o/r/actions/artifacts/1/zip",
+            headers={"Authorization": "Bearer secret"},
+        )
+        redirected = handler.redirect_request(
+            req, io.BytesIO(), 302, "Found", {}, "https://objects.githubusercontent.com/blob"
+        )
+        self.assertNotIn("Authorization", redirected.headers)
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                req, io.BytesIO(), 302, "Found", {}, "http://insecure.example/blob"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

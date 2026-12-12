@@ -1,0 +1,387 @@
+"""Measure default-workspace base vs candidate test coverage and render an advisory report."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+
+SCHEMA = 1
+ERRORS = {"build failed", "measurement failed", "invalid measurement", "not measured"}
+CRATE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_CRATES = 64
+MAX_COUNT = 10_000_000
+METRIC_KEYS = (
+    "lines_covered",
+    "lines_count",
+    "regions_covered",
+    "regions_count",
+    "functions_covered",
+    "functions_count",
+)
+
+
+def empty_metric():
+    return {key: 0 for key in METRIC_KEYS}
+
+
+def validate_metric(metric):
+    if not isinstance(metric, dict) or set(metric) != set(METRIC_KEYS):
+        raise ValueError("invalid metric keys")
+    for value in metric.values():
+        if type(value) is not int or not 0 <= value <= MAX_COUNT:
+            raise ValueError("invalid metric value")
+    for kind in ("lines", "regions", "functions"):
+        if metric[f"{kind}_covered"] > metric[f"{kind}_count"]:
+            raise ValueError(f"invalid {kind} ratio")
+
+
+def validate_report(report):
+    """Validate bounded, untrusted JSON transport before trusted comment rendering."""
+    if not isinstance(report, dict) or type(report.get("schema")) is not int or report["schema"] != SCHEMA:
+        raise ValueError("invalid report schema")
+    for key in ("pr", "run_id", "run_number", "attempt"):
+        if type(report.get(key)) is not int or report[key] <= 0:
+            raise ValueError(f"invalid {key}")
+    for key in ("base_sha", "head_sha", "merge_sha"):
+        value = report.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+            raise ValueError(f"invalid {key}")
+    environment = report.get("environment")
+    if not isinstance(environment, dict) or set(environment) != {"os", "cpu", "rustc", "llvm_cov"}:
+        raise ValueError("invalid environment")
+    if any(not isinstance(value, str) or not 1 <= len(value) <= 300 for value in environment.values()):
+        raise ValueError("invalid environment text")
+    revisions = report.get("revisions")
+    if not isinstance(revisions, dict) or set(revisions) != {"base", "candidate"}:
+        raise ValueError("invalid revisions")
+    for label, entry in revisions.items():
+        if not isinstance(entry, dict) or set(entry) != {"error", "total", "crates"}:
+            raise ValueError(f"invalid revision {label}")
+        error = entry["error"]
+        total = entry["total"]
+        crates = entry["crates"]
+        if error is not None:
+            if not isinstance(error, str) or error not in ERRORS:
+                raise ValueError("invalid revision error")
+            if total is not None or crates != {}:
+                raise ValueError("failed revision must not masquerade as complete")
+            continue
+        validate_metric(total)
+        if not isinstance(crates, dict) or not 1 <= len(crates) <= MAX_CRATES:
+            raise ValueError("invalid crates map")
+        for crate_name, crate_metric in crates.items():
+            if not isinstance(crate_name, str) or not CRATE_NAME_RE.fullmatch(crate_name):
+                raise ValueError("invalid crate name")
+            validate_metric(crate_metric)
+    return report
+
+
+def escaped(value):
+    """Strip characters that could inject mentions, links, HTML, or Markdown tables."""
+    return re.sub(r"[^a-zA-Z0-9 ._()+:/=,-]", "?", value)[:300]
+
+
+def _normalize_path(path_text):
+    return os.path.normcase(path_text).replace("\\", "/")
+
+
+def classify_workspace_crate(filename, root_dir):
+    """Map a workspace source file path to its crate name, or None if outside scope."""
+    if not isinstance(filename, str) or not filename:
+        return None
+    normalized = _normalize_path(filename)
+    root_norm = _normalize_path(os.path.abspath(str(root_dir))).rstrip("/")
+    if normalized.startswith(root_norm + "/"):
+        rel = normalized[len(root_norm) + 1 :]
+    elif not os.path.isabs(filename) and not normalized.startswith("/"):
+        rel = normalized.lstrip("./")
+    else:
+        return None
+
+    parts = [part for part in rel.split("/") if part]
+    if len(parts) >= 2 and parts[0] == "src":
+        return "harbor"
+    if (
+        len(parts) >= 4
+        and parts[0] == "crates"
+        and parts[2] == "src"
+        and CRATE_NAME_RE.fullmatch(parts[1])
+    ):
+        return parts[1]
+    return None
+
+
+def _extract_pair(summary, kind):
+    section = summary.get(kind)
+    if not isinstance(section, dict):
+        raise ValueError(f"missing {kind} summary")
+    covered = section.get("covered")
+    count = section.get("count")
+    if type(covered) is not int or type(count) is not int or not 0 <= covered <= count <= MAX_COUNT:
+        raise ValueError(f"invalid {kind} counts")
+    return covered, count
+
+
+def parse_llvm_cov_json(raw_json, root_dir):
+    """Parse `cargo llvm-cov report --json` into bounded workspace total and per-crate counts."""
+    payload = json.loads(raw_json)
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list) or len(payload["data"]) != 1:
+        raise ValueError("invalid llvm-cov export payload")
+    files = payload["data"][0].get("files")
+    if not isinstance(files, list):
+        raise ValueError("missing llvm-cov files list")
+
+    crates = {}
+    total = empty_metric()
+    for file_entry in files:
+        if not isinstance(file_entry, dict):
+            raise ValueError("invalid llvm-cov file entry")
+        crate_name = classify_workspace_crate(file_entry.get("filename"), root_dir)
+        if crate_name is None:
+            continue
+        summary = file_entry.get("summary")
+        if not isinstance(summary, dict):
+            raise ValueError("missing file summary")
+        bucket = crates.setdefault(crate_name, empty_metric())
+        for kind in ("lines", "regions", "functions"):
+            covered, count = _extract_pair(summary, kind)
+            bucket[f"{kind}_covered"] += covered
+            bucket[f"{kind}_count"] += count
+            total[f"{kind}_covered"] += covered
+            total[f"{kind}_count"] += count
+
+    if not crates or len(crates) > MAX_CRATES or total["lines_count"] == 0:
+        raise ValueError("incomplete workspace coverage data")
+    validate_metric(total)
+    for metric in crates.values():
+        validate_metric(metric)
+    return total, crates
+
+
+def pct(covered, count):
+    if count == 0:
+        return None
+    return (covered / count) * 100.0
+
+
+def fmt_pct(covered, count):
+    ratio = pct(covered, count)
+    if ratio is None:
+        return "—"
+    return f"{ratio:.2f}% ({covered}/{count})"
+
+
+def fmt_pct_short(covered, count):
+    ratio = pct(covered, count)
+    if ratio is None:
+        return "—"
+    return f"{ratio:.2f}%"
+
+
+def fmt_delta(base_metric, cand_metric, kind):
+    before = pct(base_metric[f"{kind}_covered"], base_metric[f"{kind}_count"])
+    after = pct(cand_metric[f"{kind}_covered"], cand_metric[f"{kind}_count"])
+    if before is None or after is None:
+        return "—"
+    return f"{after - before:+.2f} pp"
+
+
+def render_report(report):
+    validate_report(report)
+    lines = [
+        "## Test coverage changes (advisory)",
+        "",
+        "**Informational only — coverage changes do not block merging or affect quality.**",
+        "",
+        f"Base: `{report['base_sha']}` · PR head: `{report['head_sha']}`",
+        f"Measured candidate merge: `{report['merge_sha']}`",
+        "",
+    ]
+
+    base = report["revisions"]["base"]
+    cand = report["revisions"]["candidate"]
+    if base["error"] or cand["error"]:
+        lines += [
+            "| Revision | Status |",
+            "| --- | --- |",
+            f"| Base | {base['error'] or 'measured'} |",
+            f"| Candidate | {cand['error'] or 'measured'} |",
+            "",
+            "**Coverage comparison unavailable.** One or both revisions failed to complete coverage measurement.",
+        ]
+    else:
+        bt, ct = base["total"], cand["total"]
+        lines += [
+            "| Scope | Base | Candidate | Delta |",
+            "| --- | ---: | ---: | ---: |",
+            f"| Workspace lines | {fmt_pct(bt['lines_covered'], bt['lines_count'])} | "
+            f"{fmt_pct(ct['lines_covered'], ct['lines_count'])} | {fmt_delta(bt, ct, 'lines')} |",
+            f"| Workspace regions | {fmt_pct(bt['regions_covered'], bt['regions_count'])} | "
+            f"{fmt_pct(ct['regions_covered'], ct['regions_count'])} | {fmt_delta(bt, ct, 'regions')} |",
+            f"| Workspace functions | {fmt_pct(bt['functions_covered'], bt['functions_count'])} | "
+            f"{fmt_pct(ct['functions_covered'], ct['functions_count'])} | {fmt_delta(bt, ct, 'functions')} |",
+            "",
+            "<details><summary>Per-crate line, region, and function coverage</summary>",
+            "",
+            "| Crate | Base lines | Candidate lines | Line delta | Candidate regions | Candidate functions |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        all_crates = sorted(set(base["crates"]) | set(cand["crates"]))
+        for name in all_crates:
+            bm = base["crates"].get(name)
+            cm = cand["crates"].get(name)
+            base_lines = fmt_pct_short(bm["lines_covered"], bm["lines_count"]) if bm else "—"
+            cand_lines = fmt_pct_short(cm["lines_covered"], cm["lines_count"]) if cm else "—"
+            delta_lines = fmt_delta(bm, cm, "lines") if (bm and cm) else "—"
+            cand_regions = fmt_pct_short(cm["regions_covered"], cm["regions_count"]) if cm else "—"
+            cand_funcs = fmt_pct_short(cm["functions_covered"], cm["functions_count"]) if cm else "—"
+            lines.append(
+                f"| `{name}` | {base_lines} | {cand_lines} | {delta_lines} | {cand_regions} | {cand_funcs} |"
+            )
+        lines += ["", "</details>"]
+
+    environment = report["environment"]
+    lines += [
+        "",
+        "Measured scope: default `--workspace` test suite on Windows (`scripts/dev/test_cargo.ps1`). No pass/fail threshold is applied.",
+        "**Not measured:** `#[ignore]` `gpu::`, `pty::`, `native::`, and `perf::` suites.",
+        "",
+        f"OS: {escaped(environment['os'])}; CPU: {escaped(environment['cpu'])}; "
+        f"Rust: {escaped(environment['rustc'])}; Tool: {escaped(environment['llvm_cov'])}.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def command(args, *, cwd=None, env=None, timeout=1800, log=None):
+    merged_env = None if env is None else {**os.environ, **env}
+    result = subprocess.run(
+        args,
+        cwd=cwd,
+        env=merged_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if log:
+        log.write_text(result.stdout + result.stderr, encoding="utf-8")
+    if result.returncode:
+        print(f"Command diagnostic: {(result.stdout + result.stderr)[-8000:]!r}", file=sys.stderr)
+        raise RuntimeError(f"command exited {result.returncode}; see {log}")
+    return result.stdout
+
+
+def measure_revision(root, out, label):
+    build_dir = out / "build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    command(
+        ["cargo", "llvm-cov", "clean", "--workspace", "--target-dir", str(build_dir)],
+        cwd=root,
+        log=out / f"clean-{label}.log",
+    )
+    env_json = command(
+        ["cargo", "llvm-cov", "show-env", "--json", "--target-dir", str(build_dir)],
+        cwd=root,
+        log=out / f"show-env-{label}.log",
+    )
+    llvm_env = json.loads(env_json)
+    if not isinstance(llvm_env, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in llvm_env.items()
+    ):
+        raise ValueError("invalid cargo llvm-cov show-env output")
+
+    test_script = root / "scripts" / "dev" / "test_cargo.ps1"
+    command(
+        ["pwsh", "-NoLogo", "-NoProfile", "-File", str(test_script), "--locked", "--workspace"],
+        cwd=root,
+        env=llvm_env,
+        timeout=2400,
+        log=out / f"test-{label}.log",
+    )
+    cov_json = command(
+        ["cargo", "llvm-cov", "report", "--json", "--target-dir", str(build_dir)],
+        cwd=root,
+        env=llvm_env,
+        log=out / f"report-{label}.log",
+    )
+    return parse_llvm_cov_json(cov_json, root)
+
+
+def measure(args):
+    event = json.loads(args.event.read_text(encoding="utf-8"))
+    pr = event["pull_request"]
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    report = {
+        "schema": SCHEMA,
+        "pr": event["number"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]),
+        "run_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+        "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "base_sha": pr["base"]["sha"],
+        "head_sha": pr["head"]["sha"],
+        "merge_sha": os.environ["GITHUB_SHA"],
+        "environment": {
+            "os": platform.platform(),
+            "cpu": os.environ.get("PROCESSOR_IDENTIFIER", platform.machine()),
+            "rustc": command(["rustc", "--version"]).strip(),
+            "llvm_cov": command(["cargo", "llvm-cov", "--version"]).strip(),
+        },
+        "revisions": {
+            label: {"error": "not measured", "total": None, "crates": {}}
+            for label in ("base", "candidate")
+        },
+    }
+
+    def save():
+        snapshot = json.loads(json.dumps(report, allow_nan=False))
+        for entry in snapshot["revisions"].values():
+            if entry["error"] is not None:
+                entry["total"] = None
+                entry["crates"] = {}
+        temporary = out / "report.tmp"
+        temporary.write_text(json.dumps(snapshot, allow_nan=False), encoding="utf-8")
+        temporary.replace(out / "report.json")
+
+    save()
+    for label, root in (("base", args.base.resolve()), ("candidate", args.candidate.resolve())):
+        try:
+            sha = command(["git", "rev-parse", "HEAD"], cwd=root).strip()
+            expected_sha = report["base_sha" if label == "base" else "merge_sha"]
+            if sha != expected_sha:
+                raise ValueError("checkout does not match event SHA")
+            total, crates = measure_revision(root, out, label)
+            report["revisions"][label] = {"error": None, "total": total, "crates": crates}
+        except ValueError as error:
+            print(f"{label} invalid coverage measurement: {error}", file=sys.stderr)
+            report["revisions"][label] = {"error": "invalid measurement", "total": None, "crates": {}}
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            print(f"{label} coverage measurement failed: {error}", file=sys.stderr)
+            report["revisions"][label] = {"error": "measurement failed", "total": None, "crates": {}}
+        save()
+
+    body = render_report(report)
+    print(body)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(body)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--event", type=Path, required=True)
+    measure(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
