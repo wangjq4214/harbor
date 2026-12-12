@@ -6,12 +6,14 @@
 
 When reporting a problem, include the Harbor version, Windows build, shell/application versions, configuration path, reproduction steps, and expected versus observed behavior. Mention display scaling, resize, active tab, ongoing output, or IME when relevant. Share only minimal, redacted logs/configuration; do not publish clipboard contents, secrets, or unrelated terminal output.
 
-Harbor writes JSON events to `harbor.log`, not stderr:
+Harbor writes size-bounded rolling JSON logs to `harbor.log` (5 MiB per file, up to 3 rotated files `harbor.log.1`..`harbor.log.3`) and retains up to 10 redacted `crash-*.log` files on panics or fatal startup/GPU failures:
 
 | Build | Location | Default filter |
 | --- | --- | --- |
 | Debug | Harbor's launch working directory | INFO |
-| Release | `~/.harbor/harbor.log` | WARN |
+| Release | `~/.harbor/` (`harbor.log`, `crash-*.log`) | WARN |
+
+If a panic, fatal startup failure, or fatal GPU fault terminates Harbor without a usable UI window in an interactive Windows session, Harbor writes a redacted `crash-*.log` file and displays a native Windows dialog naming the failure category and log path. Automated test runs and non-interactive sessions can suppress this dialog by setting `HARBOR_SUPPRESS_FATAL_DIALOG=1`.
 
 Set `RUST_LOG` before starting Harbor to override the filter. For example, from PowerShell in an extracted package directory:
 

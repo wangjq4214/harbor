@@ -125,6 +125,11 @@ impl ApplicationHandler<AppEvent> for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(error) = self.try_resume(event_loop) {
             tracing::error!(error = %format_args!("{error:#}"), "application error");
+            crate::diagnostics::report_fatal(
+                "startup",
+                &format!("{error:#}"),
+                &format!("{error:?}"),
+            );
             event_loop.exit();
         }
     }
@@ -197,7 +202,10 @@ impl ActiveSession {
     ) {
         self.workspace_ui.close_active_confirmation();
         // Cancel before exit: later queued input must never commit a pending approval.
-        apply_gpu_fatal_policy(&fault, &mut self.confirmations, || event_loop.exit());
+        apply_gpu_fatal_policy(&fault, &mut self.confirmations, || {
+            crate::diagnostics::report_fatal("gpu", &fault.to_string(), &format!("{fault:?}"));
+            event_loop.exit();
+        });
     }
 
     fn stop_for_gpu_fault(&mut self, event_loop: &ActiveEventLoop) -> bool {
@@ -1128,6 +1136,8 @@ impl ActiveSession {
             && let HostFrameOutcome::Fatal { error, .. } = outcome
         {
             tracing::error!(?error, "fatal main-window frame error");
+            let detail = format!("{error:?}");
+            crate::diagnostics::report_fatal("gpu", &detail, &detail);
             event_loop.exit();
         }
         if policy.schedule_hidden_retry {

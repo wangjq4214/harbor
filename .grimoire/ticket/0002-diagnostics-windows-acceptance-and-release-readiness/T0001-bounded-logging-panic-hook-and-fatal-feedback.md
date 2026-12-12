@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0059](../../spec/0059-diagnostics-windows-acceptance-and-release-readiness.md) (R1, E1, E2) and [ADR 0113](../../adr/0113-diagnostics-crash-reporting-and-release-readiness.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Ensure Harbor writes size-bounded rolling logs and count-bounded crash records w
 
 ## Acceptance
 
-- [ ] `harbor.log` rotates deterministically under configured size and file-count bounds; unwritable log directories do not panic.
-- [ ] Panics, fatal startup errors, and `HostFrameOutcome::Fatal` persist redacted `crash-*.log` files within the retention count bound without logging terminal contents, clipboard data, or environment variable values.
-- [ ] Interactive Windows fatal exits without a usable UI window show a `MessageBoxW` naming the failure category, crash/log path, and non-inclusion of terminal contents, while automated tests suppress the dialog cleanly.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and focused unit/host tests pass via `scripts/dev/test_cargo.ps1`.
+- [x] `harbor.log` rotates deterministically under configured size and file-count bounds; unwritable log directories do not panic.
+- [x] Panics, fatal startup errors, and `HostFrameOutcome::Fatal` persist redacted `crash-*.log` files within the retention count bound without logging terminal contents, clipboard data, or environment variable values.
+- [x] Interactive Windows fatal exits without a usable UI window show a `MessageBoxW` naming the failure category, crash/log path, and non-inclusion of terminal contents, while automated tests suppress the dialog cleanly.
+- [x] `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and focused unit/host tests pass via `scripts/dev/test_cargo.ps1`.
 
 ## Out of Scope
 
