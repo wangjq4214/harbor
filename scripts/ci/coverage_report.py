@@ -13,6 +13,7 @@ import sys
 SCHEMA = 1
 ERRORS = {"build failed", "measurement failed", "invalid measurement", "not measured"}
 CRATE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MAX_CRATES = 64
 MAX_COUNT = 10_000_000
 METRIC_KEYS = (
@@ -278,37 +279,58 @@ def command(args, *, cwd=None, env=None, timeout=1800, log=None):
     return result.stdout
 
 
+def parse_llvm_cov_env(raw_env):
+    """Parse `cargo llvm-cov show-env` KEY=VALUE lines into an environment mapping."""
+    if not isinstance(raw_env, str):
+        raise ValueError("invalid cargo llvm-cov show-env output")
+    parsed = {}
+    for line in raw_env.splitlines():
+        if not line.strip():
+            continue
+        if "=" not in line:
+            raise ValueError("invalid cargo llvm-cov show-env output")
+        key, value = line.split("=", 1)
+        if not ENV_KEY_RE.fullmatch(key):
+            raise ValueError("invalid cargo llvm-cov show-env output")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        parsed[key] = value
+    if not parsed.get("LLVM_PROFILE_FILE"):
+        raise ValueError("invalid cargo llvm-cov show-env output")
+    return parsed
+
+
 def measure_revision(root, out, label):
     build_dir = out / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
+    target_env = {"CARGO_TARGET_DIR": str(build_dir)}
     command(
-        ["cargo", "llvm-cov", "clean", "--workspace", "--target-dir", str(build_dir)],
+        ["cargo", "llvm-cov", "clean", "--workspace"],
         cwd=root,
+        env=target_env,
         log=out / f"clean-{label}.log",
     )
-    env_json = command(
-        ["cargo", "llvm-cov", "show-env", "--json", "--target-dir", str(build_dir)],
+    env_text = command(
+        ["cargo", "llvm-cov", "show-env"],
         cwd=root,
+        env=target_env,
         log=out / f"show-env-{label}.log",
     )
-    llvm_env = json.loads(env_json)
-    if not isinstance(llvm_env, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in llvm_env.items()
-    ):
-        raise ValueError("invalid cargo llvm-cov show-env output")
+    llvm_env = parse_llvm_cov_env(env_text)
+    run_env = {**target_env, **llvm_env}
 
     test_script = root / "scripts" / "dev" / "test_cargo.ps1"
     command(
         ["pwsh", "-NoLogo", "-NoProfile", "-File", str(test_script), "--locked", "--workspace"],
         cwd=root,
-        env=llvm_env,
+        env=run_env,
         timeout=2400,
         log=out / f"test-{label}.log",
     )
     cov_json = command(
-        ["cargo", "llvm-cov", "report", "--json", "--target-dir", str(build_dir)],
+        ["cargo", "llvm-cov", "report", "--json", "--workspace"],
         cwd=root,
-        env=llvm_env,
+        env=run_env,
         log=out / f"report-{label}.log",
     )
     return parse_llvm_cov_json(cov_json, root)

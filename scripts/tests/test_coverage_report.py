@@ -286,6 +286,44 @@ class CoverageReportTests(unittest.TestCase):
         self.assertIn("| Base | measurement failed |", text)
         self.assertIn("| Candidate | measured |", text)
 
+    def test_parse_llvm_cov_env_unwraps_quotes_preserves_separators_and_validates(self):
+        raw = "\n".join(
+            [
+                r"LLVM_PROFILE_FILE=D:\work\target\harbor-%p-%20m.profraw",
+                "__CARGO_LLVM_COV_RUSTC_WRAPPER=1",
+                "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS=-C\x1finstrument-coverage\x1f--cfg=coverage",
+                r'RUSTC_WRAPPER="C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe"',
+                "",
+                "CARGO_LLVM_COV=1",
+            ]
+        )
+        parsed = report.parse_llvm_cov_env(raw)
+        self.assertEqual(
+            parsed["LLVM_PROFILE_FILE"],
+            r"D:\work\target\harbor-%p-%20m.profraw",
+        )
+        self.assertEqual(
+            parsed["__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS"],
+            "-C\x1finstrument-coverage\x1f--cfg=coverage",
+        )
+        self.assertEqual(
+            parsed["RUSTC_WRAPPER"],
+            r"C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe",
+        )
+        self.assertEqual(parsed["CARGO_LLVM_COV"], "1")
+
+        for bad in (
+            "",
+            "   \n",
+            "CARGO_LLVM_COV=1\n",
+            "LLVM_PROFILE_FILE=\n",
+            "not-an-assignment\nLLVM_PROFILE_FILE=tmp\n",
+            "1BAD_KEY=val\nLLVM_PROFILE_FILE=tmp\n",
+            "BAD-KEY=val\nLLVM_PROFILE_FILE=tmp\n",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.parse_llvm_cov_env(bad)
+
     def test_measure_orchestrates_base_and_candidate_and_records_partial_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -308,6 +346,7 @@ class CoverageReportTests(unittest.TestCase):
                 encoding="utf-8",
             )
             out = root / "out"
+            expected_build_dir = str(out.resolve() / "build")
             args = argparse.Namespace(event=event, base=base_dir, candidate=cand_dir, out=out)
 
             def fake_command(arguments, **kwargs):
@@ -318,14 +357,38 @@ class CoverageReportTests(unittest.TestCase):
                 if arguments[:2] == ["git", "rev-parse"]:
                     return ("1" if kwargs["cwd"].name == "base" else "3") * 40
                 if arguments[:3] == ["cargo", "llvm-cov", "clean"]:
+                    self.assertNotIn("--target-dir", arguments)
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
                     return ""
                 if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
-                    return json.dumps({"LLVM_PROFILE_FILE": "tmp"})
+                    self.assertNotIn("--target-dir", arguments)
+                    self.assertNotIn("--json", arguments)
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
+                    return "\n".join(
+                        [
+                            "LLVM_PROFILE_FILE=tmp",
+                            r'RUSTC_WRAPPER="C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe"',
+                        ]
+                    )
                 if len(arguments) >= 5 and "test_cargo.ps1" in arguments[4]:
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
+                    self.assertEqual(kwargs["env"]["LLVM_PROFILE_FILE"], "tmp")
+                    self.assertEqual(
+                        kwargs["env"]["RUSTC_WRAPPER"],
+                        r"C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe",
+                    )
                     if kwargs["cwd"].name == "base":
                         raise RuntimeError("base test failed")
                     return "ok"
                 if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                    self.assertNotIn("--target-dir", arguments)
+                    self.assertIn("--workspace", arguments)
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
+                    self.assertEqual(kwargs["env"]["LLVM_PROFILE_FILE"], "tmp")
+                    self.assertEqual(
+                        kwargs["env"]["RUSTC_WRAPPER"],
+                        r"C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe",
+                    )
                     return sample_llvm_cov_json(
                         kwargs["cwd"], [("src/main.rs", 8, 10, 8, 10, 2, 2)]
                     )
