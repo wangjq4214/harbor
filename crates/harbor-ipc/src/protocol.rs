@@ -1,0 +1,521 @@
+//! Serializable IPC protocol messages bridging `harbor-server` and `harbor`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_terminal::{
+    Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
+    SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
+    TerminalSnapshot, TextUnitOverflow, UpdateDamage,
+};
+
+use crate::IpcError;
+
+/// Connection intent presented in `ClientHello`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectMode {
+    Attach,
+    FocusOnly,
+    ProbeStatus,
+    RequestQuit,
+}
+
+/// Initial client handshake frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientHello {
+    pub protocol_version: u32,
+    pub client_pid: u32,
+    pub mode: ConnectMode,
+}
+
+/// Live server status returned for `ConnectMode::ProbeStatus`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServerStatusDto {
+    pub server_pid: u32,
+    pub tab_count: usize,
+    pub attached: bool,
+    pub portable: bool,
+}
+
+/// Result of the server's handshake validation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandshakeOutcome {
+    Accepted,
+    VersionMismatch { server_version: u32 },
+    FocusedExisting,
+    AlreadyAttached,
+    Status(ServerStatusDto),
+    Quitting,
+}
+
+/// Initial server handshake reply frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServerHello {
+    pub protocol_version: u32,
+    pub server_pid: u32,
+    pub outcome: HandshakeOutcome,
+}
+
+/// Stable workspace (tab) identity on the wire.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TabIdDto(pub u64);
+
+/// Stable pane identity on the wire.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PaneIdDto(pub u64);
+
+/// Stable terminal session identity on the wire.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SessionIdDto(pub u64);
+
+/// Split axis mirroring `harbor_widget::SplitAxis`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SplitAxisDto {
+    Horizontal,
+    Vertical,
+}
+
+/// Recursive binary pane split tree.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaneNodeDto {
+    Leaf {
+        pane_id: PaneIdDto,
+        session_id: SessionIdDto,
+    },
+    Split {
+        axis: SplitAxisDto,
+        ratio: f32,
+        first: Box<PaneNodeDto>,
+        second: Box<PaneNodeDto>,
+    },
+}
+
+/// Wire summary of a single workspace tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabSummaryDto {
+    pub id: TabIdDto,
+    pub title: String,
+    pub focused_pane: PaneIdDto,
+    pub maximized_pane: Option<PaneIdDto>,
+    pub unread: bool,
+    pub working_directory: Option<String>,
+    pub tree: PaneNodeDto,
+}
+
+/// Full workspace topology snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceTopologyDto {
+    pub tabs: Vec<TabSummaryDto>,
+    pub active_tab: Option<TabIdDto>,
+}
+
+/// Wire representation of one terminal grid cell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CellDto {
+    pub ch: char,
+    pub suffix: String,
+    pub overflow_tail_is_zwj: Option<bool>,
+    pub width: u8,
+    pub isolated_mark: bool,
+    pub wide_continuation: bool,
+    pub fg: Color,
+    pub bg: Color,
+    pub attrs: u16,
+    pub underline_color: Color,
+    pub protected: bool,
+    pub hyperlink: Option<u32>,
+}
+
+impl CellDto {
+    pub fn from_cell(cell: &Cell) -> Self {
+        Self {
+            ch: cell.ch,
+            suffix: cell.suffix.clone(),
+            overflow_tail_is_zwj: cell.text_overflow.tail_is_zwj(),
+            width: cell.width,
+            isolated_mark: cell.isolated_mark,
+            wide_continuation: cell.wide_continuation,
+            fg: cell.fg,
+            bg: cell.bg,
+            attrs: cell.attrs.raw(),
+            underline_color: cell.underline_color,
+            protected: cell.protected,
+            hyperlink: cell.hyperlink.map(HyperlinkId::get),
+        }
+    }
+
+    pub fn into_cell(self) -> Cell {
+        Cell {
+            ch: self.ch,
+            suffix: self.suffix,
+            text_overflow: TextUnitOverflow::from_tail_is_zwj(self.overflow_tail_is_zwj),
+            width: self.width,
+            isolated_mark: self.isolated_mark,
+            wide_continuation: self.wide_continuation,
+            fg: self.fg,
+            bg: self.bg,
+            attrs: CellAttrs::from_raw(self.attrs),
+            underline_color: self.underline_color,
+            protected: self.protected,
+            hyperlink: self.hyperlink.and_then(HyperlinkId::from_u32),
+        }
+    }
+}
+
+/// Contiguous run of dirty cells within one visible terminal row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirtyCellRunDto {
+    pub row: usize,
+    pub start_col: usize,
+    pub cells: Vec<CellDto>,
+}
+
+/// Either a complete visible grid or only the damaged cell runs since the last acknowledged update.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectionCellsDto {
+    Full(Vec<CellDto>),
+    Delta(Vec<DirtyCellRunDto>),
+}
+
+/// Serializable snapshot or incremental delta of a `TerminalProjection`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalProjectionDto {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: ProjectionCellsDto,
+    pub cursor_x: usize,
+    pub cursor_y: usize,
+    pub cursor_visible: bool,
+    pub cursor_blink: bool,
+    pub cursor_shape: CursorShape,
+    pub scroll_count: usize,
+    pub view_offset: usize,
+    pub history_start: u64,
+    pub wrapped: Vec<bool>,
+    pub is_alt: bool,
+    pub input_modes: InputModes,
+    pub dirty_ranges: Vec<DirtyRange>,
+    pub selection: Option<SelectionBounds>,
+    pub preedit: Option<Preedit>,
+    pub palette: Palette,
+    pub backdrop_available: bool,
+    pub redraw_now: bool,
+    pub deadline_after_ms: Option<u64>,
+    pub ordinary_present_eligible: bool,
+    pub blink_visible: bool,
+}
+
+impl TerminalProjectionDto {
+    /// Converts an engine `TerminalProjection` into a wire DTO (full or incremental delta).
+    pub fn from_projection(
+        projection: &TerminalProjection,
+        blink_visible: bool,
+        now: Instant,
+    ) -> Self {
+        let snap = &projection.snapshot;
+        let cells = match &projection.damage {
+            UpdateDamage::FullUpload => {
+                ProjectionCellsDto::Full(snap.cells.iter().map(CellDto::from_cell).collect())
+            }
+            UpdateDamage::Ranges(ranges) => {
+                let mut runs = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    if range.row >= snap.rows || range.start_col >= range.end_col {
+                        continue;
+                    }
+                    let end = range.end_col.min(snap.cols);
+                    let mut cells = Vec::with_capacity(end.saturating_sub(range.start_col));
+                    for col in range.start_col..end {
+                        cells.push(CellDto::from_cell(snap.cell(range.row, col)));
+                    }
+                    runs.push(DirtyCellRunDto {
+                        row: range.row,
+                        start_col: range.start_col,
+                        cells,
+                    });
+                }
+                ProjectionCellsDto::Delta(runs)
+            }
+        };
+        let deadline_after_ms = projection.frame_demand.deadline.map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64
+        });
+        Self {
+            rows: snap.rows,
+            cols: snap.cols,
+            cells,
+            cursor_x: snap.cursor_x,
+            cursor_y: snap.cursor_y,
+            cursor_visible: snap.cursor_visible,
+            cursor_blink: snap.cursor_blink,
+            cursor_shape: snap.cursor_shape,
+            scroll_count: snap.scroll_count,
+            view_offset: snap.view_offset,
+            history_start: snap.history_start,
+            wrapped: snap.wrapped.clone(),
+            is_alt: snap.is_alt,
+            input_modes: snap.input_modes,
+            dirty_ranges: match &projection.damage {
+                UpdateDamage::FullUpload => Vec::new(),
+                UpdateDamage::Ranges(ranges) => ranges.clone(),
+            },
+            selection: projection.selection,
+            preedit: projection.preedit.clone(),
+            palette: projection.appearance.palette(),
+            backdrop_available: projection.backdrop_available,
+            redraw_now: projection.frame_demand.redraw_now,
+            deadline_after_ms,
+            ordinary_present_eligible: projection.frame_demand.ordinary_present_eligible,
+            blink_visible,
+        }
+    }
+
+    /// Reconstructs a `TerminalProjection` (and `blink_visible`) on the client by either
+    /// building a full grid or patching `previous`.
+    pub fn into_projection(
+        self,
+        previous: Option<&TerminalSnapshot>,
+        now: Instant,
+    ) -> Result<(TerminalProjection, bool), IpcError> {
+        let (cells, damage) = match self.cells {
+            ProjectionCellsDto::Full(raw_cells) => {
+                let expected = self.rows.saturating_mul(self.cols);
+                if raw_cells.len() != expected {
+                    return Err(IpcError::Codec(format!(
+                        "full projection cell count {} does not match {}x{}",
+                        raw_cells.len(),
+                        self.rows,
+                        self.cols
+                    )));
+                }
+                let converted: Vec<Cell> = raw_cells.into_iter().map(CellDto::into_cell).collect();
+                (
+                    SnapshotCells::from_grid(converted, self.cols),
+                    UpdateDamage::FullUpload,
+                )
+            }
+            ProjectionCellsDto::Delta(runs) => {
+                let Some(prev) = previous else {
+                    return Err(IpcError::Codec(
+                        "received incremental delta without a prior full snapshot".to_owned(),
+                    ));
+                };
+                if prev.rows != self.rows || prev.cols != self.cols {
+                    return Err(IpcError::Codec(format!(
+                        "delta dimensions {}x{} do not match prior snapshot {}x{}",
+                        self.rows, self.cols, prev.rows, prev.cols
+                    )));
+                }
+                let mut patched = prev.cells.clone();
+                for run in runs {
+                    if run.row >= self.rows || run.start_col + run.cells.len() > self.cols {
+                        return Err(IpcError::Codec(
+                            "dirty cell run exceeds snapshot bounds".to_owned(),
+                        ));
+                    }
+                    let base = run.row * self.cols + run.start_col;
+                    for (offset, cell) in run.cells.into_iter().enumerate() {
+                        patched[base + offset] = cell.into_cell();
+                    }
+                }
+                (patched, UpdateDamage::Ranges(self.dirty_ranges.clone()))
+            }
+        };
+
+        let snapshot = Arc::new(TerminalSnapshot {
+            rows: self.rows,
+            cols: self.cols,
+            cells,
+            cursor_x: self.cursor_x,
+            cursor_y: self.cursor_y,
+            cursor_visible: self.cursor_visible,
+            cursor_blink: self.cursor_blink,
+            cursor_shape: self.cursor_shape,
+            scroll_count: self.scroll_count,
+            view_offset: self.view_offset,
+            history_start: self.history_start,
+            wrapped: self.wrapped,
+            is_alt: self.is_alt,
+            input_modes: self.input_modes,
+            dirty_ranges: self.dirty_ranges,
+        });
+
+        let projection = TerminalProjection {
+            snapshot,
+            damage,
+            selection: self.selection,
+            preedit: self.preedit,
+            appearance: TerminalAppearance::from_palette(self.palette),
+            backdrop_available: self.backdrop_available,
+            frame_demand: FrameDemand {
+                redraw_now: self.redraw_now,
+                deadline: self
+                    .deadline_after_ms
+                    .map(|ms| now + Duration::from_millis(ms)),
+                ordinary_present_eligible: self.ordinary_present_eligible,
+            },
+        };
+        Ok((projection, self.blink_visible))
+    }
+}
+
+/// Initial session payload delivered in `ServerMessage::WorkspaceSnapshot`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionSnapshotDto {
+    pub session_id: SessionIdDto,
+    pub title: String,
+    pub update_id: u64,
+    pub projection: TerminalProjectionDto,
+}
+
+/// Tab control actions sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TabActionDto {
+    New,
+    Close(TabIdDto),
+    CloseActive,
+    Activate(TabIdDto),
+    Next,
+    Previous,
+    Numeric(u8),
+}
+
+/// Pane control actions sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaneActionDto {
+    SplitHorizontal,
+    SplitVertical,
+    Close,
+    Next,
+    Previous,
+    Maximize,
+}
+
+/// Scrollback commands sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollActionDto {
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+/// Search navigation step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchStepDto {
+    Next,
+    Previous,
+}
+
+/// Transactional pane resize entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaneResizeDto {
+    pub session_id: SessionIdDto,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+/// Messages sent from `harbor.exe` to `harbor-server.exe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClientMessage {
+    Detach,
+    QuitServer,
+    TerminalInput {
+        session_id: SessionIdDto,
+        event: TerminalEvent,
+    },
+    PasteText {
+        session_id: SessionIdDto,
+        text: String,
+    },
+    ResizePanes(Vec<PaneResizeDto>),
+    AcknowledgeUpdate {
+        session_id: SessionIdDto,
+        update_id: u64,
+    },
+    RequestFullSync {
+        session_id: SessionIdDto,
+    },
+    TabAction(TabActionDto),
+    PaneAction(PaneActionDto),
+    LaunchProfile {
+        profile_id: String,
+        in_new_tab: bool,
+    },
+    CopySelection {
+        session_id: SessionIdDto,
+    },
+    ScrollAction {
+        session_id: SessionIdDto,
+        action: ScrollActionDto,
+    },
+    SearchQuery {
+        session_id: SessionIdDto,
+        query: Option<String>,
+        step: Option<SearchStepDto>,
+    },
+    ReloadConfiguration,
+    ClipboardReadResponse {
+        request_id: u64,
+        text: Option<String>,
+    },
+    SetBackdropAvailable(bool),
+    Ping {
+        seq: u64,
+    },
+}
+
+/// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostEffectDto {
+    SetClipboard(String),
+    RequestClipboardRead { request_id: u64 },
+    OpenHyperlink(String),
+    SetWindowTitle(String),
+    Notice { is_error: bool, message: String },
+}
+
+/// Serializable subset of `harbor_config::Settings` needed by the frontend UI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigUpdateDto {
+    pub font_family: Option<String>,
+    pub font_size: f32,
+    pub palette: Palette,
+    pub osc52_write: Osc52WritePolicy,
+    pub raw_keybindings: RawKeybindings,
+    pub diagnostics: Vec<(bool, String)>,
+}
+
+/// Messages sent from `harbor-server.exe` to `harbor.exe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerMessage {
+    WorkspaceSnapshot {
+        topology: WorkspaceTopologyDto,
+        sessions: Vec<SessionSnapshotDto>,
+        config: ConfigUpdateDto,
+    },
+    WorkspaceTopologyChanged(WorkspaceTopologyDto),
+    TerminalUpdate {
+        session_id: SessionIdDto,
+        update_id: u64,
+        projection: TerminalProjectionDto,
+    },
+    HostEffect(HostEffectDto),
+    FocusWindow,
+    LastTabClosed,
+    ServerQuitting,
+    ConfigReloaded(ConfigUpdateDto),
+    SearchMatches {
+        session_id: SessionIdDto,
+        active_index: Option<usize>,
+        total: usize,
+        spans: Vec<(u64, usize, usize)>,
+    },
+    Pong {
+        seq: u64,
+    },
+}

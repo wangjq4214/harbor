@@ -18,6 +18,7 @@ harbor-text = { path = "crates/harbor-text" }
 harbor-widget = { path = "crates/harbor-widget" }
 harbor-app = { path = "crates/harbor-app" }
 harbor-app-ui = { path = "crates/harbor-app-ui" }
+harbor-ipc = { path = "crates/harbor-ipc" }
 harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 

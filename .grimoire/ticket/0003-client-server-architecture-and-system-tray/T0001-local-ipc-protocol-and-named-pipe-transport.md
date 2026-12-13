@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md); [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md); [ADR 0057](../../adr/0057-windows-installation-and-portable-isolation.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,10 +28,10 @@ Establish a shared, versioned local IPC protocol and Windows Named Pipe transpor
 
 ## Acceptance
 
-- [ ] Named Pipe endpoint resolution generates distinct pipe names for Installed vs. Portable (`harbor.portable`) directories and distinct user scopes, verified by unit tests.
-- [ ] Handshake rejects mismatched protocol versions with a structured error without hanging either endpoint.
-- [ ] Loopback Named Pipe integration tests verify framed round-trips for attach/detach, focus handoff, workspace/tab/pane topology, terminal snapshots & incremental updates, input/resize/commands, host effects, and quit signals.
-- [ ] Workspace layout and `cargo test -p harbor-ipc` pass cleanly on Windows.
+- [x] Named Pipe endpoint resolution generates distinct pipe names for Installed vs. Portable (`harbor.portable`) directories and distinct user scopes, verified by unit tests.
+- [x] Handshake rejects mismatched protocol versions with a structured error without hanging either endpoint.
+- [x] Loopback Named Pipe integration tests verify framed round-trips for attach/detach, focus handoff, workspace/tab/pane topology, terminal snapshots & incremental updates, input/resize/commands, host effects, and quit signals.
+- [x] Workspace layout and `cargo test -p harbor-ipc` pass cleanly on Windows.
 
 ## Out of Scope
 

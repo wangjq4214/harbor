@@ -1,0 +1,277 @@
+use std::time::Instant;
+
+use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybinding, RawKeybindings};
+use harbor_terminal::{
+    Terminal, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
+    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+};
+
+use super::*;
+use crate::protocol::*;
+
+#[test]
+fn hello_messages_round_trip() {
+    let client_hello = ClientHello {
+        protocol_version: crate::PROTOCOL_VERSION,
+        client_pid: 4242,
+        mode: ConnectMode::Attach,
+    };
+    let mut buf = Vec::new();
+    write_message(&mut buf, &client_hello).unwrap();
+    let decoded: ClientHello = read_message(&mut &buf[..]).unwrap();
+    assert_eq!(decoded, client_hello);
+
+    for outcome in [
+        HandshakeOutcome::Accepted,
+        HandshakeOutcome::VersionMismatch { server_version: 99 },
+        HandshakeOutcome::FocusedExisting,
+        HandshakeOutcome::AlreadyAttached,
+        HandshakeOutcome::Status(ServerStatusDto {
+            server_pid: 1234,
+            tab_count: 3,
+            attached: true,
+            portable: true,
+        }),
+        HandshakeOutcome::Quitting,
+    ] {
+        let server_hello = ServerHello {
+            protocol_version: crate::PROTOCOL_VERSION,
+            server_pid: 1234,
+            outcome,
+        };
+        let mut sbuf = Vec::new();
+        write_message(&mut sbuf, &server_hello).unwrap();
+        let decoded: ServerHello = read_message(&mut &sbuf[..]).unwrap();
+        assert_eq!(decoded, server_hello);
+    }
+}
+
+#[test]
+fn rejects_oversized_frame_header_without_allocating() {
+    let bad_len = (MAX_FRAME_BYTES as u32) + 1;
+    let bytes = bad_len.to_le_bytes();
+    let err = read_frame(&mut &bytes[..]).unwrap_err();
+    assert!(matches!(err, IpcError::FrameTooLarge { .. }));
+}
+
+#[test]
+fn terminal_projection_full_and_delta_round_trip() {
+    let mut term = Terminal::new_headless(4, 10);
+    term.put_str("hello");
+    let now = Instant::now();
+    let full_update = term.read_update(now);
+    let full_dto = TerminalProjectionDto::from_projection(full_update.projection(), true, now);
+    assert!(matches!(full_dto.cells, ProjectionCellsDto::Full(_)));
+
+    let mut wire = Vec::new();
+    let server_full = ServerMessage::TerminalUpdate {
+        session_id: SessionIdDto(1),
+        update_id: 1,
+        projection: full_dto,
+    };
+    write_message(&mut wire, &server_full).unwrap();
+    let ServerMessage::TerminalUpdate { projection, .. } = read_message(&mut &wire[..]).unwrap()
+    else {
+        panic!("expected TerminalUpdate");
+    };
+    let (client_full, blink) = projection.into_projection(None, now).unwrap();
+    assert!(blink);
+    assert_eq!(client_full.snapshot.cell_char(0, 0), 'h');
+    assert_eq!(client_full.snapshot.cell_char(0, 4), 'o');
+    assert!(term.acknowledge_update(&full_update));
+
+    // Mutate only a partial range and verify Delta preserves unchanged cells and updates dirty ones.
+    term.put_str("!");
+    let delta_update = term.read_update(now);
+    let delta_dto = TerminalProjectionDto::from_projection(delta_update.projection(), false, now);
+    assert!(matches!(delta_dto.cells, ProjectionCellsDto::Delta(_)));
+    let (client_delta, blink2) = delta_dto
+        .into_projection(Some(&client_full.snapshot), now)
+        .unwrap();
+    assert!(!blink2);
+    assert_eq!(client_delta.snapshot.cell_char(0, 0), 'h');
+    assert_eq!(client_delta.snapshot.cell_char(0, 5), '!');
+}
+
+#[test]
+fn client_and_server_messages_round_trip_all_variants() {
+    let mut entries = std::collections::BTreeMap::new();
+    entries.insert(
+        "app.new-tab".to_owned(),
+        vec![RawKeybinding {
+            modifiers: vec!["ctrl".to_owned(), "shift".to_owned()],
+            key: "t".to_owned(),
+        }],
+    );
+    let config = ConfigUpdateDto {
+        font_family: Some("Cascadia Mono".to_owned()),
+        font_size: 16.0,
+        palette: Palette::default(),
+        osc52_write: Osc52WritePolicy::Confirm,
+        raw_keybindings: RawKeybindings {
+            entries,
+            valid: true,
+        },
+        diagnostics: vec![(false, "minor notice".to_owned())],
+    };
+    let topology = WorkspaceTopologyDto {
+        tabs: vec![TabSummaryDto {
+            id: TabIdDto(1),
+            title: "pwsh".to_owned(),
+            focused_pane: PaneIdDto(1),
+            maximized_pane: None,
+            unread: true,
+            working_directory: Some("D:\\Code\\harbor".to_owned()),
+            tree: PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(PaneNodeDto::Leaf {
+                    pane_id: PaneIdDto(1),
+                    session_id: SessionIdDto(1),
+                }),
+                second: Box::new(PaneNodeDto::Leaf {
+                    pane_id: PaneIdDto(2),
+                    session_id: SessionIdDto(2),
+                }),
+            },
+        }],
+        active_tab: Some(TabIdDto(1)),
+    };
+
+    let client_msgs = vec![
+        ClientMessage::Detach,
+        ClientMessage::QuitServer,
+        ClientMessage::TerminalInput {
+            session_id: SessionIdDto(1),
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                key: TerminalKey::Character('a'),
+                modifiers: TerminalModifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            }),
+        },
+        ClientMessage::TerminalInput {
+            session_id: SessionIdDto(1),
+            event: TerminalEvent::Pointer(TerminalPointerEvent::new(
+                (12.5, 34.0),
+                TerminalPointerPhase::WheelLine { dx: 0.0, dy: -3.0 },
+                TerminalPointerButton::Left,
+                7,
+            )),
+        },
+        ClientMessage::TerminalInput {
+            session_id: SessionIdDto(1),
+            event: TerminalEvent::Focus(TerminalFocusEvent::Gained),
+        },
+        ClientMessage::PasteText {
+            session_id: SessionIdDto(2),
+            text: "echo hi\r\n".to_owned(),
+        },
+        ClientMessage::ResizePanes(vec![PaneResizeDto {
+            session_id: SessionIdDto(1),
+            rows: 30,
+            cols: 120,
+        }]),
+        ClientMessage::AcknowledgeUpdate {
+            session_id: SessionIdDto(1),
+            update_id: 42,
+        },
+        ClientMessage::RequestFullSync {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::TabAction(TabActionDto::Numeric(2)),
+        ClientMessage::PaneAction(PaneActionDto::SplitHorizontal),
+        ClientMessage::LaunchProfile {
+            profile_id: "dev".to_owned(),
+            in_new_tab: true,
+        },
+        ClientMessage::CopySelection {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::ScrollAction {
+            session_id: SessionIdDto(1),
+            action: ScrollActionDto::PageUp,
+        },
+        ClientMessage::SearchQuery {
+            session_id: SessionIdDto(1),
+            query: Some("needle".to_owned()),
+            step: Some(SearchStepDto::Next),
+        },
+        ClientMessage::ReloadConfiguration,
+        ClientMessage::ClipboardReadResponse {
+            request_id: 9,
+            text: Some("clip".to_owned()),
+        },
+        ClientMessage::SetBackdropAvailable(true),
+        ClientMessage::Ping { seq: 11 },
+    ];
+
+    for msg in client_msgs {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).unwrap();
+        let decoded: ClientMessage = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    let mut cell = harbor_terminal::Cell::default();
+    cell.set(
+        'X',
+        Color::Rgb(1, 2, 3),
+        Color::Indexed(42),
+        harbor_terminal::CellAttrs::default(),
+        true,
+    );
+    let mut term = Terminal::new_headless(2, 4);
+    term.put_str("AB");
+    let now = Instant::now();
+    let proj_dto =
+        TerminalProjectionDto::from_projection(term.read_update(now).projection(), true, now);
+
+    let server_msgs = vec![
+        ServerMessage::WorkspaceSnapshot {
+            topology: topology.clone(),
+            sessions: vec![SessionSnapshotDto {
+                session_id: SessionIdDto(1),
+                title: "pwsh".to_owned(),
+                update_id: 1,
+                projection: proj_dto.clone(),
+            }],
+            config: config.clone(),
+        },
+        ServerMessage::WorkspaceTopologyChanged(topology),
+        ServerMessage::TerminalUpdate {
+            session_id: SessionIdDto(1),
+            update_id: 2,
+            projection: proj_dto,
+        },
+        ServerMessage::HostEffect(HostEffectDto::SetClipboard("abc".to_owned())),
+        ServerMessage::HostEffect(HostEffectDto::RequestClipboardRead { request_id: 5 }),
+        ServerMessage::HostEffect(HostEffectDto::OpenHyperlink(
+            "https://example.com".to_owned(),
+        )),
+        ServerMessage::HostEffect(HostEffectDto::SetWindowTitle("Harbor".to_owned())),
+        ServerMessage::HostEffect(HostEffectDto::Notice {
+            is_error: true,
+            message: "failed".to_owned(),
+        }),
+        ServerMessage::FocusWindow,
+        ServerMessage::LastTabClosed,
+        ServerMessage::ServerQuitting,
+        ServerMessage::ConfigReloaded(config),
+        ServerMessage::SearchMatches {
+            session_id: SessionIdDto(1),
+            active_index: Some(0),
+            total: 1,
+            spans: vec![(10, 2, 8)],
+        },
+        ServerMessage::Pong { seq: 11 },
+    ];
+
+    for msg in server_msgs {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).unwrap();
+        let decoded: ServerMessage = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, msg);
+    }
+}

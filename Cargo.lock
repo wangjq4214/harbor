@@ -915,6 +915,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbor-ipc"
+version = "0.1.0"
+dependencies = [
+ "harbor-config",
+ "harbor-terminal",
+ "thiserror 2.0.20",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "harbor-parser"
 version = "0.1.0"
 dependencies = [
