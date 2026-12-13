@@ -8,14 +8,15 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, anyhow};
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, HostEffectDto, PaneActionDto, PaneIdDto, PaneNodeDto, PaneResizeDto,
-    ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto, SessionSnapshotDto, SplitAxisDto,
-    TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
+    ConfigUpdateDto, HostEffectDto, PaneActionDto, PaneGeometryDto, PaneIdDto, PaneNodeDto,
+    PaneResizeDto, ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto, SessionSnapshotDto,
+    SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
+    WorkspaceTopologyDto,
 };
 use harbor_pty::{ExecutablePolicy, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
-    ClipboardDelivery, Terminal, TerminalAppearance, TerminalEvent, TerminalOutputEvent,
-    TerminalSize, TerminalUpdate, UpdateDamage,
+    ClipboardDelivery, RenderTarget, Terminal, TerminalAppearance, TerminalEvent,
+    TerminalOutputEvent, TerminalSize, TerminalUpdate, TextMetrics, UpdateDamage,
     literal_search::{LiteralSearch, SearchStatus},
     read_model::{ReadBudget, ReadScope},
 };
@@ -863,6 +864,29 @@ impl ServerWorkspace {
         let bytes = modes.paste(text.as_bytes());
         session.terminal.write_pty(&bytes)?;
         Ok(())
+    }
+
+    pub fn set_pane_geometries(&mut self, geometries: Vec<PaneGeometryDto>) {
+        for geom in geometries {
+            if let Some(session) = self.sessions.get_mut(&geom.session_id) {
+                let target = RenderTarget::new_with_scale(
+                    geom.allocation_origin,
+                    geom.allocation_size,
+                    geom.surface_size,
+                    geom.scale_factor,
+                );
+                let metrics = TextMetrics {
+                    cell_width: geom.cell_width,
+                    line_height: geom.line_height,
+                    ascent: geom.ascent,
+                    underline_position: geom.underline_position,
+                    underline_thickness: geom.underline_thickness,
+                    strikethrough_position: geom.strikethrough_position,
+                    strikethrough_thickness: geom.strikethrough_thickness,
+                };
+                session.terminal.set_input_geometry(target, &metrics);
+            }
+        }
     }
 
     pub fn resize_panes(

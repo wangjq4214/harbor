@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md); [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,12 +33,12 @@ Refactor `harbor.exe` (`Shell`, `TabCoordinator`, and `main.rs`) from owning loc
 
 ## Acceptance
 
-- [ ] Launching `harbor.exe` cold automatically starts sibling `harbor-server.exe`, attaches, and renders a live interactive terminal.
-- [ ] Closing the `harbor.exe` window (`×`) exits `harbor.exe` (releasing GPU/window resources) while `harbor-server.exe` retains active tabs/panes/processes; re-launching `harbor.exe` restores all tabs, splits, and terminal output.
-- [ ] Closing the last tab closes and exits `harbor.exe` while `harbor-server.exe` stays alive with 0 sessions; re-launching `harbor.exe` opens a new default tab.
-- [ ] Launching `harbor.exe` while an attached window already exists focuses/restores that window without spawning a second window.
-- [ ] Killing `harbor-server.exe` while attached surfaces an actionable disconnect UI with working Restart Server and Exit actions rather than freezing.
-- [ ] Existing `harbor` unit/UI tests and `cargo check --all-targets` pass.
+- [x] Launching `harbor.exe` cold automatically starts sibling `harbor-server.exe`, attaches, and renders a live interactive terminal.
+- [x] Closing the `harbor.exe` window (`×`) exits `harbor.exe` (releasing GPU/window resources) while `harbor-server.exe` retains active tabs/panes/processes; re-launching `harbor.exe` restores all tabs, splits, and terminal output.
+- [x] Closing the last tab closes and exits `harbor.exe` while `harbor-server.exe` stays alive with 0 sessions; re-launching `harbor.exe` opens a new default tab.
+- [x] Launching `harbor.exe` while an attached window already exists focuses/restores that window without spawning a second window.
+- [x] Killing `harbor-server.exe` while attached surfaces an actionable disconnect UI with working Restart Server and Exit actions rather than freezing.
+- [x] Existing `harbor` unit/UI tests and `cargo check --all-targets` pass.
 
 ## Out of Scope
 

@@ -1,0 +1,229 @@
+//! Frontend Named Pipe client, sibling server auto-start, and background IPC reader.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, anyhow};
+use harbor_ipc::IpcError;
+use harbor_ipc::codec::{read_message, write_message};
+use harbor_ipc::endpoint::{PIPE_ENV_VAR, PipeEndpoint};
+use harbor_ipc::protocol::{ClientMessage, ConnectMode, HandshakeOutcome, ServerMessage};
+use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
+
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Resolves the sibling `harbor-server.exe` path next to `client_exe`.
+pub(crate) fn resolve_sibling_server_exe(client_exe: &Path) -> Option<PathBuf> {
+    let dir = client_exe.parent()?;
+    Some(dir.join("harbor-server.exe"))
+}
+
+/// Result of connecting to (or auto-starting) `harbor-server.exe`.
+pub(crate) enum ConnectOutcome {
+    Connected(Box<PendingIpcConnection>),
+    FocusedExisting,
+}
+
+/// Connected stream + initial `WorkspaceSnapshot` ready for `Shell` initialization.
+pub(crate) struct PendingIpcConnection {
+    writer: PipeWriter,
+    reader: Option<PipeReader>,
+    pub(crate) initial_snapshot: ServerMessage,
+}
+
+impl PendingIpcConnection {
+    /// Splits off the send handle and starts a background reader forwarding server messages.
+    pub(crate) fn into_client(
+        mut self,
+        on_message: impl Fn(ServerMessage) + Send + 'static,
+        on_disconnect: impl Fn(String) + Send + 'static,
+    ) -> IpcClient {
+        let writer = Arc::new(Mutex::new(self.writer));
+        let closed = Arc::new(AtomicBool::new(false));
+        let reader_closed = Arc::clone(&closed);
+        let reader = self.reader.take().expect("pending IPC reader");
+        let reader_thread = std::thread::Builder::new()
+            .name("harbor-ipc-reader".into())
+            .spawn(move || {
+                let mut reader = reader;
+                loop {
+                    match read_message::<_, ServerMessage>(&mut reader) {
+                        Ok(message) => on_message(message),
+                        Err(err) => {
+                            if !reader_closed.load(Ordering::Acquire) {
+                                on_disconnect(err.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        IpcClient {
+            writer,
+            closed,
+            reader_thread: reader_thread.map(|handle| Arc::new(Mutex::new(Some(handle)))),
+        }
+    }
+}
+
+/// Thread-safe handle for sending `ClientMessage`s to `harbor-server.exe`.
+#[derive(Clone)]
+pub(crate) struct IpcClient {
+    writer: Arc<Mutex<PipeWriter>>,
+    closed: Arc<AtomicBool>,
+    reader_thread: Option<Arc<Mutex<Option<JoinHandle<()>>>>>,
+}
+
+impl IpcClient {
+    pub(crate) fn send(&self, message: &ClientMessage) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(mut writer) = self.writer.lock() else {
+            return false;
+        };
+        if let Err(err) = write_message(&mut *writer, message) {
+            tracing::debug!(%err, "failed to send IPC client message");
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        if let Ok(writer) = self.writer.lock() {
+            writer.close();
+        }
+    }
+
+    pub(crate) fn detach_and_close(&self) {
+        let _ = self.send(&ClientMessage::Detach);
+        self.close();
+    }
+}
+
+/// Connects to an existing server or auto-starts sibling `harbor-server.exe` on Windows.
+pub(crate) fn connect_or_start_server(endpoint: &PipeEndpoint) -> Result<ConnectOutcome> {
+    connect_or_start_with(endpoint, || spawn_sibling_server(endpoint))
+}
+
+pub(crate) fn connect_or_start_with(
+    endpoint: &PipeEndpoint,
+    spawn_server: impl FnOnce() -> Result<()>,
+) -> Result<ConnectOutcome> {
+    match try_connect_once(&endpoint.pipe_name, Duration::ZERO)? {
+        Some(outcome) => return Ok(outcome),
+        None => {
+            spawn_server()?;
+        }
+    }
+
+    let deadline = Instant::now() + SERVER_START_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if let Some(outcome) = try_connect_once(&endpoint.pipe_name, remaining)? {
+            return Ok(outcome);
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "timed out waiting for harbor-server on {}",
+                endpoint.pipe_name
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn try_connect_once(pipe_name: &str, wait_timeout: Duration) -> Result<Option<ConnectOutcome>> {
+    let mut stream = match PipeStream::connect(pipe_name, wait_timeout) {
+        Ok(stream) => stream,
+        Err(IpcError::ServerUnavailable(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+
+    let hello = client_handshake(&mut stream, ConnectMode::Attach).context("IPC handshake")?;
+    match hello.outcome {
+        HandshakeOutcome::FocusedExisting => Ok(Some(ConnectOutcome::FocusedExisting)),
+        HandshakeOutcome::Accepted => {
+            let (mut reader, writer) = stream.try_split().context("split IPC pipe")?;
+            let initial_snapshot: ServerMessage =
+                read_message(&mut reader).context("read initial workspace snapshot")?;
+            Ok(Some(ConnectOutcome::Connected(Box::new(
+                PendingIpcConnection {
+                    writer,
+                    reader: Some(reader),
+                    initial_snapshot,
+                },
+            ))))
+        }
+        HandshakeOutcome::Quitting => Ok(None),
+        HandshakeOutcome::AlreadyAttached => Ok(Some(ConnectOutcome::FocusedExisting)),
+        HandshakeOutcome::VersionMismatch { server_version } => Err(anyhow!(
+            "Harbor server protocol mismatch (server={server_version}, client={})",
+            harbor_ipc::PROTOCOL_VERSION
+        )),
+        HandshakeOutcome::Status(_) => Err(anyhow!("unexpected status handshake reply")),
+    }
+}
+
+fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
+    let current_exe = std::env::current_exe().context("resolve current harbor.exe path")?;
+    let server_exe = resolve_sibling_server_exe(&current_exe)
+        .ok_or_else(|| anyhow!("cannot resolve sibling harbor-server.exe directory"))?;
+    if !server_exe.is_file() {
+        anyhow::bail!(
+            "sibling harbor-server.exe not found at {}",
+            server_exe.display()
+        );
+    }
+
+    let mut cmd = std::process::Command::new(&server_exe);
+    if std::env::var_os(PIPE_ENV_VAR).is_some() {
+        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    cmd.spawn()
+        .with_context(|| format!("spawn sibling {}", server_exe.display()))?;
+    Ok(())
+}
+
+// Keep `IpcClient` clean and leak-free when a session drops.
+impl PendingIpcConnection {
+    pub(crate) fn into_managed_client(
+        self,
+        on_message: impl Fn(ServerMessage) + Send + 'static,
+        on_disconnect: impl Fn(String) + Send + 'static,
+    ) -> ManagedIpcClient {
+        let mut client = self.into_client(on_message, on_disconnect);
+        let thread = client.reader_thread.take();
+        ManagedIpcClient {
+            client,
+            _thread: thread,
+        }
+    }
+}
+
+pub(crate) struct ManagedIpcClient {
+    pub(crate) client: IpcClient,
+    _thread: Option<Arc<Mutex<Option<JoinHandle<()>>>>>,
+}
+
+impl Drop for ManagedIpcClient {
+    fn drop(&mut self) {
+        self.client.close();
+    }
+}
+
+#[cfg(test)]
+mod tests;

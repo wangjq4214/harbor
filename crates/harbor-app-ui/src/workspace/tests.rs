@@ -221,3 +221,44 @@ mod palette_render;
 mod palette_scroll;
 mod popups;
 mod terminal_actions;
+
+#[test]
+fn disconnect_overlay_mounts_with_restart_and_exit_buttons_and_blocks_shortcuts() {
+    let ui = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(!ui.is_disconnected());
+
+    ui.set_disconnected(Some("server pipe broken".to_owned()));
+    assert!(ui.is_disconnected());
+    rt.update(Instant::now());
+
+    // Shortcuts should be suppressed while disconnect modal is active.
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('t'),
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    }));
+    assert!(ui.drain_actions().is_empty());
+
+    // Verify disconnect panel fibers mounted with Restart Server and Exit Harbor buttons.
+    let has_restart = fiber_ids(&rt).into_iter().any(|id| {
+        rt.arena()
+            .get(id)
+            .and_then(|f| f.key())
+            .is_some_and(|k| k.text() == "disconnect-restart-server")
+    });
+    let has_exit = fiber_ids(&rt).into_iter().any(|id| {
+        rt.arena()
+            .get(id)
+            .and_then(|f| f.key())
+            .is_some_and(|k| k.text() == "disconnect-exit-harbor")
+    });
+    assert!(has_restart, "expected disconnect-restart-server button");
+    assert!(has_exit, "expected disconnect-exit-harbor button");
+
+    ui.set_disconnected(None);
+    assert!(!ui.is_disconnected());
+}

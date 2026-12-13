@@ -1467,3 +1467,54 @@ fn should_cancel_deferred_externals_when_pty_eof_clears_nested_2026() {
     );
     assert!(terminal.lock().unwrap().row_text(0).contains("hello"));
 }
+
+#[test]
+fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
+    use harbor_terminal::{TerminalKey, TerminalKeyboardEvent, TerminalModifiers};
+
+    let mut source_term = Terminal::new_headless(4, 12);
+    source_term.put_str("remote");
+    let now = std::time::Instant::now();
+    let update = source_term.read_update(now);
+
+    let forwarded = Arc::new(Mutex::new(Vec::new()));
+    let forwarded_cb = Arc::clone(&forwarded);
+    let acks = Arc::new(Mutex::new(Vec::new()));
+    let acks_cb = Arc::clone(&acks);
+
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        42u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |ev| forwarded_cb.lock().unwrap().push(ev)),
+        Arc::new(move |id| acks_cb.lock().unwrap().push(id)),
+        Arc::new(|| {}),
+    );
+
+    assert!(handle.latest_snapshot().is_none());
+    handle.apply_projection(7, update.projection().clone(), true);
+    let snap = handle.latest_snapshot().expect("snapshot stored");
+    assert_eq!(snap.cell_char(0, 0), 'r');
+    assert_eq!(snap.cell_char(0, 5), 'e');
+
+    let demand = (bridge.schedule)(42.into(), now);
+    assert!(demand.redraw_now);
+
+    let key = UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('k'),
+        modifiers: Modifiers::default(),
+    });
+    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    assert_eq!(
+        (bridge.on_input)(&key, &mut ctx),
+        harbor_widget::input::event_ctx::EventHandled::Handled
+    );
+    let events = forwarded.lock().unwrap();
+    assert_eq!(
+        events.as_slice(),
+        &[TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('k'),
+            modifiers: TerminalModifiers::default(),
+        })]
+    );
+}

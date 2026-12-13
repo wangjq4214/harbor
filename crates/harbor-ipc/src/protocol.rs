@@ -419,6 +419,23 @@ pub struct PaneResizeDto {
     pub cols: usize,
 }
 
+/// Client-observed physical geometry and font metrics used for server-side pointer hit-testing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneGeometryDto {
+    pub session_id: SessionIdDto,
+    pub allocation_origin: (f32, f32),
+    pub allocation_size: (u32, u32),
+    pub surface_size: (u32, u32),
+    pub scale_factor: f32,
+    pub cell_width: f32,
+    pub line_height: f32,
+    pub ascent: f32,
+    pub underline_position: f32,
+    pub underline_thickness: f32,
+    pub strikethrough_position: f32,
+    pub strikethrough_thickness: f32,
+}
+
 /// Messages sent from `harbor.exe` to `harbor-server.exe`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientMessage {
@@ -467,6 +484,7 @@ pub enum ClientMessage {
     Ping {
         seq: u64,
     },
+    SetPaneGeometry(Vec<PaneGeometryDto>),
 }
 
 /// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.

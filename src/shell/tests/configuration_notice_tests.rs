@@ -282,10 +282,25 @@ fn actual_watcher_reload_handles_missing_invalid_recovery_and_success_without_su
 
 #[test]
 fn application_configuration_consumers_do_not_reresolve_the_source() {
-    let source = include_str!("../../shell.rs");
-    assert!(!source.contains("harbor_config::default_config_path("));
-    assert!(!source.contains("harbor_config::load()"));
-    assert_eq!(source.matches("harbor_config::load_with_path()").count(), 1);
+    let shell_source = include_str!("../../shell.rs");
+    assert!(!shell_source.contains("harbor_config::default_config_path("));
+    assert!(!shell_source.contains("harbor_config::load()"));
+    assert_eq!(
+        shell_source
+            .matches("harbor_config::load_with_path()")
+            .count(),
+        0
+    );
+
+    let server_source = include_str!("../../../crates/harbor-server/src/runtime.rs");
+    assert!(!server_source.contains("harbor_config::default_config_path("));
+    assert!(!server_source.contains("harbor_config::load()"));
+    assert_eq!(
+        server_source
+            .matches("harbor_config::load_with_path()")
+            .count(),
+        1
+    );
 }
 
 #[test]

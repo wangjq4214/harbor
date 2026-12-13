@@ -104,7 +104,7 @@ impl TabUiController {
         self.sync_with_layout(snapshots, active_bridge, None, logical_width);
     }
 
-    pub(crate) fn sync_with_layout(
+    pub fn sync_with_layout(
         &self,
         snapshots: Vec<TabSnapshot>,
         active_bridge: Option<TerminalWidgetBridge>,

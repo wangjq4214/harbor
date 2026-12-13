@@ -12,8 +12,8 @@ use harbor_terminal::{
 
 use crate::protocol::{
     CellDto, ClientHello, ClientMessage, ConfigUpdateDto, ConnectMode, DirtyCellRunDto,
-    HandshakeOutcome, HostEffectDto, PaneActionDto, PaneIdDto, PaneNodeDto, PaneResizeDto,
-    ProjectionCellsDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage,
+    HandshakeOutcome, HostEffectDto, PaneActionDto, PaneGeometryDto, PaneIdDto, PaneNodeDto,
+    PaneResizeDto, ProjectionCellsDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage,
     ServerStatusDto, SessionIdDto, SessionSnapshotDto, SplitAxisDto, TabActionDto, TabIdDto,
     TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
 };
@@ -1364,6 +1364,44 @@ impl Decode for PaneResizeDto {
     }
 }
 
+impl Encode for PaneGeometryDto {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        self.session_id.encode(out)?;
+        self.allocation_origin.0.encode(out)?;
+        self.allocation_origin.1.encode(out)?;
+        self.allocation_size.0.encode(out)?;
+        self.allocation_size.1.encode(out)?;
+        self.surface_size.0.encode(out)?;
+        self.surface_size.1.encode(out)?;
+        self.scale_factor.encode(out)?;
+        self.cell_width.encode(out)?;
+        self.line_height.encode(out)?;
+        self.ascent.encode(out)?;
+        self.underline_position.encode(out)?;
+        self.underline_thickness.encode(out)?;
+        self.strikethrough_position.encode(out)?;
+        self.strikethrough_thickness.encode(out)
+    }
+}
+impl Decode for PaneGeometryDto {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        Ok(Self {
+            session_id: SessionIdDto::decode(input)?,
+            allocation_origin: (f32::decode(input)?, f32::decode(input)?),
+            allocation_size: (u32::decode(input)?, u32::decode(input)?),
+            surface_size: (u32::decode(input)?, u32::decode(input)?),
+            scale_factor: f32::decode(input)?,
+            cell_width: f32::decode(input)?,
+            line_height: f32::decode(input)?,
+            ascent: f32::decode(input)?,
+            underline_position: f32::decode(input)?,
+            underline_thickness: f32::decode(input)?,
+            strikethrough_position: f32::decode(input)?,
+            strikethrough_thickness: f32::decode(input)?,
+        })
+    }
+}
+
 impl Encode for ClientMessage {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
         match self {
@@ -1444,6 +1482,10 @@ impl Encode for ClientMessage {
                 out.push(16);
                 seq.encode(out)?;
             }
+            Self::SetPaneGeometry(geometries) => {
+                out.push(17);
+                geometries.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -1496,6 +1538,9 @@ impl Decode for ClientMessage {
             16 => Ok(Self::Ping {
                 seq: u64::decode(input)?,
             }),
+            17 => Ok(Self::SetPaneGeometry(Vec::<PaneGeometryDto>::decode(
+                input,
+            )?)),
             other => Err(IpcError::Codec(format!("invalid ClientMessage {other}"))),
         }
     }

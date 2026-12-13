@@ -66,6 +66,7 @@ harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true }
 harbor-app = { workspace = true }
 harbor-app-ui = { workspace = true }
+harbor-ipc = { workspace = true }
 harbor-dev-dylib = { workspace = true, optional = true }
 harbor-widget = { workspace = true, features = ["winit"] }
 

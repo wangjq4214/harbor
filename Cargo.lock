@@ -839,6 +839,7 @@ dependencies = [
  "harbor-app-ui",
  "harbor-config",
  "harbor-dev-dylib",
+ "harbor-ipc",
  "harbor-pty",
  "harbor-terminal",
  "harbor-widget",

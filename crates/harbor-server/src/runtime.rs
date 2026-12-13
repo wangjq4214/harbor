@@ -630,6 +630,9 @@ fn run_server_loop(
                             let _ = client.send(&ServerMessage::Pong { seq });
                         }
                     }
+                    ClientMessage::SetPaneGeometry(geometries) => {
+                        workspace.set_pane_geometries(geometries);
+                    }
                 }
             }
             ServerControl::ClientDisconnected { client_id } => {

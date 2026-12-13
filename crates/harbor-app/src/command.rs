@@ -50,6 +50,10 @@ pub enum AppCommand {
     ExportDiagnostics,
     /// Internal presentation intent, deliberately absent from the command registry.
     DismissNotification(u64),
+    /// Internal disconnect-recovery intent, absent from the command registry.
+    RestartServer,
+    /// Internal disconnect-recovery intent, absent from the command registry.
+    ExitHarbor,
 }
 
 /// Workspace operations; explicit focus carries the complete original binding.

@@ -1,0 +1,146 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+
+use harbor_config::{Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_ipc::endpoint::InstallMode;
+use harbor_ipc::protocol::{
+    ConfigUpdateDto, HandshakeOutcome, PaneIdDto, PaneNodeDto, SessionIdDto, SessionSnapshotDto,
+    TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
+};
+use harbor_ipc::transport::{PipeListener, server_read_hello, server_send_hello};
+use harbor_terminal::Terminal;
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn test_endpoint(label: &str) -> PipeEndpoint {
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    PipeEndpoint {
+        pipe_name: format!(
+            r"\\.\pipe\harbor-client-test-{label}-{}-{seq}",
+            std::process::id()
+        ),
+        mode: InstallMode::Installed,
+    }
+}
+
+fn sample_snapshot() -> ServerMessage {
+    let mut term = Terminal::new_headless(4, 10);
+    term.put_str("hi");
+    let now = Instant::now();
+    let dto = TerminalProjectionDto::from_projection(term.read_update(now).projection(), true, now);
+    ServerMessage::WorkspaceSnapshot {
+        topology: WorkspaceTopologyDto {
+            tabs: vec![TabSummaryDto {
+                id: TabIdDto(1),
+                title: "pwsh".to_owned(),
+                focused_pane: PaneIdDto(1),
+                maximized_pane: None,
+                unread: false,
+                working_directory: None,
+                tree: PaneNodeDto::Leaf {
+                    pane_id: PaneIdDto(1),
+                    session_id: SessionIdDto(1),
+                },
+            }],
+            active_tab: Some(TabIdDto(1)),
+        },
+        sessions: vec![SessionSnapshotDto {
+            session_id: SessionIdDto(1),
+            title: "pwsh".to_owned(),
+            update_id: 1,
+            projection: dto,
+        }],
+        config: ConfigUpdateDto {
+            font_family: None,
+            font_size: 14.0,
+            palette: Palette::default(),
+            osc52_write: Osc52WritePolicy::Allow,
+            raw_keybindings: RawKeybindings::default(),
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn sibling_server_resolves_beside_client_exe() {
+    let client = Path::new(r"C:\Program Files\Harbor\harbor.exe");
+    assert_eq!(
+        resolve_sibling_server_exe(client).as_deref(),
+        Some(Path::new(r"C:\Program Files\Harbor\harbor-server.exe"))
+    );
+}
+
+#[test]
+fn connect_or_start_attaches_focuses_duplicate_and_detects_disconnect() {
+    let endpoint = test_endpoint("attach-focus-drop");
+    let pipe = endpoint.pipe_name.clone();
+    let (server_started_tx, server_started_rx) = mpsc::channel();
+    let (msg_tx, msg_rx) = mpsc::channel();
+    let (disc_tx, disc_rx) = mpsc::channel();
+
+    let server_handle = std::thread::spawn(move || {
+        let listener = PipeListener::bind(&pipe).expect("bind test pipe");
+        server_started_tx.send(()).unwrap();
+
+        // 1. Accept first client
+        let mut s1 = listener.accept().expect("accept s1");
+        let h1 = server_read_hello(&mut s1).expect("h1");
+        assert_eq!(h1.mode, ConnectMode::Attach);
+        server_send_hello(&mut s1, HandshakeOutcome::Accepted).expect("accept");
+        let (_r1, mut w1) = s1.try_split().expect("split s1");
+        write_message(&mut w1, &sample_snapshot()).expect("send snapshot");
+
+        // 2. Accept duplicate launch -> reply FocusedExisting and notify s1
+        let mut s2 = listener.accept().expect("accept s2");
+        let _h2 = server_read_hello(&mut s2).expect("h2");
+        server_send_hello(&mut s2, HandshakeOutcome::FocusedExisting).expect("focus");
+        write_message(&mut w1, &ServerMessage::FocusWindow).expect("send FocusWindow");
+
+        // 3. Drop writer abruptly to simulate unexpected server exit
+        drop(w1);
+    });
+
+    let outcome = connect_or_start_with(&endpoint, || {
+        server_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        Ok(())
+    })
+    .expect("connect first client");
+
+    let ConnectOutcome::Connected(pending) = outcome else {
+        panic!("expected Connected");
+    };
+    assert!(matches!(
+        pending.initial_snapshot,
+        ServerMessage::WorkspaceSnapshot { .. }
+    ));
+
+    let _managed = pending.into_managed_client(
+        move |msg| {
+            let _ = msg_tx.send(msg);
+        },
+        move |reason| {
+            let _ = disc_tx.send(reason);
+        },
+    );
+
+    // Duplicate launch returns FocusedExisting and does not open a window.
+    let dup = connect_or_start_with(&endpoint, || panic!("must not respawn when server up"))
+        .expect("connect dup");
+    assert!(matches!(dup, ConnectOutcome::FocusedExisting));
+
+    let focus = msg_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("receive FocusWindow");
+    assert_eq!(focus, ServerMessage::FocusWindow);
+
+    // Unexpected server drop triggers disconnect callback promptly.
+    let reason = disc_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("receive disconnect notification");
+    assert!(!reason.is_empty());
+
+    server_handle.join().expect("server thread");
+}
