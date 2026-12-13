@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md); [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md); [ADR 0045](../../adr/0045-gpu-independent-terminal-core-boundary.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,9 +31,9 @@ Implement the headless `harbor-server.exe` daemon that owns all terminal engines
 
 ## Acceptance
 
-- [ ] `harbor-server.exe` builds without `wgpu` or `winit` runtime dependencies in its binary execution path and runs headlessly on Windows.
-- [ ] Headless IPC client integration tests verify: (a) auto-creating a default tab on attach when 0 sessions exist, (b) PTY command execution continuing across client detach and reattach with full scrollback/output intact, (c) closing the last tab leaving the server alive with 0 sessions, (d) duplicate-launch focus signaling when a client is already attached, and (e) explicit Quit cleanly terminating child PTYs/Job Objects and exiting.
-- [ ] `config.toml` reload transactions apply to server-owned sessions and broadcast updated appearance/keybinding state to the attached client.
+- [x] `harbor-server.exe` builds without `wgpu` or `winit` runtime dependencies in its binary execution path and runs headlessly on Windows.
+- [x] Headless IPC client integration tests verify: (a) auto-creating a default tab on attach when 0 sessions exist, (b) PTY command execution continuing across client detach and reattach with full scrollback/output intact, (c) closing the last tab leaving the server alive with 0 sessions, (d) duplicate-launch focus signaling when a client is already attached, and (e) explicit Quit cleanly terminating child PTYs/Job Objects and exiting.
+- [x] `config.toml` reload transactions apply to server-owned sessions and broadcast updated appearance/keybinding state to the attached client.
 
 ## Out of Scope
 

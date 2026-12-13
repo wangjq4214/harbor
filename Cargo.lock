@@ -943,6 +943,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbor-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "harbor-config",
+ "harbor-ipc",
+ "harbor-pty",
+ "harbor-terminal",
+ "ico",
+ "image",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+ "winresource",
+]
+
+[[package]]
 name = "harbor-terminal"
 version = "0.1.0"
 dependencies = [
