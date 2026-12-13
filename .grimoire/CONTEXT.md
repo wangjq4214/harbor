@@ -789,3 +789,32 @@ Project domain concepts and terminology. Linked ADRs/specs retain detailed polic
 - **Relationships:**
   - references Diagnostic Capture
   - references Non-Mutating Configuration Migration
+
+### Harbor Server
+- **Definition:** The proposed resident Windows background daemon (`harbor-server.exe`) that owns `harbor-pty` child processes, VT parsing, `harbor-terminal` screen/scrollback state, `Terminal Tab Manager` tab/pane topology, configuration reload, and the `System Tray Host`, persisting across frontend window close until explicitly exited. See [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md).
+- **Synonyms:** harbor-server, Terminal Daemon, Resident Tray Daemon
+- **Relationships:**
+  - references Terminal
+  - references Terminal Tab Manager
+  - contains System Tray Host
+  - communicates with Harbor Client
+  - depends on Local IPC Transport
+
+### Harbor Client
+- **Definition:** The proposed thin Windows frontend executable (`harbor.exe`) owning OS window management, `harbor-widget` / `wgpu` rendering of server snapshots and deltas, input capture, and host-side UI effects while attaching to a single-window slot on `Harbor Server` and releasing GPU resources when closed. See [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md).
+- **Synonyms:** harbor, Frontend Client
+- **Relationships:**
+  - communicates with Harbor Server
+  - depends on Local IPC Transport
+  - depends on Runtime Host
+
+### Local IPC Transport
+- **Definition:** The proposed Windows Named Pipe communication channel connecting `Harbor Client` and `Harbor Server`, scoped per user and isolated by directory when `Portable Distribution Mode` (`harbor.portable`) is active. See [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md).
+- **Relationships:**
+  - references Portable Distribution Mode
+
+### System Tray Host
+- **Definition:** The proposed `Harbor Server`-owned Windows notification area icon and menu controller that remains visible even with zero active sessions, opens or focuses `Harbor Client`, triggers new tabs, and performs explicit server shutdown. See [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md).
+- **Relationships:**
+  - belongs to Harbor Server
+  - references Harbor Client
