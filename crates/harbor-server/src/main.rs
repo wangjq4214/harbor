@@ -29,12 +29,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> ServerOptions {
 }
 
 fn main() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
+    let _log_guard = harbor_server::diagnostics::init_tracing();
+    harbor_server::diagnostics::install_panic_hook();
 
     let options = parse_args(std::env::args().skip(1));
     run_server(options)

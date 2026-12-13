@@ -113,7 +113,7 @@ try {
             } else {
                 $env:RUSTFLAGS = ($previousRustFlags + ' -Ctarget-feature=+crt-static').Trim()
             }
-            & cargo build --locked --release --target x86_64-pc-windows-msvc --bin harbor
+            & cargo build --locked --release --target x86_64-pc-windows-msvc --package harbor --bin harbor --package harbor-server --bin harbor-server
             if ($LASTEXITCODE -ne 0) { throw 'Harbor x64 static-CRT release build failed.' }
         } finally {
             $env:RUSTFLAGS = $previousRustFlags
@@ -127,15 +127,22 @@ try {
     }
     $ReleaseDirectory = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
     $binary = Join-Path $ReleaseDirectory 'harbor.exe'
+    $serverBinary = Join-Path $ReleaseDirectory 'harbor-server.exe'
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing release binary: $binary" }
+    if (-not (Test-Path -LiteralPath $serverBinary -PathType Leaf)) { throw "Missing release binary: $serverBinary" }
     Assert-X64Image $binary -StaticCrt
+    Assert-X64Image $serverBinary -StaticCrt
     $binaryVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).ProductVersion
     if ($binaryVersion -cne $version) {
         throw "Release binary ProductVersion '$binaryVersion' does not match Cargo version '$version'. Rebuild rather than relabeling a stale binary."
     }
+    $serverVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($serverBinary).ProductVersion
+    if ($serverVersion -cne $version) {
+        throw "Release server binary ProductVersion '$serverVersion' does not match Cargo version '$version'. Rebuild rather than relabeling a stale binary."
+    }
 
     # One common file list, consumed unchanged by both package formats.
-    $payloadFiles = @('harbor.exe', 'conpty/conpty.dll',
+    $payloadFiles = @('harbor.exe', 'harbor-server.exe', 'conpty/conpty.dll',
         'conpty/x64/OpenConsole.exe', 'conpty/arm64/OpenConsole.exe',
         'conpty/x86/OpenConsole.exe', 'conpty/LICENSE', 'conpty/VERSION')
     $sourceRuntime = Join-Path $repoRoot 'third_party/conpty'
@@ -146,7 +153,7 @@ try {
     foreach ($relative in $payloadFiles) {
         $file = Join-Path $ReleaseDirectory $relative
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing required release payload: $relative" }
-        if ($relative -eq 'harbor.exe') { continue }
+        if ($relative -in @('harbor.exe', 'harbor-server.exe')) { continue }
         $runtimeRelative = $relative.Substring('conpty/'.Length)
         $pinnedRelative = $runtimeRelative
         if ($runtimeRelative -eq 'conpty.dll') { $pinnedRelative = 'x64/conpty.dll' }

@@ -12,6 +12,7 @@ use super::{
     resolve_log_dir,
 };
 
+const SERVER_LOG_FILE_NAME: &str = "harbor-server.log";
 pub(crate) const DEFAULT_BUNDLE_TAIL_BYTES: usize = 256 * 1024;
 static BUNDLE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -74,6 +75,62 @@ pub(crate) struct DiagnosticGpuSummary {
     pub(crate) device_type: Option<String>,
 }
 
+/// Sanitized background daemon status summary included in `summary.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DiagnosticServerSummary {
+    pub(crate) reachable: bool,
+    pub(crate) pid: Option<u32>,
+    pub(crate) tab_count: Option<usize>,
+    pub(crate) attached: Option<bool>,
+    pub(crate) portable: bool,
+}
+
+/// Non-blocking status probe of the running `harbor-server` instance (never auto-starts one).
+pub(crate) fn probe_server_status() -> DiagnosticServerSummary {
+    let endpoint = harbor_ipc::endpoint::resolve_pipe_name();
+    probe_server_status_at(&endpoint)
+}
+
+fn probe_server_status_at(
+    endpoint: &harbor_ipc::endpoint::PipeEndpoint,
+) -> DiagnosticServerSummary {
+    let is_portable = matches!(endpoint.mode, harbor_ipc::endpoint::InstallMode::Portable);
+    let Ok(mut stream) = harbor_ipc::transport::PipeStream::connect(
+        &endpoint.pipe_name,
+        std::time::Duration::from_millis(200),
+    ) else {
+        return DiagnosticServerSummary {
+            portable: is_portable,
+            ..DiagnosticServerSummary::default()
+        };
+    };
+    match harbor_ipc::transport::client_handshake(
+        &mut stream,
+        harbor_ipc::protocol::ConnectMode::ProbeStatus,
+    ) {
+        Ok(hello) => match hello.outcome {
+            harbor_ipc::protocol::HandshakeOutcome::Status(status) => DiagnosticServerSummary {
+                reachable: true,
+                pid: Some(status.server_pid),
+                tab_count: Some(status.tab_count),
+                attached: Some(status.attached),
+                portable: status.portable,
+            },
+            _ => DiagnosticServerSummary {
+                reachable: true,
+                pid: Some(hello.server_pid),
+                tab_count: None,
+                attached: None,
+                portable: is_portable,
+            },
+        },
+        Err(_) => DiagnosticServerSummary {
+            portable: is_portable,
+            ..DiagnosticServerSummary::default()
+        },
+    }
+}
+
 /// Sanitized configuration validation diagnostic included in `summary.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiagnosticConfigNotice {
@@ -103,6 +160,7 @@ pub(crate) struct DiagnosticBundleInput {
     pub(crate) portable: bool,
     pub(crate) config_diagnostics: Vec<DiagnosticConfigNotice>,
     pub(crate) gpu: DiagnosticGpuSummary,
+    pub(crate) server: DiagnosticServerSummary,
     pub(crate) windows_build: Option<u32>,
     pub(crate) conpty_dir: Option<PathBuf>,
     pub(crate) tail_cap_bytes: usize,
@@ -128,6 +186,7 @@ impl DiagnosticBundleInput {
             portable: harbor_config::is_portable_mode(),
             config_diagnostics,
             gpu: DiagnosticGpuSummary::default(),
+            server: probe_server_status(),
             windows_build: {
                 let build = crate::backdrop::os_build();
                 (build > 0).then_some(build)
@@ -240,7 +299,11 @@ fn copy_log_and_crash_tails(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name == LOG_FILE_NAME || name.starts_with(&format!("{LOG_FILE_NAME}.")) {
+        if name == LOG_FILE_NAME
+            || name.starts_with(&format!("{LOG_FILE_NAME}."))
+            || name == SERVER_LOG_FILE_NAME
+            || name.starts_with(&format!("{SERVER_LOG_FILE_NAME}."))
+        {
             log_candidates.push((name, path));
         } else if name.starts_with(CRASH_FILE_PREFIX) && name.ends_with(CRASH_FILE_SUFFIX) {
             crash_candidates.push((name, path));
@@ -392,6 +455,46 @@ fn render_summary_json(
     out.push_str(&format!(
         "    \"device_type\": {}\n",
         json_opt_str(input.gpu.device_type.as_deref())
+    ));
+    out.push_str("  },\n");
+
+    out.push_str("  \"server\": {\n");
+    out.push_str(&format!(
+        "    \"reachable\": {},\n",
+        if input.server.reachable {
+            "true"
+        } else {
+            "false"
+        }
+    ));
+    out.push_str(&format!(
+        "    \"pid\": {},\n",
+        input
+            .server
+            .pid
+            .map_or_else(|| "null".to_owned(), |pid| pid.to_string())
+    ));
+    out.push_str(&format!(
+        "    \"tab_count\": {},\n",
+        input
+            .server
+            .tab_count
+            .map_or_else(|| "null".to_owned(), |count| count.to_string())
+    ));
+    out.push_str(&format!(
+        "    \"attached\": {},\n",
+        input.server.attached.map_or_else(
+            || "null".to_owned(),
+            |b| if b { "true" } else { "false" }.to_owned()
+        )
+    ));
+    out.push_str(&format!(
+        "    \"portable\": {}\n",
+        if input.server.portable {
+            "true"
+        } else {
+            "false"
+        }
     ));
     out.push_str("  },\n");
 

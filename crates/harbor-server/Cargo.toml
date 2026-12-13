@@ -12,6 +12,7 @@ harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true, default-features = false }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [target."cfg(windows)".dependencies]

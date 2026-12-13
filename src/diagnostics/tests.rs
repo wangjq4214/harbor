@@ -173,6 +173,12 @@ fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction()
     big_log.push_str(&"x".repeat(200));
     big_log.push_str(tail);
     fs::write(log_dir.join("harbor.log"), big_log.as_bytes()).unwrap();
+    fs::write(log_dir.join("harbor-server.log"), b"{\"server\":\"ok\"}\n").unwrap();
+    fs::write(
+        log_dir.join("crash-server-20261213-000000Z-0000.log"),
+        b"Harbor Server Crash Report\n",
+    )
+    .unwrap();
     let crash_path =
         persist_crash_record_in_dir(&log_dir, "startup", "bad config", "details", 10).unwrap();
 
@@ -200,6 +206,13 @@ fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction()
             backend: Some("Dx12".to_owned()),
             device_type: Some("DiscreteGpu".to_owned()),
         },
+        server: DiagnosticServerSummary {
+            reachable: true,
+            pid: Some(4321),
+            tab_count: Some(2),
+            attached: Some(true),
+            portable: false,
+        },
         windows_build: Some(26100),
         conpty_dir: Some(conpty_dir),
         tail_cap_bytes: 128,
@@ -210,6 +223,9 @@ fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction()
 
     let summary_text = fs::read_to_string(bundle.join("summary.json")).unwrap();
     assert!(summary_text.contains("\"harbor_version\":"));
+    assert!(summary_text.contains("\"server\": {"));
+    assert!(summary_text.contains("\"pid\": 4321"));
+    assert!(summary_text.contains("\"tab_count\": 2"));
     assert!(summary_text.contains("\"version\": \"1.22.260204002\""));
     assert!(summary_text.contains("\"windows_build\": 26100"));
     assert!(summary_text.contains("\"truncated\": true"));
@@ -224,6 +240,12 @@ fn export_diagnostic_bundle_copies_bounded_tails_and_enforces_strict_redaction()
 
     let crash_name = crash_path.file_name().unwrap();
     assert!(bundle.join(crash_name).exists());
+    assert!(bundle.join("harbor-server.log").exists());
+    assert!(
+        bundle
+            .join("crash-server-20261213-000000Z-0000.log")
+            .exists()
+    );
     assert!(!bundle.join("config.toml").exists());
 }
 
@@ -271,6 +293,7 @@ fn bundle_export_with_active_terminal_scrollback_and_clipboard_sentinels_never_l
         portable: false,
         config_diagnostics: Vec::new(),
         gpu: DiagnosticGpuSummary::default(),
+        server: DiagnosticServerSummary::default(),
         windows_build: None,
         conpty_dir: None,
         tail_cap_bytes: DEFAULT_BUNDLE_TAIL_BYTES,

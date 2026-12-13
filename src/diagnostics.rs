@@ -11,7 +11,8 @@ mod bundle;
 
 pub(crate) use bundle::{
     CliAction, DEFAULT_BUNDLE_TAIL_BYTES, DiagnosticBundleInput, DiagnosticConfigNotice,
-    DiagnosticGpuSummary, export_diagnostic_bundle, parse_cli_args,
+    DiagnosticGpuSummary, DiagnosticServerSummary, export_diagnostic_bundle, parse_cli_args,
+    probe_server_status,
 };
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};

@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md); [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md); [ADR 0057](../../adr/0057-windows-installation-and-portable-isolation.md); [ADR 0113](../../adr/0113-diagnostics-crash-reporting-and-release-readiness.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,9 +30,9 @@ Update Windows packaging (MSI installer, Portable ZIP, and `justfile` workflows)
 
 ## Acceptance
 
-- [ ] Both MSI and Portable ZIP build outputs contain `harbor.exe`, `harbor-server.exe`, and required ConPTY runtime files; `justfile` dev/run/package recipes work with both binaries.
-- [ ] `harbor-server.exe` writes bounded logs and redacted crash records, and `harbor --diagnostics` includes both client and server summary/log tails without terminal contents or secrets.
-- [ ] All 7 End-to-End Test scenarios in [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md) pass on Windows.
+- [x] Both MSI and Portable ZIP build outputs contain `harbor.exe`, `harbor-server.exe`, and required ConPTY runtime files; `justfile` dev/run/package recipes work with both binaries.
+- [x] `harbor-server.exe` writes bounded logs and redacted crash records, and `harbor --diagnostics` includes both client and server summary/log tails without terminal contents or secrets.
+- [x] All 7 End-to-End Test scenarios in [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md) pass on Windows.
 
 ## Out of Scope
 

@@ -1092,7 +1092,7 @@ impl RemoteSessionCoordinator {
                 AppCommand::ExportDiagnostics => {
                     let adapter = host.shared_gpu().adapter_info();
                     let (config_path, _) = harbor_config::load_with_path();
-                    let input = crate::diagnostics::DiagnosticBundleInput {
+                    let mut input = crate::diagnostics::DiagnosticBundleInput {
                         log_dir: crate::diagnostics::active_log_dir(),
                         output_parent: None,
                         config_path,
@@ -1104,6 +1104,7 @@ impl RemoteSessionCoordinator {
                             backend: Some(format!("{:?}", adapter.backend)),
                             device_type: Some(format!("{:?}", adapter.device_type)),
                         },
+                        server: crate::diagnostics::DiagnosticServerSummary::default(),
                         windows_build: {
                             let build = crate::backdrop::os_build();
                             (build > 0).then_some(build)
@@ -1117,6 +1118,7 @@ impl RemoteSessionCoordinator {
                     let _ = std::thread::Builder::new()
                         .name("harbor-diagnostics-export".into())
                         .spawn(move || {
+                            input.server = crate::diagnostics::probe_server_status();
                             let outcome = crate::diagnostics::export_diagnostic_bundle(&input);
                             let _ = proxy.send_event(AppEvent::DiagnosticsExported(outcome));
                         });

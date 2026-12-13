@@ -1,6 +1,7 @@
 //! Headless Harbor background daemon owning PTYs, terminal engines, workspaces, and config reload.
 
 pub mod config_watch;
+pub mod diagnostics;
 pub mod runtime;
 #[cfg(windows)]
 pub mod tray;
