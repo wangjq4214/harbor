@@ -197,6 +197,20 @@ fn run_server_loop(
     })
     .ok();
 
+    #[cfg(windows)]
+    let mut tray_handle =
+        if options.enable_tray && std::env::var_os("HARBOR_SERVER_NO_TRAY").is_none() {
+            match crate::tray::TrayHandle::start(control_tx.clone(), portable) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    tracing::warn!(%err, "failed to initialize system tray icon");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
     let quitting = Arc::new(AtomicBool::new(false));
 
     // Spawn accept loop thread.
@@ -696,18 +710,41 @@ fn run_server_loop(
                 }
             },
             ServerControl::TrayOpenOrFocus => {
-                // Wired in T0003 when tray host is added; if attached, focus now.
+                let mut focused = false;
                 if let Some(client) = attached.as_mut() {
-                    let _ = client.send(&ServerMessage::FocusWindow);
+                    if client.send(&ServerMessage::FocusWindow) {
+                        focused = true;
+                    } else if let Some(dead) = attached.take() {
+                        dead.close();
+                    }
+                }
+                if !focused {
+                    if let Err(err) = workspace.ensure_default_tab(&control_tx) {
+                        tracing::warn!(%err, "tray open failed to create default tab");
+                    }
+                    spawn_sibling_frontend(options.pipe_override.as_deref());
                 }
             }
             ServerControl::TrayNewTab => {
-                let _ = workspace.create_tab(None, &control_tx);
-                if let Some(client) = attached.as_mut() {
-                    let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                        workspace.topology(),
-                    ));
-                    let _ = client.send(&ServerMessage::FocusWindow);
+                if let Err(err) = workspace.create_tab(None, &control_tx) {
+                    tracing::warn!(%err, "tray new tab failed");
+                } else {
+                    let mut notified = false;
+                    if let Some(client) = attached.as_mut() {
+                        let ok = client.send(&ServerMessage::WorkspaceTopologyChanged(
+                            workspace.topology(),
+                        )) && client.send(&ServerMessage::HostEffect(
+                            HostEffectDto::SetWindowTitle(workspace.active_window_title()),
+                        )) && client.send(&ServerMessage::FocusWindow);
+                        if ok {
+                            notified = true;
+                        } else if let Some(dead) = attached.take() {
+                            dead.close();
+                        }
+                    }
+                    if !notified {
+                        spawn_sibling_frontend(options.pipe_override.as_deref());
+                    }
                 }
             }
             ServerControl::TrayQuit | ServerControl::Shutdown => {
@@ -717,6 +754,10 @@ fn run_server_loop(
                     client.close();
                 }
                 workspace.retire_all();
+                #[cfg(windows)]
+                if let Some(mut tray) = tray_handle.take() {
+                    tray.shutdown();
+                }
                 listener.shutdown();
                 break;
             }
@@ -724,7 +765,36 @@ fn run_server_loop(
     }
 
     quitting.store(true, Ordering::Release);
+    #[cfg(windows)]
+    if let Some(mut tray) = tray_handle.take() {
+        tray.shutdown();
+    }
     listener.shutdown();
     let _ = accept_handle.join();
     Ok(())
+}
+
+fn spawn_sibling_frontend(pipe_override: Option<&str>) {
+    #[cfg(windows)]
+    {
+        let Ok(current_exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(frontend) = crate::tray::resolve_sibling_frontend_exe(&current_exe) else {
+            return;
+        };
+        if !frontend.is_file() {
+            tracing::warn!(path = %frontend.display(), "sibling harbor.exe not found");
+            return;
+        }
+        let mut cmd = std::process::Command::new(&frontend);
+        if let Some(pipe) = pipe_override {
+            cmd.env(harbor_ipc::endpoint::PIPE_ENV_VAR, pipe);
+        }
+        if let Err(err) = cmd.spawn() {
+            tracing::warn!(%err, path = %frontend.display(), "failed to spawn sibling harbor.exe");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pipe_override;
 }

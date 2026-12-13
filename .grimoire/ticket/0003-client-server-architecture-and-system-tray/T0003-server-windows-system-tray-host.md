@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0061](../../spec/0061-client-server-architecture-and-system-tray.md); [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,11 +29,11 @@ Add the resident Windows notification area (system tray) icon and context menu i
 
 ## Acceptance
 
-- [ ] Starting `harbor-server.exe` displays the Harbor system tray icon in the Windows notification area, and the icon persists when 0 sessions remain and after `harbor.exe` closes.
-- [ ] Left-clicking / double-clicking the tray icon or selecting **Open / Focus Window** spawns sibling `harbor.exe` when detached or sends a focus/restore signal when already attached.
-- [ ] Selecting **New Tab** creates a new terminal tab and opens/focuses `harbor.exe`.
-- [ ] Selecting **Quit Harbor** terminates all active sessions, closes any attached `harbor.exe`, removes the tray icon (`NIM_DELETE`), and exits `harbor-server.exe` with exit code 0.
-- [ ] Explorer restart (`TaskbarCreated`) re-registers the tray icon cleanly without duplicating icons.
+- [x] Starting `harbor-server.exe` displays the Harbor system tray icon in the Windows notification area, and the icon persists when 0 sessions remain and after `harbor.exe` closes.
+- [x] Left-clicking / double-clicking the tray icon or selecting **Open / Focus Window** spawns sibling `harbor.exe` when detached or sends a focus/restore signal when already attached.
+- [x] Selecting **New Tab** creates a new terminal tab and opens/focuses `harbor.exe`.
+- [x] Selecting **Quit Harbor** terminates all active sessions, closes any attached `harbor.exe`, removes the tray icon (`NIM_DELETE`), and exits `harbor-server.exe` with exit code 0.
+- [x] Explorer restart (`TaskbarCreated`) re-registers the tray icon cleanly without duplicating icons.
 
 ## Out of Scope
 

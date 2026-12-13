@@ -2,6 +2,8 @@
 
 pub mod config_watch;
 pub mod runtime;
+#[cfg(windows)]
+pub mod tray;
 pub mod workspace;
 
 pub use runtime::{ServerHandle, ServerOptions, run_server, spawn_server_in_process};
