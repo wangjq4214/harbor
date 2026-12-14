@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0058](../../spec/0058-transport-gated-static-kitty-graphics.md), GitHub Issues #163 and #177, [ADR 0118](../../adr/0118-transport-gated-static-kitty-graphics.md), [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,10 +28,10 @@ Upgrade `harbor-ipc` to `PROTOCOL_VERSION` 3 to transport lightweight placement 
 
 ## Acceptance
 
-- [ ] `harbor-ipc` `PROTOCOL_VERSION` is bumped to `3` with roundtrip codec tests for placement descriptors and image blob/eviction messages well within `MAX_FRAME_BYTES`.
-- [ ] `harbor-server` transfers active image blobs incrementally and resyncs surviving images cleanly after client detach and reattach.
-- [ ] Stale-session image updates/evictions and pane/session close cleanup never leak across panes or retain closed-session images.
-- [ ] `harbor-ipc`, `harbor-server`, and `harbor-app` tests pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-ipc -p harbor-server -p harbor-app`.
+- [x] `harbor-ipc` `PROTOCOL_VERSION` is bumped to `3` with roundtrip codec tests for placement descriptors and image blob/eviction messages well within `MAX_FRAME_BYTES`.
+- [x] `harbor-server` transfers active image blobs incrementally and resyncs surviving images cleanly after client detach and reattach.
+- [x] Stale-session image updates/evictions and pane/session close cleanup never leak across panes or retain closed-session images.
+- [x] `harbor-ipc`, `harbor-server`, and `harbor-app` tests pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-ipc -p harbor-server -p harbor-app`.
 
 ## Out of Scope
 

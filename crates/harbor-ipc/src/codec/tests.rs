@@ -205,6 +205,11 @@ fn client_and_server_messages_round_trip_all_variants() {
         },
         ClientMessage::SetBackdropAvailable(true),
         ClientMessage::Ping { seq: 11 },
+        ClientMessage::RequestImageData {
+            session_id: SessionIdDto(1),
+            image_id: 7,
+            image_revision: 3,
+        },
     ];
 
     for msg in client_msgs {
@@ -266,6 +271,18 @@ fn client_and_server_messages_round_trip_all_variants() {
             spans: vec![(10, 2, 8)],
         },
         ServerMessage::Pong { seq: 11 },
+        ServerMessage::TerminalImageData {
+            session_id: SessionIdDto(1),
+            image_id: 7,
+            image_revision: 3,
+            width: 2,
+            height: 1,
+            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        },
+        ServerMessage::TerminalImageEvict {
+            session_id: SessionIdDto(1),
+            image_ids: vec![7, 8],
+        },
     ];
 
     for msg in server_msgs {
@@ -295,10 +312,10 @@ fn client_and_server_messages_round_trip_all_variants() {
 }
 
 #[test]
-fn protocol_v2_round_trips_rich_keyboard_metadata_and_modifier_keys() {
+fn protocol_v3_round_trips_rich_keyboard_and_kitty_image_sync() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 2);
+    assert_eq!(crate::PROTOCOL_VERSION, 3);
 
     let all_new_keys = [
         TerminalKey::CapsLock,
@@ -382,4 +399,59 @@ fn protocol_v2_round_trips_rich_keyboard_metadata_and_modifier_keys() {
     write_message(&mut buf, &key_up).unwrap();
     let decoded: ClientMessage = read_message(&mut &buf[..]).unwrap();
     assert_eq!(decoded, key_up);
+
+    // Verify TerminalProjectionDto carries lightweight placement descriptors without pixels.
+    let mut term = Terminal::new_headless(6, 12);
+    let now = Instant::now();
+    term.put_bytes(b"\x1b_Ga=T,i=5,f=32,s=1,v=1,p=2,c=3,r=2,z=-4;AQIDBA==\x1b\\");
+    let update = term.read_update(now);
+    let dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    assert_eq!(dto.image_placements.len(), 1);
+    assert_eq!(dto.image_placements[0].image_id, 5);
+    assert_eq!(dto.image_placements[0].z_band, PlacementZBandDto::BelowText);
+
+    let msg = ServerMessage::TerminalUpdate {
+        session_id: SessionIdDto(1),
+        update_id: 1,
+        projection: dto,
+    };
+    let mut pbuf = Vec::new();
+    write_message(&mut pbuf, &msg).unwrap();
+    let ServerMessage::TerminalUpdate { projection, .. } =
+        read_message::<_, ServerMessage>(&mut &pbuf[..]).unwrap()
+    else {
+        panic!("expected TerminalUpdate");
+    };
+    let (roundtripped, _) = projection.into_projection(None, now).unwrap();
+    assert_eq!(roundtripped.image_placements, update.image_placements);
+    assert_eq!(
+        roundtripped.image_inventory_revision,
+        update.image_inventory_revision
+    );
+
+    // 16 MiB TerminalImageData stays safely under MAX_FRAME_BYTES (64 MiB).
+    let max_blob = ServerMessage::TerminalImageData {
+        session_id: SessionIdDto(1),
+        image_id: 5,
+        image_revision: 1,
+        width: 2048,
+        height: 2048,
+        rgba: vec![7; 2048 * 2048 * 4],
+    };
+    let mut bbuf = Vec::new();
+    write_message(&mut bbuf, &max_blob).unwrap();
+    assert!(bbuf.len() < MAX_FRAME_BYTES);
+    let decoded_blob: ServerMessage = read_message(&mut &bbuf[..]).unwrap();
+    assert_eq!(decoded_blob, max_blob);
+
+    // Reject oversized dimensions during encode/decode.
+    let bad_blob = ServerMessage::TerminalImageData {
+        session_id: SessionIdDto(1),
+        image_id: 5,
+        image_revision: 1,
+        width: 4097,
+        height: 1,
+        rgba: vec![0; 4097 * 4],
+    };
+    assert!(write_message(&mut Vec::new(), &bad_blob).is_err());
 }

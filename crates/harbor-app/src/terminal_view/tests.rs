@@ -1720,3 +1720,67 @@ fn should_give_app_shortcuts_precedence_and_isolate_modal_gate_under_kitty_mode(
         "ADR 0111 modal overlay must isolate Kitty-enabled terminal from key and IME events"
     );
 }
+
+#[test]
+fn remote_terminal_handle_caches_evicts_and_clears_images_on_retire() {
+    use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
+
+    let (bridge, remote) = TerminalWidgetBridge::new_remote(
+        ExternalDrawId::new(1),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+
+    // Reject mismatched byte length / invalid dimensions.
+    assert!(!remote.upsert_image(1, 1, 2, 2, vec![0; 4]));
+    assert!(!remote.upsert_image(1, 1, 4097, 1, vec![0; 4097 * 4]));
+
+    // Insert valid image and verify stale revision is ignored while newer overwrites.
+    assert!(remote.upsert_image(5, 2, 1, 1, vec![10, 20, 30, 40]));
+    assert!(!remote.upsert_image(5, 1, 1, 1, vec![99, 99, 99, 99]));
+    let cached = remote.image_data(5, 2).expect("cached rev 2");
+    assert_eq!(cached.rgba, vec![10, 20, 30, 40]);
+
+    // Missing image request deduplication.
+    let desc = ImagePlacementDescriptor {
+        image_id: 7,
+        image_revision: 3,
+        placement_id: 1,
+        placement_order: 1,
+        z_index: 0,
+        z_band: PlacementZBand::AboveText,
+        row: 0,
+        col: 0,
+        cols: 2,
+        rows: 2,
+        cell_x_offset: 0,
+        cell_y_offset: 0,
+        src_x: 0,
+        src_y: 0,
+        src_width: 1,
+        src_height: 1,
+        image_width: 1,
+        image_height: 1,
+        clip_row_start: 0,
+        clip_row_end: 2,
+        clip_col_start: 0,
+        clip_col_end: 2,
+    };
+    assert_eq!(
+        remote.take_missing_image_requests(std::slice::from_ref(&desc)),
+        vec![(7, 3)]
+    );
+    assert!(remote.take_missing_image_requests(&[desc]).is_empty());
+
+    // Eviction removes targeted image IDs.
+    assert!(remote.evict_images(&[5]));
+    assert!(remote.image_data(5, 2).is_none());
+
+    // Re-insert and verify bridge.retire() clears all remote image cache entries.
+    assert!(remote.upsert_image(8, 1, 1, 1, vec![1, 2, 3, 4]));
+    bridge.retire();
+    assert!(remote.image_data(8, 1).is_none());
+}

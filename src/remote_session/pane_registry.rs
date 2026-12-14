@@ -220,6 +220,7 @@ impl RemotePaneRegistry {
         self.panes.retain(|sid, entry| {
             let keep = live_ids.contains(sid);
             if !keep {
+                entry.remote.clear_images();
                 entry.bridge.retire();
             }
             keep
@@ -463,6 +464,51 @@ impl RemotePaneRegistry {
         if let Some(entry) = self.panes.get(session_id) {
             entry.remote.set_highlight_spans(Vec::new());
         }
+    }
+
+    pub(super) fn apply_image_data(
+        &self,
+        session_id: SessionIdDto,
+        image_id: u32,
+        image_revision: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> bool {
+        let Some(entry) = self.panes.get(&session_id) else {
+            return false;
+        };
+        entry
+            .remote
+            .upsert_image(image_id, image_revision, width, height, rgba)
+    }
+
+    pub(super) fn evict_images(&self, session_id: SessionIdDto, image_ids: &[u32]) -> bool {
+        let Some(entry) = self.panes.get(&session_id) else {
+            return false;
+        };
+        entry.remote.evict_images(image_ids)
+    }
+
+    pub(super) fn clear_all_images(&self) {
+        for entry in self.panes.values() {
+            entry.remote.clear_images();
+        }
+    }
+
+    pub(super) fn collect_missing_image_requests(&self) -> Vec<(SessionIdDto, u32, u64)> {
+        let mut requests = Vec::new();
+        for (&session_id, entry) in &self.panes {
+            if let Some(proj) = entry.remote.latest_projection() {
+                for (image_id, image_revision) in entry
+                    .remote
+                    .take_missing_image_requests(&proj.image_placements)
+                {
+                    requests.push((session_id, image_id, image_revision));
+                }
+            }
+        }
+        requests
     }
 }
 

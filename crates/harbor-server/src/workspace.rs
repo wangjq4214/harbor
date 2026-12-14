@@ -51,12 +51,56 @@ struct ServerSession {
     size: TerminalSize,
     next_update_id: u64,
     pending_updates: BTreeMap<u64, TerminalUpdate>,
+    synced_images: HashMap<u32, u64>,
 }
 
 impl ServerSession {
     fn retire(&mut self) {
         self.pending_updates.clear();
+        self.synced_images.clear();
         self.terminal.retire_session();
+    }
+
+    fn collect_image_sync_messages(&mut self) -> Vec<ServerMessage> {
+        let current = self.terminal.image_revisions();
+        let current_ids: std::collections::HashSet<u32> =
+            current.iter().map(|&(id, _)| id).collect();
+        let mut evicted_ids: Vec<u32> = self
+            .synced_images
+            .keys()
+            .copied()
+            .filter(|id| !current_ids.contains(id))
+            .collect();
+        evicted_ids.sort_unstable();
+        for &id in &evicted_ids {
+            self.synced_images.remove(&id);
+        }
+
+        let mut msgs = Vec::new();
+        if !evicted_ids.is_empty() {
+            msgs.push(ServerMessage::TerminalImageEvict {
+                session_id: self.id,
+                image_ids: evicted_ids,
+            });
+        }
+
+        for (image_id, rev) in current {
+            if self.synced_images.get(&image_id) == Some(&rev) {
+                continue;
+            }
+            if let Some(decoded) = self.terminal.image_data(image_id) {
+                self.synced_images.insert(image_id, rev);
+                msgs.push(ServerMessage::TerminalImageData {
+                    session_id: self.id,
+                    image_id,
+                    image_revision: rev,
+                    width: decoded.width,
+                    height: decoded.height,
+                    rgba: decoded.rgba.clone(),
+                });
+            }
+        }
+        msgs
     }
 
     fn record_update(&mut self, update: TerminalUpdate) -> u64 {
@@ -110,6 +154,7 @@ impl ServerSession {
 /// Outcome of draining PTY output and events for one session.
 pub struct DrainOutcome {
     pub terminal_update: Option<ServerMessage>,
+    pub image_messages: Vec<ServerMessage>,
     pub host_effects: Vec<HostEffectDto>,
     pub topology_changed: bool,
     pub more_pending: bool,
@@ -258,6 +303,7 @@ impl ServerWorkspace {
                 size,
                 next_update_id: 1,
                 pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
             },
         );
         Ok(session_id)
@@ -695,6 +741,57 @@ impl ServerWorkspace {
         Some(session.capture_terminal_update(now, true))
     }
 
+    pub fn reset_client_image_sync(&mut self) {
+        for session in self.sessions.values_mut() {
+            session.synced_images.clear();
+        }
+    }
+
+    pub fn collect_all_image_sync_messages(&mut self) -> Vec<ServerMessage> {
+        let mut msgs = Vec::new();
+        for session in self.sessions.values_mut() {
+            msgs.extend(session.collect_image_sync_messages());
+        }
+        msgs
+    }
+
+    pub fn collect_session_image_sync_messages(
+        &mut self,
+        session_id: SessionIdDto,
+    ) -> Vec<ServerMessage> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Vec::new();
+        };
+        session.collect_image_sync_messages()
+    }
+
+    pub fn handle_request_image_data(
+        &mut self,
+        session_id: SessionIdDto,
+        image_id: u32,
+        _requested_revision: u64,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        if session.terminal.is_session_closed() {
+            return None;
+        }
+        let rev = session
+            .terminal
+            .image_revisions()
+            .into_iter()
+            .find_map(|(id, rev)| (id == image_id).then_some(rev))?;
+        let decoded = session.terminal.image_data(image_id)?;
+        session.synced_images.insert(image_id, rev);
+        Some(ServerMessage::TerminalImageData {
+            session_id,
+            image_id,
+            image_revision: rev,
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.rgba.clone(),
+        })
+    }
+
     pub fn drain_session_output(
         &mut self,
         session_id: SessionIdDto,
@@ -715,6 +812,7 @@ impl ServerWorkspace {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return DrainOutcome {
                 terminal_update: None,
+                image_messages: Vec::new(),
                 host_effects: Vec::new(),
                 topology_changed: false,
                 more_pending: false,
@@ -791,6 +889,12 @@ impl ServerWorkspace {
             topology_changed = true;
         }
 
+        let image_messages = if client_attached {
+            session.collect_image_sync_messages()
+        } else {
+            Vec::new()
+        };
+
         let terminal_update = if client_attached {
             let update = session.terminal.read_update(now);
             let has_damage = match &update.damage {
@@ -805,6 +909,7 @@ impl ServerWorkspace {
 
         DrainOutcome {
             terminal_update,
+            image_messages,
             host_effects,
             topology_changed,
             more_pending,
@@ -1185,5 +1290,122 @@ fn normalize_shell_title(title: String, shell_fallback: &str) -> String {
         shell_fallback.to_owned()
     } else {
         title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
+        let mut ws = ServerWorkspace::new(
+            None,
+            harbor_config::SettingsLoad {
+                settings: harbor_config::Settings::default(),
+                diagnostics: Vec::new(),
+            },
+        );
+        let sid = SessionIdDto(42);
+        let tab_id = TabIdDto(1);
+        let pane_id = PaneIdDto(1);
+        let term = Terminal::new_headless(8, 20);
+        ws.sessions.insert(
+            sid,
+            ServerSession {
+                id: sid,
+                terminal: term,
+                title: "pwsh".to_owned(),
+                shell_fallback: "pwsh".to_owned(),
+                working_directory: None,
+                unread: false,
+                size: TerminalSize { rows: 8, cols: 20 },
+                next_update_id: 1,
+                pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
+            },
+        );
+        ws.tabs.push(ServerTab {
+            id: tab_id,
+            focused_pane: pane_id,
+            maximized_pane: None,
+            tree: PaneNodeDto::Leaf {
+                pane_id,
+                session_id: sid,
+            },
+            panes: vec![ServerPane {
+                id: pane_id,
+                session_id: sid,
+            }],
+        });
+        ws.active_tab = Some(tab_id);
+        (ws, sid)
+    }
+
+    #[test]
+    fn incremental_image_sync_reattach_resync_and_stale_session_rejection() {
+        let (mut ws, sid) = test_workspace_with_headless_session();
+
+        // Feed a Kitty graphics image transmit + display into the server session.
+        ws.sessions
+            .get_mut(&sid)
+            .unwrap()
+            .terminal
+            .put_bytes(b"\x1b_Ga=T,i=9,f=32,s=1,v=1,c=2,r=2;AQIDBA==\x1b\\");
+
+        // Initial incremental sync emits TerminalImageData once; second poll emits nothing.
+        let initial = ws.collect_all_image_sync_messages();
+        assert_eq!(initial.len(), 1);
+        assert!(matches!(
+            &initial[0],
+            ServerMessage::TerminalImageData {
+                session_id,
+                image_id: 9,
+                width: 1,
+                height: 1,
+                rgba,
+                ..
+            } if *session_id == sid && rgba == &[1, 2, 3, 4]
+        ));
+        assert!(ws.collect_all_image_sync_messages().is_empty());
+
+        // Simulate client detach -> reset_client_image_sync -> reattach -> surviving image resyncs.
+        ws.reset_client_image_sync();
+        let resync = ws.collect_all_image_sync_messages();
+        assert_eq!(resync.len(), 1);
+        assert!(matches!(
+            &resync[0],
+            ServerMessage::TerminalImageData {
+                session_id,
+                image_id: 9,
+                ..
+            } if *session_id == sid
+        ));
+
+        // On-demand request succeeds for live session and rejects stale session IDs.
+        assert!(ws.handle_request_image_data(sid, 9, 1).is_some());
+        assert!(
+            ws.handle_request_image_data(SessionIdDto(999), 9, 1)
+                .is_none()
+        );
+
+        // Deleting with free_data emits TerminalImageEvict.
+        ws.sessions
+            .get_mut(&sid)
+            .unwrap()
+            .terminal
+            .put_bytes(b"\x1b_Ga=d,d=I,i=9\x1b\\");
+        let evict = ws.collect_all_image_sync_messages();
+        assert_eq!(
+            evict,
+            vec![ServerMessage::TerminalImageEvict {
+                session_id: sid,
+                image_ids: vec![9],
+            }]
+        );
+
+        // Removing the pane retires the session and rejects subsequent image requests.
+        let (removed, last_closed) = ws.remove_session_pane(sid);
+        assert!(removed && last_closed);
+        assert!(ws.handle_request_image_data(sid, 9, 1).is_none());
     }
 }

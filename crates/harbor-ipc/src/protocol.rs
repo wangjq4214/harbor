@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
     Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
     SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
@@ -178,6 +179,116 @@ pub enum ProjectionCellsDto {
     Delta(Vec<DirtyCellRunDto>),
 }
 
+/// Wire z-order band mirroring `harbor_terminal::graphics::PlacementZBand`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlacementZBandDto {
+    BelowText,
+    AboveText,
+}
+
+impl From<PlacementZBand> for PlacementZBandDto {
+    fn from(band: PlacementZBand) -> Self {
+        match band {
+            PlacementZBand::BelowText => Self::BelowText,
+            PlacementZBand::AboveText => Self::AboveText,
+        }
+    }
+}
+
+impl From<PlacementZBandDto> for PlacementZBand {
+    fn from(band: PlacementZBandDto) -> Self {
+        match band {
+            PlacementZBandDto::BelowText => Self::BelowText,
+            PlacementZBandDto::AboveText => Self::AboveText,
+        }
+    }
+}
+
+/// Lightweight wire descriptor for a visible Kitty image placement (no RGBA pixels).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImagePlacementDescriptorDto {
+    pub image_id: u32,
+    pub image_revision: u64,
+    pub placement_id: u32,
+    pub placement_order: u64,
+    pub z_index: i32,
+    pub z_band: PlacementZBandDto,
+    pub row: i32,
+    pub col: i32,
+    pub cols: u32,
+    pub rows: u32,
+    pub cell_x_offset: u32,
+    pub cell_y_offset: u32,
+    pub src_x: u32,
+    pub src_y: u32,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub clip_row_start: u32,
+    pub clip_row_end: u32,
+    pub clip_col_start: u32,
+    pub clip_col_end: u32,
+}
+
+impl From<&ImagePlacementDescriptor> for ImagePlacementDescriptorDto {
+    fn from(desc: &ImagePlacementDescriptor) -> Self {
+        Self {
+            image_id: desc.image_id,
+            image_revision: desc.image_revision,
+            placement_id: desc.placement_id,
+            placement_order: desc.placement_order,
+            z_index: desc.z_index,
+            z_band: desc.z_band.into(),
+            row: desc.row,
+            col: desc.col,
+            cols: desc.cols,
+            rows: desc.rows,
+            cell_x_offset: desc.cell_x_offset,
+            cell_y_offset: desc.cell_y_offset,
+            src_x: desc.src_x,
+            src_y: desc.src_y,
+            src_width: desc.src_width,
+            src_height: desc.src_height,
+            image_width: desc.image_width,
+            image_height: desc.image_height,
+            clip_row_start: desc.clip_row_start,
+            clip_row_end: desc.clip_row_end,
+            clip_col_start: desc.clip_col_start,
+            clip_col_end: desc.clip_col_end,
+        }
+    }
+}
+
+impl From<ImagePlacementDescriptorDto> for ImagePlacementDescriptor {
+    fn from(dto: ImagePlacementDescriptorDto) -> Self {
+        Self {
+            image_id: dto.image_id,
+            image_revision: dto.image_revision,
+            placement_id: dto.placement_id,
+            placement_order: dto.placement_order,
+            z_index: dto.z_index,
+            z_band: dto.z_band.into(),
+            row: dto.row,
+            col: dto.col,
+            cols: dto.cols,
+            rows: dto.rows,
+            cell_x_offset: dto.cell_x_offset,
+            cell_y_offset: dto.cell_y_offset,
+            src_x: dto.src_x,
+            src_y: dto.src_y,
+            src_width: dto.src_width,
+            src_height: dto.src_height,
+            image_width: dto.image_width,
+            image_height: dto.image_height,
+            clip_row_start: dto.clip_row_start,
+            clip_row_end: dto.clip_row_end,
+            clip_col_start: dto.clip_col_start,
+            clip_col_end: dto.clip_col_end,
+        }
+    }
+}
+
 /// Serializable snapshot or incremental delta of a `TerminalProjection`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalProjectionDto {
@@ -204,6 +315,8 @@ pub struct TerminalProjectionDto {
     pub deadline_after_ms: Option<u64>,
     pub ordinary_present_eligible: bool,
     pub blink_visible: bool,
+    pub image_placements: Vec<ImagePlacementDescriptorDto>,
+    pub image_inventory_revision: u64,
 }
 
 impl TerminalProjectionDto {
@@ -271,6 +384,12 @@ impl TerminalProjectionDto {
             deadline_after_ms,
             ordinary_present_eligible: projection.frame_demand.ordinary_present_eligible,
             blink_visible,
+            image_placements: projection
+                .image_placements
+                .iter()
+                .map(ImagePlacementDescriptorDto::from)
+                .collect(),
+            image_inventory_revision: projection.image_inventory_revision,
         }
     }
 
@@ -358,8 +477,13 @@ impl TerminalProjectionDto {
                     .map(|ms| now + Duration::from_millis(ms)),
                 ordinary_present_eligible: self.ordinary_present_eligible,
             },
-            image_placements: Arc::from([]),
-            image_inventory_revision: 0,
+            image_placements: self
+                .image_placements
+                .into_iter()
+                .map(Into::into)
+                .collect::<Vec<_>>()
+                .into(),
+            image_inventory_revision: self.image_inventory_revision,
         };
         Ok((projection, self.blink_visible))
     }
@@ -487,6 +611,11 @@ pub enum ClientMessage {
         seq: u64,
     },
     SetPaneGeometry(Vec<PaneGeometryDto>),
+    RequestImageData {
+        session_id: SessionIdDto,
+        image_id: u32,
+        image_revision: u64,
+    },
 }
 
 /// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
@@ -537,5 +666,17 @@ pub enum ServerMessage {
     },
     Pong {
         seq: u64,
+    },
+    TerminalImageData {
+        session_id: SessionIdDto,
+        image_id: u32,
+        image_revision: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    TerminalImageEvict {
+        session_id: SessionIdDto,
+        image_ids: Vec<u32>,
     },
 }
