@@ -6,7 +6,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 
 | Domain | File | Entry Count |
 | --- | --- | ---: |
-| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 10 |
+| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 11 |
 
 ## Widget & Desktop Architecture
 

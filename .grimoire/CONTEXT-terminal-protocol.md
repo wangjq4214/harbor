@@ -48,3 +48,11 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Application Keybindings
   - references Confirmation Input Gate
   - references Local IPC Transport
+
+### Kitty Graphics Protocol
+- **Definition:** Transport-gated static direct-transfer (`t=d`, `m=0/1`, `f=24/32/100`, `o=z`, `a=q/t/T/p/d`) Kitty APC graphics accepted strictly on **Native Windows VT Input** and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`; `t=f/t/s`, animation, and Unicode placeholders excluded). Streaming Kitty APC framing bypasses `MAX_STRING_BYTES = 4096` without leaking text; GPU-independent `ImageStore`/`PlacementModel` enforce per-image (`16 MiB` / `4096×4096`) and per-session (`64 MiB` / `128` images / `256` placements LRU) bounds while `harbor-ipc` (`PROTOCOL_VERSION` 3) syncs blobs incrementally to a `128 MiB` GPU LRU `ImageLayer` ([ADR 0118](./adr/0118-transport-gated-static-kitty-graphics.md)).
+- **Relationships:**
+  - references Alternate-Screen Buffer Isolation
+  - references Terminal
+  - references Content Anchor
+  - references Local IPC Transport
