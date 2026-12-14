@@ -350,6 +350,7 @@ class CoverageReportTests(unittest.TestCase):
             out = root / "out"
             expected_build_dir = str(out.resolve() / "build")
             args = argparse.Namespace(event=event, base=base_dir, candidate=cand_dir, out=out)
+            revision_steps = {"base": [], "candidate": []}
 
             def fake_command(arguments, **kwargs):
                 if arguments == ["rustc", "--version"]:
@@ -358,11 +359,18 @@ class CoverageReportTests(unittest.TestCase):
                     return "cargo-llvm-cov 0.6.15"
                 if arguments[:2] == ["git", "rev-parse"]:
                     return ("1" if kwargs["cwd"].name == "base" else "3") * 40
+                label = kwargs["cwd"].name
                 if arguments[:3] == ["cargo", "llvm-cov", "clean"]:
+                    revision_steps[label].append("llvm-cov-clean")
                     self.assertNotIn("--target-dir", arguments)
                     self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
                     return ""
+                if arguments == ["cargo", "clean", "--locked", "--workspace"]:
+                    revision_steps[label].append("cargo-clean")
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
+                    return ""
                 if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
+                    revision_steps[label].append("show-env")
                     self.assertNotIn("--target-dir", arguments)
                     self.assertNotIn("--json", arguments)
                     self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
@@ -373,16 +381,18 @@ class CoverageReportTests(unittest.TestCase):
                         ]
                     )
                 if len(arguments) >= 5 and "test_cargo.ps1" in arguments[4]:
+                    revision_steps[label].append("test")
                     self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
                     self.assertEqual(kwargs["env"]["LLVM_PROFILE_FILE"], "tmp")
                     self.assertEqual(
                         kwargs["env"]["RUSTC_WRAPPER"],
                         r"C:\Users\Dev User\.cargo\bin\cargo-llvm-cov.exe",
                     )
-                    if kwargs["cwd"].name == "base":
+                    if label == "base":
                         raise RuntimeError("base test failed")
                     return "ok"
                 if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                    revision_steps[label].append("report")
                     self.assertNotIn("--target-dir", arguments)
                     self.assertIn("--workspace", arguments)
                     self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], expected_build_dir)
@@ -413,6 +423,14 @@ class CoverageReportTests(unittest.TestCase):
             self.assertIsNone(written["revisions"]["base"]["total"])
             self.assertIsNone(written["revisions"]["candidate"]["error"])
             self.assertEqual(written["revisions"]["candidate"]["total"], metric(8, 10, 8, 10, 2, 2))
+            self.assertEqual(
+                revision_steps["base"],
+                ["llvm-cov-clean", "cargo-clean", "show-env", "test"],
+            )
+            self.assertEqual(
+                revision_steps["candidate"],
+                ["llvm-cov-clean", "cargo-clean", "show-env", "test", "report"],
+            )
 
     def test_command_timeout_kills_process_tree_and_preserves_partial_log(self):
         with tempfile.TemporaryDirectory() as directory:
