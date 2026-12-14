@@ -13,6 +13,7 @@ mod damage;
 #[cfg(test)]
 #[path = "terminal/engine_tests.rs"]
 mod engine_tests;
+pub mod graphics;
 mod input;
 pub use configuration::{
     ConfigurationResize, ResizeGroupError, resize_configuration_group,

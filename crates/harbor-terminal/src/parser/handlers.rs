@@ -9,12 +9,14 @@ use crate::model::{CharacterProtection, CursorStyleArg};
 use crate::screen::Screen;
 
 use crate::TerminalOutputEvent;
+use crate::graphics::{GraphicsAction, KittyGraphicsDecoder, QuietMode, format_kitty_reply};
 use harbor_parser::{Params, VtHandler};
 
 /// Applies recognized VT actions to a `Screen`.
 pub struct ScreenHandler<'a> {
     pub screen: &'a mut Screen,
     pub dcs: &'a mut DcsCollector,
+    pub graphics_decoder: &'a mut KittyGraphicsDecoder,
     pub output_events: &'a mut Vec<TerminalOutputEvent>,
     pub clipboard_delivery: crate::ClipboardDelivery,
 }
@@ -288,6 +290,7 @@ impl VtHandler for ScreenHandler<'_> {
             }
             b'c' => {
                 self.screen.reset_display();
+                self.graphics_decoder.reset();
                 self.output_events.push(TerminalOutputEvent::TitleReset);
                 self.output_events
                     .push(TerminalOutputEvent::WorkingDirectoryReset);
@@ -433,5 +436,39 @@ impl VtHandler for ScreenHandler<'_> {
     fn start_string(&mut self, kind: u8) {
         self.dcs.cancel();
         tracing::trace!("start string family 0x{kind:02x}");
+    }
+
+    fn kitty_graphics_start(&mut self) {
+        self.graphics_decoder.start();
+    }
+
+    fn kitty_graphics_put(&mut self, byte: u8) {
+        self.graphics_decoder.put(byte);
+    }
+
+    fn kitty_graphics_end(&mut self, terminated: bool) {
+        let Some(action) = self.graphics_decoder.finish(terminated) else {
+            return;
+        };
+        match action {
+            GraphicsAction::Reply(bytes) => {
+                self.screen.push_reply(&bytes);
+            }
+            GraphicsAction::Query {
+                id,
+                image_number,
+                quiet,
+            } => {
+                if quiet == QuietMode::Normal {
+                    let reply = format_kitty_reply(id, image_number, None, "OK");
+                    self.screen.push_reply(&reply);
+                }
+            }
+            GraphicsAction::Transmit { .. }
+            | GraphicsAction::Place { .. }
+            | GraphicsAction::Delete { .. } => {
+                // Handled in T0002 once ImageStore and PlacementModel are wired to Screen.
+            }
+        }
     }
 }
