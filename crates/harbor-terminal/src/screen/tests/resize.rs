@@ -939,3 +939,52 @@ fn conpty_keeps_boundary_split_when_cursor_is_on_boundary_line() {
     assert_eq!((screen.cursor_y(), screen.cursor_x()), (0, 7));
     assert_eq!(screen.scroll_count(), 1);
 }
+
+#[test]
+fn conpty_rejoined_boundary_line_stays_aligned_on_subsequent_narrow() {
+    let mut screen = Screen::new(24, 80);
+    for i in 1..=20 {
+        let line = format!("harbor-profile-{i} 0123456789 abcdefghijklmnopqrstuvwxyz");
+        for ch in line.chars() {
+            screen.write_char(ch);
+        }
+        screen.carriage_return();
+        screen.line_feed();
+    }
+    for ch in "READY:".chars() {
+        screen.write_char(ch);
+    }
+
+    // Narrow to 20x8 so `harbor-profile-18` (55 cols) splits across history (16 chars)
+    // and live top (39 chars, 5 rows + 7 + 7 + 1 = 20 rows).
+    let prepared = screen
+        .prepare_resize_with_viewport(20, 8, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+
+    // Widen to 24x80: `harbor-profile-18` rejoins visually on row 0, while remembering
+    // ConPTY's live suffix starts at offset 16.
+    let prepared = screen
+        .prepare_resize_with_viewport(24, 80, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+    assert_eq!(
+        screen.row_text(0).trim_end(),
+        "harbor-profile-18 0123456789 abcdefghijklmnopqrstuvwxyz"
+    );
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (3, 6));
+
+    // Subsequent narrows to 24x30 then 24x12 must count only ConPTY's 39-char live
+    // suffix (4 rows at 12 cols, not 5), keeping READY: at row 14.
+    for (rows, cols) in [(24, 30), (24, 12)] {
+        let prepared = screen
+            .prepare_resize_with_viewport(rows, cols, ReflowViewport::PreserveLiveTop)
+            .unwrap();
+        screen.commit_resize(prepared);
+    }
+
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (14, 6));
+    assert_eq!(screen.row_text(14).trim_end(), "READY:");
+    screen.write_char('x');
+    assert_eq!(screen.row_text(14).trim_end(), "READY:x");
+}

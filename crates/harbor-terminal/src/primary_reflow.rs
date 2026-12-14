@@ -13,7 +13,7 @@ use crate::content_anchor::{Affinity, ContentAnchor, derive_anchor};
 use crate::logical_content::{
     self, DecodeError, LogicalAtomOffset, LogicalGlyph, LogicalLine, SourceSpan,
 };
-use crate::normal_buf::{CellState, LogicalLineId, NormalBuf, RowMetadata};
+use crate::normal_buf::{CellState, LogicalLineId, NormalBuf, ProducerLiveBoundary, RowMetadata};
 use crate::screen::Cell;
 use crate::selection_model::GenPos;
 
@@ -253,12 +253,22 @@ impl PreparedPrimaryResize {
             .ok_or(PreparationError::ArithmeticOverflow)?;
         let live_boundary =
             (viewport == ReflowViewport::PreserveLiveTop).then_some(source_live_top);
+        let existing_producer_boundary = (viewport == ReflowViewport::PreserveLiveTop)
+            .then(|| normal.producer_live_boundary())
+            .flatten();
 
         let mut boundary_live_top: Option<usize> = None;
+        let mut boundary_producer: Option<(LogicalLineId, usize, usize, RejoinedLiveSuffix)> = None;
         for mut line in logical_lines {
             let first_row = rows.len();
-            let (atoms, rejoined_live_rows) =
-                pack_line(&mut line, cols, live_boundary, retained_cursors, &mut rows)?;
+            let (atoms, rejoined_live) = pack_line(
+                &mut line,
+                cols,
+                live_boundary,
+                existing_producer_boundary,
+                retained_cursors,
+                &mut rows,
+            )?;
             // ConPTY's first live row can belong to a history-spanning logical
             // line with no retained atoms in that row. Keep its empty physical
             // boundary row so history cannot be pulled into the producer viewport.
@@ -298,9 +308,10 @@ impl PreparedPrimaryResize {
                 .len()
                 .checked_sub(first_row)
                 .ok_or(PreparationError::ArithmeticOverflow)?;
-            if let Some(suffix_rows) = rejoined_live_rows {
-                let live_rows = suffix_rows.min(row_count);
+            if let Some(suffix) = rejoined_live {
+                let live_rows = suffix.suffix_rows.min(row_count);
                 boundary_live_top = Some(first_row + row_count - live_rows);
+                boundary_producer = Some((line_id, first_row, row_count, suffix));
             }
             if lines
                 .insert(
@@ -380,6 +391,32 @@ impl PreparedPrimaryResize {
             );
         }
 
+        let next_producer_boundary = if viewport == ReflowViewport::PreserveLiveTop {
+            let final_live_top = rows.len().saturating_sub(target_rows);
+            boundary_producer.and_then(|(line_id, first_row, row_count, suffix)| {
+                if final_live_top <= live_top {
+                    Some(ProducerLiveBoundary {
+                        logical_line_id: line_id,
+                        atom_offset: suffix.producer_atom_offset,
+                    })
+                } else if final_live_top < first_row + row_count {
+                    let extra_scrolled = final_live_top - live_top;
+                    suffix
+                        .suffix_row_starts
+                        .get(extra_scrolled)
+                        .copied()
+                        .map(|atom_offset| ProducerLiveBoundary {
+                            logical_line_id: line_id,
+                            atom_offset,
+                        })
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
         let dropped_rows = evict_history_overflow(&mut rows, &mut lines, target_rows, limits)?;
 
         let generation_base = normal
@@ -390,7 +427,7 @@ impl PreparedPrimaryResize {
         generation_base
             .checked_add(final_generation_count)
             .ok_or(PreparationError::ArithmeticOverflow)?;
-        let detached = NormalBuf::from_prepared_rows(
+        let mut detached = NormalBuf::from_prepared_rows(
             &rows,
             target_rows,
             cols,
@@ -399,6 +436,7 @@ impl PreparedPrimaryResize {
             generation_base,
             0,
         )?;
+        detached.set_producer_live_boundary(next_producer_boundary);
 
         let prepared = Self {
             source_cols: normal.cols(),
@@ -883,42 +921,58 @@ fn evict_history_overflow<C: ReflowCell>(
     Ok(dropped_rows)
 }
 
-pub(super) fn count_live_suffix_rows<C>(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct RejoinedLiveSuffix {
+    pub(super) producer_atom_offset: usize,
+    pub(super) suffix_rows: usize,
+    pub(super) suffix_row_starts: Vec<usize>,
+}
+
+pub(super) fn analyze_rejoined_live_suffix<C>(
     glyphs: &[crate::logical_content::LogicalLineGlyph<C>],
     retained_count: usize,
     geometry_count: usize,
-    live_top: u64,
+    producer_atom_offset: usize,
     cols: usize,
-) -> Option<usize> {
-    let mut saw_live = false;
-    let mut rows = 1usize;
+) -> Option<RejoinedLiveSuffix> {
+    let mut suffix_row_starts = Vec::new();
     let mut used = 0usize;
     for (index, logical) in glyphs.iter().take(retained_count).enumerate() {
-        if logical.source_span.generation < live_top {
+        if logical.atom_offset.0 < producer_atom_offset {
             continue;
         }
-        saw_live = true;
+        if suffix_row_starts.is_empty() {
+            suffix_row_starts.push(logical.atom_offset.0);
+        }
         let width = usize::from(logical.glyph.width);
         let remaining = cols.saturating_sub(used);
         if index >= geometry_count && width > remaining {
             break;
         }
         if width > remaining {
-            rows += 1;
+            suffix_row_starts.push(logical.atom_offset.0);
             used = 0;
         }
         used += width;
     }
-    saw_live.then_some(rows)
+    if suffix_row_starts.is_empty() {
+        return None;
+    }
+    Some(RejoinedLiveSuffix {
+        producer_atom_offset,
+        suffix_rows: suffix_row_starts.len(),
+        suffix_row_starts,
+    })
 }
 
 fn pack_line<'a>(
     line: &mut LogicalLine<&'a Cell>,
     cols: usize,
     live_boundary: Option<u64>,
+    producer_boundary: Option<ProducerLiveBoundary>,
     retained_cursors: &[CursorRetention],
     output: &mut Vec<ProjectedRow<'a>>,
-) -> Result<(Vec<ReflowedAtom>, Option<usize>), PreparationError> {
+) -> Result<(Vec<ReflowedAtom>, Option<RejoinedLiveSuffix>), PreparationError> {
     let mut logical_start = line.cell_start;
     let mut logical_atom_start = line.atom_start.0;
     let mut row = ProjectedRow::blank_with(
@@ -967,18 +1021,28 @@ fn pack_line<'a>(
     // A wrapForced prefix can contain ordinary blanks which the generic
     // retention policy trims. Keep that producer footprint in live reflow too.
     let retained_count = retained_count.max(geometry_count);
-    let rejoined_live_rows = live_boundary
-        .filter(|&top| {
-            cursor_floor == 0
-                && line.generations.contains(&top)
-                && line.generations.iter().any(|&generation| generation < top)
-                && line.glyphs[..geometry_count]
-                    .iter()
-                    .any(|logical| logical.source_span.generation >= top)
-        })
+    let producer_atom_offset = live_boundary
+        .filter(|&top| cursor_floor == 0 && line.generations.contains(&top))
         .and_then(|top| {
-            count_live_suffix_rows(&line.glyphs, retained_count, geometry_count, top, cols)
+            if let Some(boundary) = producer_boundary
+                && boundary.logical_line_id == line.line_id
+            {
+                line.glyphs[..geometry_count]
+                    .iter()
+                    .any(|logical| logical.atom_offset.0 >= boundary.atom_offset)
+                    .then_some(boundary.atom_offset)
+            } else if line.generations.iter().any(|&generation| generation < top) {
+                line.glyphs[..geometry_count]
+                    .iter()
+                    .find(|logical| logical.source_span.generation >= top)
+                    .map(|logical| logical.atom_offset.0)
+            } else {
+                None
+            }
         });
+    let rejoined_live = producer_atom_offset.and_then(|offset| {
+        analyze_rejoined_live_suffix(&line.glyphs, retained_count, geometry_count, offset, cols)
+    });
     atoms
         .try_reserve_exact(retained_count)
         .map_err(|_| PreparationError::AllocationFailed)?;
@@ -1002,7 +1066,7 @@ fn pack_line<'a>(
         let remaining = cols
             .checked_sub(used)
             .ok_or(PreparationError::ArithmeticOverflow)?;
-        let starts_live_viewport = rejoined_live_rows.is_none()
+        let starts_live_viewport = rejoined_live.is_none()
             && live_boundary.is_some_and(|top| {
                 logical.source_span.generation == top
                     && atoms
@@ -1099,7 +1163,7 @@ fn pack_line<'a>(
     }
 
     output.push(row);
-    Ok((atoms, rejoined_live_rows))
+    Ok((atoms, rejoined_live))
 }
 
 /// ASCII gives a cheap, exact width proof; style is copied without reinterpreting
