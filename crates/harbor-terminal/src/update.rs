@@ -1,4 +1,5 @@
 //! Owned, read-only projection of one terminal engine state for a single renderer.
+use crate::graphics::ImagePlacementDescriptor;
 use crate::{
     FrameDemand, Preedit, SelectionBounds, TerminalAppearance, TerminalSnapshot, UpdateDamage,
 };
@@ -39,6 +40,8 @@ pub struct TerminalProjection {
     pub appearance: TerminalAppearance,
     pub backdrop_available: bool,
     pub frame_demand: FrameDemand,
+    pub image_placements: std::sync::Arc<[ImagePlacementDescriptor]>,
+    pub image_inventory_revision: u64,
 }
 
 /// Engine-issued projections are read-only; clone the projection explicitly for
@@ -58,6 +61,7 @@ impl TerminalUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MutationRevisions {
     pub(crate) screen: [crate::revision::Revision; 4],
+    pub(crate) graphics: [crate::revision::Revision; 2],
     pub(crate) selection: crate::revision::Revision,
     pub(crate) blink: crate::revision::Revision,
 }

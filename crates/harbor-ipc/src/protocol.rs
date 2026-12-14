@@ -358,6 +358,8 @@ impl TerminalProjectionDto {
                     .map(|ms| now + Duration::from_millis(ms)),
                 ordinary_present_eligible: self.ordinary_present_eligible,
             },
+            image_placements: Arc::from([]),
+            image_inventory_revision: 0,
         };
         Ok((projection, self.blink_visible))
     }

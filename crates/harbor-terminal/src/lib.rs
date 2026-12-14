@@ -128,6 +128,7 @@ impl Terminal {
         self.cancel_resize();
         self.clear_preedit();
         self.io.retire_session(&mut self.screen);
+        self.screen.clear_graphics();
     }
 
     /// Successful launch facts survive commands, metadata updates and config reloads.
@@ -358,8 +359,11 @@ impl Terminal {
         ingest: impl FnOnce(&mut TerminalIo, &mut Screen, &mut PointerInteraction) -> R,
     ) -> R {
         let was_eligible = self.screen.ordinary_present_eligible();
+        let before_graphics = self.screen.graphics_revisions();
         let result = ingest(&mut self.io, &mut self.screen, &mut self.pointer);
-        if !was_eligible && self.screen.ordinary_present_eligible() {
+        if (!was_eligible && self.screen.ordinary_present_eligible())
+            || self.screen.graphics_revisions() != before_graphics
+        {
             self.presentation.mark_ordinary_present();
         }
         result
@@ -643,6 +647,21 @@ impl Terminal {
         self.screen.terminal_snapshot()
     }
 
+    /// Returns the monotonic image inventory revision for this session.
+    pub fn image_inventory_revision(&self) -> u64 {
+        self.screen.image_inventory_revision()
+    }
+
+    /// Returns `(image_id, image_revision)` pairs currently retained in this session's store.
+    pub fn image_revisions(&self) -> Vec<(u32, u64)> {
+        self.screen.image_revisions()
+    }
+
+    /// Returns a shared decoded RGBA image by `image_id` if present in the session store.
+    pub fn image_data(&self, image_id: u32) -> Option<Arc<graphics::DecodedImage>> {
+        self.screen.image_data(image_id)
+    }
+
     /// Reads a complete engine projection without consuming damage or pending redraw.
     /// The first projection and projections after `invalidate_update` require a full upload.
     /// Call `acknowledge_update` only once the renderer has prepared this exact state.
@@ -654,6 +673,9 @@ impl Terminal {
         } else {
             UpdateDamage::Ranges(snapshot.dirty_ranges.clone())
         };
+        let image_placements: Arc<[graphics::ImagePlacementDescriptor]> =
+            self.screen.image_placement_descriptors().into();
+        let image_inventory_revision = self.screen.image_inventory_revision();
         TerminalUpdate {
             acknowledgement: update::Acknowledgement {
                 snapshot: snapshot.clone(),
@@ -670,6 +692,8 @@ impl Terminal {
                 appearance: TerminalAppearance::from_palette(self.screen.active_palette()),
                 backdrop_available: self.backdrop_available,
                 frame_demand: self.current_frame_demand(now),
+                image_placements,
+                image_inventory_revision,
             },
             projection_epoch: self.presentation.projection_epoch(),
         }
@@ -703,6 +727,7 @@ impl Terminal {
     fn mutation_revisions(&self) -> update::MutationRevisions {
         update::MutationRevisions {
             screen: self.screen.mutation_revisions(),
+            graphics: self.screen.graphics_revisions(),
             selection: self.pointer.mutation_revision(),
             blink: self.blink.stamp(),
         }

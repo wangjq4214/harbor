@@ -546,10 +546,12 @@ fn terminal_parser_reassembles_fragmented_reads_and_cancels_cleanly_on_can_sub_r
         parser.put_bytes(&mut screen, chunk);
     }
 
-    assert_eq!(screen.drain_replies(), b"\x1b_Gi=1;OK\x1b\\");
+    assert_eq!(
+        screen.drain_replies(),
+        b"\x1b_Gi=1;OK\x1b\\\x1b_Gi=3;OK\x1b\\"
+    );
     let text = screen_text(&screen);
-    assert!(text.starts_with("VISIBLE"));
-    assert_eq!(text[7..].trim(), "");
+    assert_eq!(text.trim(), "VISIBLE");
 
     // RIS clears in-flight chunked state
     parser.put_bytes(&mut screen, b"\x1b_Ga=t,i=4,f=32,s=1,v=1,m=1;AAAA\x1b\\");

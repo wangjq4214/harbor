@@ -264,28 +264,35 @@ impl Screen {
             deferred_primary_source,
             mut parked_alt,
         } = prepared;
-        self.active.commit_resize(active);
+        let mut placements_changed = self.active.commit_resize(active);
         self.history_limits = history_limits;
         if deferred_primary_source.is_some() {
             if let (Some(primary), Some(prepared)) = (
                 self.saved_primary.as_deref_mut(),
                 immediate_saved_primary.pop(),
             ) {
-                primary.commit_resize(prepared);
+                placements_changed |= primary.commit_resize(prepared);
             }
             self.deferred_primary_resize = saved_primary;
         } else {
             self.deferred_primary_resize.clear();
             match (self.saved_primary.as_deref_mut(), saved_primary.pop()) {
-                (Some(buffer), Some(prepared)) => buffer.commit_resize(prepared),
+                (Some(buffer), Some(prepared)) => {
+                    placements_changed |= buffer.commit_resize(prepared);
+                }
                 (None, None) => {}
                 _ => debug_assert!(false, "saved primary changed during resize preparation"),
             }
         }
         match (self.parked_alt.as_deref_mut(), parked_alt.pop()) {
-            (Some(buffer), Some(prepared)) => buffer.commit_resize(prepared),
+            (Some(buffer), Some(prepared)) => {
+                placements_changed |= buffer.commit_resize(prepared);
+            }
             (None, None) => {}
             _ => debug_assert!(false, "parked alternate changed during resize preparation"),
+        }
+        if placements_changed {
+            self.bump_placements_revision();
         }
     }
 

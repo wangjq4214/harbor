@@ -771,6 +771,43 @@ impl NormalBuf {
         self.next_logical_line_id
     }
 
+    pub(crate) fn display_row_metadata(&self, display_row: usize) -> RowMetadata {
+        let ring_row = self.display_to_ring(display_row.min(self.visible_rows.saturating_sub(1)));
+        self.row_metadata[ring_row]
+    }
+
+    pub(crate) fn contains_logical_line(&self, line_id: LogicalLineId) -> bool {
+        self.retained_rows()
+            .any(|row| row.metadata.logical_line_id == line_id)
+    }
+
+    /// Resolves `(line_id, logical_col)` to viewport-relative `(row, col)` across scrollback and reflow.
+    pub(crate) fn resolve_logical_anchor(
+        &self,
+        line_id: LogicalLineId,
+        logical_col: usize,
+    ) -> Option<(i32, i32)> {
+        let view_start = self.view_start_generation();
+        let mut last_match: Option<(u64, usize)> = None;
+        for row in self.retained_rows() {
+            if row.metadata.logical_line_id != line_id {
+                continue;
+            }
+            let start = row.metadata.logical_start;
+            last_match = Some((row.generation, start));
+            if logical_col >= start && logical_col < start.saturating_add(self.cols) {
+                let v_row = (row.generation as i64 - view_start as i64) as i32;
+                let v_col = (logical_col - start) as i32;
+                return Some((v_row, v_col));
+            }
+        }
+        last_match.map(|(generation, start)| {
+            let v_row = (generation as i64 - view_start as i64) as i32;
+            let v_col = (logical_col.saturating_sub(start)) as i32;
+            (v_row, v_col)
+        })
+    }
+
     pub(crate) fn newest_generation_exclusive(&self) -> Option<u64> {
         let retained = self.scroll_count.checked_add(self.visible_rows)?;
         self.history_start

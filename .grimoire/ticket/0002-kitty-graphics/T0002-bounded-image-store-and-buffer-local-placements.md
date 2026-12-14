@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0058](../../spec/0058-transport-gated-static-kitty-graphics.md), GitHub Issues #163 and #177, [ADR 0118](../../adr/0118-transport-gated-static-kitty-graphics.md), [ADR 0042](../../adr/0042-content-anchors-and-buffer-specific-resize.md), [ADR 0102](../../adr/0102-buffer-local-alternate-screen-ownership.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Implement the GPU-independent session `ImageStore` and buffer-local `PlacementMo
 
 ## Acceptance
 
-- [ ] `ImageStore` enforces `64 MiB` / `128`-image limits with LRU eviction and cascade-deletes dependent placements; `PlacementModel` enforces `256`-placement limit.
-- [ ] Primary placements track `ContentAnchor` across scroll and reflow without distortion, and reclaim cleanly on history eviction; alternate-screen placements isolate cleanly and clear on alt-screen exit.
-- [ ] `a=d`, `RIS` (`ESC c`), erase, and session close reclaim images and placements with zero leaked memory.
-- [ ] `harbor-terminal` compiles and passes headless model/property tests under `--no-default-features` (`pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal --no-default-features`).
+- [x] `ImageStore` enforces `64 MiB` / `128`-image limits with LRU eviction and cascade-deletes dependent placements; `PlacementModel` enforces `256`-placement limit.
+- [x] Primary placements track `ContentAnchor` across scroll and reflow without distortion, and reclaim cleanly on history eviction; alternate-screen placements isolate cleanly and clear on alt-screen exit.
+- [x] `a=d`, `RIS` (`ESC c`), erase, and session close reclaim images and placements with zero leaked memory.
+- [x] `harbor-terminal` compiles and passes headless model/property tests under `--no-default-features` (`pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal --no-default-features`).
 
 ## Out of Scope
 

@@ -9,7 +9,7 @@ use crate::model::{CharacterProtection, CursorStyleArg};
 use crate::screen::Screen;
 
 use crate::TerminalOutputEvent;
-use crate::graphics::{GraphicsAction, KittyGraphicsDecoder, QuietMode, format_kitty_reply};
+use crate::graphics::KittyGraphicsDecoder;
 use harbor_parser::{Params, VtHandler};
 
 /// Applies recognized VT actions to a `Screen`.
@@ -450,25 +450,6 @@ impl VtHandler for ScreenHandler<'_> {
         let Some(action) = self.graphics_decoder.finish(terminated) else {
             return;
         };
-        match action {
-            GraphicsAction::Reply(bytes) => {
-                self.screen.push_reply(&bytes);
-            }
-            GraphicsAction::Query {
-                id,
-                image_number,
-                quiet,
-            } => {
-                if quiet == QuietMode::Normal {
-                    let reply = format_kitty_reply(id, image_number, None, "OK");
-                    self.screen.push_reply(&reply);
-                }
-            }
-            GraphicsAction::Transmit { .. }
-            | GraphicsAction::Place { .. }
-            | GraphicsAction::Delete { .. } => {
-                // Handled in T0002 once ImageStore and PlacementModel are wired to Screen.
-            }
-        }
+        self.screen.apply_graphics_action(action);
     }
 }
