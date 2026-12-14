@@ -1,6 +1,6 @@
 //! Review-only project correction presentation.
 
-use super::{display_value, review_block, review_field, review_line, review_message};
+use super::{display_value, review_field, review_heading, review_line, review_message};
 use crate::appearance::{
     GlassAppearance,
     design_system::{self as design, ControlRole, TextRole},
@@ -10,21 +10,17 @@ use harbor_config::{ProjectEnvironment, project::suspected_credentials};
 use harbor_widget::{
     Button, Checkbox, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded,
     Padding, Row, SegmentedControl, TextField,
-    view::{BuildCx, Component, View},
+    view::{BuildCx, View},
 };
 
 fn correction_fields(
     project: &ProjectReview,
-    cx: &mut BuildCx,
+    cx: &BuildCx,
     ui: &WorkspaceUiController,
     generation: u64,
     pending: bool,
 ) -> View {
     let appearance = GlassAppearance::command_palette();
-    let mut column = Column::new()
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .gap(design::FIELD_GAP)
-        .unwrap();
     let change = ui.clone();
     let environment = SegmentedControl::new(
         [
@@ -49,11 +45,14 @@ fn correction_fields(
         })
     })
     .keyed("project-environment");
-    let environment = DecoratedBox::new(appearance.input())
-        .child(Padding::all(4.0).unwrap().child(environment))
-        .build(cx);
-    column = column.push_child(review_field(cx, "Execution environment", environment));
-    if project.kind != "pwsh" {
+    let environment = harbor_widget::view! {
+        DecoratedBox::new(appearance.input()) => {
+            Padding::all(4.0) => {
+                environment;
+            }
+        }
+    };
+    let target_field = (project.kind != "pwsh").then(|| {
         let target_change = ui.clone();
         let (label, example) = if project.kind == "wsl" {
             ("WSL distribution", "e.g. Ubuntu")
@@ -72,47 +71,52 @@ fn correction_fields(
                 .on_change(move |_| target_change.update_quick_save(generation, |_| {}))
                 .keyed("project-target"),
         );
-        column = column.push_child(review_field(cx, label, target));
-    }
+        review_field(label, target)
+    });
     let directory_change = ui.clone();
-    let directory = View::deferred(
-        TextField::new(project.directory.clone())
-            .decoration(appearance.input())
-            .padding(design::INPUT_PADDING)
-            .unwrap()
-            .foreground(design::FOREGROUND)
-            .unwrap()
-            .disabled(pending)
-            .placeholder(if project.kind == "pwsh" {
-                "e.g. C:\\work\\project"
-            } else {
-                "e.g. /home/user/project"
-            })
-            .on_change(move |_| directory_change.update_quick_save(generation, |_| {}))
-            .keyed("project-directory"),
-    );
-    let directory = Column::new()
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .gap(design::LABEL_GAP)
-        .unwrap()
-        .push_child(directory)
-        .push_child(review_message(
-            match project.kind.as_str() {
-                "wsl" => "Absolute path inside the selected WSL distribution, not a Windows path.",
-                "ssh" => "Absolute path on the SSH destination, not a local Windows path.",
-                _ => "Absolute path on this computer for local PowerShell.",
-            },
-            "project-directory-help",
-            false,
-        ))
-        .build(cx);
-    column = column.push_child(review_field(cx, "Project directory", directory));
+    let directory = harbor_widget::view! {
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .gap(design::LABEL_GAP) => {
+            TextField::new(project.directory.clone())
+                .decoration(appearance.input())
+                .padding(design::INPUT_PADDING)
+                .unwrap()
+                .foreground(design::FOREGROUND)
+                .unwrap()
+                .disabled(pending)
+                .placeholder(if project.kind == "pwsh" {
+                    "e.g. C:\\work\\project"
+                } else {
+                    "e.g. /home/user/project"
+                })
+                .on_change(move |_| directory_change.update_quick_save(generation, |_| {}))
+                .keyed("project-directory");
+            review_message(
+                match project.kind.as_str() {
+                    "wsl" => "Absolute path inside the selected WSL distribution, not a Windows path.",
+                    "ssh" => "Absolute path on the SSH destination, not a local Windows path.",
+                    _ => "Absolute path on this computer for local PowerShell.",
+                },
+                "project-directory-help",
+                false,
+            );
+        }
+    };
     let change = ui.clone();
-    column = column.push_child(
-        Row::new()
-            .push_child(View::deferred(
+    let secondary_style = design::control(cx, ControlRole::Secondary);
+    harbor_widget::view! {
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .gap(design::FIELD_GAP) => {
+            review_field("Execution environment", environment);
+            if let Some(target_field) = target_field {
+                target_field;
+            }
+            review_field("Project directory", directory);
+            Row::new() => {
                 Button::text("Confirm launch location")
-                    .style(design::control(cx, ControlRole::Secondary))
+                    .style(secondary_style)
                     .unwrap()
                     .disabled(pending)
                     .on_click(move |_| {
@@ -120,14 +124,13 @@ fn correction_fields(
                             s.project.correction_error = s.project.apply().err().map(str::to_owned);
                         })
                     })
-                    .keyed("project-apply"),
-            ))
-            .build(cx),
-    );
-    if let Some(error) = &project.correction_error {
-        column = column.push_child(review_message(error.clone(), "context-error", true));
+                    .keyed("project-apply");
+            }
+            if let Some(error) = &project.correction_error {
+                review_message(error.clone(), "context-error", true);
+            }
+        }
     }
-    column.build(cx)
 }
 
 pub(super) fn panel(
@@ -138,79 +141,6 @@ pub(super) fn panel(
     pending: bool,
     recipe_error: Option<&'static str>,
 ) -> View {
-    let mut sections = Column::new()
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .gap(design::SECTION_GAP)
-        .unwrap();
-    let mut column = Column::new()
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .gap(design::FIELD_GAP)
-        .unwrap();
-    let mut heading = Row::new()
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .gap(design::LABEL_GAP)
-        .unwrap()
-        .push_child(Expanded::new().child(design::text("Launch location", TextRole::Section)));
-    if !project_review.editing {
-        let change = ui.clone();
-        heading = heading.push_child(
-            Button::text("Edit")
-                .style(design::control(cx, ControlRole::Quiet))
-                .unwrap()
-                .disabled(pending)
-                .on_click(move |_| {
-                    change.update_quick_save(generation, |s| {
-                        s.project.editing = true;
-                    })
-                })
-                .keyed("project-edit"),
-        );
-    }
-    column = column.push_child(heading.keyed("project-heading").build(cx));
-    if project_review.editing {
-        column = column.push_child(review_message(
-            if project_review.applied.is_none() {
-                "Launch location unknown. Confirm the environment and current project directory; the initial directory is not current-directory evidence."
-            } else {
-                "Confirm changes before saving. Changing environments clears the captured agent."
-            },
-            "project-status",
-            project_review.applied.is_none(),
-        ));
-        column = column.push_child(correction_fields(
-            project_review,
-            cx,
-            ui,
-            generation,
-            pending,
-        ));
-    } else if let Some(project) = &project_review.applied {
-        let environment = match &project.environment {
-            ProjectEnvironment::LocalPwsh => "Local · PowerShell".to_owned(),
-            _ => format!(
-                "{} · bash · {}",
-                if project.environment.kind() == "wsl" {
-                    "WSL"
-                } else {
-                    "SSH"
-                },
-                display_value(project.environment.target())
-            ),
-        };
-        column = column
-            .push_child(review_line(environment, "project-location"))
-            .push_child(review_line(
-                display_value(&project.directory),
-                "project-recipe",
-            ));
-        if project_review.changed {
-            column = column.push_child(review_message(
-                "Context explicitly corrected.",
-                "project-status",
-                false,
-            ));
-        }
-    }
     let context_blocked = project_review.pending_correction()
         || project_review
             .applied
@@ -218,85 +148,168 @@ pub(super) fn panel(
             .is_some_and(|project| !ProjectReview::location_valid(project))
         || project_review.target.value().composition.is_some()
         || project_review.directory.value().composition.is_some();
-    if context_blocked && let Some(error) = recipe_error {
-        column = column.push_child(review_message(error, "project-error", true));
-    }
-    sections = sections.push_child(column.build(cx));
-    let Some(project) = &project_review.applied else {
-        return sections.build(cx);
-    };
-    let mut column = review_block(cx, "Launch contents", "launch-heading");
-    if let Some(agent) = &project.agent {
-        let suspicious = suspected_credentials(&agent.args);
-        if suspicious {
-            column = column.push_child(review_message(
-                "Agent arguments are hidden: suspected credentials. Omit this invocation to save; credentials cannot be persisted.",
-                "agent-secret-warning",
-                true,
-            ));
-        } else {
-            let arguments = agent
-                .args
-                .iter()
-                .map(|a| format!("{a:?}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            column = column.push_child(review_line(
-                format!("Last agent: {} {arguments}", agent.program),
-                "project-agent",
-            ));
+    let quiet_style = design::control(cx, ControlRole::Quiet);
+    let checkbox_style = design::control(cx, ControlRole::Checkbox);
+    let edit_ui = ui.clone();
+    let applied_environment =
+        project_review
+            .applied
+            .as_ref()
+            .map(|project| match &project.environment {
+                ProjectEnvironment::LocalPwsh => "Local · PowerShell".to_owned(),
+                _ => format!(
+                    "{} · bash · {}",
+                    if project.environment.kind() == "wsl" {
+                        "WSL"
+                    } else {
+                        "SSH"
+                    },
+                    display_value(project.environment.target())
+                ),
+            });
+    let correction_view = project_review
+        .editing
+        .then(|| correction_fields(project_review, cx, ui, generation, pending));
+    harbor_widget::view! {
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .gap(design::SECTION_GAP) => {
+            Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(design::FIELD_GAP) => {
+                Row::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .gap(design::LABEL_GAP)
+                    .unwrap()
+                    .keyed("project-heading") => {
+                    Expanded::new() => {
+                        design::text("Launch location", TextRole::Section);
+                    }
+                    if !project_review.editing {
+                        Button::text("Edit")
+                            .style(quiet_style)
+                            .unwrap()
+                            .disabled(pending)
+                            .on_click(move |_| {
+                                edit_ui.update_quick_save(generation, |s| {
+                                    s.project.editing = true;
+                                })
+                            })
+                            .keyed("project-edit");
+                    }
+                }
+                if let Some(correction_view) = correction_view {
+                    review_message(
+                        if project_review.applied.is_none() {
+                            "Launch location unknown. Confirm the environment and current project directory; the initial directory is not current-directory evidence."
+                        } else {
+                            "Confirm changes before saving. Changing environments clears the captured agent."
+                        },
+                        "project-status",
+                        project_review.applied.is_none(),
+                    );
+                    correction_view;
+                } else if let Some(project) = &project_review.applied {
+                    review_line(
+                        applied_environment.unwrap_or_default(),
+                        "project-location",
+                    );
+                    review_line(display_value(&project.directory), "project-recipe");
+                    if project_review.changed {
+                        review_message("Context explicitly corrected.", "project-status", false);
+                    }
+                }
+                if context_blocked {
+                    if let Some(error) = recipe_error {
+                        review_message(error, "project-error", true);
+                    }
+                }
+            }
+            if let Some(project) = &project_review.applied {
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .gap(design::FIELD_GAP) => {
+                    review_heading("Launch contents", "launch-heading");
+                    if let Some(agent) = &project.agent {
+                        if suspected_credentials(&agent.args) {
+                            review_message(
+                                "Agent arguments are hidden: suspected credentials. Omit this invocation to save; credentials cannot be persisted.",
+                                "agent-secret-warning",
+                                true,
+                            );
+                        } else {
+                            review_line(
+                                format!(
+                                    "Last agent: {} {}",
+                                    agent.program,
+                                    agent
+                                        .args
+                                        .iter()
+                                        .map(|a| format!("{a:?}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                ),
+                                "project-agent",
+                            );
+                        }
+                        {
+                            let change = ui.clone();
+                            Checkbox::new(
+                                "Include last recognized agent",
+                                project_review.include_agent,
+                            )
+                            .style(checkbox_style.clone())
+                            .unwrap()
+                            .disabled(pending)
+                            .on_change(move |checked| {
+                                change.update_quick_save(generation, |s| {
+                                    s.project.include_agent = checked;
+                                    s.project.checked_arguments = false;
+                                })
+                            })
+                            .keyed("project-agent-include")
+                        };
+                        review_message(
+                            if project_review.include_agent {
+                                "The displayed invocation will be included only after the required argument review. Secret detection is limited."
+                            } else {
+                                "Agent explicitly omitted — this is not an exact invocation copy. Only the project shell will open."
+                            },
+                            "agent-inclusion",
+                            false,
+                        );
+                        if project_review.include_agent && !suspected_credentials(&agent.args) {
+                            {
+                                let change = ui.clone();
+                                Checkbox::new(
+                                    "I checked agent arguments: no passwords/tokens",
+                                    project_review.checked_arguments,
+                                )
+                                .style(checkbox_style)
+                                .unwrap()
+                                .disabled(pending)
+                                .on_change(move |checked| {
+                                    change.update_quick_save(generation, |s| {
+                                        s.project.checked_arguments = checked
+                                    })
+                                })
+                                .keyed("project-agent-ack")
+                            };
+                        }
+                    } else {
+                        review_message(
+                            "Project shell only — no recognized agent in this environment.",
+                            "project-no-agent",
+                            false,
+                        );
+                    }
+                    if !context_blocked {
+                        if let Some(error) = recipe_error {
+                            review_message(error, "project-error", true);
+                        }
+                    }
+                }
+            }
         }
-        let change = ui.clone();
-        column = column.push_child(View::deferred(
-            Checkbox::new(
-                "Include last recognized agent",
-                project_review.include_agent,
-            )
-            .style(design::control(cx, ControlRole::Checkbox))
-            .unwrap()
-            .disabled(pending)
-            .on_change(move |checked| {
-                change.update_quick_save(generation, |s| {
-                    s.project.include_agent = checked;
-                    s.project.checked_arguments = false;
-                })
-            })
-            .keyed("project-agent-include"),
-        ));
-        column = column.push_child(review_message(
-            if project_review.include_agent {
-                "The displayed invocation will be included only after the required argument review. Secret detection is limited."
-            } else {
-                "Agent explicitly omitted — this is not an exact invocation copy. Only the project shell will open."
-            },
-            "agent-inclusion",
-            false,
-        ));
-        if project_review.include_agent && !suspicious {
-            let change = ui.clone();
-            column = column.push_child(View::deferred(
-                Checkbox::new(
-                    "I checked agent arguments: no passwords/tokens",
-                    project_review.checked_arguments,
-                )
-                .style(design::control(cx, ControlRole::Checkbox))
-                .unwrap()
-                .disabled(pending)
-                .on_change(move |checked| {
-                    change.update_quick_save(generation, |s| s.project.checked_arguments = checked)
-                })
-                .keyed("project-agent-ack"),
-            ));
-        }
-    } else {
-        column = column.push_child(review_message(
-            "Project shell only — no recognized agent in this environment.",
-            "project-no-agent",
-            false,
-        ));
     }
-    if !context_blocked && let Some(error) = recipe_error {
-        column = column.push_child(review_message(error, "project-error", true));
-    }
-    sections.push_child(column.build(cx)).build(cx)
 }

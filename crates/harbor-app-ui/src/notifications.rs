@@ -40,23 +40,22 @@ pub(crate) fn configuration_notification(
             )
             .expect("valid notification style")
             .close_button_style(glass_icon_button_style(cx))
-            .expect("valid close style")
-            .build(cx);
-        let panel = appearance.panel(cx, card);
-        Portal::new()
-            .child(
+            .expect("valid close style");
+        harbor_widget::view! {
+            Portal::new() => {
                 harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
                     .insets(harbor_widget::Insets {
                         top: top_offset + 12.0,
                         right: 12.0,
                         bottom: 12.0,
                         left: 12.0,
-                    })
-                    .unwrap()
-                    .child(panel)
-                    .build(cx),
-            )
-            .build(cx)
+                    }) => {
+                    appearance.glass_panel() => {
+                        card;
+                    }
+                }
+            }
+        }
     }
 }
 

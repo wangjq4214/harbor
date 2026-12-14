@@ -75,7 +75,7 @@ External eligibility is tracked per draw. A deferred terminal can reuse its reta
 
 ## Native host lifecycle
 
-Each OS window has an independent Runtime, surface, adapter, scheduler and input state. Sharing GPU or text resources must not share surface/focus/capture state. The binary owns `ApplicationHandler`, multi-window routing, platform authorization and fatal/exit policy; the optional widget host owns reusable native infrastructure. [ADR 0031](../../.grimoire/adr/0031-widget-winit-adapter-owns-native-host-infrastructure.md) records this split.
+Each OS window has an independent Runtime, surface, adapter, scheduler and input state. Sharing GPU or text resources must not share surface/focus/capture state. The binary owns `ApplicationHandler`, multi-window routing, platform authorization and fatal/exit policy; the optional widget host in [`crates/harbor-widget/src/winit/`](../../crates/harbor-widget/src/winit/) owns reusable native infrastructure, with host root/deadline and shared GPU fault contracts in [ADR 0088](../../.grimoire/adr/0088-native-host-root-deadline-and-shared-gpu-fault-contracts.md).
 
 For a drawable frame, the host resolves runtime updates and external demand, acquires a surface texture, encodes the scene, submits, calls `pre_present_notify` and presents. Native presentation classifies skipped/recovery/fatal outcomes for the application. Zero-sized surfaces suspend drawing; surface recovery does not recreate the terminal session.
 

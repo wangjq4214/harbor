@@ -1,14 +1,14 @@
 # Two-cell sequence promotion wraps with DECAWM disabled
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-11-01
 **Refines:** [ADR 0044](./0044-unicode-text-unit-and-presentation-width-policy.md), the right-edge placement of a sequence promoted from one cell to two.
 
 ## Context
 
-[Spec 0015](../spec/0015-unicode-terminal-text-correctness.md#unresolved-acceptance-and-discrepancy) records a conflict between its two-cell emoji policy and the former no-wrap final-column behavior. In a four-column terminal, `abc♥` followed by VS16 with DECAWM disabled previously retained `♥️` in one cell. The earlier parser regression asserted that behavior; passing it did not satisfy the two-cell requirement.
+A conflict existed between the two-cell emoji policy ([ADR 0044](./0044-unicode-text-unit-and-presentation-width-policy.md)) and the former no-wrap final-column behavior. In a four-column terminal, `abc♥` followed by VS16 with DECAWM disabled previously retained `♥️` in one cell.
 
-The user selected option 2 during refinement: preserve the two-cell width even when this requires an exception to disabled autowrap. The alternatives discussed were retaining the one-cell fallback as an explicit policy exception, or moving left and overwriting preceding content. Neither alternative was selected.
+The user selected option 2 during refinement: preserve the two-cell width even when this requires an exception to disabled autowrap, rather than retaining a one-cell fallback or overwriting preceding content.
 
 ## Decision
 

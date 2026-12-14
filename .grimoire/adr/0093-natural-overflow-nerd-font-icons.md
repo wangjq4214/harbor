@@ -1,6 +1,6 @@
 # Natural Overflow for Nerd Font Icons
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-10-27
 **Supersedes:** ADR 0092 (retired)
 **Sources:** User refinement (translated from Chinese): "The icon still does not look right ... stop clipping it; let it overlap if necessary and overflow naturally."
@@ -20,6 +20,5 @@ ADR 0092 retained natural-size artwork but clipped it to its assigned cells and 
 ## Consequences
 
 - Natural-size artwork is preferred over the previous no-overlap guarantee. Overlap can reduce the readability of neighboring content; the user explicitly accepts this tradeoff.
-- Conservative blank borrowing and occupancy-driven clipping from ADR 0092 are no longer the selected icon policy. Shrink-to-fit from ADR 0091 remains superseded.
-- **Documentation alignment (2026-10-27):** [Spec 0044](../spec/0044-proportion-preserving-nerd-font-icons.md) now expresses the natural-overflow contract, with the related presentation qualification aligned in [Spec 0015](../spec/0015-unicode-terminal-text-correctness.md). Historical clipping evidence is retained and labeled separately; it does not establish implementation or acceptance of natural overflow. This documentation update does not change the decision.
-- Natural overflow is implemented with focused geometry/native GPU regression and terminal-suite evidence in [Spec 0044](../spec/0044-proportion-preserving-nerd-font-icons.md#natural-overflow-implementation-and-verification-2026-10-27). Broader application/font acceptance and reproduction of the user's original workload are not established.
+- Conservative blank borrowing, occupancy-driven clipping, and shrink-to-fit from earlier attempts are superseded.
+- Natural overflow is implemented with geometry/native GPU regressions in `crates/harbor-terminal/src/render/nerd_icons.rs`. Broader application/font acceptance is not implied by single-font regression tests.

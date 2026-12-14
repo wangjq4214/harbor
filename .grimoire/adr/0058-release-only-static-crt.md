@@ -2,7 +2,7 @@
 
 **Status:** Completed
 **Date:** 2026-10-14
-**Source:** User selected release-only static CRT during the Windows MSI/portable grimoire-loop execution checkpoint; [Spec 0023](../spec/0023-windows-msi-and-portable-release.md).
+**Source:** User selected release-only static CRT during Windows MSI/portable packaging implementation.
 
 ## Context
 

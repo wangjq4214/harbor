@@ -1,33 +1,21 @@
-# OSC 52 Confirmation Window and Foreground Policy
+# OSC 52 Foreground Policy, Write Subset, and Request Delivery
 
-**Status:** Implementing
+**Status:** Accepted
 **Date:** 2026-09-30
-**Supersedes:** ADR 0047 (retired)
-**Superseded by:** [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) for the independent confirmation window and its secondary-window focus continuation exception; default allow, configurable allow/deny/confirm, host-owned effects, bounded preview, per-request authorization, and cancellation rules remain in force.
+**Superseded in part by:** [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) (replaced the independent OS confirmation window and its secondary-window focus exception with an in-window liquid-glass overlay under strict main-window-only foreground eligibility).
 
 ## Context
 
-ADR 0047 requires main-window focus for OSC 52 writes, but an independent confirmation window necessarily takes focus from the main window. Harbor already uses a separate native window for paste confirmation (ADR 0007); the user accepted the same interaction style for optional OSC 52 write confirmation rather than a main-window confirmation panel.
+OSC 52 lets terminal applications write to the host clipboard. Harbor needs explicit host authorization, a strictly bounded protocol subset, and bounded pending-request delivery so background sessions, malformed payloads, or bursts cannot silently overwrite the clipboard or open unbounded dialogs.
 
 ## Decision
 
-Retain default allow for writes from the active live session while the Harbor main window has focus, configurable allow/deny/confirm behavior, host-owned clipboard effects, and no OSC 52 reads. In confirm mode, use an independent confirmation window and treat its own focus as a narrowly scoped continuation of the originating foreground request, not as background permission; require explicit allow-this-request or deny-this-request with no implicit permanent authorization.
+- **Authorization & host ownership:** Terminal parsing emits typed clipboard-write requests without performing clipboard I/O; the host revalidates the originating live session identity and foreground eligibility before writing. Default policy is foreground-allow (`allow` / `deny` / `confirm` configurable); inactive tabs, stale sessions, and background/minimized windows cannot write. OSC 52 reads remain denied.
+- **Supported write subset:** Accept only `c` or empty selection, standard base64 (with or without valid padding), and valid UTF-8 without embedded NUL (within [ADR 0048](./0048-bounded-osc52-specific-clipboard-capacity.md)'s 4 MiB decoded cap). Empty decoded content clears the clipboard under identical authorization; fragmented BEL/ST framing is supported. Reject whole invalid/unsupported/over-limit requests without truncation or silent fallback to system clipboard.
+- **Bounded request delivery:** In `allow` mode, retain only the latest unexecuted valid write per originating session (coalescing rather than accumulating a FIFO). In `confirm` mode, retain at most one exact pending request with bounded preview and reject additional requests rather than replacing the previewed payload; cancel on session close, tab switch, or loss of main-window focus.
+- **Failure UX:** Denials and failures emit content-free diagnostics only—no extra popup windows, terminal text injection, or PTY error replies.
 
 ## Consequences
 
-- Terminal parsing emits typed requests without system clipboard I/O. The host preserves and revalidates the originating live session identity before applying the existing clipboard effect; it must never substitute whichever session is active later.
-- Non-active sessions, stale sessions, and genuinely background or minimized application windows cannot write even under allow policy. The confirmation-window focus exception applies only to an already admitted foreground request, not to fresh requests from background sessions.
-- Show the source tab, decoded text size, and a length-limited preview, not the full 4 MiB payload. The user grants permission only for the exact pending request.
-- Retain at most one pending confirmation request at a time and reject new requests while confirmation is pending; do not replace its content or accumulate dialogs and payloads.
-- Cancel the pending request if its source session closes, the active tab changes, or the user switches to another application. Moving focus to the request's confirmation window alone does not invalidate it.
-- This follows the existing paste confirmation's independent-window interaction model; it does not authorize changing user-initiated paste semantics.
-- The fixed 4 MiB decoded-text capacity, OSC 52-specific retention allowance, and no-capacity-configuration decision in [ADR 0048](./0048-bounded-osc52-specific-clipboard-capacity.md) remain unchanged.
-- At the time of this confirmation decision, denial/failure UX, exact protocol subset, and non-confirmation request delivery remained unresolved. They were subsequently settled on 2026-09-30 in [ADR 0050](./0050-osc52-write-subset-and-bounded-request-delivery.md), without changing this permission or confirmation policy.
-
-## Sources
-
-- User refinement discussion (2026-09-30): acceptance of foreground-allow/background-deny/read-deny, fixed 4M without capacity configuration, and the subsequent independent confirmation window recommendation including its lifetime and focus rules.
-- ADR 0007 (retired; superseded by [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md)): existing independent paste confirmation window.
-- ADR 0009 (retired; superseded by [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md)): existing application-owned cross-window paste input gate.
-- ADR 0047 (retired): original strict main-window focus policy, superseded to make the confirmation exception explicit.
-- [ADR 0048](./0048-bounded-osc52-specific-clipboard-capacity.md): unchanged payload capacity contract.
+- Background tabs, non-foreground windows, and read queries cannot access or exfiltrate clipboard contents.
+- Confirmation always reflects the exact admitted request and never silently swaps payloads under user review.

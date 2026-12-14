@@ -141,93 +141,72 @@ fn disconnect_panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason
 
     let restart_dispatch = controller.dispatcher();
     let exit_dispatch = controller.dispatcher();
-    let inner = Padding::new(Insets {
-        left: design::PANEL_PADDING,
-        right: design::PANEL_PADDING,
-        top: 16.0,
-        bottom: 16.0,
-    })
-    .unwrap()
-    .child(
-        Column::new()
-            .shrink_wrap(true)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .gap(12.0)
-            .unwrap()
-            .push_child(
-                Row::new()
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .gap(10.0)
-                    .unwrap()
-                    .push_child(
-                        Icon::new(LucideIcon::TriangleAlert)
-                            .size(20.0)
-                            .expect("valid icon size")
-                            .foreground(design::WARNING)
-                            .expect("valid warning color")
-                            .build(cx),
-                    )
-                    .push_child(
-                        design::text("Disconnected from Harbor Server", TextRole::Title).build(cx),
-                    )
-                    .build(cx),
-            )
-            .push_child(
-                design::text(
-                    format!(
-                        "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
-                    ),
-                    TextRole::Supporting,
-                )
-                .build(cx),
-            )
-            .push_child(
-                Separator::horizontal()
-                    .color(design::DIVIDER)
-                    .unwrap()
-                    .build(cx),
-            )
-            .push_child(
-                Row::new()
-                    .main_axis_alignment(MainAxisAlignment::End)
-                    .gap(10.0)
-                    .unwrap()
-                    .push_child(View::deferred(
-                        Button::text("Exit Harbor")
-                            .style(design::control(cx, ControlRole::Secondary))
-                            .unwrap()
-                            .on_click(move |_| {
-                                exit_dispatch.dispatch(AppCommandRequest::shortcut(
-                                    AppCommand::ExitHarbor,
-                                ));
-                            })
-                            .keyed("disconnect-exit-harbor"),
-                    ))
-                    .push_child(View::deferred(
-                        Button::text("Restart Server")
-                            .style(design::control(cx, ControlRole::Primary))
-                            .unwrap()
-                            .on_click(move |_| {
-                                restart_dispatch.dispatch(AppCommandRequest::shortcut(
-                                    AppCommand::RestartServer,
-                                ));
-                            })
-                            .keyed("disconnect-restart-server"),
-                    ))
-                    .build(cx),
-            )
-            .build(cx),
-    )
-    .build(cx);
-
-    let card = GlassAppearance::command_palette().panel(cx, inner);
-    let constrained = ConstrainedBox::new().max_width(480.0).child(card).build(cx);
-    let centered = Align::new(Alignment2D::CENTER).child(constrained).build(cx);
-    let theme = ThemeProvider::new(design::theme(cx.theme()))
-        .expect("valid application theme")
-        .child(centered)
-        .build(cx);
-    Portal::new().child(theme).build(cx)
+    let theme = design::theme(cx.theme());
+    let secondary = design::control(cx, ControlRole::Secondary);
+    let primary = design::control(cx, ControlRole::Primary);
+    harbor_widget::view! {
+        Portal::new() => {
+            ThemeProvider::new(theme).expect("valid application theme") => {
+                Align::new(Alignment2D::CENTER) => {
+                    ConstrainedBox::new().max_width(480.0) => {
+                        GlassAppearance::command_palette().glass_panel() => {
+                            Padding::new(Insets {
+                                left: design::PANEL_PADDING,
+                                right: design::PANEL_PADDING,
+                                top: 16.0,
+                                bottom: 16.0,
+                            }) => {
+                                Column::new()
+                                    .shrink_wrap(true)
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                    .gap(12.0) => {
+                                    Row::new()
+                                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                                        .gap(10.0) => {
+                                        Icon::new(LucideIcon::TriangleAlert)
+                                            .size(20.0)
+                                            .expect("valid icon size")
+                                            .foreground(design::WARNING)
+                                            .expect("valid warning color");
+                                        design::text("Disconnected from Harbor Server", TextRole::Title);
+                                    }
+                                    design::text(
+                                        format!(
+                                            "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
+                                        ),
+                                        TextRole::Supporting,
+                                    );
+                                    Separator::horizontal().color(design::DIVIDER);
+                                    Row::new()
+                                        .main_axis_alignment(MainAxisAlignment::End)
+                                        .gap(10.0) => {
+                                        Button::text("Exit Harbor")
+                                            .style(secondary)
+                                            .unwrap()
+                                            .on_click(move |_| {
+                                                exit_dispatch.dispatch(AppCommandRequest::shortcut(
+                                                    AppCommand::ExitHarbor,
+                                                ));
+                                            })
+                                            .keyed("disconnect-exit-harbor");
+                                        Button::text("Restart Server")
+                                            .style(primary)
+                                            .unwrap()
+                                            .on_click(move |_| {
+                                                restart_dispatch.dispatch(AppCommandRequest::shortcut(
+                                                    AppCommand::RestartServer,
+                                                ));
+                                            })
+                                            .keyed("disconnect-restart-server");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn terminal_panel(

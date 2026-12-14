@@ -1,42 +1,25 @@
 # Client-Server Architecture and Resident Tray Daemon
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-13
 
 ## Context
 
-Harbor currently runs as a single Windows desktop process in which `Shell` and `TabCoordinator` own window lifecycle, GPU presentation (`wgpu` / `harbor-widget`), terminal engines (`harbor-terminal`), and PTY/ConPTY Job Object handles (`harbor-pty`) together. Closing the main window exits the event loop and terminates all running terminal sessions.
-
-`harbor-terminal` already isolates screen state, VT parsing, input handling, selection, and PTY I/O behind a GPU-independent core and incremental update snapshots ([ADR 0045](./0045-gpu-independent-terminal-core-boundary.md)). The owner requested switching Harbor to a Client/Server architecture so closing the frontend UI allows terminal sessions to continue running in the background with a persistent system tray icon.
-
-Evaluated alternatives:
-- **PTY-only byte-stream server:** Rejected because reattaching a frontend would require replaying raw byte history or losing semantic screen/scrollback/tab/pane state; keeping full terminal state on the server preserves coherent viewports, resize state, and tab/pane topology.
-- **Single-process hide-to-tray:** Rejected because keeping the GUI/wgpu runtime alive in the background retains GPU surfaces/device resources and ties terminal lifetime to UI process stability.
-- **Single binary with `--server` flag:** Rejected in favor of separate `harbor.exe` (frontend) and `harbor-server.exe` (daemon) executables for clearer process boundaries and resource isolation.
-- **Auto-exit server when last session closes:** Rejected; the owner chose a resident tray daemon that remains alive with zero sessions until explicitly exited.
-- **Multi-window simultaneous attach and remote network transport in v1:** Deferred from initial scope to keep the initial IPC contract, focus handoff, and security boundary simple.
+Harbor previously ran as a single desktop process owning window lifecycle, `wgpu`/`harbor-widget` rendering, `harbor-terminal`, and `harbor-pty` handles together, so closing the main window terminated all running shells. Because `harbor-terminal` already isolated a GPU-independent core and incremental update snapshots ([ADR 0045](./0045-gpu-independent-terminal-core-boundary.md)), Harbor split into a stateful background daemon and a lightweight GUI client.
 
 ## Decision
 
 1. **Stateful Server (`harbor-server.exe`) and Thin Frontend (`harbor.exe`):**
-   - `harbor-server.exe` owns full terminal and workspace state: `harbor-pty` child processes/Job Objects, VT parsing, `harbor-terminal` screen/scrollback/selection/resize state, `harbor-app` `TabManager` (tabs and pane splits), and configuration watching/reloading.
-   - `harbor.exe` is a lightweight UI client responsible only for window management, `harbor-widget` / `wgpu` rendering of server-provided snapshots and incremental deltas, input capture, and host-side UI effects (clipboard, hyperlinks, notifications, dialogs).
-2. **Resident Windows System Tray Daemon:**
-   - `harbor-server.exe` owns and maintains the Windows system tray icon and stays resident even when zero terminal sessions remain.
-   - Only an explicit user "Quit" action (from the tray menu or application command) cleanly terminates all sessions, closes any attached frontend window, removes the tray icon, and exits `harbor-server.exe`.
-3. **Single Attached Frontend Window (v1) and Detach Lifecycle:**
-   - Closing the frontend window (`×`) detaches and exits `harbor.exe` (releasing GPU, wgpu, and OS window resources) while all running tabs and panes continue executing in `harbor-server.exe`.
-   - Closing the last remaining tab detaches and closes the frontend window back to the tray with zero sessions; re-opening Harbor from the tray or launching `harbor.exe` when zero sessions exist automatically creates a fresh default tab.
-   - Launching `harbor.exe` or activating the tray icon while a frontend window is already attached focuses/activates the existing window rather than opening a second window; when detached, it launches `harbor.exe` and restores the active workspace tabs and panes.
-   - Explicit "Quit Harbor" directly cleans up all sessions and exits without an extra confirmation dialog in v1.
-4. **Dual Binaries over Local Windows Named Pipe (v1):**
-   - Ship two executables (`harbor.exe` and `harbor-server.exe`) communicating exclusively over a local Windows Named Pipe.
-   - Pipe naming is scoped to the current Windows user and additionally isolated by installation directory when `harbor.portable` is present ([ADR 0057](./0057-windows-installation-and-portable-isolation.md)).
+   - `harbor-server.exe` owns `harbor-pty` child processes/Job Objects, VT parsing, `harbor-terminal` screen/scrollback/selection/resize state, `harbor-app` `TabManager` topology, and config watching/reloading.
+   - `harbor.exe` handles window management, `harbor-widget`/`wgpu` presentation of server snapshots/deltas, input capture, and host-side UI effects (clipboard, hyperlinks, notifications, dialogs).
+2. **Resident Windows System Tray Daemon:** `harbor-server.exe` owns the system tray icon and remains alive even with zero sessions until an explicit user "Quit" action cleanly terminates all sessions, closes any attached window, and exits.
+3. **Single Attached Frontend Window (v1) & Detach Lifecycle:** Closing the window (`×`) or last tab detaches/exits `harbor.exe` (releasing GPU/window resources) while sessions continue in `harbor-server.exe`; re-opening restores tabs/panes (or creates a fresh tab if zero sessions exist). Launching while attached focuses the existing window; explicit Quit exits directly without extra confirmation in v1.
+4. **Dual Binaries over Local Windows Named Pipe:** Ship `harbor.exe` and `harbor-server.exe` communicating over a user-scoped Windows Named Pipe (additionally scoped by install directory when `harbor.portable` is present per [ADR 0057](./0057-windows-installation-and-portable-isolation.md)), bundled together in MSI/ZIP packaging with diagnostics covering both processes ([ADR 0113](./0113-diagnostics-crash-reporting-and-release-readiness.md)).
+
+## Alternatives Rejected
+
+- **PTY-only byte-stream server** (reattach would lose semantic screen/scrollback/resize/tab/pane topology), **single-process hide-to-tray** (retains GPU resources and ties session lifetime to UI stability), **single binary with `--server`**, **auto-exit at 0 sessions**, and **v1 multi-window/network transport**.
 
 ## Consequences
 
-- Closing the GUI releases GPU/window resources without interrupting background shells, builds, or long-running agents, and reattaching restores full terminal state immediately.
-- Requires defining and maintaining a versioned local IPC protocol (`harbor-ipc` or equivalent shared boundary) covering workspace/tab/pane topology, terminal snapshots/incremental updates, input/resize forwarding, and host-side effects.
-- Requires MSI and Portable ZIP packaging to bundle both `harbor.exe` and `harbor-server.exe` alongside the existing ConPTY runtime assets ([ADR 0057](./0057-windows-installation-and-portable-isolation.md)).
-- Bounded logging, panic reporting, and `harbor --diagnostics` ([ADR 0113](./0113-diagnostics-crash-reporting-and-release-readiness.md)) must cover both client and server processes cleanly without leaking terminal contents.
-- Multi-window attachment, CLI control subcommands, and remote transport remain clean future extensions on top of the server boundary.
+- Closing the GUI releases GPU/window resources without interrupting shells or agents, and reattaching restores full terminal state immediately.

@@ -21,3 +21,7 @@ This project maintains a grimoire at `.grimoire/`:
 
 Consult relevant grimoire files before making design decisions that affect project concepts, architecture, or requirements.
 <!-- GRIMOIRE:END -->
+
+## UI Composition
+
+Multi-layer or conditional/looped UI trees in `harbor-app-ui` and `harbor-app` should prefer `harbor_widget::view!` (with narrow exceptions for single-node/thin `impl Component` helpers and recoverable `ChildConstructionError` handling). See `.grimoire/adr/0116-prefer-view-macro-for-application-ui-composition.md`.

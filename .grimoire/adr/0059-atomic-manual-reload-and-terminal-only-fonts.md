@@ -1,37 +1,22 @@
 # Atomic Manual Reload and Terminal-Only Fonts
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-10-14
-**Sources:** [Issue #172](https://github.com/wangjq4214/harbor/issues/172) and user clarification during its refinement: terminal font changes must apply without restarting the application, must not affect external UI fonts, and must not lose terminal content; other recommended reload policies were accepted.
-**Supersedes in part:** [ADR 0036](./0036-preserve-harbor-alpha-for-osc-default-colors.md) and [ADR 0053](./0053-bounded-session-osc-palette-policy.md), only their immutable startup reset baseline after a successful configuration reload. Other OSC wire, isolation, reset, and alpha-preserving set rules remain applicable.
-**Superseded in part by:** [ADR 0060](./0060-font-reload-uses-normal-bounded-resize.md), clarifying that font-driven grid changes use ordinary bounded resize retention rather than preserving every old history row or out-of-bounds cell. No restart, session recreation, or buffer reset is permitted; other decisions remain applicable.
-**Superseded in part by:** [ADR 0061](./0061-manual-reload-compensation-failure.md), permitting an explicitly reported recovery-failed result only when a compensating native PTY resize itself fails; partial configuration acceptance remains prohibited.
-**Superseded in part by:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md), for user-facing notification policy only: absent configuration files and routine successful/no-change reloads are silent. Strict rejection, retained accepted state, actionable failures, ignored settings and restart-required reporting remain applicable.
+**Supersedes in part:** [ADR 0053](./0053-bounded-session-osc-palette-policy.md) (advances the reset baseline on successful reload while preserving explicit OSC RGB overrides).
+**Superseded in part by:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md) (quiet notification policy for absent files and routine reloads).
 
 ## Context
 
-Harbor's startup configuration intentionally recovers from malformed settings through documented field, palette, and keybinding fallback. Reusing that recovery as live-reload acceptance would silently replace previously accepted settings with defaults. The existing command dispatcher provides the application-owned invocation boundary; widget-library HMR is a separate development capability.
-
-The original issue excludes font/resource transitions. The user explicitly expanded the discussed scope to terminal font family and size, rejecting an application restart as their application policy. `harbor-text` already distinguishes configured terminal font loading from independent system UI font loading. The GPU-independent terminal boundary also separates retained terminal content and PTY ownership from replaceable rendering resources.
-
-OSC default colors and indexed colors currently reset to startup configuration. Reload requires a choice between clearing application overrides and preserving them above an updated configuration baseline. The user accepted preservation of OSC RGB overrides and resets to the latest accepted baseline.
+Startup configuration uses per-field/palette fallback to recover from malformed TOML, which would silently clobber active settings if reused for live reload. In addition, users expect terminal font changes to apply live without restarting sessions or altering application UI fonts, while handling native PTY resize failures honestly.
 
 ## Decision
 
-Manual configuration reload uses the existing application command registry and dispatcher. Parse and validate the complete candidate, including application-owned keybinding semantics, before committing the supported changes on the application thread. Startup fallback remains a separate policy. Malformed or unreadable candidates, invalid recognized fields, invalid bindings, and failed resource preparation reject the reload rather than partially applying settings or substituting startup defaults. Unknown ordinary fields retain visible warning behavior.
-
-Applicable existing sessions, including inactive and alternate-screen sessions, and future-instance factories must observe a coherent accepted configuration. Replacing font/render resources must not restart the application or existing PTYs, recreate terminal sessions, clear terminal buffers, or lose retained terminal content. Terminal font family and size apply only to terminal rendering and its associated geometry; application chrome, widgets, and independent dialog UI retain their own font policy. This preserves the analogous terminal-theme/application-appearance separation in [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md).
-
-Configuration reload changes each session's palette baseline while preserving its active OSC RGB overrides. This applies consistently to OSC 10/11/12 and OSC 4 indexed entries. Alpha follows the latest accepted configuration baseline, not a retained OSC RGBA copy. Explicit OSC overrides remain overrides even when their RGB equals the baseline. OSC 110/111/112 and OSC 104 clear the relevant overrides and restore the complete latest accepted baseline RGBA. Before any successful reload, that baseline is the startup palette. Newly created sessions start from the latest accepted baseline without inheriting another session's overrides. Failed reloads do not advance the baseline or clear overrides.
-
-Changing terminal colors or fonts does not select application appearance, recolor application chrome, or change the independent whole-window compositor tint. Existing explicit truecolor terminal content is not rewritten as theme colors.
-
-Shell program and arguments accepted through reload affect newly created sessions only; running processes retain their launch configuration. Clipboard policy is not live-updated in this discussed scope and requires an explicit restart-required report. Consumed application/reload chords remain consumed even if execution fails or the accepted binding table changes.
+- **Strict atomic candidate validation:** Validate the complete TOML candidate, keybindings, and font/render resources before committing; reject malformed, invalid, or preparation-failing candidates while retaining accepted settings (never substituting startup defaults).
+- **Terminal-only font changes without restart:** Apply font family/size changes only to terminal rendering and grid metrics (preserving widget/chrome fonts per [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md)) across existing and future sessions without restarting PTYs or clearing buffers. Font-driven grid changes use normal bounded resize retention/eviction rather than rejecting reload to preserve old history or adding lossless off-grid backups.
+- **Double-failure resize compensation:** If a later session's native PTY resize fails after an earlier session resized, attempt compensating restoration; if compensating PTY resize itself fails, emit an explicit recovery-failed outcome, retain prior accepted settings, resume all paused readers, attempt geometry reconciliation, and identify unrecovered sessions without falsely claiming full restoration or accepting partial config.
+- **OSC baseline precedence:** Successful reload advances each session's OSC 10/11/12 and OSC 4 reset baseline while preserving active explicit OSC RGB overrides (alpha follows the latest accepted baseline); OSC 110/111/112 and OSC 104 restore the latest accepted baseline; failed reloads change neither baseline nor overrides.
+- **Restart-required / new-session scope:** Shell launch changes affect future sessions only; clipboard policy changes require restart and report explicitly.
 
 ## Consequences
 
-- Live acceptance needs a strict candidate/resource-preparation boundary, not reuse of startup fallback as a successful result.
-- Terminal font resources and geometry may change while terminal/session identity and retained content survive; the widget font path must remain independent.
-- Per-renderer font replacement and per-session resize primitives do not by themselves prove application-wide atomicity or content preservation.
-- OSC reset-baseline changes require explicit override tracking and consistent default/indexed palette behavior, without expanding supported OSC syntax.
-- This is an approved policy, not an implementation or runtime acceptance claim. The expanded font scope has not been written back to the GitHub issue, and concrete resize/content-preservation mechanics are not selected by this record.
+- Live reload never silently degrades into defaults and preserves session/PTY continuity across font and palette updates.
