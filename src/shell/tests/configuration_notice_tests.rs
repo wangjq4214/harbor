@@ -426,7 +426,7 @@ fn palette_reload_fifo_applies_once_and_rejected_candidate_keeps_effective_bindi
         Ok(TerminalTabResources::new(terminal, bridge, "synthetic"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
     runtime.set_root(tab_workspace(ui.clone(), false));

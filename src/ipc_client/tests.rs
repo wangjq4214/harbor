@@ -144,3 +144,66 @@ fn connect_or_start_attaches_focuses_duplicate_and_detects_disconnect() {
 
     server_handle.join().expect("server thread");
 }
+
+#[test]
+fn dropping_managed_client_joins_blocked_reader_thread_cleanly() {
+    let endpoint = test_endpoint("drop-joins-reader");
+    let pipe = endpoint.pipe_name.clone();
+    let (server_started_tx, server_started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let (disc_tx, disc_rx) = mpsc::channel();
+
+    let server_handle = std::thread::spawn(move || {
+        let listener = PipeListener::bind(&pipe).expect("bind test pipe");
+        server_started_tx.send(()).unwrap();
+        let mut stream = listener.accept().expect("accept");
+        let _hello = server_read_hello(&mut stream).expect("hello");
+        server_send_hello(&mut stream, HandshakeOutcome::Accepted).expect("accept");
+        let (_r, mut w) = stream.try_split().expect("split");
+        write_message(&mut w, &sample_snapshot()).expect("send snapshot");
+        // Keep the pipe open until the client finishes dropping.
+        done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("client drop completed");
+    });
+
+    let ConnectOutcome::Connected(pending) = connect_or_start_with(&endpoint, || {
+        server_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        Ok(())
+    })
+    .expect("connect") else {
+        panic!("expected Connected");
+    };
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let thread_exited = Arc::new(AtomicBool::new(false));
+    let drop_flag = DropFlag(Arc::clone(&thread_exited));
+    let managed = pending.into_managed_client(
+        move |_| {
+            let _ = &drop_flag;
+        },
+        move |reason| {
+            let _ = disc_tx.send(reason);
+        },
+    );
+    drop(managed);
+
+    assert!(
+        thread_exited.load(Ordering::Acquire),
+        "ManagedIpcClient::drop must join the reader thread before returning"
+    );
+    assert!(
+        disc_rx.try_recv().is_err(),
+        "explicit close must suppress unexpected disconnect callback"
+    );
+    done_tx.send(()).unwrap();
+    server_handle.join().expect("server thread");
+}

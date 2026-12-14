@@ -83,11 +83,8 @@ mod tests {
             Ok(TerminalTabResources::new(terminal, bridge, "test-shell"))
         })
         .expect("create reload smoke-test tab");
-        let controller = WorkspaceUiController::new(
-            tabs.snapshots(),
-            tabs.active_bridge().expect("active bridge"),
-            1_200.0,
-        );
+        let controller =
+            WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1_200.0);
 
         let published = controller.clone();
         let keybindings =

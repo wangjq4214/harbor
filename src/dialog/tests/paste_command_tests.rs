@@ -177,11 +177,11 @@ fn confirmation_never_redirects_to_a_survivor_or_replacement_and_is_one_shot() {
     )));
     let ui = harbor_app::workspace::WorkspaceUiController::new(
         Vec::new(),
-        harbor_app::terminal_view::TerminalWidgetBridge::new(
+        Some(harbor_app::terminal_view::TerminalWidgetBridge::new(
             harbor_widget::scene::primitive::ExternalDrawId::new(1),
             terminal.clone(),
             gate.clone(),
-        ),
+        )),
         800.0,
     );
     let target = PasteTarget::new(binding(1), &terminal);
@@ -278,7 +278,7 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
         Ok(TerminalTabResources::new(terminal, bridge, "paste-test"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 900.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 900.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(900, 600, 1.0));
     runtime.set_root(tab_workspace(ui.clone(), false));
@@ -438,11 +438,11 @@ mod pty {
             ConfirmationCoordinator::new(gate.clone(), harbor_config::Osc52WritePolicy::Confirm);
         let ui = harbor_app::workspace::WorkspaceUiController::new(
             Vec::new(),
-            harbor_app::terminal_view::TerminalWidgetBridge::new(
+            Some(harbor_app::terminal_view::TerminalWidgetBridge::new(
                 harbor_widget::scene::primitive::ExternalDrawId::new(1),
                 terminal.clone(),
                 gate.clone(),
-            ),
+            )),
             800.0,
         );
         let (_, completion) = confirmations

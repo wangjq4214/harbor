@@ -10,7 +10,6 @@ use harbor_terminal::{
     TextMetrics, load_system_fonts,
 };
 use harbor_widget::{
-    effects::ControlFlowEffect,
     scene::primitive::ExternalDrawId,
     winit::{SharedGpu, WinitWindowHost},
 };
@@ -18,6 +17,11 @@ use winit::{event_loop::EventLoopProxy, window::Window};
 
 use crate::effects::merge_wait;
 use crate::event::AppEvent;
+#[cfg(test)]
+pub(crate) use crate::window_helpers::logical_width_from_physical;
+pub(crate) use crate::window_helpers::{
+    AppActionAdmission, TabDrainOutcome, format_window_title, logical_window_width,
+};
 use harbor_app::{
     tab_manager::{SessionId, TabActionOutcome, TabManager, TerminalTabResources},
     tab_view::{TabCommand, TabFocusPolicy},
@@ -62,32 +66,6 @@ pub(crate) fn configured_shell(settings: &harbor_config::ShellSettings) -> Shell
         directory: settings.directory.clone(),
         ..ShellCommand::default()
     }
-}
-pub(crate) fn format_window_title(title: &str) -> String {
-    format!("{title} — Harbor")
-}
-
-/// Application-visible result of draining one FIFO tab action batch.
-#[derive(Debug, Default)]
-pub(crate) struct TabDrainOutcome {
-    pub(crate) wait: Option<ControlFlowEffect>,
-    pub(crate) close_window: bool,
-    pub(crate) failed: bool,
-}
-
-/// One step in the Host's drained FIFO. This is admission policy, not an effect bus:
-/// the Shell still executes commands and owns all native focus/window/clipboard effects.
-pub(crate) enum AppActionAdmission {
-    Execute {
-        request: harbor_app::command::AppCommandRequest,
-        clear_palette_focus: bool,
-        profile: Option<harbor_app::profiles::ProfileLaunchIntent>,
-    },
-    Rejected {
-        request: harbor_app::command::AppCommandRequest,
-        reason: &'static str,
-        restore_terminal_focus: bool,
-    },
 }
 
 /// Pull after each execution so a gate raised by Paste applies to the remainder.
@@ -1083,7 +1061,6 @@ impl TabCoordinator {
                 ));
                 TabDrainOutcome {
                     wait: host.request_frame().wait,
-                    failed: true,
                     close_window: false,
                 }
             }
@@ -1130,23 +1107,10 @@ impl TabCoordinator {
                 return TabDrainOutcome {
                     wait: host.request_frame().wait,
                     close_window: false,
-                    failed: true,
                 };
             }
         };
         self.apply_tab_outcome(host, outcome, focus)
-    }
-}
-
-pub(crate) fn logical_window_width(window: &Window) -> f64 {
-    logical_width_from_physical(window.inner_size().width, window.scale_factor())
-}
-
-pub(crate) fn logical_width_from_physical(width: u32, scale: f64) -> f64 {
-    if scale.is_finite() && scale > 0.0 {
-        f64::from(width) / scale
-    } else {
-        0.0
     }
 }
 

@@ -404,26 +404,29 @@ fn assert_rendered_bridge_replays_hidden_output_and_retained_resize(
     let range = decoration_range(&terminal.lock().unwrap(), 0, 0..2);
     bridge.set_decorations(vec![range]);
     draw(&initial, 73, ExternalDrawMode::Live);
-    assert!(!bridge.decorations.lock().unwrap().spans.is_empty());
-    let projections = bridge.decorations.lock().unwrap().projections;
+    assert!(!bridge.decorations().lock().unwrap().spans.is_empty());
+    let projections = bridge.decorations().lock().unwrap().projections;
     for mode in [
         ExternalDrawMode::Retain,
         ExternalDrawMode::Live,
         ExternalDrawMode::Retain,
     ] {
         draw(&initial, 73, mode);
-        assert_eq!(bridge.decorations.lock().unwrap().projections, projections);
+        assert_eq!(
+            bridge.decorations().lock().unwrap().projections,
+            projections
+        );
     }
     terminal.lock().unwrap().process_output(b"\rxx");
     draw(&initial, 73, ExternalDrawMode::Retain);
-    assert!(bridge.decorations.lock().unwrap().spans.is_empty());
+    assert!(bridge.decorations().lock().unwrap().spans.is_empty());
     assert_eq!(
-        bridge.decorations.lock().unwrap().projections,
+        bridge.decorations().lock().unwrap().projections,
         projections + 1
     );
     draw(&initial, 73, ExternalDrawMode::Live);
     assert_eq!(
-        bridge.decorations.lock().unwrap().projections,
+        bridge.decorations().lock().unwrap().projections,
         projections + 1
     );
     bridge.set_decorations(vec![]);

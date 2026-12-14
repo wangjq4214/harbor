@@ -66,7 +66,7 @@ fn bridge(draw_id: u64) -> TerminalWidgetBridge {
 }
 
 fn controller(width: f64, snapshots: Vec<TabSnapshot>, active_draw: u64) -> WorkspaceUiController {
-    WorkspaceUiController::new(snapshots, bridge(active_draw), width)
+    WorkspaceUiController::new(snapshots, Some(bridge(active_draw)), width)
 }
 
 fn mount(controller: WorkspaceUiController, width: u32, height: u32) -> Runtime {

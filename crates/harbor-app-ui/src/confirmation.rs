@@ -333,7 +333,7 @@ mod tests {
             Arc::new(Mutex::new(Terminal::new_headless(4, 20))),
             Arc::new(AtomicBool::new(false)),
         );
-        let ui = WorkspaceUiController::new(snapshots, bridge, width as f64);
+        let ui = WorkspaceUiController::new(snapshots, Some(bridge), width as f64);
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(width, height, 1.0));
         runtime.set_root(tab_workspace(ui.clone(), false));

@@ -40,7 +40,7 @@ use crate::event::AppEvent;
 use crate::ipc_client::{
     ConnectOutcome, IpcClient, ManagedIpcClient, PendingIpcConnection, connect_or_start_server,
 };
-use crate::tab_coordinator::{
+use crate::window_helpers::{
     AppActionAdmission, TabDrainOutcome, format_window_title, logical_window_width,
 };
 
@@ -131,12 +131,7 @@ impl RemoteSessionCoordinator {
             topology: topology.clone(),
             panes: HashMap::new(),
             next_draw_id: 1,
-            workspace_ui: WorkspaceUiController::new(
-                Vec::new(),
-                // Replaced immediately below before returning.
-                placeholder_bridge(),
-                logical_width,
-            ),
+            workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
             event_proxy,
             input_gate,
             pending_paste: None,
@@ -1174,21 +1169,29 @@ impl RemoteSessionCoordinator {
             return None;
         }
         if palette {
-            let mut profile = None;
-            if request.command == AppCommand::LaunchProfile {
-                profile = self.workspace_ui.palette_profile_intent(request);
-                if profile.is_none() {
-                    return Some(AppActionAdmission::Rejected {
-                        request,
-                        reason: "Profile selection expired",
-                        restore_terminal_focus: true,
-                    });
-                }
+            let profile = self.workspace_ui.palette_profile_intent(request);
+            let tabs_state = self.workspace_ui.tabs.state.read().clone();
+            let active_session = self.active_session_id();
+            if let Err(reason) = self.workspace_ui.take_palette_request_with(
+                request,
+                &tabs_state.snapshots,
+                tabs_state.active_bridge.as_ref(),
+                |id| active_session.is_some_and(|s| s.0 == id.0 && self.panes.contains_key(&s)),
+                blocked,
+            ) {
+                return Some(AppActionAdmission::Rejected {
+                    request,
+                    reason,
+                    restore_terminal_focus: !self.workspace_ui.popup_is_open() && !blocked,
+                });
             }
-            let _ = self.workspace_ui.close_palette(match request.source {
-                CommandSource::Palette { generation, .. } => generation,
-                _ => 0,
-            });
+            if request.command == AppCommand::LaunchProfile && profile.is_none() {
+                return Some(AppActionAdmission::Rejected {
+                    request,
+                    reason: "Profile selection expired",
+                    restore_terminal_focus: !self.workspace_ui.popup_is_open(),
+                });
+            }
             return Some(AppActionAdmission::Execute {
                 request,
                 clear_palette_focus: true,
@@ -1201,15 +1204,6 @@ impl RemoteSessionCoordinator {
             profile: None,
         })
     }
-}
-
-fn placeholder_bridge() -> TerminalWidgetBridge {
-    let terminal = Arc::new(Mutex::new(Terminal::new_headless(1, 1)));
-    TerminalWidgetBridge::new(
-        ExternalDrawId::new(1),
-        terminal,
-        Arc::new(AtomicBool::new(false)),
-    )
 }
 
 fn collect_topology_session_ids(topology: &WorkspaceTopologyDto) -> Vec<SessionIdDto> {

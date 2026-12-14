@@ -903,7 +903,7 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
     let bridge =
         TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false)));
     let controller =
-        WorkspaceUiController::new(vec![snapshot(1, true, false)], bridge.clone(), 1000.0);
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge.clone()), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
     let surface = fiber_ids(&runtime)
         .into_iter()
@@ -986,7 +986,11 @@ fn clearing_workspace_releases_the_last_terminal_bridge() {
     let weak = Arc::downgrade(&terminal);
     let controller = WorkspaceUiController::new(
         vec![snapshot(1, true, false)],
-        TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false))),
+        Some(TerminalWidgetBridge::new(
+            1,
+            Arc::clone(&terminal),
+            Arc::new(AtomicBool::new(false)),
+        )),
         1000.0,
     );
     let mut runtime = mount(controller.clone(), 1000, 320);

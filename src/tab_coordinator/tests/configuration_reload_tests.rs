@@ -90,7 +90,7 @@ impl Fixture {
             }
         }
         tabs.accept_configuration_size(TerminalSize { rows: 10, cols: 40 });
-        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 640.0);
+        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 640.0);
         ui.sync_panes(&tabs, 640.0);
         ui.publish_keybindings(
             harbor_app::command::validate_keybindings(&accepted.keybindings).unwrap(),

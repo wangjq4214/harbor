@@ -567,8 +567,7 @@ fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
         Ok(TerminalTabResources::new(engine, bridge, "test"))
     })
     .unwrap();
-    let controller =
-        WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers));

@@ -88,8 +88,7 @@ impl Fixture {
         let (c, draw) = tabs.reserve_split_ids(b).unwrap();
         tabs.attach_split(b, c, draw, make(draw), SplitAxis::Vertical)
             .unwrap();
-        let ui =
-            WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1200.0);
+        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1200.0);
         ui.sync_panes(&tabs, 1200.0);
         let mut rt = Runtime::new();
         rt.set_viewport(Viewport::new(

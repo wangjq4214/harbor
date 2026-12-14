@@ -47,7 +47,7 @@ fn fixture() -> (TabManager, [PaneBinding; 3], WorkspaceUiController, Runtime) {
         panic!()
     };
     ratio.set_ratio(0.4);
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.sync_panes(&tabs, 1000.0);
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(1000, 600, 1.0));
@@ -356,7 +356,7 @@ fn stale_source_registration_and_reused_engine_attachment_never_replace_survivor
             .is_err()
     );
     let before = old_bridge.activity().1;
-    let ui = WorkspaceUiController::new(tabs.snapshots(), old_bridge.clone(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), Some(old_bridge.clone()), 1000.0);
     ui.sync_panes(&tabs, 1000.0);
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(1000, 600, 1.0));

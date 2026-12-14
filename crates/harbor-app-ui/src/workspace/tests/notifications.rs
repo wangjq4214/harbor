@@ -11,7 +11,8 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
         || true,
     )));
     let bridge = TerminalWidgetBridge::new(1, engine, Arc::new(AtomicBool::new(false)));
-    let controller = WorkspaceUiController::new(vec![snapshot(1, true, false)], bridge, 1000.0);
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     let focused = runtime.input().focused();

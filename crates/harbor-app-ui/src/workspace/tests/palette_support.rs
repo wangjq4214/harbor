@@ -30,8 +30,7 @@ pub(super) fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Capture)
     let mut tabs = TabManager::new();
     tabs.create_tab(|_, draw| Ok(resources(draw, &bytes)))
         .unwrap();
-    let controller =
-        WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     (tabs, controller, runtime, bytes)

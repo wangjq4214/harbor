@@ -30,7 +30,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         Ok(TerminalTabResources::new(terminal, bridge, "startup"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.publish_panes(&tabs);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
@@ -119,7 +119,7 @@ fn test_workspace() -> (
         Ok(TerminalTabResources::new(terminal, bridge, "test"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.publish_panes(&tabs);
     (tabs, ui, gate, pty, reader_lifetime)
 }

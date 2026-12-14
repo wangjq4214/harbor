@@ -19,8 +19,8 @@ use crate::effects::{apply_control_flow, merge_wait};
 use crate::event::AppEvent;
 use crate::ipc_client::PendingIpcConnection;
 use crate::remote_session::RemoteSessionCoordinator;
-use crate::tab_coordinator::logical_window_width;
 use crate::telemetry::{FrameState, HIDDEN_STARTUP_RETRY_DELAY};
+use crate::window_helpers::logical_window_width;
 use harbor_app::workspace::MainWindowRootInputs;
 #[cfg(not(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions)))]
 use harbor_app_ui::workspace::main_window_root;

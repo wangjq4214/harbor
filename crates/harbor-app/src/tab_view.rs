@@ -76,7 +76,7 @@ pub struct TabUiController {
 impl TabUiController {
     pub fn new(
         snapshots: Vec<TabSnapshot>,
-        active_bridge: TerminalWidgetBridge,
+        active_bridge: Option<TerminalWidgetBridge>,
         logical_width: f64,
     ) -> Self {
         let tab_focus = snapshots
@@ -87,7 +87,7 @@ impl TabUiController {
             state: Signal::new(TabUiState {
                 layout: None,
                 snapshots,
-                active_bridge: Some(active_bridge),
+                active_bridge,
                 presentation: RailPresentation::for_logical_width(logical_width),
             }),
             tab_focus: Arc::new(Mutex::new(tab_focus)),

@@ -153,7 +153,7 @@ fn real_flow_to_writer_to_accepted_catalog_retains_disk_only_failure_and_retries
         Ok(TerminalTabResources::new(terminal, bridge, "synthetic"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 700, 1.0));
     runtime.set_root(tab_workspace(ui.clone(), false).keyed("save-integration"));

@@ -43,7 +43,7 @@ fn shell_exit_diagnostics_emits_notice_only_for_nonzero_exit_while_window_stays_
         Ok(TerminalTabResources::new(terminal, bridge, "cmd"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let binding = tabs.active_binding();
 
     // Exit code 0 closes quietly with no notice.
