@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0058](../../spec/0058-transport-gated-static-kitty-graphics.md), GitHub Issues #163 and #177, [ADR 0118](../../adr/0118-transport-gated-static-kitty-graphics.md), `docs/verification/0171-conpty-codepage-extension-probes.md`
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,10 +28,10 @@ Collect Windows runtime evidence for multi-chunk (`> 4096 B`) Kitty graphics ove
 
 ## Acceptance
 
-- [ ] Multi-chunk (`> 4096 B`) ConPTY runtime traces pass on Native Windows VT Input and direct WSL with honest `PASS / FAIL / NOT RUN / BLOCKED` recording.
-- [ ] Real preview workload (`yazi` or documented equivalent) transmits, displays, scrolls/clips, and deletes static images in the intended pane and reclaims resources on resize/reset/close without leaking bytes.
-- [ ] Durable verification record under `docs/verification/` includes revision, dirty-tree scope, OS/ConPTY/application versions, and known exclusions.
-- [ ] `docs/terminal/vt.md`, `docs/terminal/compatibility.md`, and `docs/developer/roadmap.md` accurately reflect implemented scope and explicit exclusions; all workspace quality gates pass (`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `scripts/dev/test_cargo.ps1 --locked --workspace`, `python scripts/docs/check_docs.py`, `python scripts/ci/check_layout.py`).
+- [x] Multi-chunk (`> 4096 B`) ConPTY runtime traces pass on Native Windows VT Input and direct WSL with honest `PASS / FAIL / NOT RUN / BLOCKED` recording.
+- [x] Real preview workload (`yazi` or documented equivalent) transmits, displays, scrolls/clips, and deletes static images in the intended pane and reclaims resources on resize/reset/close without leaking bytes.
+- [x] Durable verification record under `docs/verification/` includes revision, dirty-tree scope, OS/ConPTY/application versions, and known exclusions.
+- [x] `docs/terminal/vt.md`, `docs/terminal/compatibility.md`, and `docs/developer/roadmap.md` accurately reflect implemented scope and explicit exclusions; all workspace quality gates pass (`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `scripts/dev/test_cargo.ps1 --locked --workspace`, `python scripts/docs/check_docs.py`, `python scripts/ci/check_layout.py`).
 
 ## Out of Scope
 

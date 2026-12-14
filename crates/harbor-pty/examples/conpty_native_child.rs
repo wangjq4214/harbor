@@ -47,12 +47,13 @@ mod imp {
     pub fn main() -> anyhow::Result<()> {
         let mut args = std::env::args().skip(1);
         let subcommand = args.next().context(
-            "usage: conpty_native_child <codepage-probe|extension-probe|kitty-trace> [OPTIONS]",
+            "usage: conpty_native_child <codepage-probe|extension-probe|kitty-trace|kitty-graphics-trace> [OPTIONS]",
         )?;
         match subcommand.as_str() {
             "codepage-probe" => run_codepage_probe(args.collect()),
             "extension-probe" => run_extension_probe(args.collect()),
             "kitty-trace" => run_kitty_trace(args.collect()),
+            "kitty-graphics-trace" => run_kitty_graphics_trace(args.collect()),
             other => bail!("unknown subcommand: {other}"),
         }
     }
@@ -1138,6 +1139,235 @@ mod imp {
             b"HARBOR_KITTY_TRACE_DONE:PASS\r\n".as_slice()
         } else {
             b"HARBOR_KITTY_TRACE_DONE:FAIL\r\n".as_slice()
+        };
+        let _ = write_file_checked(stdout_h, done_marker);
+        Ok(())
+    }
+
+    fn encode_b64(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0];
+            let b1 = chunk.get(1).copied().unwrap_or(0);
+            let b2 = chunk.get(2).copied().unwrap_or(0);
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(b2 & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    fn read_kitty_apc_reply(stdin_h: HANDLE, input_mode: &str, timeout_ms: u64) -> Vec<u8> {
+        if input_mode != "vt" {
+            let (_, obs) = read_available_console_input(stdin_h, timeout_ms);
+            return obs;
+        }
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while Instant::now() < deadline {
+            let mut avail = 0u32;
+            if unsafe { GetNumberOfConsoleInputEvents(stdin_h, &mut avail) }.is_err() {
+                break;
+            }
+            if avail == 0 {
+                if out.starts_with(b"\x1b_G") && out.ends_with(b"\x1b\\") {
+                    break;
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let _ = unsafe { WaitForSingleObject(stdin_h, rem.as_millis().min(20) as u32) };
+                continue;
+            }
+            let mut buf = [0u8; 512];
+            let mut read = 0u32;
+            if unsafe { ReadFile(stdin_h, Some(&mut buf), Some(&mut read), None) }.is_ok()
+                && read > 0
+            {
+                out.extend_from_slice(&buf[..read as usize]);
+                if out.starts_with(b"\x1b_G") && out.ends_with(b"\x1b\\") {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    fn run_kitty_graphics_trace(args: Vec<String>) -> anyhow::Result<()> {
+        let mut input_mode = "vt".to_string();
+        let mut report_path: Option<PathBuf> = None;
+        let mut timeout_ms = 2000u64;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--input-mode" => {
+                    i += 1;
+                    input_mode = args.get(i).context("--input-mode needs value")?.clone();
+                }
+                "--report" => {
+                    i += 1;
+                    report_path = Some(PathBuf::from(args.get(i).context("--report needs value")?));
+                }
+                "--timeout-ms" => {
+                    i += 1;
+                    timeout_ms = args.get(i).context("--timeout-ms needs value")?.parse()?;
+                }
+                other => bail!("unknown argument to kitty-graphics-trace: {other}"),
+            }
+            i += 1;
+        }
+        if input_mode != "classic" && input_mode != "vt" {
+            bail!("--input-mode must be 'classic' or 'vt'");
+        }
+        let report_path = report_path.context("--report is required")?;
+
+        let stdin_h = unsafe { GetStdHandle(STD_INPUT_HANDLE) }?;
+        let stdout_h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }?;
+        let orig_in_mode = console_mode(stdin_h);
+        let orig_out_mode = console_mode(stdout_h);
+
+        if let Some(m) = orig_out_mode {
+            let desired_out =
+                CONSOLE_MODE(m | ENABLE_PROCESSED_OUTPUT.0 | ENABLE_VIRTUAL_TERMINAL_PROCESSING.0);
+            let _ = unsafe { SetConsoleMode(stdout_h, desired_out) };
+        }
+        if let Some(m) = orig_in_mode {
+            let base = m & !(ENABLE_LINE_INPUT.0 | ENABLE_ECHO_INPUT.0 | ENABLE_PROCESSED_INPUT.0);
+            let desired_in = if input_mode == "vt" {
+                CONSOLE_MODE(base | ENABLE_VIRTUAL_TERMINAL_INPUT.0)
+            } else {
+                CONSOLE_MODE(base & !ENABLE_VIRTUAL_TERMINAL_INPUT.0)
+            };
+            let _ = unsafe { SetConsoleMode(stdin_h, desired_in) };
+        }
+        let active_in_mode = console_mode(stdin_h);
+        let active_out_mode = console_mode(stdout_h);
+
+        drain_input(stdin_h);
+        let mut case_jsons = Vec::new();
+        let mut all_pass = true;
+        let mut record_exact = |name: &str, expected: &[u8], obs: &[u8]| {
+            let passed = obs == expected;
+            if !passed {
+                all_pass = false;
+            }
+            case_jsons.push(format!(
+                "{{\"name\":{},\"status\":{},\"expected_hex\":{},\"observed_hex\":{},\"observed_utf8_lossy\":{}}}",
+                json_escape(name),
+                json_escape(if passed { "PASS" } else { "FAIL" }),
+                json_escape(&bytes_to_hex(expected)),
+                json_escape(&bytes_to_hex(obs)),
+                json_escape(&String::from_utf8_lossy(obs)),
+            ));
+        };
+
+        // 1. Kitty graphics capability query
+        let _ = write_file_checked(stdout_h, b"\x1b_Ga=q,i=31;AAAA\x1b\\");
+        let obs = read_kitty_apc_reply(stdin_h, &input_mode, timeout_ms);
+        record_exact("query_a_q", b"\x1b_Gi=31;OK\x1b\\", &obs);
+
+        // 2. Multi-chunk (> 4096 B) f=24 RGB transmit+display
+        drain_input(stdin_h);
+        let rgb: Vec<u8> = (0..(64 * 64 * 3)).map(|idx| (idx % 251) as u8).collect();
+        let b64 = encode_b64(&rgb);
+        assert!(b64.len() > 4096);
+        let chunks: Vec<&str> = b64
+            .as_bytes()
+            .chunks(2048)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let more = u8::from(idx + 1 < chunks.len());
+            let frame = if idx == 0 {
+                format!("\x1b_Ga=T,i=101,f=24,s=64,v=64,c=12,r=6,C=1,m={more};{chunk}\x1b\\")
+            } else {
+                format!("\x1b_Gm={more};{chunk}\x1b\\")
+            };
+            let _ = write_file_checked(stdout_h, frame.as_bytes());
+        }
+        let obs = read_kitty_apc_reply(stdin_h, &input_mode, timeout_ms);
+        record_exact(
+            "multichunk_rgb_transmit_display",
+            b"\x1b_Gi=101;OK\x1b\\",
+            &obs,
+        );
+
+        // 3. Secondary placement with negative z-band
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b_Ga=p,i=101,p=2,c=8,r=4,z=-2,C=1\x1b\\");
+        let obs = read_kitty_apc_reply(stdin_h, &input_mode, timeout_ms);
+        record_exact("place_below_text", b"\x1b_Gi=101,p=2;OK\x1b\\", &obs);
+
+        // 4. Reject t=f host file transfer without accessing disk
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b_Ga=t,i=102,t=f;L2V0Yy9wYXNzd2Q=\x1b\\");
+        let obs = read_kitty_apc_reply(stdin_h, &input_mode, timeout_ms);
+        let enotsup_ok = obs.starts_with(b"\x1b_Gi=102;ENOTSUP:") && obs.ends_with(b"\x1b\\");
+        if !enotsup_ok {
+            all_pass = false;
+        }
+        case_jsons.push(format!(
+            "{{\"name\":\"reject_file_transfer_tf\",\"status\":{},\"expected_hex\":{},\"observed_hex\":{},\"observed_utf8_lossy\":{}}}",
+            json_escape(if enotsup_ok { "PASS" } else { "FAIL" }),
+            json_escape("prefix:1b5f47693d3130323b454e4f545355503a"),
+            json_escape(&bytes_to_hex(&obs)),
+            json_escape(&String::from_utf8_lossy(&obs)),
+        ));
+
+        // 5. Delete placements/images and RIS cleanup
+        let _ = write_file_checked(stdout_h, b"\x1b_Ga=d,d=A\x1b\\\x1bc");
+
+        if let Some(m) = orig_in_mode {
+            let _ = unsafe { SetConsoleMode(stdin_h, CONSOLE_MODE(m)) };
+        }
+        if let Some(m) = orig_out_mode {
+            let _ = unsafe { SetConsoleMode(stdout_h, CONSOLE_MODE(m)) };
+        }
+
+        let json = format!(
+            concat!(
+                "{{\"trace\":\"kitty-graphics-native\",\"input_mode\":{},\"overall\":{},",
+                "\"payload_b64_bytes\":{},\"chunk_count\":{},",
+                "\"orig_stdin_mode\":{},\"active_stdin_mode\":{},",
+                "\"orig_stdout_mode\":{},\"active_stdout_mode\":{},",
+                "\"cases\":[{}]}}\n"
+            ),
+            json_escape(&input_mode),
+            json_escape(if all_pass { "PASS" } else { "FAIL" }),
+            b64.len(),
+            chunks.len(),
+            opt_u32_json(orig_in_mode),
+            opt_u32_json(active_in_mode),
+            opt_u32_json(orig_out_mode),
+            opt_u32_json(active_out_mode),
+            case_jsons.join(",")
+        );
+
+        if let Some(parent) = report_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&report_path, json.as_bytes())?;
+        let done_marker = if all_pass {
+            b"HARBOR_KITTY_GFX_DONE:PASS\r\n".as_slice()
+        } else {
+            b"HARBOR_KITTY_GFX_DONE:FAIL\r\n".as_slice()
         };
         let _ = write_file_checked(stdout_h, done_marker);
         Ok(())
