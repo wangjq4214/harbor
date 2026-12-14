@@ -228,11 +228,12 @@ Project domain concepts and terminology. Linked ADRs/specs retain detailed polic
   - communicates with Harbor Widget Runtime
 
 ### Application UI Composition
-- **Definition:** Application-owned workspace/root, tab, notification, in-window confirmation/shared PreviewPane and product-appearance composition. Notification state/keybinding publication are application-level, not tab-owned; `harbor-app-ui` stays a thin HMR root. These are responsibility groups, not mandated modules/types/stores; see [ADR 0064](./adr/0064-widget-and-application-component-ownership.md).
+- **Definition:** Application-owned workspace/root, tab, notification, in-window confirmation/shared PreviewPane and product-appearance composition. Notification state/keybinding publication are application-level, not tab-owned; `harbor-app-ui` stays a thin HMR root. These are responsibility groups, not mandated modules/types/stores; see [ADR 0064](./adr/0064-widget-and-application-component-ownership.md). Multi-layer or dynamic application UI trees default to Widget View Macro composition (with narrow exceptions for single-node/thin helpers and recoverable child-construction errors); see [ADR 0116](./adr/0116-prefer-view-macro-for-application-ui-composition.md).
 - **Relationships:**
   - communicates with Application Business Host
   - depends on Reusable Widget Component
   - references Terminal Widget Bridge
+  - references Widget View Macro
 
 ### Desktop Pointer Cursor Policy
 - **Definition:** Harbor's desktop interaction convention chooses mouse cursor shapes by interaction meaning, not clickability: ordinary buttons (including close/new controls), tabs and menu items keep the default arrow; hyperlinks use the hand pointer; text-editing regions use the I-beam; resize and drag regions use their corresponding specialized cursors. Hover highlighting and pressed feedback communicate ordinary controls' clickability instead of a hand cursor.
@@ -731,7 +732,7 @@ Project domain concepts and terminology. Linked ADRs/specs retain detailed polic
   - communicates with Harbor Widget Runtime
 
 ### Widget View Macro
-- **Definition:** Experimental Rust-expression `view!` syntax: semicolon child values through `IntoChildView`, `expression => { children }` components and child-list `for`/`if`/`match`; no context parameter. Every composition position — root, child and content slot — supplies the same deferred description; the root Fiber is allocated by the Runtime at the reconciliation top level. See [ADR 0032](./adr/0032-view-macro-rust-expression-grammar.md) for the grammar and [ADR 0079](./adr/0079-defer-root-construction-and-unify-content-slot-boundaries.md) for the construction boundary.
+- **Definition:** Default declarative Rust-expression `view!` syntax for application UI composition: semicolon child values through `IntoChildView`, `expression => { children }` components and child-list `for`/`if`/`match`; no context parameter. Every composition position — root, child and content slot — supplies the same deferred description; the root Fiber is allocated by the Runtime at the reconciliation top level. See [ADR 0032](./adr/0032-view-macro-rust-expression-grammar.md) for the grammar, [ADR 0079](./adr/0079-defer-root-construction-and-unify-content-slot-boundaries.md) for the construction boundary, and [ADR 0116](./adr/0116-prefer-view-macro-for-application-ui-composition.md) for application UI composition defaults.
 - **Synonyms:** view! DSL
 - **Relationships:**
   - belongs to Harbor Widget Runtime

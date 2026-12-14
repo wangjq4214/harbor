@@ -89,7 +89,13 @@ impl PaneLayout {
         match self {
             Self::Leaf { binding, bridge } => {
                 let allocations = &ui.pane_allocations;
-                let observer = allocations.observer(*binding, bridge.draw_id());
+                let observer = allocations
+                    .observer(*binding, bridge.draw_id())
+                    .keyed(format!(
+                        "pane-{}-{}",
+                        binding.pane.0,
+                        allocations.generation()
+                    ));
                 let focus_ui = ui.clone();
                 let target = *binding;
                 let geometry = allocations.clone();
@@ -97,20 +103,15 @@ impl PaneLayout {
                     bridge.clone(),
                     move || focus_ui.pane_focused(target),
                     move || geometry.input_geometry(target),
-                )
-                .build(cx);
-                let leaf = harbor_widget::Focus::new()
-                    .focus_handle(ui.pane_focus(*binding))
-                    .child(leaf)
-                    .build(cx);
-                observer
-                    .child(TerminalDecorationPreset::container().child(leaf))
-                    .keyed(format!(
-                        "pane-{}-{}",
-                        binding.pane.0,
-                        allocations.generation()
-                    ))
-                    .build(cx)
+                );
+                let focus = harbor_widget::Focus::new().focus_handle(ui.pane_focus(*binding));
+                harbor_widget::view! {
+                    observer => {
+                        TerminalDecorationPreset::container() => {
+                            focus => { leaf; }
+                        }
+                    }
+                }
             }
             Self::Split {
                 axis,

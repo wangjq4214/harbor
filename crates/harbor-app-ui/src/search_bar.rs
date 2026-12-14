@@ -9,7 +9,7 @@ use harbor_widget::{
     Align, Alignment2D, BorderRadius, ComponentExt as _, CrossAxisAlignment, Expanded, FlexOptions,
     Icon, Insets, InteractionState, InteractiveRegion, LucideIcon, Portal, Row, SizedBox,
     TextField,
-    view::{BuildCx, Component, View},
+    view::{BuildCx, View},
     widgets::padding::Padding,
 };
 
@@ -64,32 +64,36 @@ pub(crate) fn search_bar(
         })
     };
     let status = search.status.clone();
-    let content = harbor_widget::view! {
-        Padding::all(8.0) => {
-            Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                Expanded::new() => { entry; }
-                // Status text changes frequently; reserve its slot instead of resizing the editor.
-                SizedBox::width(120.0) => {
-                    harbor_widget::widgets::text_label::TextLabel::new(status)
-                        .foreground(cx.theme().button.normal.foreground).expect("valid color").ellipsis();
-                }
-                button(LucideIcon::ChevronUp, AppCommand::SearchPrevious);
-                button(LucideIcon::ChevronDown, AppCommand::SearchNext);
-                button(LucideIcon::X, AppCommand::SearchClose);
-            }
-        }
-    };
-    let card = appearance.panel(cx, content);
-    Portal::new()
-        .child(harbor_widget::view! {
+    let status_foreground = cx.theme().button.normal.foreground;
+    harbor_widget::view! {
+        Portal::new().keyed(format!("session-search-{generation}")) => {
             Align::new(Alignment2D::TOP_RIGHT).insets(Insets::all(SEARCH_PANEL_INSET)) => {
                 SizedBox::new(harbor_widget::layout::Size::new(440.0, SEARCH_PANEL_HEIGHT)) => {
-                    card;
+                    appearance.glass_panel() => {
+                        Padding::all(8.0) => {
+                            Row::with_options(FlexOptions {
+                                gap: 4.0,
+                                cross_axis_alignment: CrossAxisAlignment::Center,
+                                ..Default::default()
+                            }) => {
+                                Expanded::new() => { entry; }
+                                // Status text changes frequently; reserve its slot instead of resizing the editor.
+                                SizedBox::width(120.0) => {
+                                    harbor_widget::widgets::text_label::TextLabel::new(status)
+                                        .foreground(status_foreground)
+                                        .expect("valid color")
+                                        .ellipsis();
+                                }
+                                button(LucideIcon::ChevronUp, AppCommand::SearchPrevious);
+                                button(LucideIcon::ChevronDown, AppCommand::SearchNext);
+                                button(LucideIcon::X, AppCommand::SearchClose);
+                            }
+                        }
+                    }
                 }
             }
-        })
-        .keyed(format!("session-search-{generation}"))
-        .build(cx)
+        }
+    }
 }
 
 // Keep the IconButton hit box and focus behavior, but include its padding inside
@@ -104,25 +108,21 @@ pub(crate) fn popup_icon_button(
     InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")
-        .child_with(move |cx, state| {
-            let content = Icon::new(icon)
-                .size(style.icon_size)
-                .expect("valid icon size")
-                .foreground(style.resolve_state(&state).foreground)
-                .expect("valid color")
-                .build(cx);
+        .child_with(move |_cx, state| {
             // Center Icon's fixed-size artwork in the actual control allocation.
             // A shorter parent (e.g. a palette field) must not squeeze the glyph
             // with padding computed from the search button's 32dp minimum.
-            let content = SizedBox::width(width)
-                .unwrap()
-                .child(
-                    harbor_widget::ConstrainedBox::new()
-                        .min_height(style.min_height)
-                        .child(content)
-                        .build(cx),
-                )
-                .build(cx);
+            let content = harbor_widget::view! {
+                SizedBox::width(width) => {
+                    harbor_widget::ConstrainedBox::new().min_height(style.min_height) => {
+                        Icon::new(icon)
+                            .size(style.icon_size)
+                            .expect("valid icon size")
+                            .foreground(style.resolve_state(&state).foreground)
+                            .expect("valid color");
+                    }
+                }
+            };
             if state.disabled || !(state.hovered || state.pressed) {
                 return content;
             }
@@ -136,10 +136,13 @@ pub(crate) fn popup_icon_button(
                 },
             )
             .unwrap();
-            GlassAppearance {
+            let panel = GlassAppearance {
                 radius: BorderRadius::all(style.radius).unwrap(),
                 ..glass
             }
-            .panel(cx, content)
+            .glass_panel();
+            harbor_widget::view! {
+                panel => { content; }
+            }
         })
 }

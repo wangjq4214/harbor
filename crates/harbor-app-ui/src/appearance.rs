@@ -2,8 +2,8 @@
 pub(crate) mod design_system;
 use harbor_widget::{
     BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, ClipBehavior, DecoratedBox, EdgeRefraction, GradientStop, InteractionState,
-    LinearGradient, Paint,
+    BoxDecoration, ChildConstructionError, Children, ClipBehavior, DecoratedBox, EdgeRefraction,
+    GradientStop, InteractionState, LinearGradient, Paint, SingleChild, WithChildren,
     layout::Point,
     scene::primitive::Color,
     view::{BuildCx, Component, View},
@@ -199,23 +199,58 @@ impl GlassAppearance {
 
     /// Keep real background filtering inseparable from the translucent panel
     /// recipe. The consumer supplies layout/content, which remain sharp.
+    #[cfg(test)]
     pub fn panel(&self, cx: &mut BuildCx, child: View) -> View {
+        GlassPanel {
+            appearance: *self,
+            child: Some(child),
+        }
+        .build(cx)
+    }
+
+    /// Declarative `WithChildren` glass panel for `harbor_widget::view!` trees.
+    pub fn glass_panel(self) -> GlassPanel {
+        GlassPanel {
+            appearance: self,
+            child: None,
+        }
+    }
+}
+
+/// Composable glass surface pairing backdrop blur/refraction with box decoration.
+#[derive(Clone)]
+pub(crate) struct GlassPanel {
+    appearance: GlassAppearance,
+    child: Option<View>,
+}
+
+impl Component for GlassPanel {
+    fn build(&self, cx: &mut BuildCx) -> View {
         let decoration = BoxDecoration::new()
-            .try_paint(self.panel_fill)
+            .try_paint(self.appearance.panel_fill)
             .unwrap()
-            .border(self.panel_border)
-            .border_radius(self.radius);
-        let card = DecoratedBox::new(decoration)
-            .clip_behavior(self.content_clip)
-            .child(child)
-            .build(cx);
-        BackdropFilter::new(self.blur_sigma)
+            .border(self.appearance.panel_border)
+            .border_radius(self.appearance.radius);
+        let mut card = DecoratedBox::new(decoration).clip_behavior(self.appearance.content_clip);
+        if let Some(child) = &self.child {
+            card = card.child(child.clone());
+        }
+        BackdropFilter::new(self.appearance.blur_sigma)
             .unwrap()
-            .border_radius(self.radius)
-            .edge_refraction(self.refraction)
-            .material(self.material)
+            .border_radius(self.appearance.radius)
+            .edge_refraction(self.appearance.refraction)
+            .material(self.appearance.material)
             .child(card)
             .build(cx)
+    }
+}
+
+impl WithChildren for GlassPanel {
+    type Capability = SingleChild;
+
+    fn with_children(mut self, children: Children) -> Result<Self, ChildConstructionError> {
+        children.into_single("GlassPanel", &mut self.child)?;
+        Ok(self)
     }
 }
 
@@ -317,6 +352,47 @@ mod tests {
                 .min_height(100.0)
                 .build(cx);
             local.panel(cx, child)
+        });
+        runtime.update(Instant::now());
+        let items = &runtime.pending_delta().unwrap().added;
+        assert!(items.iter().any(|item| matches!(
+            item.primitive,
+            Primitive::BackdropBlur {
+                sigma: 4.0,
+                corner_radii: [20.0, 20.0, 20.0, 20.0],
+                ..
+            }
+        )));
+        assert!(items.iter().any(|item| matches!(item.primitive,
+            Primitive::RoundedQuad { color, corner_radii, .. }
+                if Paint::Solid(color) == local.panel_fill && corner_radii == [20.0; 4])));
+        assert!(items.iter().any(|item| matches!(item.primitive,
+            Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
+                if corner_radii == [20.0; 4])));
+    }
+
+    #[test]
+    fn glass_panel_in_view_macro_emits_same_filter_and_decoration() {
+        let local = GlassAppearance {
+            blur_sigma: 4.0,
+            refraction: EdgeRefraction::default(),
+            material: None,
+            radius: BorderRadius::all(20.0).unwrap(),
+            panel_fill: Paint::Solid(Color {
+                a: 0.2,
+                ..Color::BLACK
+            }),
+            panel_border: Border::all(Color::WHITE, 2.0).unwrap(),
+            ..GlassAppearance::default()
+        };
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(200, 100, 1.0));
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            harbor_widget::view! {
+                local.glass_panel() => {
+                    ConstrainedBox::new().min_width(200.0).min_height(100.0);
+                }
+            }
         });
         runtime.update(Instant::now());
         let items = &runtime.pending_delta().unwrap().added;
