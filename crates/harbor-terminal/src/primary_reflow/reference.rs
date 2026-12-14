@@ -38,9 +38,11 @@ pub(super) fn prepare_geometry_with_limits(
         .ok_or(PreparationError::ArithmeticOverflow)?;
     let live_boundary = (viewport == ReflowViewport::PreserveLiveTop).then_some(source_live_top);
 
+    let mut boundary_live_top: Option<usize> = None;
     for line in logical_lines {
         let first_row = rows.len();
-        let atoms = pack_line(&line, cols, live_boundary, retained_cursors, &mut rows)?;
+        let (atoms, rejoined_live_rows) =
+            pack_line(&line, cols, live_boundary, retained_cursors, &mut rows)?;
         // ConPTY's first live row can belong to a history-spanning logical
         // line with no retained atoms in that row. Keep its empty physical
         // boundary row so history cannot be pulled into the producer viewport.
@@ -80,6 +82,10 @@ pub(super) fn prepare_geometry_with_limits(
             .len()
             .checked_sub(first_row)
             .ok_or(PreparationError::ArithmeticOverflow)?;
+        if let Some(suffix_rows) = rejoined_live_rows {
+            let live_rows = suffix_rows.min(row_count);
+            boundary_live_top = Some(first_row + row_count - live_rows);
+        }
         if lines
             .insert(
                 line_id,
@@ -103,23 +109,26 @@ pub(super) fn prepare_geometry_with_limits(
     // line. Pulling history into newly available space would put our cursor
     // on a different row from the producer's next absolute cursor command.
     let live_top = if viewport == ReflowViewport::PreserveLiveTop {
-        lines
-            .values()
-            .find_map(|line| {
-                line.source_generations.contains(&source_live_top).then(|| {
-                    line.atoms
-                        .iter()
-                        .find(|atom| atom.source_span.generation >= source_live_top)
-                        // No retained live atom: the final row is the empty
-                        // boundary row, not the historical start of the line.
-                        .map_or(line.first_row + line.row_count - 1, |atom| {
-                            atom.position.row
-                        })
+        match boundary_live_top {
+            Some(live_top) => live_top,
+            None => lines
+                .values()
+                .find_map(|line| {
+                    line.source_generations.contains(&source_live_top).then(|| {
+                        line.atoms
+                            .iter()
+                            .find(|atom| atom.source_span.generation >= source_live_top)
+                            // No retained live atom: the final row is the empty
+                            // boundary row, not the historical start of the line.
+                            .map_or(line.first_row + line.row_count - 1, |atom| {
+                                atom.position.row
+                            })
+                    })
                 })
-            })
-            .ok_or(PreparationError::Invariant(
-                "source live viewport is missing",
-            ))?
+                .ok_or(PreparationError::Invariant(
+                    "source live viewport is missing",
+                ))?,
+        }
     } else {
         0
     };
@@ -283,7 +292,7 @@ pub(super) fn pack_line(
     live_boundary: Option<u64>,
     retained_cursors: &[CursorRetention],
     output: &mut Vec<ReflowedRow>,
-) -> Result<Vec<ReflowedAtom>, PreparationError> {
+) -> Result<(Vec<ReflowedAtom>, Option<usize>), PreparationError> {
     let mut logical_start = line.cell_start;
     let mut logical_atom_start = line.atom_start.0;
     let mut row = ReflowedRow::blank(
@@ -331,6 +340,18 @@ pub(super) fn pack_line(
     // A wrapForced prefix can contain ordinary blanks which the generic
     // retention policy trims. Keep that producer footprint in live reflow too.
     let retained_count = retained_count.max(geometry_count);
+    let rejoined_live_rows = live_boundary
+        .filter(|&top| {
+            cursor_floor == 0
+                && line.generations.contains(&top)
+                && line.generations.iter().any(|&generation| generation < top)
+                && line.glyphs[..geometry_count]
+                    .iter()
+                    .any(|logical| logical.source_span.generation >= top)
+        })
+        .and_then(|top| {
+            count_live_suffix_rows(&line.glyphs, retained_count, geometry_count, top, cols)
+        });
     atoms
         .try_reserve_exact(retained_count)
         .map_err(|_| PreparationError::AllocationFailed)?;
@@ -353,12 +374,13 @@ pub(super) fn pack_line(
         let remaining = cols
             .checked_sub(used)
             .ok_or(PreparationError::ArithmeticOverflow)?;
-        let starts_live_viewport = live_boundary.is_some_and(|top| {
-            logical.source_span.generation == top
-                && atoms
-                    .last()
-                    .is_some_and(|atom: &ReflowedAtom| atom.source_span.generation < top)
-        });
+        let starts_live_viewport = rejoined_live_rows.is_none()
+            && live_boundary.is_some_and(|top| {
+                logical.source_span.generation == top
+                    && atoms
+                        .last()
+                        .is_some_and(|atom: &ReflowedAtom| atom.source_span.generation < top)
+            });
         // Keep trailing styles only while they fit. Never wrap just to paint
         // a suffix ConPTY excludes from its cooked-input resize geometry.
         // A history/live boundary still starts a distinct producer row.
@@ -406,5 +428,5 @@ pub(super) fn pack_line(
     }
 
     output.push(row);
-    Ok(atoms)
+    Ok((atoms, rejoined_live_rows))
 }

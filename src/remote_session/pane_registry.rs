@@ -1,9 +1,9 @@
 //! Remote pane GPU/font registry, topology projection, and allocation synchronization.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use harbor_app::pane_layout::PaneLayout;
@@ -29,12 +29,45 @@ use super::ipc_slot::{IpcSessionSlot, send_via_slot};
 use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(65);
+
 pub(super) struct RemotePaneEntry {
     pub(super) draw_id: ExternalDrawId,
     pub(super) bridge: TerminalWidgetBridge,
     pub(super) remote: RemoteTerminalHandle,
     last_sent_size: Option<TerminalSize>,
+    pending_resize: Option<(TerminalSize, Instant)>,
     last_sent_geom: Option<(f32, (u32, u32), harbor_widget::layout::Rect)>,
+}
+
+fn plan_pane_resize(
+    last_sent: &mut Option<TerminalSize>,
+    pending: &mut Option<(TerminalSize, Instant)>,
+    target: TerminalSize,
+    now: Instant,
+) -> (bool, Option<Instant>) {
+    if last_sent.is_none() {
+        *last_sent = Some(target);
+        *pending = None;
+        return (true, None);
+    }
+    if *last_sent == Some(target) {
+        *pending = None;
+        return (false, None);
+    }
+    if let Some((pending_size, deadline)) = *pending
+        && pending_size == target
+    {
+        if now >= deadline {
+            *last_sent = Some(target);
+            *pending = None;
+            return (true, None);
+        }
+        return (false, Some(deadline));
+    }
+    let deadline = now + RESIZE_DEBOUNCE;
+    *pending = Some((target, deadline));
+    (false, Some(deadline))
 }
 
 pub(super) struct RemotePaneRegistry {
@@ -302,6 +335,7 @@ impl RemotePaneRegistry {
                 bridge,
                 remote,
                 last_sent_size: None,
+                pending_resize: None,
                 last_sent_geom: None,
             },
         );
@@ -362,18 +396,22 @@ impl RemotePaneRegistry {
         workspace_ui: &WorkspaceUiController,
         host: &WinitWindowHost,
         ipc: &IpcSessionSlot,
-    ) {
+    ) -> Option<Instant> {
+        let now = Instant::now();
         let viewport = host.viewport();
         let scale = viewport.scale_factor;
         let surface = viewport.physical_size;
         workspace_ui.publish_pane_input_metrics(scale, surface, self.metrics);
 
         let allocations = workspace_ui.pane_allocations();
+        let mut visible_sids = HashSet::with_capacity(allocations.len());
         let mut resizes = Vec::new();
         let mut geometries = Vec::new();
+        let mut earliest_deadline: Option<Instant> = None;
 
         for alloc in allocations {
             let sid = SessionIdDto(alloc.binding.session.0);
+            visible_sids.insert(sid);
             let Some(entry) = self.panes.get_mut(&sid) else {
                 continue;
             };
@@ -382,13 +420,21 @@ impl RemotePaneRegistry {
             else {
                 continue;
             };
-            if entry.last_sent_size != Some(size) {
-                entry.last_sent_size = Some(size);
+            let (should_send, deadline) = plan_pane_resize(
+                &mut entry.last_sent_size,
+                &mut entry.pending_resize,
+                size,
+                now,
+            );
+            if should_send {
                 resizes.push(PaneResizeDto {
                     session_id: sid,
                     rows: size.rows,
                     cols: size.cols,
                 });
+            }
+            if let Some(deadline) = deadline {
+                earliest_deadline = Some(earliest_deadline.map_or(deadline, |d| d.min(deadline)));
             }
             let geom_key = (scale, surface, alloc.rect);
             if entry.last_sent_geom != Some(geom_key) {
@@ -410,12 +456,19 @@ impl RemotePaneRegistry {
             }
         }
 
+        for (sid, entry) in &mut self.panes {
+            if !visible_sids.contains(sid) {
+                entry.pending_resize = None;
+            }
+        }
+
         if !geometries.is_empty() {
             ipc.send(&ClientMessage::SetPaneGeometry(geometries));
         }
         if !resizes.is_empty() {
             ipc.send(&ClientMessage::ResizePanes(resizes));
         }
+        earliest_deadline
     }
 
     pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
@@ -602,5 +655,99 @@ fn build_pane_layout(
                 second: Box::new(second),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sz(cols: usize) -> TerminalSize {
+        TerminalSize { rows: 24, cols }
+    }
+
+    #[test]
+    fn plan_pane_resize_sends_initial_immediately_and_debounces_rapid_drag() {
+        let t0 = Instant::now();
+        let mut last_sent = None;
+        let mut pending = None;
+
+        // Initial size dispatches immediately without waiting for debounce.
+        assert_eq!(
+            plan_pane_resize(&mut last_sent, &mut pending, sz(80), t0),
+            (true, None)
+        );
+        assert_eq!(last_sent, Some(sz(80)));
+        assert!(pending.is_none());
+
+        // Continuous width drag extends deadline without emitting intermediate resizes.
+        let (send, d1) = plan_pane_resize(
+            &mut last_sent,
+            &mut pending,
+            sz(75),
+            t0 + Duration::from_millis(10),
+        );
+        assert!(!send);
+        let d1 = d1.expect("expected debounce deadline");
+
+        let (send, d2) = plan_pane_resize(
+            &mut last_sent,
+            &mut pending,
+            sz(70),
+            t0 + Duration::from_millis(30),
+        );
+        assert!(!send);
+        let d2 = d2.expect("expected extended deadline");
+        assert!(d2 > d1);
+
+        let (send, d3) = plan_pane_resize(
+            &mut last_sent,
+            &mut pending,
+            sz(60),
+            t0 + Duration::from_millis(50),
+        );
+        assert!(!send);
+        let d3 = d3.expect("expected extended deadline");
+        assert!(d3 > d2);
+
+        // Before deadline expires, still held.
+        assert_eq!(
+            plan_pane_resize(
+                &mut last_sent,
+                &mut pending,
+                sz(60),
+                d3 - Duration::from_millis(1),
+            ),
+            (false, Some(d3))
+        );
+        assert_eq!(last_sent, Some(sz(80)));
+
+        // Once deadline elapses, emits only the final target size.
+        assert_eq!(
+            plan_pane_resize(&mut last_sent, &mut pending, sz(60), d3),
+            (true, None)
+        );
+        assert_eq!(last_sent, Some(sz(60)));
+        assert!(pending.is_none());
+
+        // Dragging away and returning to last_sent before debounce elapses cancels pending.
+        let (send, d4) = plan_pane_resize(
+            &mut last_sent,
+            &mut pending,
+            sz(55),
+            d3 + Duration::from_millis(10),
+        );
+        assert!(!send);
+        assert!(d4.is_some());
+        assert_eq!(
+            plan_pane_resize(
+                &mut last_sent,
+                &mut pending,
+                sz(60),
+                d3 + Duration::from_millis(20),
+            ),
+            (false, None)
+        );
+        assert!(pending.is_none());
     }
 }

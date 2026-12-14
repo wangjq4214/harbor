@@ -162,9 +162,9 @@ impl RemoteSessionCoordinator {
             .update_presentation(logical_window_width(host.window()))
     }
 
-    pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) {
+    pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
         self.panes
-            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc);
+            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)
     }
 
     pub(crate) fn apply_server_message(

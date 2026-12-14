@@ -55,6 +55,13 @@ struct ServerSession {
 }
 
 impl ServerSession {
+    fn committed_size(&self) -> TerminalSize {
+        TerminalSize {
+            rows: self.terminal.screen().rows(),
+            cols: self.terminal.screen().cols(),
+        }
+    }
+
     fn retire(&mut self) {
         self.pending_updates.clear();
         self.synced_images.clear();
@@ -831,6 +838,7 @@ impl ServerWorkspace {
                 break;
             }
         }
+        session.size = session.committed_size();
 
         let mut topology_changed = false;
         let mut host_effects = Vec::new();
@@ -1008,9 +1016,8 @@ impl ServerWorkspace {
                     cols: resize.cols,
                 }
                 .normalized();
-                if session.size != target {
-                    session.size = target;
-                    session.terminal.resize(target.rows, target.cols);
+                if session.terminal.resize_if_changed(target) {
+                    session.size = session.committed_size();
                     updates.push(session.capture_terminal_update(now, false));
                 }
             }
@@ -1149,7 +1156,7 @@ impl ServerWorkspace {
         let delivery = self.clipboard_delivery();
         for session in self.sessions.values_mut() {
             session.terminal.set_clipboard_delivery(delivery);
-            let size = session.size;
+            let size = session.committed_size();
             if let Ok(tx) = session
                 .terminal
                 .prepare_configuration_with_history(size, self.settings.history)
@@ -1201,9 +1208,17 @@ impl ServerWorkspace {
     ) -> Vec<ServerMessage> {
         let mut updates = Vec::new();
         for session in self.sessions.values_mut() {
-            if session.terminal.resize_pending() && session.terminal.drain_pty() && client_attached
-            {
-                updates.push(session.capture_terminal_update(now, false));
+            if session.terminal.resize_pending() {
+                let before = session.committed_size();
+                let parsed = session.terminal.drain_pty();
+                let after = session.committed_size();
+                let resized = after != before;
+                if resized {
+                    session.size = after;
+                }
+                if (parsed || resized) && client_attached {
+                    updates.push(session.capture_terminal_update(now, false));
+                }
             }
         }
         updates
@@ -1407,5 +1422,56 @@ mod tests {
         let (removed, last_closed) = ws.remove_session_pane(sid);
         assert!(removed && last_closed);
         assert!(ws.handle_request_image_data(sid, 9, 1).is_none());
+    }
+
+    #[test]
+    fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
+        use harbor_ipc::protocol::ProjectionCellsDto;
+
+        let (mut ws, sid) = test_workspace_with_headless_session();
+        let now = Instant::now();
+        ws.sessions
+            .get_mut(&sid)
+            .unwrap()
+            .terminal
+            .put_str("hello world across width");
+
+        let ServerMessage::WorkspaceSnapshot { mut sessions, .. } =
+            ws.build_workspace_snapshot(now)
+        else {
+            panic!("expected workspace snapshot");
+        };
+        let initial = sessions.remove(0);
+        ws.acknowledge_update(sid, initial.update_id);
+        let (mut current_proj, _) = initial.projection.into_projection(None, now).unwrap();
+
+        for cols in [12, 30, 20] {
+            let msgs = ws.resize_panes(
+                vec![PaneResizeDto {
+                    session_id: sid,
+                    rows: 8,
+                    cols,
+                }],
+                now,
+            );
+            assert_eq!(msgs.len(), 1);
+            let ServerMessage::TerminalUpdate {
+                session_id,
+                update_id,
+                projection,
+            } = msgs.into_iter().next().unwrap()
+            else {
+                panic!("expected terminal update");
+            };
+            assert_eq!(session_id, sid);
+            assert!(matches!(projection.cells, ProjectionCellsDto::Full(_)));
+            let (next_proj, _) = projection
+                .into_projection(Some(&current_proj.snapshot), now)
+                .expect("resize projection must apply cleanly without delta mismatch");
+            assert_eq!(next_proj.snapshot.cols, cols);
+            assert_eq!(ws.sessions.get(&sid).unwrap().size.cols, cols);
+            ws.acknowledge_update(sid, update_id);
+            current_proj = next_proj;
+        }
     }
 }

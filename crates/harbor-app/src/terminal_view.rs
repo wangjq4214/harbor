@@ -1066,7 +1066,7 @@ fn draw_local_projection<'pass>(
         let now = std::time::Instant::now();
         let (viewport, grid_changed) = term.prepare_render_frame(target, &metrics, now);
         let update = term.read_update(now);
-        if !renderer.sync_viewport(viewport, grid_changed)
+        if !renderer.sync_viewport(viewport, grid_changed || projection_grid_changed)
             || !renderer.prepare(gpu, &update, term.blink_visible_at(now))
         {
             tracing::warn!("terminal projection preparation rejected; update retained");

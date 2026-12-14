@@ -150,13 +150,13 @@ fn conpty_resize_keeps_partial_history_line_outside_live_viewport() {
         screen.commit_resize(prepared);
     }
 
-    // ConPTY retained only the suffix beginning at 'f' after narrowing.
-    // Joining it back to the historical 'abcde' would shift the prompt up.
-    assert_eq!(screen.row_text(0), "fghijk");
-    assert_eq!(screen.row_text(1), "l     ");
+    // Rejoining the non-cursor boundary line keeps its suffix row count (2 rows)
+    // in the live viewport so the prompt remains at cursor_y=2 matching ConPTY.
+    assert_eq!(screen.row_text(0), "abcdef");
+    assert_eq!(screen.row_text(1), "ghijkl");
     assert_eq!(screen.row_text(2), ">     ");
     assert_eq!((screen.cursor_y(), screen.cursor_x()), (2, 1));
-    assert_eq!(screen.scroll_count(), 1);
+    assert_eq!(screen.scroll_count(), 0);
     let text = screen.selected_text(crate::SelectionBounds {
         start_row: screen.history_start(),
         start_col: 0,
@@ -166,6 +166,15 @@ fn conpty_resize_keeps_partial_history_line_outside_live_viewport() {
     assert_eq!(text, "abcdefghijkl\n>");
     screen.write_char('x');
     assert_eq!(screen.row_text(2), ">x    ");
+
+    // Widening back to 12 cols keeps the rejoined line unbroken on row 0.
+    let prepared = screen
+        .prepare_resize_with_viewport(3, 12, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+    assert_eq!(screen.row_text(0), "abcdefghijkl");
+    assert_eq!(screen.row_text(1), ">x          ");
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (1, 2));
 }
 
 #[test]
@@ -851,4 +860,82 @@ fn narrowing_past_viewport_into_scrollback_and_widening_restores_chinese_windows
     );
     assert_eq!(screen.row_text(2).trim(), "");
     assert!(screen.row_text(3).starts_with("C:\\Users\\Administrator>"));
+}
+
+#[test]
+fn conpty_rejoins_boundary_line_without_shifting_prompt_on_narrow_then_widen() {
+    // Reproduce `ls` output narrowed so a 66-col line straddles the history/live
+    // boundary (`cols=21`) and then widened back (`cols=141`).
+    let mut screen = Screen::new(9, 112);
+    let boundary_line = "-a---        2026/10/21    17:23          4809 config.example.toml";
+    let lines = [
+        "line0",
+        boundary_line,
+        "-a---        2026/12/14    21:45       2638585 dhat-heap.json",
+        "-a---        2026/12/14    21:45         15532 harbor-server.log",
+        "> ",
+    ];
+    for (idx, line) in lines.iter().enumerate() {
+        for ch in line.chars() {
+            screen.write_char(ch);
+        }
+        if idx + 1 < lines.len() {
+            screen.carriage_return();
+            screen.line_feed();
+        }
+    }
+
+    // Narrow to 21 cols so `boundary_line` wraps across history and live top.
+    let prepared = screen
+        .prepare_resize_with_viewport(9, 21, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+    assert!(screen.scroll_count() > 0);
+
+    // Widen back to 141 cols: `boundary_line` must rejoin into a single unbroken row
+    // and never stay torn into two rows across the history/live boundary.
+    let prepared = screen
+        .prepare_resize_with_viewport(9, 141, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+
+    assert_eq!(screen.row_text(0).trim_end(), boundary_line);
+    assert_eq!(
+        screen.row_text(1).trim_end(),
+        "-a---        2026/12/14    21:45       2638585 dhat-heap.json"
+    );
+    assert_eq!(
+        screen.row_text(2).trim_end(),
+        "-a---        2026/12/14    21:45         15532 harbor-server.log"
+    );
+    assert_eq!(screen.row_text(3).trim_end(), ">");
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (3, 2));
+}
+
+#[test]
+fn conpty_keeps_boundary_split_when_cursor_is_on_boundary_line() {
+    let mut screen = Screen::new(2, 12);
+    for ch in "abcdefghijkl".chars() {
+        screen.write_char(ch);
+    }
+
+    // Narrow to 5 cols: "abcde" in history, "fghij" + "kl" in live, cursor on "kl".
+    let prepared = screen
+        .prepare_resize_with_viewport(2, 5, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+    assert_eq!(screen.scroll_count(), 1);
+    assert_eq!(screen.row_text(0), "fghij");
+    assert_eq!(screen.row_text(1), "kl   ");
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (1, 2));
+
+    // Widen back to 12 cols while cursor is on the boundary line: keep live split
+    // so cursor_x stays aligned with ConPTY's live suffix "fghijkl".
+    let prepared = screen
+        .prepare_resize_with_viewport(2, 12, ReflowViewport::PreserveLiveTop)
+        .unwrap();
+    screen.commit_resize(prepared);
+    assert_eq!(screen.row_text(0).trim_end(), "fghijkl");
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (0, 7));
+    assert_eq!(screen.scroll_count(), 1);
 }

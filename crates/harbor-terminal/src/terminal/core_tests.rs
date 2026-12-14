@@ -94,7 +94,9 @@ fn hidden_update_replays_resize_palette_and_transient_overlay_together() {
     assert_eq!((resumed.snapshot.rows, resumed.snapshot.cols), (3, 7));
     assert_eq!(resumed.appearance, hidden.appearance);
     assert_eq!(resumed.preedit, hidden.preedit);
-    assert!(matches!(resumed.damage, UpdateDamage::Ranges(ref ranges) if !ranges.is_empty()));
+    assert_eq!(resumed.damage, UpdateDamage::FullUpload);
+    assert!(engine.acknowledge_update(&resumed));
+    assert_eq!(engine.read_update(now).damage, UpdateDamage::Ranges(vec![]));
     engine.invalidate_update(); // Uncertain GPU projection after a failed draw.
     assert_eq!(engine.read_update(now).damage, UpdateDamage::FullUpload);
     assert!(engine.acknowledge_update(&engine.read_update(now)));

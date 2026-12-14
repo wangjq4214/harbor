@@ -217,7 +217,9 @@ impl ActiveSession {
                     self.remote
                         .apply_server_message(*msg, &mut self.main_host, event_loop),
                 );
-                self.remote.sync_pane_allocations(&self.main_host);
+                if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+                    merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
+                }
             }
             AppEvent::ServerDisconnected(reason) => {
                 merge_wait(
@@ -233,7 +235,9 @@ impl ActiveSession {
                 merge_wait(&mut wait, self.main_host.handle_hmr_work(work).wait);
                 let focus = self.remote.workspace_ui.terminal_focus();
                 merge_wait(&mut wait, self.main_host.request_focus(&focus).wait);
-                self.remote.sync_pane_allocations(&self.main_host);
+                if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+                    merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
+                }
             }
         }
         if let Some(wait) = wait {
@@ -252,7 +256,9 @@ impl ActiveSession {
             return;
         }
         let mut combined_flow = idle.wait.unwrap_or(ControlFlowEffect::Wait);
-        self.remote.sync_pane_allocations(&self.main_host);
+        if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+        }
 
         let (notices_expired, notice_deadline) =
             self.remote.workspace_ui.advance_notifications(now);
@@ -324,7 +330,9 @@ impl ActiveSession {
             );
         }
         merge_wait(&mut wait, outcome.wait);
-        self.remote.sync_pane_allocations(&self.main_host);
+        if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+            merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
+        }
 
         let command_outcome = self
             .remote

@@ -165,7 +165,9 @@ impl Terminal {
         );
         drop(barrier);
         if matches!(result, Ok(true)) {
-            // Geometry requires presentation, but is not child output/unread text.
+            // Geometry requires a full upload so IPC/client renderers do not patch old dimensions,
+            // and requires presentation, though it is not child output/unread text.
+            self.presentation.invalidate();
             self.presentation.mark_ordinary_present();
         }
         result
