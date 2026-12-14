@@ -165,6 +165,34 @@ pub(super) fn modifiers_to_widget(modifiers: ModifiersState) -> Modifiers {
     }
 }
 
+fn is_altgr_character(
+    logical_key: &Key,
+    state: ElementState,
+    location: KeyLocation,
+    modifiers: ModifiersState,
+    associated_text: Option<&str>,
+    unshifted_key: Option<char>,
+) -> bool {
+    if !(modifiers.control_key() && modifiers.alt_key() && !modifiers.super_key())
+        || location == KeyLocation::Numpad
+    {
+        return false;
+    }
+    let Key::Character(logical_text) = logical_key else {
+        return false;
+    };
+    let Some(logical_ch) = logical_text.chars().next() else {
+        return false;
+    };
+    match state {
+        ElementState::Pressed => associated_text.is_some(),
+        ElementState::Released => unshifted_key.is_some_and(|unshifted| {
+            logical_ch != unshifted
+                && !(modifiers.shift_key() && unshifted.to_ascii_uppercase() == logical_ch)
+        }),
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn keyboard_to_uievent(
     logical_key: &Key,
@@ -204,7 +232,7 @@ pub(super) fn keyboard_to_uievent_with_metadata(
         _ => return None,
     };
 
-    let (unshifted_key, shifted_key) =
+    let (mut unshifted_key, mut shifted_key) =
         match (logical_key, native_metadata.key_without_modifiers.as_ref()) {
             (Key::Character(logical_text), Some(Key::Character(unshifted_text))) => {
                 match (logical_text.chars().next(), unshifted_text.chars().next()) {
@@ -228,6 +256,23 @@ pub(super) fn keyboard_to_uievent_with_metadata(
         None
     };
 
+    let is_altgr = is_altgr_character(
+        logical_key,
+        state,
+        location,
+        modifiers,
+        associated_text.as_deref(),
+        unshifted_key,
+    );
+    let mut widget_modifiers = modifiers_to_widget(modifiers);
+    if is_altgr {
+        // Windows synthesizes Ctrl+Alt for AltGr; emit the produced character without fake chords.
+        widget_modifiers.ctrl = false;
+        widget_modifiers.alt = false;
+        unshifted_key = None;
+        shifted_key = None;
+    }
+
     let metadata = KeyMetadata {
         repeat: native_metadata.repeat && state == ElementState::Pressed,
         location: map_key_location(location),
@@ -241,16 +286,15 @@ pub(super) fn keyboard_to_uievent_with_metadata(
         num_lock: native_metadata.num_lock,
     };
 
-    let modifiers = modifiers_to_widget(modifiers);
     let event = match state {
         ElementState::Pressed => KeyboardEvent::KeyDown {
             key,
-            modifiers,
+            modifiers: widget_modifiers,
             metadata,
         },
         ElementState::Released => KeyboardEvent::KeyUp {
             key,
-            modifiers,
+            modifiers: widget_modifiers,
             metadata,
         },
     };

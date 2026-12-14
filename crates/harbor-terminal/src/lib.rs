@@ -542,6 +542,17 @@ impl Terminal {
             TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(_)) => {
                 outcome.redraw = self.clear_preedit();
             }
+            TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+                key: TerminalKey::Character(_),
+                modifiers,
+                ..
+            }) if self.preedit.is_some()
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.meta =>
+            {
+                return Ok(outcome);
+            }
             TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, .. }) => {
                 outcome = if *key == TerminalKey::Escape {
                     self.pointer.clear_selection_outcome()

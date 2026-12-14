@@ -1587,3 +1587,133 @@ fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
         }))
     );
 }
+
+#[test]
+fn should_give_app_shortcuts_precedence_and_isolate_modal_gate_under_kitty_mode() {
+    use harbor_widget::{
+        ActionHandler, ActionOutcome, Button, FocusHandle, FocusScope, KeyChord, Portal,
+        ShortcutMap, Stack, view,
+    };
+    use std::io::{Read, Write};
+
+    struct PendingReader;
+    impl Read for PendingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    #[allow(clippy::arc_with_non_send_sync)]
+    let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        8,
+        40,
+        PendingReader,
+        SharedWriter(Arc::clone(&written)),
+        || true,
+    )));
+    terminal.lock().unwrap().process_output(b"\x1b[>31u");
+
+    let gate = Arc::new(AtomicBool::new(false));
+    let bridge = TerminalWidgetBridge::new(7, Arc::clone(&terminal), gate);
+
+    // 1. ADR 0040: Application shortcut consumes bound chord before Kitty-enabled terminal input.
+    let shortcut_fired = Arc::new(AtomicBool::new(false));
+    let fired_ref = Arc::clone(&shortcut_fired);
+    let chord = KeyChord::new(
+        WidgetKey::Character('t'),
+        Modifiers {
+            shift: true,
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    let actions = ActionHandler::new(move |_: ()| {
+        fired_ref.store(true, Ordering::SeqCst);
+        ActionOutcome::Consumed
+    });
+    let shortcuts = ShortcutMap::new().bind(chord, ());
+    let mut rt = harbor_widget::runtime::Runtime::new();
+    rt.set_root(view! {
+        FocusScope::new() => {
+            actions => {
+                shortcuts => {
+                    terminal_widget(bridge.clone());
+                }
+            }
+        }
+    });
+    rt.update(std::time::Instant::now());
+    assert!(rt.focus_first_focusable());
+    let _ = rt.drain_external_input();
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('t'),
+        Modifiers {
+            shift: true,
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert!(shortcut_fired.load(Ordering::SeqCst));
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "ADR 0040 shortcut must not leak into Kitty-enabled terminal PTY"
+    );
+
+    // Unbound Ctrl+a reaches the terminal and encodes under active Kitty flags=31.
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('a'),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[97;5u");
+    written.lock().unwrap().clear();
+
+    // 2. ADR 0111: Open modal confirmation focus scope isolates Kitty terminal from KeyDown/KeyUp/Ime.
+    let modal_focus = FocusHandle::new();
+    let modal_actions = ActionHandler::new(|_: ()| ActionOutcome::Consumed);
+    rt.set_root(view! {
+        Stack::new() => {
+            terminal_widget(bridge);
+            Portal::new() => {
+                FocusScope::new().modal(true) => {
+                    modal_actions => {
+                        Button::new().focus_handle(modal_focus);
+                    }
+                }
+            }
+        }
+    });
+    rt.update(std::time::Instant::now());
+    let _ = rt.request_focus(&modal_focus);
+    let _ = rt.drain_external_input();
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("你".into())));
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "ADR 0111 modal overlay must isolate Kitty-enabled terminal from key and IME events"
+    );
+}

@@ -1929,3 +1929,150 @@ fn rich_keyboard_metadata_captures_repeat_location_modifiers_locks_text_and_alt_
         ]
     );
 }
+
+#[test]
+fn should_strip_synthetic_ctrl_alt_for_windows_altgr_characters_and_preserve_real_ctrl_alt_chords()
+{
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let (mut runtime, recorded) = {
+        let mut runtime = Runtime::new();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        runtime.set_root(ExternalSurface::new(88).on_input(Arc::new(move |event, _| {
+            recorded_sink.lock().unwrap().push(event.clone());
+            crate::input::event_ctx::EventHandled::Handled
+        })));
+        runtime.update(Instant::now());
+        assert!(runtime.focus_first_focusable());
+        runtime.update(Instant::now());
+        recorded.lock().unwrap().clear();
+        (runtime, recorded)
+    };
+    let mut adapter = WinitAdapter::new();
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
+    recorded.lock().unwrap().clear();
+
+    // Windows AltGr+Q on German layout reports CONTROL | ALT plus printable "@".
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged((ModifiersState::CONTROL | ModifiersState::ALT).into()),
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("@".into()),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: false,
+            key_without_modifiers: Some(Key::Character("q".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyQ)),
+            text: Some("@".into()),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("@".into()),
+        ElementState::Released,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: false,
+            key_without_modifiers: Some(Key::Character("q".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyQ)),
+            text: None,
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+
+    // Real Ctrl+Alt+A has either no text or control-only text ("\x01") and must retain ctrl + alt.
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("a".into()),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: false,
+            key_without_modifiers: Some(Key::Character("a".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyA)),
+            text: Some("\x01".into()),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("a".into()),
+        ElementState::Released,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: false,
+            key_without_modifiers: Some(Key::Character("a".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyA)),
+            text: None,
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_eq!(
+        events,
+        vec![
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('@'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    base_layout_key: Some('q'),
+                    text: Some("@".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyUp {
+                key: WidgetKey::Character('@'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    base_layout_key: Some('q'),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    text: None,
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyUp {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    ..KeyMetadata::default()
+                },
+            }),
+        ]
+    );
+
+    // Focus loss clears local modifier and IME composition state on WinitAdapter.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged((ModifiersState::CONTROL | ModifiersState::ALT).into()),
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::Ime(winit::event::Ime::Preedit("ni".into(), Some((0, 2)))),
+    );
+    assert!(adapter.ime_composing);
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(false));
+    assert_eq!(adapter.modifiers(), ModifiersState::empty());
+    assert!(!adapter.ime_composing);
+}

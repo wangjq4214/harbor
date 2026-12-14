@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0057](../../spec/0057-transport-gated-kitty-keyboard-protocol.md), GitHub Issue #161, [ADR 0117](../../adr/0117-transport-gated-kitty-keyboard-protocol.md), `docs/verification/0171-conpty-codepage-extension-probes.md`
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,10 +29,10 @@ Harden Windows layout/AltGr handling, application-shortcut precedence, confirmat
 
 ## Acceptance
 
-- [ ] Automated tests cover AltGr character production without spurious `Ctrl+Alt`, [ADR 0040](../../adr/0040-application-command-dispatch-and-keybinding-precedence.md) shortcut precedence, [ADR 0111](../../adr/0111-in-window-liquid-glass-confirmation-overlay.md) modal confirmation gate isolation, IME duplicate suppression, focus-loss recovery, and alt-screen/application-exit restoration.
-- [ ] Reproducible Windows runtime input-trace evidence on **Native Windows VT Input** and **direct WSL** is recorded under `docs/verification/` (proving application-visible encoded sequences, not pipe-write-only).
-- [ ] `docs/terminal/vt.md`, `docs/terminal/compatibility.md`, and `docs/developer/roadmap.md` accurately document implemented flags and explicitly retain exclusions for Classic Console Input, `tmux`, and `NOT RUN` SSH paths.
-- [ ] All workspace quality gates pass (`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace`, `python scripts/docs/check_docs.py`, `python scripts/ci/check_layout.py`).
+- [x] Automated tests cover AltGr character production without spurious `Ctrl+Alt`, [ADR 0040](../../adr/0040-application-command-dispatch-and-keybinding-precedence.md) shortcut precedence, [ADR 0111](../../adr/0111-in-window-liquid-glass-confirmation-overlay.md) modal confirmation gate isolation, IME duplicate suppression, focus-loss recovery, and alt-screen/application-exit restoration.
+- [x] Reproducible Windows runtime input-trace evidence on **Native Windows VT Input** and **direct WSL** is recorded under `docs/verification/` (proving application-visible encoded sequences, not pipe-write-only).
+- [x] `docs/terminal/vt.md`, `docs/terminal/compatibility.md`, and `docs/developer/roadmap.md` accurately document implemented flags and explicitly retain exclusions for Classic Console Input, `tmux`, and `NOT RUN` SSH paths.
+- [x] All workspace quality gates pass (`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace`, `python scripts/docs/check_docs.py`, `python scripts/ci/check_layout.py`).
 
 ## Out of Scope
 
