@@ -7,7 +7,7 @@
 
 ## Implemented Contract Summary
 
-Horizontal/vertical workspace splits, draggable ratios, maximize/restore, `Ctrl+W` (close pane) / `Ctrl+Shift+W` (close tab), natural shell-exit auto-close, and environment-aware same-context splitting with automatic `[shell]` fallback are implemented in [`crates/harbor-app/src/pane_layout.rs`](../../crates/harbor-app/src/pane_layout.rs), [`crates/harbor-widget/src/widgets/split_pane.rs`](../../crates/harbor-widget/src/widgets/split_pane.rs), and [`src/shell/pane_commands.rs`](../../src/shell/pane_commands.rs), and documented in [panes.md](../../docs/app/panes.md), [commands.md](../../docs/app/commands.md), and [compatibility.md](../../docs/terminal/compatibility.md).
+Horizontal/vertical workspace splits, draggable ratios, maximize/restore, `Ctrl+W` (close pane) / `Ctrl+Shift+W` (close tab), natural shell-exit auto-close, and environment-aware same-context splitting with automatic `[shell]` fallback are implemented in [`crates/harbor-app/src/pane_layout.rs`](../../crates/harbor-app/src/pane_layout.rs), [`crates/harbor-widget/src/widgets/split_pane.rs`](../../crates/harbor-widget/src/widgets/split_pane.rs), [`src/remote_session/commands.rs`](../../src/remote_session/commands.rs), and [`crates/harbor-server/src/workspace.rs`](../../crates/harbor-server/src/workspace.rs), and documented in [panes.md](../../docs/app/panes.md), [commands.md](../../docs/app/commands.md), and [compatibility.md](../../docs/terminal/compatibility.md).
 
 Cross-window movement, layout persistence, and automatic agent relaunch on split remain out of scope for #158.
 
