@@ -110,10 +110,10 @@ fn replacement_and_same_kind_reopen_reject_clipboard_ime_and_old_close() {
         replace(&mut runtime, "old query");
         ui.drain_actions();
         let old_generation = ui.store.state().read().popups.generation().unwrap();
-        let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('v'),
-            modifiers: ctrl(),
-        }));
+        let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('v'),
+            ctrl(),
+        )));
         let Some(ClipboardEffect::Editor(request)) = effects.clipboard else {
             panic!("paste request");
         };

@@ -37,10 +37,10 @@ fn send_line(writer: &mut PipeWriter, session_id: SessionIdDto, line: &str) {
             writer,
             &ClientMessage::TerminalInput {
                 session_id,
-                event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                    key: TerminalKey::Character(ch),
-                    modifiers: TerminalModifiers::default(),
-                }),
+                event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                    TerminalKey::Character(ch),
+                    TerminalModifiers::default(),
+                )),
             },
         )
         .expect("send char");
@@ -49,10 +49,10 @@ fn send_line(writer: &mut PipeWriter, session_id: SessionIdDto, line: &str) {
         writer,
         &ClientMessage::TerminalInput {
             session_id,
-            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                key: TerminalKey::Enter,
-                modifiers: TerminalModifiers::default(),
-            }),
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Enter,
+                TerminalModifiers::default(),
+            )),
         },
     )
     .expect("send enter");

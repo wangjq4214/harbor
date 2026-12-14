@@ -23,14 +23,15 @@ use crate::input::event::{
 use crate::layout::Point;
 use crate::runtime::Runtime;
 use crate::winit::event::{
-    ime_suppresses_keyboard, keyboard_to_uievent, modifiers_to_widget, mouse_button,
+    ime_suppresses_keyboard, keyboard_to_uievent_with_metadata, modifiers_to_widget, mouse_button,
 };
 #[cfg(test)]
 use crate::winit::surface::SurfaceState;
 #[cfg(test)]
 use std::time::Instant;
 use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
-use winit::keyboard::{Key, KeyLocation, ModifiersState};
+use winit::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::Window;
 
 #[cfg(target_os = "windows")]
@@ -87,12 +88,33 @@ struct TouchContact {
 }
 
 /// Provenance supplied by the native keyboard event, not inferred from modifiers.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct NativeKeyboardMetadata {
     pub repeat: bool,
     /// Windows generates lifecycle releases/presses when focus changes.
     /// They are not new user input and must not release or replay consumed chords.
     pub is_synthetic: bool,
+    pub key_without_modifiers: Option<Key>,
+    pub physical_key: Option<PhysicalKey>,
+    pub text: Option<String>,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
+#[cfg(windows)]
+fn current_lock_states() -> (bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK};
+    // SAFETY: GetKeyState reads the thread message-queue toggle bit (bit 0) for virtual keys.
+    unsafe {
+        let caps_lock = (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0;
+        let num_lock = (GetKeyState(i32::from(VK_NUMLOCK.0)) & 1) != 0;
+        (caps_lock, num_lock)
+    }
+}
+
+#[cfg(not(windows))]
+fn current_lock_states() -> (bool, bool) {
+    (false, false)
 }
 
 /// Per-window state for the winit integration.
@@ -207,6 +229,7 @@ impl WinitAdapter {
             ..
         } = event
         {
+            let (caps_lock, num_lock) = current_lock_states();
             return self.handle_keyboard_input_with_metadata(
                 runtime,
                 &event.logical_key,
@@ -215,6 +238,11 @@ impl WinitAdapter {
                 NativeKeyboardMetadata {
                     repeat: event.repeat,
                     is_synthetic: *is_synthetic,
+                    key_without_modifiers: Some(event.key_without_modifiers()),
+                    physical_key: Some(event.physical_key),
+                    text: event.text.as_deref().map(str::to_owned),
+                    caps_lock,
+                    num_lock,
                 },
             );
         }
@@ -419,6 +447,7 @@ impl WinitAdapter {
             NativeKeyboardMetadata {
                 repeat,
                 is_synthetic: false,
+                ..NativeKeyboardMetadata::default()
             },
         )
     }
@@ -439,9 +468,14 @@ impl WinitAdapter {
         let is_composing = self.ime_composing;
         let suppressed =
             ime_suppresses_keyboard(logical_key, state, location, self.modifiers, is_composing);
-        let Some(ui_event) =
-            keyboard_to_uievent(logical_key, state, location, self.modifiers, is_composing)
-        else {
+        let Some(ui_event) = keyboard_to_uievent_with_metadata(
+            logical_key,
+            state,
+            location,
+            self.modifiers,
+            is_composing,
+            &metadata,
+        ) else {
             return if suppressed {
                 WinitEventOutcome::handled(RuntimeEffects::default())
             } else {

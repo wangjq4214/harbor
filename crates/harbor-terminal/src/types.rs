@@ -254,18 +254,61 @@ pub struct TerminalEventOutcome {
     pub hyperlink_activation: Option<String>,
 }
 
+/// Physical location of a terminal key event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TerminalKeyLocation {
+    #[default]
+    Standard,
+    Left,
+    Right,
+    Numpad,
+}
+
+/// Rich keyboard metadata preserved for Kitty progressive enhancement flags `1..=16`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalKeyMetadata {
+    pub repeat: bool,
+    pub location: TerminalKeyLocation,
+    pub unshifted_key: Option<char>,
+    pub shifted_key: Option<char>,
+    pub base_layout_key: Option<char>,
+    pub text: Option<String>,
+}
+
 /// A terminal-relevant keyboard or IME state transition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalKeyboardEvent {
     KeyDown {
         key: TerminalKey,
         modifiers: TerminalModifiers,
+        metadata: TerminalKeyMetadata,
     },
     KeyUp {
         key: TerminalKey,
         modifiers: TerminalModifiers,
+        metadata: TerminalKeyMetadata,
     },
     Ime(String),
+}
+
+impl TerminalKeyboardEvent {
+    /// Constructs a `KeyDown` with default empty [`TerminalKeyMetadata`].
+    pub fn key_down(key: TerminalKey, modifiers: TerminalModifiers) -> Self {
+        Self::KeyDown {
+            key,
+            modifiers,
+            metadata: TerminalKeyMetadata::default(),
+        }
+    }
+
+    /// Constructs a `KeyUp` with default empty [`TerminalKeyMetadata`].
+    pub fn key_up(key: TerminalKey, modifiers: TerminalModifiers) -> Self {
+        Self::KeyUp {
+            key,
+            modifiers,
+            metadata: TerminalKeyMetadata::default(),
+        }
+    }
 }
 
 /// The finite key vocabulary currently understood by terminal encoding and scrollback.
@@ -303,6 +346,20 @@ pub enum TerminalKey {
     /// Enter emitted from the numeric keypad.
     NumpadEnter,
     Character(char),
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    PrintScreen,
+    Pause,
+    Menu,
+    ShiftLeft,
+    ShiftRight,
+    ControlLeft,
+    ControlRight,
+    AltLeft,
+    AltRight,
+    SuperLeft,
+    SuperRight,
 }
 
 /// The modifier state accompanying a terminal key transition.
@@ -312,6 +369,8 @@ pub struct TerminalModifiers {
     pub ctrl: bool,
     pub alt: bool,
     pub meta: bool,
+    pub caps_lock: bool,
+    pub num_lock: bool,
 }
 
 /// A routed pointer sample delivered to the terminal allocation.

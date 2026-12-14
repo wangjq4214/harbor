@@ -595,10 +595,10 @@ fn ime_enabled_without_preedit_does_not_suppress_character_keydown() {
         runtime.drain_external_input(),
         vec![(
             ExternalDrawId::new(19),
-            UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: harbor_widget::input::event::Key::Character('a'),
-                modifiers: Default::default(),
-            }),
+            UiEvent::Keyboard(KeyboardEvent::key_down(
+                harbor_widget::input::event::Key::Character('a'),
+                Default::default(),
+            )),
         )]
     );
 
@@ -664,10 +664,10 @@ fn disabled_ime_restores_typing_and_empty_commit_respects_composition_state() {
             ),
             (
                 ExternalDrawId::new(20),
-                UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: harbor_widget::input::event::Key::Character('a'),
-                    modifiers: Default::default(),
-                }),
+                UiEvent::Keyboard(KeyboardEvent::key_down(
+                    harbor_widget::input::event::Key::Character('a'),
+                    Default::default(),
+                )),
             ),
         ]);
         assert_eq!(
@@ -731,14 +731,14 @@ fn modifier_changes_are_applied_to_dispatched_keyboard_events() {
         runtime.drain_external_input(),
         vec![(
             ExternalDrawId::new(26),
-            UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: harbor_widget::input::event::Key::Character('x'),
-                modifiers: Modifiers {
+            UiEvent::Keyboard(KeyboardEvent::key_down(
+                harbor_widget::input::event::Key::Character('x'),
+                Modifiers {
                     shift: true,
                     ctrl: true,
                     ..Modifiers::default()
                 },
-            }),
+            )),
         )]
     );
 }
@@ -758,7 +758,7 @@ fn unsupported_keyboard_keys_are_unhandled_without_external_input() {
     );
     let unsupported_named = adapter.handle_keyboard_input(
         &mut runtime,
-        &Key::Named(winit::keyboard::NamedKey::CapsLock),
+        &Key::Named(winit::keyboard::NamedKey::LaunchMail),
         ElementState::Pressed,
         KeyLocation::Standard,
     );
@@ -867,10 +867,10 @@ fn ime_suppresses_only_character_keydown_during_preedit_and_keeps_keyup_handled(
             ),
             (
                 ExternalDrawId::new(22),
-                UiEvent::Keyboard(KeyboardEvent::KeyUp {
-                    key: harbor_widget::input::event::Key::Character('a'),
-                    modifiers: Default::default(),
-                }),
+                UiEvent::Keyboard(KeyboardEvent::key_up(
+                    harbor_widget::input::event::Key::Character('a'),
+                    Default::default(),
+                )),
             ),
         ]
     );

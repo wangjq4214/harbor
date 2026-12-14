@@ -178,14 +178,14 @@ impl Fixture {
             shift,
             ..Default::default()
         };
-        self.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character(key),
+        self.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character(key),
             modifiers,
-        }));
-        self.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Character(key),
+        )));
+        self.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Character(key),
             modifiers,
-        }));
+        )));
     }
     fn clear_bytes(&self) {
         for bytes in &self.bytes {
@@ -608,14 +608,14 @@ fn unfocused_pane_exit_preserves_actual_runtime_focus_without_request() {
         f.geometry();
         if focus.starts_with("terminal") {
             for ch in "SURVIVOR".chars() {
-                f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: Key::Character(ch),
-                    modifiers: Modifiers::default(),
-                }));
-                f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-                    key: Key::Character(ch),
-                    modifiers: Modifiers::default(),
-                }));
+                f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+                    Key::Character(ch),
+                    Modifiers::default(),
+                )));
+                f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+                    Key::Character(ch),
+                    Modifiers::default(),
+                )));
             }
         } else {
             f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("SURVIVOR".into())));

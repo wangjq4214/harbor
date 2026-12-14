@@ -342,8 +342,8 @@ mod tests {
     }
 
     fn press(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
         runtime.update(Instant::now());
     }
 

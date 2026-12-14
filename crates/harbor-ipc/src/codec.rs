@@ -6,8 +6,9 @@ use std::io::{Read, Write};
 use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybinding, RawKeybindings, Rgba};
 use harbor_terminal::{
     CursorShape, DirtyRange, InputModes, MouseTrackingMode, Preedit, SelectionBounds,
-    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+    TerminalPointerPhase,
 };
 
 use crate::protocol::{
@@ -959,7 +960,9 @@ impl Encode for TerminalModifiers {
         self.shift.encode(out)?;
         self.ctrl.encode(out)?;
         self.alt.encode(out)?;
-        self.meta.encode(out)
+        self.meta.encode(out)?;
+        self.caps_lock.encode(out)?;
+        self.num_lock.encode(out)
     }
 }
 impl Decode for TerminalModifiers {
@@ -969,6 +972,56 @@ impl Decode for TerminalModifiers {
             ctrl: bool::decode(input)?,
             alt: bool::decode(input)?,
             meta: bool::decode(input)?,
+            caps_lock: bool::decode(input)?,
+            num_lock: bool::decode(input)?,
+        })
+    }
+}
+
+impl Encode for TerminalKeyLocation {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        match self {
+            TerminalKeyLocation::Standard => out.push(0),
+            TerminalKeyLocation::Left => out.push(1),
+            TerminalKeyLocation::Right => out.push(2),
+            TerminalKeyLocation::Numpad => out.push(3),
+        }
+        Ok(())
+    }
+}
+impl Decode for TerminalKeyLocation {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        match u8::decode(input)? {
+            0 => Ok(TerminalKeyLocation::Standard),
+            1 => Ok(TerminalKeyLocation::Left),
+            2 => Ok(TerminalKeyLocation::Right),
+            3 => Ok(TerminalKeyLocation::Numpad),
+            other => Err(IpcError::Codec(format!(
+                "invalid TerminalKeyLocation {other}"
+            ))),
+        }
+    }
+}
+
+impl Encode for TerminalKeyMetadata {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        self.repeat.encode(out)?;
+        self.location.encode(out)?;
+        self.unshifted_key.encode(out)?;
+        self.shifted_key.encode(out)?;
+        self.base_layout_key.encode(out)?;
+        self.text.encode(out)
+    }
+}
+impl Decode for TerminalKeyMetadata {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        Ok(TerminalKeyMetadata {
+            repeat: bool::decode(input)?,
+            location: TerminalKeyLocation::decode(input)?,
+            unshifted_key: Option::<char>::decode(input)?,
+            shifted_key: Option::<char>::decode(input)?,
+            base_layout_key: Option::<char>::decode(input)?,
+            text: Option::<String>::decode(input)?,
         })
     }
 }
@@ -1012,6 +1065,20 @@ impl Encode for TerminalKey {
                 out.push(29);
                 ch.encode(out)?;
             }
+            TerminalKey::CapsLock => out.push(30),
+            TerminalKey::NumLock => out.push(31),
+            TerminalKey::ScrollLock => out.push(32),
+            TerminalKey::PrintScreen => out.push(33),
+            TerminalKey::Pause => out.push(34),
+            TerminalKey::Menu => out.push(35),
+            TerminalKey::ShiftLeft => out.push(36),
+            TerminalKey::ShiftRight => out.push(37),
+            TerminalKey::ControlLeft => out.push(38),
+            TerminalKey::ControlRight => out.push(39),
+            TerminalKey::AltLeft => out.push(40),
+            TerminalKey::AltRight => out.push(41),
+            TerminalKey::SuperLeft => out.push(42),
+            TerminalKey::SuperRight => out.push(43),
         }
         Ok(())
     }
@@ -1049,6 +1116,20 @@ impl Decode for TerminalKey {
             27 => Ok(TerminalKey::NumpadCharacter(char::decode(input)?)),
             28 => Ok(TerminalKey::NumpadEnter),
             29 => Ok(TerminalKey::Character(char::decode(input)?)),
+            30 => Ok(TerminalKey::CapsLock),
+            31 => Ok(TerminalKey::NumLock),
+            32 => Ok(TerminalKey::ScrollLock),
+            33 => Ok(TerminalKey::PrintScreen),
+            34 => Ok(TerminalKey::Pause),
+            35 => Ok(TerminalKey::Menu),
+            36 => Ok(TerminalKey::ShiftLeft),
+            37 => Ok(TerminalKey::ShiftRight),
+            38 => Ok(TerminalKey::ControlLeft),
+            39 => Ok(TerminalKey::ControlRight),
+            40 => Ok(TerminalKey::AltLeft),
+            41 => Ok(TerminalKey::AltRight),
+            42 => Ok(TerminalKey::SuperLeft),
+            43 => Ok(TerminalKey::SuperRight),
             other => Err(IpcError::Codec(format!("invalid TerminalKey {other}"))),
         }
     }
@@ -1057,15 +1138,25 @@ impl Decode for TerminalKey {
 impl Encode for TerminalKeyboardEvent {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
         match self {
-            TerminalKeyboardEvent::KeyDown { key, modifiers } => {
+            TerminalKeyboardEvent::KeyDown {
+                key,
+                modifiers,
+                metadata,
+            } => {
                 out.push(0);
                 key.encode(out)?;
                 modifiers.encode(out)?;
+                metadata.encode(out)?;
             }
-            TerminalKeyboardEvent::KeyUp { key, modifiers } => {
+            TerminalKeyboardEvent::KeyUp {
+                key,
+                modifiers,
+                metadata,
+            } => {
                 out.push(1);
                 key.encode(out)?;
                 modifiers.encode(out)?;
+                metadata.encode(out)?;
             }
             TerminalKeyboardEvent::Ime(text) => {
                 out.push(2);
@@ -1081,10 +1172,12 @@ impl Decode for TerminalKeyboardEvent {
             0 => Ok(TerminalKeyboardEvent::KeyDown {
                 key: TerminalKey::decode(input)?,
                 modifiers: TerminalModifiers::decode(input)?,
+                metadata: TerminalKeyMetadata::decode(input)?,
             }),
             1 => Ok(TerminalKeyboardEvent::KeyUp {
                 key: TerminalKey::decode(input)?,
                 modifiers: TerminalModifiers::decode(input)?,
+                metadata: TerminalKeyMetadata::decode(input)?,
             }),
             2 => Ok(TerminalKeyboardEvent::Ime(String::decode(input)?)),
             other => Err(IpcError::Codec(format!(

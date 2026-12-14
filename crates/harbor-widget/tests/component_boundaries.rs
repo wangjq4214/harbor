@@ -55,10 +55,10 @@ fn generic_controls_and_actions_need_no_application_models() {
     });
     runtime.update(Instant::now());
     assert!(runtime.focus_first_focusable());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::F6,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::F6,
+        Modifiers::default(),
+    )));
     assert_eq!(store.drain_actions(), [7]);
     assert!(store.drain_actions().is_empty());
 }

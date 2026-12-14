@@ -38,10 +38,10 @@ pub(super) fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Capture)
 }
 
 pub(super) fn down(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
 }
 pub(super) fn up(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
 }
 pub(super) fn tap(runtime: &mut Runtime, key: Key) {
     down(runtime, key, Modifiers::default());

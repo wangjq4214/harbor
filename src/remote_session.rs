@@ -902,13 +902,13 @@ impl RemoteSessionCoordinator {
                         } else if request.command == AppCommand::CopyOrInterrupt {
                             self.send_client_message(ClientMessage::TerminalInput {
                                 session_id: sid,
-                                event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                                    key: TerminalKey::Character('c'),
-                                    modifiers: TerminalModifiers {
+                                event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                                    TerminalKey::Character('c'),
+                                    TerminalModifiers {
                                         ctrl: true,
                                         ..Default::default()
                                     },
-                                }),
+                                )),
                             });
                         } else if from_palette {
                             self.workspace_ui.report_palette_completion(

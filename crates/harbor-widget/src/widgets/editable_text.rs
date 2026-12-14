@@ -599,7 +599,7 @@ impl AnyView for EditorView {
                 true
             }
             UiEvent::Keyboard(KeyboardEvent::KeyUp { .. }) => true,
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }) => {
+            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) => {
                 self.key(*key, *modifiers, ctx)
             }
             UiEvent::Keyboard(KeyboardEvent::Ime(text)) => {

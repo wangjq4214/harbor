@@ -23,10 +23,10 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
     runtime.update(Instant::now());
     assert_eq!(runtime.input().focused(), focused);
     assert_eq!(controller.latest_terminal_allocation(), Some(allocation));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('a'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('a'),
+        Modifiers::default(),
+    )));
     assert_eq!(
         &*bytes.lock().unwrap(),
         b"a",
@@ -229,10 +229,7 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
         shift: true,
         ..Modifiers::default()
     };
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('R'),
-        modifiers,
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Character('R'), modifiers));
     assert!(runtime.dispatch(event.clone()).request_redraw);
     assert!(bytes.lock().unwrap().is_empty());
     assert_eq!(
@@ -252,10 +249,10 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
     runtime.update(Instant::now());
     assert!(
         runtime
-            .dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: Key::Character('r'),
-                modifiers: Modifiers::default()
-            }))
+            .dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+                Key::Character('r'),
+                Modifiers::default()
+            )))
             .request_redraw
     );
     assert!(bytes.lock().unwrap().is_empty());
@@ -265,26 +262,26 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
     );
     assert!(
         runtime
-            .dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-                key: Key::Character('r'),
-                modifiers: Modifiers::default()
-            }))
+            .dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+                Key::Character('r'),
+                Modifiers::default()
+            )))
             .request_redraw
     );
     assert!(bytes.lock().unwrap().is_empty());
     assert!(controller.drain_actions().is_empty());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('q'),
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('q'),
         modifiers,
-    }));
+    )));
     assert_eq!(
         controller.drain_actions()[0].command,
         AppCommand::ReloadConfiguration
     );
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: Key::Character('q'),
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Character('q'),
         modifiers,
-    }));
+    )));
     controller
         .tabs()
         .sync(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
@@ -296,10 +293,10 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
     runtime.update(Instant::now());
     runtime.request_focus(&controller.terminal_focus());
     assert!(bytes.lock().unwrap().is_empty());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('r'),
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('r'),
         modifiers,
-    }));
+    )));
     assert!(controller.drain_actions().is_empty());
     assert_eq!(
         *bytes.lock().unwrap(),

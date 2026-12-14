@@ -77,9 +77,9 @@ use std::time::Instant;
 pub use types::{ClipboardDelivery, ClipboardWrite};
 pub use types::{
     FrameDemand, Preedit, RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent,
-    TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
-    TerminalModifiers, TerminalOutputEvent, TerminalPointerButton, TerminalPointerEvent,
-    TerminalPointerPhase, WorkingDirectoryMetadata,
+    TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
+    TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalOutputEvent,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
 };
 pub use update::{TerminalProjection, TerminalUpdate};
 mod resize;

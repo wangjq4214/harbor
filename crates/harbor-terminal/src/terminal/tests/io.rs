@@ -36,10 +36,10 @@ fn queued_smkx_rmkx_select_terminfo_cursor_home_and_end_encoding_before_input() 
             TerminalKey::End,
         ] {
             terminal
-                .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
                     key,
-                    modifiers: TerminalModifiers::default(),
-                }))
+                    TerminalModifiers::default(),
+                )))
                 .unwrap();
         }
         assert_eq!(written.lock().unwrap().as_slice(), expected);
@@ -489,13 +489,13 @@ fn direct_widget_input_writes_all_encoded_bytes() {
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('c'),
-            modifiers: TerminalModifiers {
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('c'),
+            TerminalModifiers {
                 ctrl: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .unwrap();
     terminal
         .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(
@@ -503,19 +503,19 @@ fn direct_widget_input_writes_all_encoded_bytes() {
         )))
         .unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('x'),
-            modifiers: TerminalModifiers {
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('x'),
+            TerminalModifiers {
                 alt: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key: TerminalKey::Enter,
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+            TerminalKey::Enter,
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
@@ -604,10 +604,10 @@ fn should_write_application_keypad_enter_from_widget_event() {
     };
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     terminal.process_output(b"\x1b=");
-    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-        key: TerminalKey::NumpadEnter,
-        modifiers: TerminalModifiers::default(),
-    });
+    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::NumpadEnter,
+        TerminalModifiers::default(),
+    ));
 
     // Act
     terminal.handle_event(event).unwrap();
@@ -624,10 +624,10 @@ fn should_ignore_unsuitable_widget_events() {
     };
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     let events = [
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key: TerminalKey::Character('x'),
-            modifiers: TerminalModifiers::default(),
-        }),
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+            TerminalKey::Character('x'),
+            TerminalModifiers::default(),
+        )),
         TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(String::new())),
         TerminalEvent::Focus(TerminalFocusEvent::Lost),
         TerminalEvent::Pointer(TerminalPointerEvent::new(
@@ -659,10 +659,10 @@ fn should_propagate_writer_errors_for_encodable_widget_events() {
         FailingWriter,
         || true,
     );
-    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-        key: TerminalKey::Character('x'),
-        modifiers: TerminalModifiers::default(),
-    });
+    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::Character('x'),
+        TerminalModifiers::default(),
+    ));
 
     // Act
     let result = terminal.handle_event(event);
@@ -817,10 +817,10 @@ fn terminal_input_returns_scrollback_to_live_viewport() {
     assert!(terminal.screen().view_offset() > 0);
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('x'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('x'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
 
     assert_eq!(terminal.screen().view_offset(), 0);

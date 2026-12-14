@@ -430,10 +430,10 @@ fn query_clipboard_editing_does_not_copy_or_clear_terminal_selection() {
     down(&mut runtime, Key::Character('a'), ctrl());
     up(&mut runtime, Key::Character('a'), ctrl());
     for key in ['c', 'x', 'v'] {
-        let effect = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character(key),
-            modifiers: ctrl(),
-        }));
+        let effect = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character(key),
+            ctrl(),
+        )));
         let Some(ClipboardEffect::Editor(request)) = effect.clipboard else {
             panic!("editor clipboard")
         };

@@ -30,10 +30,7 @@ fn wheel(y: f32, dy: f32) -> UiEvent {
 }
 
 fn key(key: Key) -> UiEvent {
-    UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key,
-        modifiers: Modifiers::default(),
-    })
+    UiEvent::Keyboard(KeyboardEvent::key_down(key, Modifiers::default()))
 }
 
 fn child_rect(runtime: &Runtime) -> Rect {

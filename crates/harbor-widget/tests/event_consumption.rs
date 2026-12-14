@@ -183,10 +183,10 @@ fn hover_redraw_never_skips_move_clipboard_focus_capture_or_ordered_external_inp
         );
         rt.dispatch(pointer(500.0, PointerPhase::Up));
         assert!(rt.input().captor(9).is_none());
-        let idle = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Character('x'),
-            modifiers: Modifiers::default(),
-        }));
+        let idle = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Character('x'),
+            Modifiers::default(),
+        )));
         assert!(idle.clipboard.is_none());
         assert!(rt.drain_external_input().is_empty());
     }

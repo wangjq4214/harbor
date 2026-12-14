@@ -50,8 +50,8 @@ fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Bytes) {
 }
 
 fn key(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
 }
 fn shortcut(runtime: &mut Runtime, key_char: char, shift: bool) {
     key(

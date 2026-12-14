@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex};
 
 use harbor_terminal::{
     Preedit, RenderTarget, RenderViewport, Terminal, TerminalEvent, TerminalFocusEvent,
-    TerminalGpuAccess, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, TerminalRenderPipeline,
-    TerminalSize, TextMetrics,
+    TerminalGpuAccess, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+    TerminalPointerPhase, TerminalRenderPipeline, TerminalSize, TextMetrics,
 };
 use harbor_widget::effects::ImeEffect;
 use harbor_widget::input::event::{
-    FocusEvent, Key, KeyboardEvent, Modifiers, PointerButton, PointerPhase, UiEvent,
+    FocusEvent, Key, KeyLocation, KeyMetadata, KeyboardEvent, Modifiers, PointerButton,
+    PointerPhase, UiEvent,
 };
 use harbor_widget::input::event_ctx::EventHandled;
 use harbor_widget::scene::primitive::{
@@ -128,16 +129,30 @@ fn needs_live_projection(
 /// equivalent, so they are deliberately not bridged to the terminal engine.
 pub(crate) fn terminal_event_from_ui_event(event: UiEvent) -> Option<TerminalEvent> {
     match event {
-        UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }) => {
+        UiEvent::Keyboard(KeyboardEvent::KeyDown {
+            key,
+            modifiers,
+            metadata,
+        }) => {
+            let caps_lock = metadata.caps_lock;
+            let num_lock = metadata.num_lock;
             Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
                 key: map_key(key),
-                modifiers: map_modifiers(modifiers),
+                modifiers: map_modifiers_with_locks(modifiers, caps_lock, num_lock),
+                metadata: map_key_metadata(metadata),
             }))
         }
-        UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }) => {
+        UiEvent::Keyboard(KeyboardEvent::KeyUp {
+            key,
+            modifiers,
+            metadata,
+        }) => {
+            let caps_lock = metadata.caps_lock;
+            let num_lock = metadata.num_lock;
             Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
                 key: map_key(key),
-                modifiers: map_modifiers(modifiers),
+                modifiers: map_modifiers_with_locks(modifiers, caps_lock, num_lock),
+                metadata: map_key_metadata(metadata),
             }))
         }
         UiEvent::ImePreedit(preedit) => Some(TerminalEvent::Preedit(Preedit::new(
@@ -198,15 +213,59 @@ fn map_key(key: Key) -> TerminalKey {
         Key::NumpadCharacter(c) => TerminalKey::NumpadCharacter(c),
         Key::NumpadEnter => TerminalKey::NumpadEnter,
         Key::Character(c) => TerminalKey::Character(c),
+        Key::CapsLock => TerminalKey::CapsLock,
+        Key::NumLock => TerminalKey::NumLock,
+        Key::ScrollLock => TerminalKey::ScrollLock,
+        Key::PrintScreen => TerminalKey::PrintScreen,
+        Key::Pause => TerminalKey::Pause,
+        Key::Menu => TerminalKey::Menu,
+        Key::ShiftLeft => TerminalKey::ShiftLeft,
+        Key::ShiftRight => TerminalKey::ShiftRight,
+        Key::ControlLeft => TerminalKey::ControlLeft,
+        Key::ControlRight => TerminalKey::ControlRight,
+        Key::AltLeft => TerminalKey::AltLeft,
+        Key::AltRight => TerminalKey::AltRight,
+        Key::SuperLeft => TerminalKey::SuperLeft,
+        Key::SuperRight => TerminalKey::SuperRight,
+    }
+}
+
+fn map_key_location(location: KeyLocation) -> TerminalKeyLocation {
+    match location {
+        KeyLocation::Standard => TerminalKeyLocation::Standard,
+        KeyLocation::Left => TerminalKeyLocation::Left,
+        KeyLocation::Right => TerminalKeyLocation::Right,
+        KeyLocation::Numpad => TerminalKeyLocation::Numpad,
+    }
+}
+
+fn map_key_metadata(metadata: KeyMetadata) -> TerminalKeyMetadata {
+    TerminalKeyMetadata {
+        repeat: metadata.repeat,
+        location: map_key_location(metadata.location),
+        unshifted_key: metadata.unshifted_key,
+        shifted_key: metadata.shifted_key,
+        base_layout_key: metadata.base_layout_key,
+        text: metadata.text,
     }
 }
 
 fn map_modifiers(modifiers: Modifiers) -> TerminalModifiers {
+    map_modifiers_with_locks(modifiers, false, false)
+}
+
+fn map_modifiers_with_locks(
+    modifiers: Modifiers,
+    caps_lock: bool,
+    num_lock: bool,
+) -> TerminalModifiers {
     TerminalModifiers {
         shift: modifiers.shift,
         ctrl: modifiers.ctrl,
         alt: modifiers.alt,
         meta: modifiers.meta,
+        caps_lock,
+        num_lock,
     }
 }
 

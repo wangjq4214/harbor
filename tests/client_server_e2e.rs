@@ -356,10 +356,10 @@ impl TestClient {
         });
         self.send(&ClientMessage::TerminalInput {
             session_id,
-            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                key: TerminalKey::Enter,
-                modifiers: TerminalModifiers::default(),
-            }),
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Enter,
+                TerminalModifiers::default(),
+            )),
         });
     }
 

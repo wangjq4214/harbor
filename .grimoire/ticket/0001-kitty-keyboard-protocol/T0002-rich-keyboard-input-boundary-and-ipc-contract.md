@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0057](../../spec/0057-transport-gated-kitty-keyboard-protocol.md), GitHub Issue #161, [ADR 0117](../../adr/0117-transport-gated-kitty-keyboard-protocol.md), [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,9 +29,9 @@ Extend the keyboard event boundary across `harbor-widget`, `harbor-app`, `harbor
 
 ## Acceptance
 
-- [ ] `harbor-ipc::PROTOCOL_VERSION` is bumped to `2`, and codec roundtrip tests cover all new `TerminalKeyboardEvent` / `TerminalKey` / `TerminalModifiers` / `InputModes` fields.
-- [ ] `winit` → `harbor-widget` → `harbor-app` → `harbor-terminal` mapping tests verify press/repeat/release, keypad location, standalone modifier keys, lock states, associated text, and base-layout/shifted keys.
-- [ ] Existing application keybinding dispatch ([ADR 0040](../../adr/0040-application-command-dispatch-and-keybinding-precedence.md)), modal confirmation gate ([ADR 0111](../../adr/0111-in-window-liquid-glass-confirmation-overlay.md)), and legacy `flags == 0` terminal input tests continue passing without regression.
+- [x] `harbor-ipc::PROTOCOL_VERSION` is bumped to `2`, and codec roundtrip tests cover all new `TerminalKeyboardEvent` / `TerminalKey` / `TerminalModifiers` / `InputModes` fields.
+- [x] `winit` → `harbor-widget` → `harbor-app` → `harbor-terminal` mapping tests verify press/repeat/release, keypad location, standalone modifier keys, lock states, associated text, and base-layout/shifted keys.
+- [x] Existing application keybinding dispatch ([ADR 0040](../../adr/0040-application-command-dispatch-and-keybinding-precedence.md)), modal confirmation gate ([ADR 0111](../../adr/0111-in-window-liquid-glass-confirmation-overlay.md)), and legacy `flags == 0` terminal input tests continue passing without regression.
 
 ## Out of Scope
 

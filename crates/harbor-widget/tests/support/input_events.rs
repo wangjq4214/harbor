@@ -13,8 +13,5 @@ pub fn pointer_event(
 }
 
 pub fn key_down(key: Key) -> UiEvent {
-    UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key,
-        modifiers: Modifiers::default(),
-    })
+    UiEvent::Keyboard(KeyboardEvent::key_down(key, Modifiers::default()))
 }

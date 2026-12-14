@@ -79,6 +79,7 @@ fn canceled_paste_press_cannot_replay_after_gate_focus_loss_or_surface_suspend()
             NativeKeyboardMetadata {
                 repeat: false,
                 is_synthetic: true,
+                ..NativeKeyboardMetadata::default()
             },
         );
         adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
@@ -94,6 +95,7 @@ fn canceled_paste_press_cannot_replay_after_gate_focus_loss_or_surface_suspend()
             NativeKeyboardMetadata {
                 repeat: false,
                 is_synthetic: true,
+                ..NativeKeyboardMetadata::default()
             },
         );
         adapter.handle_keyboard_input_with_repeat(

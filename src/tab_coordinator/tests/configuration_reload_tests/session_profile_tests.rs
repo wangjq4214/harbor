@@ -350,14 +350,8 @@ mod pty {
         };
         fn tap(runtime: &mut Runtime, key: Key) {
             for event in [
-                KeyboardEvent::KeyDown {
-                    key,
-                    modifiers: Modifiers::default(),
-                },
-                KeyboardEvent::KeyUp {
-                    key,
-                    modifiers: Modifiers::default(),
-                },
+                KeyboardEvent::key_down(key, Modifiers::default()),
+                KeyboardEvent::key_up(key, Modifiers::default()),
             ] {
                 runtime.dispatch(UiEvent::Keyboard(event));
             }

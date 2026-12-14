@@ -16,7 +16,7 @@ pub(super) const fn encode_focus(event: TerminalFocusEvent) -> &'static [u8] {
 
 pub(super) fn encode(event: &TerminalEvent, modes: InputModes) -> Option<Vec<u8>> {
     match event {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, modifiers }) => {
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, modifiers, .. }) => {
             encode_key(*key, *modifiers, modes)
         }
         TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(text)) if !text.is_empty() => {
@@ -232,6 +232,20 @@ fn encode_key(
         TerminalKey::NumpadCharacter(_) | TerminalKey::NumpadEnter => {
             unreachable!("numpad keys normalized above")
         }
+        TerminalKey::CapsLock
+        | TerminalKey::NumLock
+        | TerminalKey::ScrollLock
+        | TerminalKey::PrintScreen
+        | TerminalKey::Pause
+        | TerminalKey::Menu
+        | TerminalKey::ShiftLeft
+        | TerminalKey::ShiftRight
+        | TerminalKey::ControlLeft
+        | TerminalKey::ControlRight
+        | TerminalKey::AltLeft
+        | TerminalKey::AltRight
+        | TerminalKey::SuperLeft
+        | TerminalKey::SuperRight => return None,
     })
 }
 
@@ -320,7 +334,7 @@ mod tests {
     use super::*;
 
     fn key_down(key: TerminalKey, modifiers: TerminalModifiers) -> TerminalEvent {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, modifiers })
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(key, modifiers))
     }
 
     #[test]
@@ -673,6 +687,7 @@ mod tests {
                 ctrl: true,
                 alt: false,
                 meta: true,
+                ..TerminalModifiers::default()
             }),
         );
         assert_eq!(
@@ -730,5 +745,67 @@ mod tests {
             1,
         ));
         assert_eq!(encode(&press, no_sgr), Some(b"\x1b[M\x20\x21\x21".to_vec()));
+    }
+
+    #[test]
+    fn legacy_encoding_ignores_keyup_standalone_modifiers_and_rich_metadata_when_flags_zero() {
+        use crate::types::{TerminalKeyLocation, TerminalKeyMetadata};
+
+        let modes = InputModes::default();
+        assert_eq!(modes.kitty_keyboard_flags, 0);
+
+        // KeyUp and standalone modifier/lock keys produce no legacy bytes.
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::Character('a'),
+                    TerminalModifiers::default(),
+                )),
+                modes,
+            ),
+            None
+        );
+
+        for mod_key in [
+            TerminalKey::CapsLock,
+            TerminalKey::NumLock,
+            TerminalKey::ScrollLock,
+            TerminalKey::PrintScreen,
+            TerminalKey::Pause,
+            TerminalKey::Menu,
+            TerminalKey::ShiftLeft,
+            TerminalKey::ShiftRight,
+            TerminalKey::ControlLeft,
+            TerminalKey::ControlRight,
+            TerminalKey::AltLeft,
+            TerminalKey::AltRight,
+            TerminalKey::SuperLeft,
+            TerminalKey::SuperRight,
+        ] {
+            assert_eq!(
+                encode(&key_down(mod_key, TerminalModifiers::default()), modes),
+                None
+            );
+        }
+
+        // Rich metadata and caps_lock/num_lock do not perturb legacy xterm output.
+        let rich = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('a'),
+            modifiers: TerminalModifiers {
+                ctrl: true,
+                caps_lock: true,
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                repeat: true,
+                location: TerminalKeyLocation::Standard,
+                unshifted_key: Some('a'),
+                shifted_key: Some('A'),
+                base_layout_key: Some('a'),
+                text: Some("a".to_owned()),
+            },
+        });
+        assert_eq!(encode(&rich, modes), Some(vec![0x01]));
     }
 }

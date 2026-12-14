@@ -107,10 +107,10 @@ fn measured_button_geometry_and_rendered_samples() {
                 }
                 if state == 5 {
                     sample.dispatch(UiEvent::Keyboard(
-                        harbor_widget::input::event::KeyboardEvent::KeyDown {
-                            key: harbor_widget::input::event::Key::Tab,
-                            modifiers: Default::default(),
-                        },
+                        harbor_widget::input::event::KeyboardEvent::key_down(
+                            harbor_widget::input::event::Key::Tab,
+                            Default::default(),
+                        ),
                     ));
                     sample.update(Instant::now());
                     assert!(sample.input().focused().is_some());

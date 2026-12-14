@@ -1,8 +1,11 @@
-use super::event::modifiers_to_widget;
+use super::event::{keyboard_to_uievent, modifiers_to_widget};
 use super::presenter::{FrameAcquisition, classify_surface_texture, execute_presented_frame};
 use super::*;
 use crate::effects::ControlFlowEffect;
-use crate::input::event::{Key as WidgetKey, KeyboardEvent, Modifiers, PointerPhase};
+use crate::input::event::{
+    Key as WidgetKey, KeyLocation as WidgetKeyLocation, KeyMetadata, KeyboardEvent, Modifiers,
+    PointerPhase,
+};
 use crate::runtime::Runtime;
 use crate::scene::primitive::{ExternalScheduleDemand, ExternalScheduleFn};
 use crate::widgets::button::Button;
@@ -777,13 +780,13 @@ fn keyboard_conversion_preserves_press_release_named_and_numpad_keys() {
     );
     assert_eq!(
         down,
-        Some(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: WidgetKey::F5,
-            modifiers: Modifiers {
+        Some(UiEvent::Keyboard(KeyboardEvent::key_down(
+            WidgetKey::F5,
+            Modifiers {
                 shift: true,
                 ..Modifiers::default()
             },
-        }))
+        )))
     );
 
     let up = keyboard_to_uievent(
@@ -798,6 +801,10 @@ fn keyboard_conversion_preserves_press_release_named_and_numpad_keys() {
         Some(UiEvent::Keyboard(KeyboardEvent::KeyUp {
             key: WidgetKey::NumpadEnter,
             modifiers: Modifiers::default(),
+            metadata: KeyMetadata {
+                location: WidgetKeyLocation::Numpad,
+                ..KeyMetadata::default()
+            },
         }))
     );
 }
@@ -857,10 +864,10 @@ fn supported_named_keys_and_modifier_bits_are_preserved() {
             );
             assert_eq!(
                 event,
-                Some(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: expected_key,
-                    modifiers: modifiers_to_widget(modifiers),
-                }))
+                Some(UiEvent::Keyboard(KeyboardEvent::key_down(
+                    expected_key,
+                    modifiers_to_widget(modifiers),
+                )))
             );
         }
     }
@@ -881,10 +888,10 @@ fn character_and_numpad_matrix_preserves_modifier_combinations() {
                     modifiers,
                     false,
                 ),
-                Some(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: expected,
-                    modifiers: modifiers_to_widget(modifiers),
-                }))
+                Some(UiEvent::Keyboard(KeyboardEvent::key_down(
+                    expected,
+                    modifiers_to_widget(modifiers),
+                )))
             );
             assert_eq!(
                 keyboard_to_uievent(
@@ -900,6 +907,10 @@ fn character_and_numpad_matrix_preserves_modifier_combinations() {
                         _ => unreachable!(),
                     },
                     modifiers: modifiers_to_widget(modifiers),
+                    metadata: KeyMetadata {
+                        location: WidgetKeyLocation::Numpad,
+                        ..KeyMetadata::default()
+                    },
                 }))
             );
         }
@@ -914,6 +925,10 @@ fn character_and_numpad_matrix_preserves_modifier_combinations() {
             Some(UiEvent::Keyboard(KeyboardEvent::KeyUp {
                 key: WidgetKey::NumpadEnter,
                 modifiers: modifiers_to_widget(modifiers),
+                metadata: KeyMetadata {
+                    location: WidgetKeyLocation::Numpad,
+                    ..KeyMetadata::default()
+                },
             }))
         );
     }
@@ -1166,10 +1181,10 @@ fn adapter_dispatches_focus_events_and_forwards_redraw_effects() {
     let mut runtime = Runtime::new();
     runtime.set_root(crate::widgets::button::Button::text("OK"));
     runtime.update(Instant::now());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: crate::input::event::Key::Tab,
-        modifiers: Default::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        crate::input::event::Key::Tab,
+        Default::default(),
+    )));
     assert!(runtime.input().focus_visible());
 
     let mut adapter = WinitAdapter::new();
@@ -1696,4 +1711,221 @@ fn should_not_busy_wait_when_schedule_becomes_eligible_while_not_drawable() {
     assert_ne!(idle.control_flow, Some(ControlFlowEffect::Poll));
     let restored = presenter.set_drawable(true);
     assert!(!restored.force_present);
+}
+
+#[test]
+fn rich_keyboard_metadata_captures_repeat_location_modifiers_locks_text_and_alt_keys() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut adapter = WinitAdapter::new();
+    let mut runtime = Runtime::new();
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_sink = Arc::clone(&recorded);
+    runtime.set_root(
+        ExternalSurface::new(901).on_input(Arc::new(move |event, _| {
+            recorded_sink.lock().unwrap().push(event.clone());
+            crate::input::event_ctx::EventHandled::Handled
+        })),
+    );
+    runtime.update(Instant::now());
+    assert!(runtime.focus_first_focusable());
+    runtime.update(Instant::now());
+    recorded.lock().unwrap().clear();
+
+    // Standalone left/right modifier and lock keys preserve location and lock states.
+    for (named, loc, expected_key, expected_loc) in [
+        (
+            NamedKey::Shift,
+            KeyLocation::Left,
+            WidgetKey::ShiftLeft,
+            WidgetKeyLocation::Left,
+        ),
+        (
+            NamedKey::Shift,
+            KeyLocation::Right,
+            WidgetKey::ShiftRight,
+            WidgetKeyLocation::Right,
+        ),
+        (
+            NamedKey::Control,
+            KeyLocation::Left,
+            WidgetKey::ControlLeft,
+            WidgetKeyLocation::Left,
+        ),
+        (
+            NamedKey::Control,
+            KeyLocation::Right,
+            WidgetKey::ControlRight,
+            WidgetKeyLocation::Right,
+        ),
+        (
+            NamedKey::Alt,
+            KeyLocation::Left,
+            WidgetKey::AltLeft,
+            WidgetKeyLocation::Left,
+        ),
+        (
+            NamedKey::Alt,
+            KeyLocation::Right,
+            WidgetKey::AltRight,
+            WidgetKeyLocation::Right,
+        ),
+        (
+            NamedKey::Super,
+            KeyLocation::Left,
+            WidgetKey::SuperLeft,
+            WidgetKeyLocation::Left,
+        ),
+        (
+            NamedKey::Meta,
+            KeyLocation::Right,
+            WidgetKey::SuperRight,
+            WidgetKeyLocation::Right,
+        ),
+        (
+            NamedKey::CapsLock,
+            KeyLocation::Standard,
+            WidgetKey::CapsLock,
+            WidgetKeyLocation::Standard,
+        ),
+        (
+            NamedKey::NumLock,
+            KeyLocation::Standard,
+            WidgetKey::NumLock,
+            WidgetKeyLocation::Standard,
+        ),
+    ] {
+        adapter.handle_keyboard_input_with_metadata(
+            &mut runtime,
+            &Key::Named(named),
+            ElementState::Pressed,
+            loc,
+            NativeKeyboardMetadata {
+                caps_lock: true,
+                num_lock: true,
+                ..NativeKeyboardMetadata::default()
+            },
+        );
+        let events = std::mem::take(&mut *recorded.lock().unwrap());
+        assert_eq!(
+            events,
+            vec![UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: expected_key,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    location: expected_loc,
+                    caps_lock: true,
+                    num_lock: true,
+                    ..KeyMetadata::default()
+                },
+            })]
+        );
+    }
+
+    // Shift+1 -> '!' captures unshifted_key='1', shifted_key='!', base_layout_key='1', text="!", repeat=true.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("!".into()),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: true,
+            key_without_modifiers: Some(Key::Character("1".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::Digit1)),
+            text: Some("!".into()),
+            caps_lock: false,
+            num_lock: true,
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_eq!(
+        events,
+        vec![UiEvent::Keyboard(KeyboardEvent::KeyDown {
+            key: WidgetKey::Character('!'),
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            metadata: KeyMetadata {
+                repeat: true,
+                location: WidgetKeyLocation::Standard,
+                unshifted_key: Some('1'),
+                shifted_key: Some('!'),
+                base_layout_key: Some('1'),
+                text: Some("!".into()),
+                caps_lock: false,
+                num_lock: true,
+            },
+        })]
+    );
+
+    // Control-only text (e.g., Ctrl+a producing "\x01") is filtered out of associated text,
+    // and KeyUp clears repeat and associated text while preserving base_layout_key.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("a".into()),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            repeat: false,
+            key_without_modifiers: Some(Key::Character("a".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyA)),
+            text: Some("\x01".into()),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &Key::Character("с".into()),
+        ElementState::Released,
+        KeyLocation::Numpad,
+        NativeKeyboardMetadata {
+            repeat: true,
+            key_without_modifiers: Some(Key::Character("с".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyC)),
+            text: Some("с".into()),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_eq!(
+        events,
+        vec![
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    text: None,
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyUp {
+                key: WidgetKey::NumpadCharacter('с'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    repeat: false,
+                    location: WidgetKeyLocation::Numpad,
+                    base_layout_key: Some('c'),
+                    text: None,
+                    ..KeyMetadata::default()
+                },
+            }),
+        ]
+    );
 }

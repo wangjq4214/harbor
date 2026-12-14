@@ -7,7 +7,7 @@ pub mod protocol;
 pub mod transport;
 
 /// Wire protocol version checked during every client/server handshake.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum serialized IPC frame size (64 MiB).
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;

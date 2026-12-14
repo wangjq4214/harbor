@@ -365,10 +365,7 @@ mod tests {
     fn external_surface_handle_event_returns_handled() {
         let cp = ExternalSurface::new(1);
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
         let mut ctx = EventCtx::new();
         let result = cp.handle_event(&event, &mut ctx, rect);
         assert_eq!(result, EventHandled::Handled);
@@ -468,10 +465,7 @@ mod tests {
             flag.store(true, Ordering::Relaxed);
             EventHandled::Handled
         }));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
         let mut ctx = EventCtx::new();
 
         // Act
@@ -490,10 +484,7 @@ mod tests {
     fn should_return_adapter_result_when_on_input_returns_ignored() {
         // Arrange
         let cp = ExternalSurface::new(1).on_input(Arc::new(|_event, _ctx| EventHandled::Ignored));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
         let mut ctx = EventCtx::new();
 
         // Act

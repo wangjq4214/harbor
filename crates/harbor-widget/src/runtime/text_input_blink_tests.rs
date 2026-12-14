@@ -72,14 +72,14 @@ fn idle_caret_blinks_without_rebuilding_or_notifying_text_changes() {
 #[test]
 fn typing_navigation_and_pointer_placement_restart_visible_phase() {
     let events = [
-        UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('x'),
-            modifiers: Modifiers::default(),
-        }),
-        UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::ArrowLeft,
-            modifiers: Modifiers::default(),
-        }),
+        UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('x'),
+            Modifiers::default(),
+        )),
+        UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::ArrowLeft,
+            Modifiers::default(),
+        )),
         UiEvent::Pointer(PointerEvent::new(
             Point::new(0.0, 0.0),
             PointerPhase::Down,
@@ -108,10 +108,10 @@ fn key_release_does_not_postpone_blink() {
     let mut runtime = mount(EditableText::new(TextEditingController::new("abc")));
     let start = Instant::now();
     runtime.update(start);
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: Key::ArrowLeft,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::ArrowLeft,
+        Modifiers::default(),
+    )));
     assert_deadline(
         &runtime.update(start + Duration::from_millis(100)),
         start + INTERVAL,
@@ -166,10 +166,10 @@ fn focus_loss_disable_and_unmount_remove_caret_deadline() {
     let start = Instant::now();
     runtime.update(start);
     runtime.update(start + INTERVAL);
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let lost = runtime.update(start + INTERVAL);
     assert_eq!(lost.control_flow, None);
     assert!(!caret_visible(&runtime));

@@ -815,13 +815,13 @@ fn should_draw_when_external_draw_id_matches() {
 #[test]
 fn should_map_keyboard_key_down_with_modifiers() {
     // Arrange
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Enter,
-        modifiers: Modifiers {
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Enter,
+        Modifiers {
             ctrl: true,
             ..Modifiers::default()
         },
-    });
+    ));
 
     // Act
     let mapped = terminal_event_from_ui_event(event);
@@ -829,13 +829,13 @@ fn should_map_keyboard_key_down_with_modifiers() {
     // Assert
     assert_eq!(
         mapped,
-        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Enter,
-            modifiers: TerminalModifiers {
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Enter,
+            TerminalModifiers {
                 ctrl: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
     );
 }
 
@@ -910,10 +910,10 @@ fn should_preserve_both_wheel_axes_and_units_at_terminal_bridge() {
 
 #[test]
 fn should_suppress_non_wheel_when_gate_active() {
-    let key = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let key = UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Enter,
+        Modifiers::default(),
+    ));
     let wheel = UiEvent::Pointer(PointerEvent::new(
         Point::ZERO,
         PointerPhase::WheelLine { dx: 0.0, dy: 1.0 },
@@ -937,20 +937,20 @@ fn should_suppress_non_wheel_when_gate_active() {
 fn should_map_key_up_and_focus_lost() {
     // Arrange / Act / Assert
     assert_eq!(
-        terminal_event_from_ui_event(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: WidgetKey::Escape,
-            modifiers: Modifiers {
+        terminal_event_from_ui_event(UiEvent::Keyboard(KeyboardEvent::key_up(
+            WidgetKey::Escape,
+            Modifiers {
                 alt: true,
                 ..Modifiers::default()
             },
-        })),
-        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key: TerminalKey::Escape,
-            modifiers: TerminalModifiers {
+        ))),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+            TerminalKey::Escape,
+            TerminalModifiers {
                 alt: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
     );
     assert_eq!(
         terminal_event_from_ui_event(UiEvent::Focus(FocusEvent::Lost)),
@@ -987,10 +987,10 @@ fn should_leave_scrollback_unchanged_when_page_up_reaches_terminal_bridge() {
     let offset_before = terminal.lock().unwrap().screen().view_offset();
 
     // Act
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::PageUp,
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::PageUp,
+        Modifiers::default(),
+    )));
 
     // Assert: application scroll interception has migrated out of terminal input.
     assert_eq!(
@@ -1027,18 +1027,18 @@ fn should_suppress_pty_keydown_when_gate_is_enabled() {
     let gate = Arc::new(AtomicBool::new(false));
     let mut rt = runtime_with_bridge(Arc::clone(&terminal), Arc::clone(&gate));
 
-    let _ = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('a'),
-        modifiers: Modifiers::default(),
-    }));
+    let _ = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('a'),
+        Modifiers::default(),
+    )));
     assert_eq!(written.lock().unwrap().as_slice(), b"a");
 
     written.lock().unwrap().clear();
     gate.store(true, std::sync::atomic::Ordering::Release);
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('b'),
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('b'),
+        Modifiers::default(),
+    )));
     assert!(written.lock().unwrap().is_empty());
     assert!(!effects.request_redraw);
 }
@@ -1500,10 +1500,10 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
     let demand = (bridge.schedule)(42.into(), now);
     assert!(demand.redraw_now);
 
-    let key = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('k'),
-        modifiers: Modifiers::default(),
-    });
+    let key = UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('k'),
+        Modifiers::default(),
+    ));
     let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
     assert_eq!(
         (bridge.on_input)(&key, &mut ctx),
@@ -1512,9 +1512,78 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
     let events = forwarded.lock().unwrap();
     assert_eq!(
         events.as_slice(),
-        &[TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('k'),
-            modifiers: TerminalModifiers::default(),
-        })]
+        &[TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('k'),
+            TerminalModifiers::default(),
+        ))]
+    );
+}
+
+#[test]
+fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
+    use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
+    use harbor_widget::input::event::{KeyLocation, KeyMetadata};
+
+    let down = UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: WidgetKey::Character('!'),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+        metadata: KeyMetadata {
+            repeat: true,
+            location: KeyLocation::Numpad,
+            unshifted_key: Some('1'),
+            shifted_key: Some('!'),
+            base_layout_key: Some('1'),
+            text: Some("!".to_owned()),
+            caps_lock: true,
+            num_lock: true,
+        },
+    });
+    assert_eq!(
+        terminal_event_from_ui_event(down),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('!'),
+            modifiers: TerminalModifiers {
+                shift: true,
+                caps_lock: true,
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                repeat: true,
+                location: TerminalKeyLocation::Numpad,
+                unshifted_key: Some('1'),
+                shifted_key: Some('!'),
+                base_layout_key: Some('1'),
+                text: Some("!".to_owned()),
+            },
+        }))
+    );
+
+    let mod_up = UiEvent::Keyboard(KeyboardEvent::KeyUp {
+        key: WidgetKey::ShiftRight,
+        modifiers: Modifiers::default(),
+        metadata: KeyMetadata {
+            location: KeyLocation::Right,
+            caps_lock: false,
+            num_lock: true,
+            ..KeyMetadata::default()
+        },
+    });
+    assert_eq!(
+        terminal_event_from_ui_event(mod_up),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+            key: TerminalKey::ShiftRight,
+            modifiers: TerminalModifiers {
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                location: TerminalKeyLocation::Right,
+                ..TerminalKeyMetadata::default()
+            },
+        }))
     );
 }

@@ -143,13 +143,13 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::QuitServer,
         ClientMessage::TerminalInput {
             session_id: SessionIdDto(1),
-            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                key: TerminalKey::Character('a'),
-                modifiers: TerminalModifiers {
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Character('a'),
+                TerminalModifiers {
                     ctrl: true,
                     ..Default::default()
                 },
-            }),
+            )),
         },
         ClientMessage::TerminalInput {
             session_id: SessionIdDto(1),
@@ -292,4 +292,94 @@ fn client_and_server_messages_round_trip_all_variants() {
     write_message(&mut buf, &msg).unwrap();
     let decoded: ServerMessage = read_message(&mut &buf[..]).unwrap();
     assert_eq!(decoded, msg);
+}
+
+#[test]
+fn protocol_v2_round_trips_rich_keyboard_metadata_and_modifier_keys() {
+    use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
+
+    assert_eq!(crate::PROTOCOL_VERSION, 2);
+
+    let all_new_keys = [
+        TerminalKey::CapsLock,
+        TerminalKey::NumLock,
+        TerminalKey::ScrollLock,
+        TerminalKey::PrintScreen,
+        TerminalKey::Pause,
+        TerminalKey::Menu,
+        TerminalKey::ShiftLeft,
+        TerminalKey::ShiftRight,
+        TerminalKey::ControlLeft,
+        TerminalKey::ControlRight,
+        TerminalKey::AltLeft,
+        TerminalKey::AltRight,
+        TerminalKey::SuperLeft,
+        TerminalKey::SuperRight,
+    ];
+
+    let rich_modifiers = TerminalModifiers {
+        shift: true,
+        ctrl: false,
+        alt: true,
+        meta: true,
+        caps_lock: true,
+        num_lock: true,
+    };
+
+    let rich_metadata = TerminalKeyMetadata {
+        repeat: true,
+        location: TerminalKeyLocation::Numpad,
+        unshifted_key: Some('1'),
+        shifted_key: Some('!'),
+        base_layout_key: Some('1'),
+        text: Some("!".to_owned()),
+    };
+
+    for (idx, key) in all_new_keys.into_iter().enumerate() {
+        let loc = match idx % 4 {
+            0 => TerminalKeyLocation::Standard,
+            1 => TerminalKeyLocation::Left,
+            2 => TerminalKeyLocation::Right,
+            _ => TerminalKeyLocation::Numpad,
+        };
+        let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key,
+            modifiers: rich_modifiers,
+            metadata: TerminalKeyMetadata {
+                location: loc,
+                ..rich_metadata.clone()
+            },
+        });
+        let msg = ClientMessage::TerminalInput {
+            session_id: SessionIdDto(3),
+            event,
+        };
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).unwrap();
+        let decoded: ClientMessage = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    let key_up = ClientMessage::TerminalInput {
+        session_id: SessionIdDto(4),
+        event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+            key: TerminalKey::Character('с'),
+            modifiers: TerminalModifiers {
+                caps_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                repeat: false,
+                location: TerminalKeyLocation::Standard,
+                unshifted_key: None,
+                shifted_key: None,
+                base_layout_key: Some('c'),
+                text: None,
+            },
+        }),
+    };
+    let mut buf = Vec::new();
+    write_message(&mut buf, &key_up).unwrap();
+    let decoded: ClientMessage = read_message(&mut &buf[..]).unwrap();
+    assert_eq!(decoded, key_up);
 }

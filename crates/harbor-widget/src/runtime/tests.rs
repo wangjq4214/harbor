@@ -166,10 +166,7 @@ fn dispatch_does_not_attribute_pending_focus_redraw_to_consumed_keyboard_event()
     );
     assert!(rt.update(Instant::now()).request_redraw);
     assert!(rt.focus_first_focusable());
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::PageUp,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::PageUp, Modifiers::default()));
 
     assert_eq!(rt.dispatch(event.clone()), RuntimeEffects::default());
     assert_eq!(deliveries.load(Ordering::SeqCst), 1);
@@ -824,10 +821,7 @@ fn route_to_single_with_live_fiber() {
     rt.update(Instant::now());
 
     let root_id = rt.root_id().unwrap();
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
     let needs_redraw = rt.route_to_single(root_id, &event);
     // Button handles Enter, invalidates paint internally — but route_to_single
     // calls finish_event which may also return true from ctx.needs_paint()
@@ -1060,10 +1054,10 @@ fn focus_transition_notifies_old_and_new_fibers_and_requests_redraw() {
     rt.drain_external_input();
 
     let first = rt.input().focused;
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
 
     assert!(effects.request_redraw);
     assert_ne!(rt.input().focused, first);
@@ -1104,10 +1098,7 @@ fn route_event_keyboard_no_focused_returns_false() {
     rt.set_root(SizedBox::new(Size::new(100.0, 50.0)).unwrap());
     rt.update(Instant::now());
 
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
     // No focused widget; keyboard path = [root_id] only
     let needs_redraw = rt.route_event(&event);
     assert!(!needs_redraw);

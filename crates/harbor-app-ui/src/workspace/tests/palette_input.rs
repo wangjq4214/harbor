@@ -207,27 +207,27 @@ fn palette_ime_preedit_confirmation_escape_and_clipboard_are_editor_owned() {
     assert!(controller.drain_actions().is_empty());
     assert!(controller.palette_is_open());
     down(&mut runtime, Key::Character('a'), ctrl());
-    let copied = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('c'),
-        modifiers: ctrl(),
-    }));
+    let copied = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('c'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(copied)) = copied.clipboard else {
         panic!("editor copy")
     };
     runtime.complete_clipboard(copied.id, Ok(String::new()));
-    let cut = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('x'),
-        modifiers: ctrl(),
-    }));
+    let cut = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('x'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(cut)) = cut.clipboard else {
         panic!("editor cut")
     };
     runtime.complete_clipboard(cut.id, Ok(String::new()));
     assert_eq!(editor.text(), "");
-    let pasted = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let pasted = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(pasted)) = pasted.clipboard else {
         panic!("editor paste")
     };
@@ -259,10 +259,10 @@ fn palette_close_focus_loss_and_root_replacement_reject_late_clipboard_and_ime()
     open(&controller, &mut runtime);
     replace(&mut runtime, "query");
     let old = input(&controller);
-    let pasted = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let pasted = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(pasted)) = pasted.clipboard else {
         panic!("paste")
     };
@@ -273,10 +273,10 @@ fn palette_close_focus_loss_and_root_replacement_reject_late_clipboard_and_ime()
     assert!(old.value().composition.is_none());
     runtime.dispatch(UiEvent::Focus(FocusEvent::Gained));
     runtime.request_focus(&controller.open_palette());
-    let late_close = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let late_close = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(late_close)) = late_close.clipboard else {
         panic!("pending close paste")
     };
@@ -297,20 +297,20 @@ fn palette_close_focus_loss_and_root_replacement_reject_late_clipboard_and_ime()
     runtime.update(Instant::now());
     runtime.dispatch(UiEvent::ImePreedit(ImePreedit::new("文", None)));
     let editor = input(&controller);
-    let pending = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let pending = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     // Composition consumes Ctrl+V rather than starting clipboard I/O.
     assert!(pending.clipboard.is_none());
     runtime.set_root(tab_workspace(controller.clone(), false));
     runtime.update(Instant::now());
     assert!(editor.value().composition.is_none());
     runtime.request_focus(&controller.open_palette());
-    let late_root = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let late_root = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(late_root)) = late_root.clipboard else {
         panic!("pending replacement paste")
     };

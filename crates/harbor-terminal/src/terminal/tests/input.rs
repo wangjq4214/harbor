@@ -441,16 +441,16 @@ fn direct_widget_input_observes_current_application_modes() {
     terminal.process_output(b"\x1b[?1h\x1b=");
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::ArrowUp,
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::ArrowUp,
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::NumpadCharacter('1'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::NumpadCharacter('1'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
 
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOA\x1bOq");
@@ -463,13 +463,13 @@ fn should_write_modified_cursor_sequence_when_widget_event_has_shift() {
         chunks: std::collections::VecDeque::new(),
     };
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
-    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-        key: TerminalKey::ArrowUp,
-        modifiers: TerminalModifiers {
+    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::ArrowUp,
+        TerminalModifiers {
             shift: true,
             ..TerminalModifiers::default()
         },
-    });
+    ));
 
     // Act
     terminal.handle_event(event).unwrap();

@@ -449,7 +449,7 @@ impl AnyView for ScrollViewport {
                     _ => None,
                 }
             }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers })
+            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. })
                 if *modifiers == Default::default() =>
             {
                 match key {

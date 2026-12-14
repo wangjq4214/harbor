@@ -233,14 +233,14 @@ fn disconnect_overlay_mounts_with_restart_and_exit_buttons_and_blocks_shortcuts(
     rt.update(Instant::now());
 
     // Shortcuts should be suppressed while disconnect modal is active.
-    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: Modifiers {
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        Modifiers {
             ctrl: true,
             shift: true,
             ..Modifiers::default()
         },
-    }));
+    )));
     assert!(ui.drain_actions().is_empty());
 
     // Verify disconnect panel fibers mounted with Restart Server and Exit Harbor buttons.

@@ -427,15 +427,9 @@ fn mounted_native_mixed_panes_route_markers_under_output_resize_and_close() {
         };
         for down in [true, false] {
             let event = if down {
-                KeyboardEvent::KeyDown {
-                    key,
-                    modifiers: Default::default(),
-                }
+                KeyboardEvent::key_down(key, Default::default())
             } else {
-                KeyboardEvent::KeyUp {
-                    key,
-                    modifiers: Default::default(),
-                }
+                KeyboardEvent::key_up(key, Default::default())
             };
             runtime.dispatch(UiEvent::Keyboard(event));
         }

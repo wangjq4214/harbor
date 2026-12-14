@@ -143,17 +143,17 @@ fn escape_without_local_selection_reaches_primary_and_alternate_pty() {
         assert_eq!(terminal.is_alt_screen(), alternate);
         for _ in 0..2 {
             terminal
-                .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                    key: TerminalKey::Escape,
-                    modifiers: TerminalModifiers::default(),
-                }))
+                .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                    TerminalKey::Escape,
+                    TerminalModifiers::default(),
+                )))
                 .unwrap();
         }
         terminal
-            .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-                key: TerminalKey::Escape,
-                modifiers: TerminalModifiers::default(),
-            }))
+            .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+            )))
             .unwrap();
         assert_eq!(
             *written.lock().unwrap(),
@@ -196,10 +196,10 @@ fn escape_consumes_local_selection_or_drag_then_next_escape_reaches_pty() {
                 .unwrap();
         }
         let escape = || {
-            TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                key: TerminalKey::Escape,
-                modifiers: TerminalModifiers::default(),
-            })
+            TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+            ))
         };
         let canceled = terminal.handle_event_with_outcome(escape()).unwrap();
         assert!(canceled.redraw);
@@ -226,18 +226,18 @@ fn event_dispatch_preserves_escape_passthrough_ime_focus_and_keyup_policy() {
     let (mut terminal, RecordingWriter(written)) = terminal_with_recorded_output();
     let now = Instant::now();
     let key = |key| {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
             key,
-            modifiers: TerminalModifiers::default(),
-        })
+            TerminalModifiers::default(),
+        ))
     };
 
     terminal.handle_event(key(TerminalKey::Escape)).unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key: TerminalKey::Character('x'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+            TerminalKey::Character('x'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     assert_eq!(*written.lock().unwrap(), b"\x1b");
     assert!(terminal.frame_demand(now).redraw_now);

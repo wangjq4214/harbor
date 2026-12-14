@@ -567,10 +567,10 @@ fn quick_save_return_retains_capture_and_name_stale_delivery_cannot_replace_it()
     start(&ui, &mut runtime, draft());
     replace(&mut runtime, "Retained");
     let old = popup(&ui, AppCommand::AdvanceQuickSave);
-    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     up(&mut runtime, Key::Character('v'), ctrl());
     let Some(ClipboardEffect::Editor(paste)) = effects.clipboard else {
         panic!("editor paste")
@@ -875,10 +875,10 @@ fn quick_save_long_values_remain_selectable_and_copyable_across_resize_and_discl
         focus_control(&mut runtime, "review-args");
         down(&mut runtime, Key::Character('a'), ctrl());
         up(&mut runtime, Key::Character('a'), ctrl());
-        let effect = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('c'),
-            modifiers: ctrl(),
-        }));
+        let effect = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('c'),
+            ctrl(),
+        )));
         up(&mut runtime, Key::Character('c'), ctrl());
         let Some(ClipboardEffect::Editor(request)) = effect.clipboard else {
             panic!("copy request")
@@ -1462,10 +1462,10 @@ fn quick_save_correction_retires_clipboard_and_keeps_agent_approval_independent(
     );
     focus_control(&mut runtime, "project-directory");
     replace(&mut runtime, "C:/approved");
-    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     up(&mut runtime, Key::Character('v'), ctrl());
     let Some(ClipboardEffect::Editor(paste)) = effects.clipboard else {
         panic!("paste request");

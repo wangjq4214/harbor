@@ -104,13 +104,13 @@ mod tests {
         runtime.set_root(MountedRoot(root));
         let _ = runtime.update(Instant::now());
 
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('t'),
-            modifiers: Modifiers {
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('t'),
+            Modifiers {
                 ctrl: true,
                 ..Modifiers::default()
             },
-        }));
+        )));
         let actions = published.drain_actions();
         assert_eq!(actions.len(), 1);
         assert!(matches!(

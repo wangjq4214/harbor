@@ -197,10 +197,10 @@ fn overlay_never_flickers_or_steals_clicks_capture_focus_or_keyboard_activation(
     assert_eq!(clicks.get(), 1);
     assert_eq!(runtime.input().focused(), focused);
     assert!(runtime.input().captor(1).is_none());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Enter,
+        Modifiers::default(),
+    )));
     update(&mut runtime);
     assert_eq!(clicks.get(), 2);
 

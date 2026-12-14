@@ -23,7 +23,7 @@ use std::{
 };
 
 fn key(key: Key, modifiers: Modifiers) -> UiEvent {
-    UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers })
+    UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers))
 }
 fn ctrl(ch: char) -> UiEvent {
     key(
@@ -173,10 +173,10 @@ fn ime_composition_does_not_notify_or_double_submit_and_loss_clears_it() {
     assert_eq!(submits.get(), 0);
     assert_eq!(c.text(), "a你b");
     assert_eq!(changed.get(), 1);
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: Key::Enter,
-        modifiers: Default::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Enter,
+        Default::default(),
+    )));
     press(&mut runtime, Key::Enter);
     assert_eq!(submits.get(), 1);
     runtime.dispatch(UiEvent::ImePreedit(ImePreedit::new("draft", None)));
@@ -491,19 +491,16 @@ fn explicit_vertical_directions_and_text_callbacks_keep_ime_priority_data_and_su
             &*changes.borrow(),
             &[("a你".to_string(), "a你".to_string())]
         );
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Enter,
+            Modifiers::default(),
+        )));
         let shift = Modifiers {
             shift: true,
             ..Default::default()
         };
         runtime.dispatch(key(Key::Enter, shift));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Enter,
-            modifiers: shift,
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(Key::Enter, shift)));
         press(&mut runtime, Key::NumpadEnter);
         assert_eq!(&*submits.borrow(), &[shift, Modifiers::default()]);
         controller.set_text("programmatic");

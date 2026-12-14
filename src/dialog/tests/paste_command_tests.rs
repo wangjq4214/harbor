@@ -328,14 +328,14 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
     );
 
     // PTY keyboard input is suppressed while gate is active.
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('x'),
-        modifiers: Modifiers::default(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: WidgetKey::Character('x'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('x'),
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('x'),
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     assert!(bytes.lock().unwrap().is_empty());
 
@@ -344,14 +344,14 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
     ui.drain_actions();
 
     // Pressing 'y' emits ConfirmConfirmation for current generation.
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('y'),
-        modifiers: Modifiers::default(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: WidgetKey::Character('y'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     let actions = ui.drain_actions();
     assert_eq!(actions.len(), 1);

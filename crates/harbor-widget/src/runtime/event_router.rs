@@ -314,6 +314,7 @@ impl EventRouter {
             UiEvent::Keyboard(KeyboardEvent::KeyDown {
                 key: Key::Tab,
                 modifiers,
+                ..
             }) if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
                 let focused_excludes_tab_traversal = self
                     .input
@@ -329,7 +330,7 @@ impl EventRouter {
                 }
                 suppress_focus_navigation = true;
             }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }) => {
+            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) => {
                 let locally_owned = self
                     .focused_event_target(arena)
                     .and_then(|target| arena.get(target))
