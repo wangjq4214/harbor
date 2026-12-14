@@ -12,7 +12,7 @@ use crate::effects::{
 };
 use crate::fiber::{
     DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, layout_fiber, paint_fiber,
-    reconcile_children_with_externals, unmount_fiber,
+    rebuild_root_fiber, unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -27,11 +27,13 @@ use crate::scene::primitive::{
 };
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::{RuntimeId, RuntimeScope, mark_dirty_for, remove_runtime, take_dirty};
+use crate::text::TextMetrics;
 #[cfg(test)]
 use crate::text::TextRunCache;
-use crate::text::{TextMetrics, text_metrics_equal};
-use crate::theme::Theme;
-use crate::view::{BuildCx, ExternalRegistrations, View, materialize_for_fiber};
+use crate::text::text_metrics_equal;
+#[cfg(test)]
+use crate::view::BuildCx;
+use crate::view::{ExternalRegistrations, View};
 use hashbrown::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -42,6 +44,94 @@ struct PendingLayoutNotification {
     fiber: FiberId,
     rect: Rect,
     callback: Arc<dyn Fn(Rect) + 'static>,
+}
+
+/// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
+#[derive(Default)]
+struct ExternalRegistry {
+    draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
+    schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
+    ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
+    ime_active: bool,
+    /// Tracks per-draw present eligibility for synchronized output.
+    eligible: HashMap<ExternalDrawId, bool>,
+}
+
+impl ExternalRegistry {
+    fn install(&mut self, externals: &mut ExternalRegistrations) {
+        self.draws.clear();
+        self.draws.extend(externals.draws.drain(..));
+        self.schedules.clear();
+        self.schedules.extend(externals.schedules.drain(..));
+        self.ime.clear();
+        self.ime.extend(externals.ime.drain(..));
+    }
+
+    fn collect_schedule(&mut self, now: Instant) -> RuntimeEffects {
+        let mut redraw_now = false;
+        let mut earliest: Option<Instant> = None;
+        let mut has_deferred_externals = false;
+        self.eligible.clear();
+
+        for (id, schedule) in &self.schedules {
+            let demand = schedule(*id, now);
+            self.eligible.insert(*id, demand.ordinary_present_eligible);
+            if !demand.ordinary_present_eligible {
+                has_deferred_externals = true;
+            }
+            if demand.ordinary_present_eligible {
+                redraw_now |= demand.redraw_now;
+            }
+            earliest = match (earliest, demand.deadline) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (None, Some(right)) => Some(right),
+                (left, None) => left,
+            };
+        }
+
+        RuntimeEffects {
+            ordinary_present_eligible: true,
+            has_deferred_externals,
+            request_redraw: redraw_now,
+            control_flow: earliest.map(ControlFlowEffect::WaitUntil),
+            ..RuntimeEffects::default()
+        }
+    }
+
+    fn collect_focused_ime(
+        &mut self,
+        arena: &FiberArena,
+        events: &EventRouter,
+        viewport: Option<&Viewport>,
+    ) -> RuntimeEffects {
+        let ime = (|| {
+            let target = events.focused_event_target(arena)?;
+            let fiber = arena.get(target)?;
+            if let Some(ime) = fiber.view.as_ref()?.focused_ime(fiber.layout_rect()?) {
+                return Some(ime);
+            }
+            let draw_id = fiber.view.as_ref()?.external_draw_id()?;
+            let provider = self.ime.get(&draw_id)?;
+            let rect = fiber.layout_rect()?;
+            let viewport = viewport.cloned()?;
+            let context = crate::scene::primitive::ExternalDrawContext::new(rect, viewport);
+            provider(draw_id, &context)
+        })();
+
+        let active = ime
+            .as_ref()
+            .is_some_and(|effect| effect.allowed == Some(true));
+        let ime = if ime.is_none() && self.ime_active {
+            Some(ImeEffect::set_allowed(false))
+        } else {
+            ime
+        };
+        self.ime_active = active;
+        RuntimeEffects {
+            ime,
+            ..RuntimeEffects::default()
+        }
+    }
 }
 
 /// Documented fallback metrics used by [`Runtime::new`].
@@ -70,12 +160,7 @@ pub struct Runtime {
     next_scene_item_id: u64,
     pending_delta: Option<SceneDelta>,
     current_viewport: Option<Viewport>,
-    external_draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
-    external_schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
-    external_ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
-    external_ime_active: bool,
-    /// Tracks per-draw present eligibility for synchronized output.
-    external_eligible: HashMap<ExternalDrawId, bool>,
+    externals: ExternalRegistry,
     events: EventRouter,
     encoder: FrameEncoder,
     pending_effects: RuntimeEffects,
@@ -106,11 +191,7 @@ impl Runtime {
             next_scene_item_id: 1,
             pending_delta: None,
             current_viewport: None,
-            external_draws: HashMap::new(),
-            external_schedules: HashMap::new(),
-            external_ime: HashMap::new(),
-            external_ime_active: false,
-            external_eligible: HashMap::new(),
+            externals: ExternalRegistry::default(),
             events: EventRouter::new(),
             encoder: FrameEncoder::new(),
             pending_effects: RuntimeEffects::default(),
@@ -142,11 +223,7 @@ impl Runtime {
         let old_root = self.root_id.take();
         let old_root_view = self.root_view.take();
         let mut old_arena = std::mem::take(&mut self.arena);
-        let old_external_draws = std::mem::take(&mut self.external_draws);
-        let old_external_schedules = std::mem::take(&mut self.external_schedules);
-        let old_external_ime = std::mem::take(&mut self.external_ime);
-        self.external_ime_active = false;
-        let old_external_eligible = std::mem::take(&mut self.external_eligible);
+        let old_externals = std::mem::take(&mut self.externals);
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
         let mut next_events = EventRouter::new();
         next_events.retire_ime_from(&self.events);
@@ -182,10 +259,7 @@ impl Runtime {
         let drop_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             drop((
                 old_root_view,
-                old_external_draws,
-                old_external_schedules,
-                old_external_ime,
-                old_external_eligible,
+                old_externals,
                 old_layout_notifications,
                 old_events,
             ));
@@ -223,8 +297,8 @@ impl Runtime {
 
         self.root_view = Some(root.into_child_view());
 
-        // Full rebuild from root with empty old children
-        self.rebuild_root(root_id, &[]);
+        // Full rebuild from root
+        self.rebuild_root(root_id);
 
         // The first update presents this tree: arm the redraw edge without
         // rebuilding the identical tree a second time.
@@ -242,7 +316,7 @@ impl Runtime {
         if let Some(cursor) = self.events.take_cursor() {
             effects.cursor = Some(cursor);
         }
-        effects.merge(self.collect_external_schedule(now));
+        effects.merge(self.externals.collect_schedule(now));
         let animation = self.collect_focused_animation(now);
         let control_flow = match (effects.control_flow, animation.control_flow) {
             (Some(left), Some(right)) => Some(left.arbitrate(right)),
@@ -250,12 +324,16 @@ impl Runtime {
         };
         effects.merge(animation);
         effects.control_flow = control_flow;
-        effects.merge(self.collect_focused_external_ime());
+        effects.merge(self.externals.collect_focused_ime(
+            &self.arena,
+            &self.events,
+            self.current_viewport.as_ref(),
+        ));
         effects
     }
     #[cfg(test)]
     pub(crate) fn external_schedule_ids(&self) -> Vec<ExternalDrawId> {
-        self.external_schedules.keys().copied().collect()
+        self.externals.schedules.keys().copied().collect()
     }
 
     /// Layout invalidation is separate from the signal/external build queue:
@@ -277,12 +355,7 @@ impl Runtime {
             if !dirty.is_empty() {
                 // Signals only enqueue fibers (without setting flags). Rebuild the
                 // full root conservatively: changed content/factors affect siblings.
-                let old_children = self
-                    .arena
-                    .get(root_id)
-                    .map(|fiber| fiber.children.clone())
-                    .unwrap_or_default();
-                self.rebuild_root(root_id, &old_children);
+                self.rebuild_root(root_id);
                 did_tree_work = true;
             } else if self
                 .arena
@@ -298,73 +371,6 @@ impl Runtime {
         // performed here remain queued for the next Runtime turn.
         self.drain_layout_notifications();
         RuntimeEffects::from_redraw(did_tree_work)
-    }
-
-    /// Queries registered external schedule providers and folds their demands.
-    ///
-    /// Per-id eligibility is stored for encode. Window effects stay eligible so
-    /// a deferred external cannot freeze every widget that shares this Runtime.
-    fn collect_external_schedule(&mut self, now: Instant) -> RuntimeEffects {
-        let mut redraw_now = false;
-        let mut earliest: Option<Instant> = None;
-        let mut has_deferred_externals = false;
-        self.external_eligible.clear();
-
-        for (id, schedule) in &self.external_schedules {
-            let demand = schedule(*id, now);
-            self.external_eligible
-                .insert(*id, demand.ordinary_present_eligible);
-            if !demand.ordinary_present_eligible {
-                has_deferred_externals = true;
-            }
-            if demand.ordinary_present_eligible {
-                redraw_now |= demand.redraw_now;
-            }
-            earliest = match (earliest, demand.deadline) {
-                (Some(left), Some(right)) => Some(left.min(right)),
-                (None, Some(right)) => Some(right),
-                (left, None) => left,
-            };
-        }
-
-        RuntimeEffects {
-            ordinary_present_eligible: true,
-            has_deferred_externals,
-            request_redraw: redraw_now,
-            control_flow: earliest.map(ControlFlowEffect::WaitUntil),
-            ..RuntimeEffects::default()
-        }
-    }
-
-    /// Evaluates the focused editor or external leaf after current layout geometry is committed.
-    fn collect_focused_external_ime(&mut self) -> RuntimeEffects {
-        let ime = (|| {
-            let target = self.events.focused_event_target(&self.arena)?;
-            let fiber = self.arena.get(target)?;
-            if let Some(ime) = fiber.view.as_ref()?.focused_ime(fiber.layout_rect()?) {
-                return Some(ime);
-            }
-            let draw_id = fiber.view.as_ref()?.external_draw_id()?;
-            let provider = self.external_ime.get(&draw_id)?;
-            let rect = fiber.layout_rect()?;
-            let viewport = self.current_viewport.clone()?;
-            let context = crate::scene::primitive::ExternalDrawContext::new(rect, viewport);
-            provider(draw_id, &context)
-        })();
-
-        let active = ime
-            .as_ref()
-            .is_some_and(|effect| effect.allowed == Some(true));
-        let ime = if ime.is_none() && self.external_ime_active {
-            Some(ImeEffect::set_allowed(false))
-        } else {
-            ime
-        };
-        self.external_ime_active = active;
-        RuntimeEffects {
-            ime,
-            ..RuntimeEffects::default()
-        }
     }
 
     /// Only the current focused target can keep a local animation deadline alive.
@@ -400,59 +406,18 @@ impl Runtime {
     }
 
     /// Shared rebuild → reconcile → layout → paint sequence.
-    fn rebuild_root(&mut self, root_id: FiberId, old_children: &[FiberId]) {
+    fn rebuild_root(&mut self, root_id: FiberId) {
         let focused_handle = self.events.focused_handle(&self.arena);
         self.events.set_layout_available(false);
         let _scope = RuntimeScope::enter(self.runtime_id);
-        let hooks = std::mem::take(&mut self.arena.get_mut(root_id).unwrap().hooks);
-        let subscriptions = std::mem::take(&mut self.arena.get_mut(root_id).unwrap().subscriptions);
-        for subscription in subscriptions {
-            subscription.unsubscribe_all(root_id);
-        }
-        let mut cx = BuildCx {
-            current_fiber: Some(root_id),
-            hooks,
-            subscriptions: Vec::new(),
-            hook_index: 0,
-            externals: ExternalRegistrations::default(),
-            theme: Arc::new(Theme::default()),
-        };
-
         let view = self
             .root_view
             .as_ref()
             .unwrap_or_else(|| panic!("rebuild_root called without a stored root description"))
             .clone();
-        let widget_type = view.widget_type();
-        let key = view.key().cloned();
-        let (inner, children, _explicit_key) = materialize_for_fiber(view, &mut cx);
-        let effective_theme = inner
-            .theme_override()
-            .unwrap_or_else(|| Arc::new(Theme::default()));
-
-        // Update root fiber
-        if let Some(fiber) = self.arena.get_mut(root_id) {
-            fiber.hooks = cx.hooks;
-            fiber.subscriptions = std::mem::take(&mut cx.subscriptions);
-            fiber.key = key;
-            fiber.widget_type = widget_type;
-            fiber.view = Some(inner);
-            fiber.theme = effective_theme;
-            fiber.flags.remove(DirtyFlags::BUILD_DIRTY);
-        }
-
-        // Reconcile children
-        let new_children = reconcile_children_with_externals(
-            &mut self.arena,
-            root_id,
-            old_children,
-            children,
-            &mut cx.externals,
-        );
-        if let Some(fiber) = self.arena.get_mut(root_id) {
-            fiber.children = new_children;
-        }
-        self.install_externals(&mut cx.externals);
+        let mut externals = ExternalRegistrations::default();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
+        self.externals.install(&mut externals);
 
         // Resolve stale input identities before painting so fallback focus and
         // cursor state are reflected in the same frame.
@@ -584,17 +549,6 @@ impl Runtime {
         }
     }
 
-    /// Replaces Runtime-owned external registrations from one rebuild bag.
-    fn install_externals(&mut self, externals: &mut ExternalRegistrations) {
-        self.external_draws.clear();
-        self.external_draws.extend(externals.draws.drain(..));
-        self.external_schedules.clear();
-        self.external_schedules
-            .extend(externals.schedules.drain(..));
-        self.external_ime.clear();
-        self.external_ime.extend(externals.ime.drain(..));
-    }
-
     /// Returns the viewport installed for the current frame, if any.
     pub fn current_viewport(&self) -> Option<&Viewport> {
         self.current_viewport.as_ref()
@@ -661,8 +615,8 @@ impl Runtime {
             EncodeScene {
                 scene_graph: &self.scene_graph,
                 pending_delta: &mut self.pending_delta,
-                external_draws: &self.external_draws,
-                external_eligible: &self.external_eligible,
+                external_draws: &self.externals.draws,
+                external_eligible: &self.externals.eligible,
                 commit,
             },
         );
@@ -687,8 +641,8 @@ impl Runtime {
             EncodeScene {
                 scene_graph: &self.scene_graph,
                 pending_delta: &mut self.pending_delta,
-                external_draws: &self.external_draws,
-                external_eligible: &self.external_eligible,
+                external_draws: &self.externals.draws,
+                external_eligible: &self.externals.eligible,
                 commit,
             },
         );
@@ -700,7 +654,7 @@ impl Runtime {
     /// external draws (e.g. the main window) clear transparently, while plain
     /// widget runtimes (e.g. dialogs) keep an opaque fallback clear.
     pub fn has_external_draws(&self) -> bool {
-        !self.external_draws.is_empty()
+        !self.externals.draws.is_empty()
     }
 
     /// Signals that the viewport has changed (e.g., due to window resize).
@@ -742,7 +696,11 @@ impl Runtime {
         if let Some(cursor) = self.events.take_cursor() {
             effects.cursor = Some(cursor);
         }
-        effects.merge(self.collect_focused_external_ime());
+        effects.merge(self.externals.collect_focused_ime(
+            &self.arena,
+            &self.events,
+            self.current_viewport.as_ref(),
+        ));
         effects
     }
 

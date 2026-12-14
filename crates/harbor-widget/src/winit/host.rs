@@ -3,7 +3,7 @@
 #[cfg(feature = "hmr")]
 use super::WidgetHmrWork;
 use super::effects::{
-    apply_editor_window_effects, apply_window_effects, apply_window_effects_checked,
+    apply_editor_clipboard_request, apply_window_effects, apply_window_effects_checked,
 };
 #[cfg(feature = "hmr")]
 use super::hmr::{WidgetHmrConfig, WidgetHmrRoot, WidgetHmrState, WidgetHmrWorkKind};
@@ -589,20 +589,14 @@ impl WinitWindowHost {
         let (wait, clipboard_result) = apply_window_effects_checked(&self.window, effects);
         clipboard_result
             .expect("clipboard write effect must survive presenter folding")
-            .map(|()| HostIdleOutcome {
-                wait,
-                fatal: self.gpu_fault(),
-            })
+            .map(|()| self.idle_outcome(wait))
     }
 
     /// Applies one opaque adapter-owned hot-reload work item on the UI thread.
     #[cfg(feature = "hmr")]
     pub fn handle_hmr_work(&mut self, work: WidgetHmrWork) -> HostIdleOutcome {
         if self.hmr.is_none() {
-            return HostIdleOutcome {
-                fatal: self.gpu_fault(),
-                wait: None,
-            };
+            return self.idle_outcome(None);
         }
 
         match work.into_kind() {
@@ -617,10 +611,7 @@ impl WinitWindowHost {
                 if !accepted {
                     tracing::warn!(generation, "ignored stale widget HMR prepare work");
                     drop(barrier);
-                    return HostIdleOutcome {
-                        fatal: self.gpu_fault(),
-                        wait: None,
-                    };
+                    return self.idle_outcome(None);
                 }
 
                 self.adapter.quarantine_active_pointers();
@@ -655,10 +646,7 @@ impl WinitWindowHost {
                         generation,
                         "ignored stale or duplicate widget HMR activation"
                     );
-                    return HostIdleOutcome {
-                        fatal: self.gpu_fault(),
-                        wait: None,
-                    };
+                    return self.idle_outcome(None);
                 }
 
                 let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -692,10 +680,8 @@ impl WinitWindowHost {
                     .lifecycle
                     .finish_activate(generation);
                 tracing::info!(generation, "activated widget HMR generation");
-                HostIdleOutcome {
-                    wait: apply_editor_window_effects(&self.window, &mut self.runtime, effects),
-                    fatal: self.gpu_fault(),
-                }
+                let wait = self.apply_folded_effects(effects);
+                self.idle_outcome(wait)
             }
         }
     }
@@ -706,18 +692,14 @@ impl WinitWindowHost {
             .presenter
             .fold_effects(self.runtime.update(Instant::now()));
         effects.merge(update);
-        HostIdleOutcome {
-            wait: apply_editor_window_effects(&self.window, &mut self.runtime, effects),
-            fatal: self.gpu_fault(),
-        }
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
     }
 
     pub fn request_frame(&mut self) -> HostIdleOutcome {
         let effects = self.presenter.request_frame();
-        HostIdleOutcome {
-            wait: apply_editor_window_effects(&self.window, &mut self.runtime, effects),
-            fatal: self.gpu_fault(),
-        }
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
     }
 
     /// Immediately attempts one frame while retaining presentation policy in the caller.
@@ -745,10 +727,8 @@ impl WinitWindowHost {
         let effects = self
             .presenter
             .about_to_wait(&mut self.runtime, now, host_deadline);
-        HostIdleOutcome {
-            wait: apply_editor_window_effects(&self.window, &mut self.runtime, effects),
-            fatal: self.gpu_fault(),
-        }
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
     }
 
     pub fn handle_window_event(&mut self, event: &WindowEvent) -> HostEventOutcome {
@@ -803,7 +783,7 @@ impl WinitWindowHost {
             event,
             Some((size.width, size.height)),
         );
-        let wait = apply_editor_window_effects(&self.window, &mut self.runtime, outcome.effects);
+        let wait = self.apply_folded_effects(outcome.effects);
         HostEventOutcome {
             fatal: self.gpu_fault(),
             handled: outcome.handled,
@@ -813,12 +793,35 @@ impl WinitWindowHost {
         }
     }
 
+    fn resolve_editor_clipboard(&mut self, effects: &mut RuntimeEffects) {
+        if matches!(effects.clipboard, Some(ClipboardEffect::Editor(_)))
+            && let Some(ClipboardEffect::Editor(request)) = effects.clipboard.take()
+        {
+            let id = request.id;
+            let result = apply_editor_clipboard_request(request);
+            let mut follow_up = self.runtime.complete_clipboard(id, result);
+            follow_up.merge(self.runtime.update(Instant::now()));
+            follow_up.merge(self.runtime.take_pending_effects());
+            effects.merge(self.presenter.fold_effects(follow_up));
+        }
+    }
+
+    fn apply_folded_effects(&mut self, mut effects: RuntimeEffects) -> Option<ControlFlowEffect> {
+        self.resolve_editor_clipboard(&mut effects);
+        apply_window_effects(&self.window, effects)
+    }
+
+    fn idle_outcome(&self, wait: Option<ControlFlowEffect>) -> HostIdleOutcome {
+        HostIdleOutcome {
+            fatal: self.gpu_fault(),
+            wait,
+        }
+    }
+
     fn apply_runtime_effects(&mut self, effects: RuntimeEffects) -> HostIdleOutcome {
         let effects = self.presenter.fold_effects(effects);
-        HostIdleOutcome {
-            wait: apply_editor_window_effects(&self.window, &mut self.runtime, effects),
-            fatal: self.gpu_fault(),
-        }
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
     }
 
     fn redraw(&mut self) -> HostFrameOutcome {
@@ -834,9 +837,7 @@ impl WinitWindowHost {
             .render_with_prepare(&mut self.runtime, target, |runtime| {
                 runtime.prepare_text(self.gpu.queue());
             });
-        let outcome = finish_frame_with(frame, |effects| {
-            apply_editor_window_effects(&self.window, &mut self.runtime, effects)
-        });
+        let outcome = finish_frame_with(frame, |effects| self.apply_folded_effects(effects));
         if let Some(fault) = self.gpu_fault() {
             HostFrameOutcome::Fatal {
                 error: FrameError::SharedGpu(fault),

@@ -20,7 +20,7 @@ use crate::input;
 use crate::parser::TerminalParser;
 use crate::pointer::PointerInteraction;
 use crate::screen::Screen;
-use crate::types::{TerminalEvent, TerminalPointerPhase};
+use crate::types::TerminalEvent;
 
 mod barrier;
 mod chunk;
@@ -647,10 +647,8 @@ impl TerminalIo {
         let TerminalEvent::Pointer(pointer) = event else {
             return false;
         };
-        let (dy, is_pixel) = match pointer.phase {
-            TerminalPointerPhase::WheelLine { dy, .. } => (dy, false),
-            TerminalPointerPhase::WheelPixel { dy, .. } => (dy, true),
-            _ => return false,
+        let Some((dy, is_pixel)) = PointerInteraction::wheel_delta(pointer.phase) else {
+            return false;
         };
 
         screen.scroll_wheel(dy, is_pixel);

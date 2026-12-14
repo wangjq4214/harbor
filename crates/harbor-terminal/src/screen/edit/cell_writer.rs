@@ -16,6 +16,12 @@ use super::pen_state::{PenState, SingleShift, map_dec_graphics};
 /// Stateless namespace for writing characters to the grid.
 pub(crate) struct CellWriter;
 
+pub(crate) struct WriteOutcome {
+    pub(crate) changed: bool,
+    pub(crate) width: usize,
+    pub(crate) promotion: Option<(usize, usize)>,
+}
+
 impl CellWriter {
     // ── write_char ────────────────────────────────────────────────
 
@@ -26,14 +32,48 @@ impl CellWriter {
         normal: &mut NormalBuf,
         cursor: &mut CursorEngine,
         ch: char,
-    ) -> bool {
+    ) -> WriteOutcome {
         // Decode even suppressed input so single-shift invocation stays correct.
         let (ch, width) = Self::decode_char(pen_state, ch);
+        let (_, right_limit) = cursor.margins.active_bounds(normal.cols());
+        let promotion =
+            Self::promotion_base(normal, cursor, ch).filter(|&(_, col)| col < right_limit);
+        let effective_width = Self::effective_width(normal, cursor, ch, width);
         let changed = Self::write_decoded_char(pen_state, normal, cursor, ch, width);
         if changed {
             pen_state.charsets.last_char = Some(ch);
         }
-        changed
+        WriteOutcome {
+            changed,
+            width: effective_width,
+            promotion,
+        }
+    }
+
+    pub(crate) fn effective_input_width(
+        normal: &NormalBuf,
+        cursor: &CursorEngine,
+        ch: char,
+    ) -> usize {
+        let width = UnicodeWidthChar::width(ch).unwrap_or(0).min(2);
+        Self::effective_width(normal, cursor, ch, width)
+    }
+
+    fn effective_width(
+        normal: &NormalBuf,
+        cursor: &CursorEngine,
+        ch: char,
+        decoded_width: usize,
+    ) -> usize {
+        if Self::continuation_base(normal, cursor, ch).is_some() {
+            0 // An existing logical atom, even if promotion moves its projection.
+        } else if (Self::is_combining_mark(ch) || Self::is_selector(ch) || ch == '\u{200d}')
+            && Self::combining_base(normal, cursor).is_none()
+        {
+            1 // An isolated zero-width scalar writes a new atom.
+        } else {
+            decoded_width
+        }
     }
 
     /// Writes a character produced by an internal screen operation.

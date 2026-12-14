@@ -353,6 +353,47 @@ impl CursorEngine {
         self.cursor.visible
     }
 
+    pub(crate) fn write_cursor_state(&self) -> (usize, usize, bool) {
+        (self.cursor.x, self.cursor.y, self.modes.pending_wrap)
+    }
+
+    /// 1-based inclusive DECSTBM top/bottom bounds.
+    pub(crate) fn scroll_region(&self) -> (usize, usize) {
+        (self.scroll_region.top + 1, self.scroll_region.bottom + 1)
+    }
+
+    /// 1-based inclusive saved DECSLRM left/right bounds.
+    pub(crate) fn left_right_margins(&self) -> (usize, usize) {
+        (self.margins.left + 1, self.margins.right + 1)
+    }
+
+    /// Canonical DECSCUSR style derived from current shape and blink.
+    pub(crate) fn cursor_style(&self) -> crate::model::CursorStyleArg {
+        match (self.cursor.shape, self.cursor.blink) {
+            (CursorShape::Block, true) => crate::model::CursorStyleArg::BlinkingBlock,
+            (CursorShape::Block, false) => crate::model::CursorStyleArg::SteadyBlock,
+            (CursorShape::Underline, true) => crate::model::CursorStyleArg::BlinkingUnderline,
+            (CursorShape::Underline, false) => crate::model::CursorStyleArg::SteadyUnderline,
+            (CursorShape::Bar, true) => crate::model::CursorStyleArg::BlinkingBar,
+            (CursorShape::Bar, false) => crate::model::CursorStyleArg::SteadyBar,
+        }
+    }
+
+    /// Returns the 1-based (row, col) coordinates relative to origin/margins if DECOM is enabled.
+    pub(crate) fn cpr_coordinates(&self) -> (usize, usize) {
+        let row = if self.modes.origin {
+            self.live_cursor_y().saturating_sub(self.scroll_region.top) + 1
+        } else {
+            self.live_cursor_y() + 1
+        };
+        let col = if self.modes.origin && self.margins.enabled {
+            self.cursor_x().saturating_sub(self.margins.left) + 1
+        } else {
+            self.cursor_x() + 1
+        };
+        (row, col)
+    }
+
     pub(crate) fn set_cursor_style(&mut self, arg: crate::model::CursorStyleArg) {
         let (shape, blink) = match arg {
             crate::model::CursorStyleArg::BlinkingBlock => (CursorShape::Block, true),

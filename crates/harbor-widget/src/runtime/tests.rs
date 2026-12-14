@@ -82,9 +82,9 @@ fn clear_root_drops_tree_callbacks_and_resets_root_derived_state() {
     assert!(weak_callback.upgrade().is_none());
     assert!(rt.root_id.is_none());
     assert!(!rt.arena.contains(old_root));
-    assert!(rt.external_draws.is_empty());
-    assert!(rt.external_schedules.is_empty());
-    assert!(rt.external_eligible.is_empty());
+    assert!(rt.externals.draws.is_empty());
+    assert!(rt.externals.schedules.is_empty());
+    assert!(rt.externals.eligible.is_empty());
     assert!(rt.pending_layout_notifications.is_empty());
     assert!(rt.scene_graph.items().is_empty());
     assert!(rt.input().focused.is_none());
@@ -145,7 +145,7 @@ fn clear_root_contains_unsubscribe_panics_after_detaching_old_state() {
 
     assert!(rt.root_id.is_none());
     assert!(!rt.arena.contains(root));
-    assert!(rt.external_draws.is_empty());
+    assert!(rt.externals.draws.is_empty());
     assert!(rt.scene_graph.items().is_empty());
 }
 #[test]
@@ -240,8 +240,8 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
                 .then_some(item.id)
         })
         .unwrap();
-    let draw = rt.external_draws[&42].clone();
-    let schedule = rt.external_schedules[&42].clone();
+    let draw = rt.externals.draws[&42].clone();
+    let schedule = rt.externals.schedules[&42].clone();
 
     rt.set_viewport(Viewport::new(1200, 80, 1.0));
     let effects = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
@@ -268,10 +268,10 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
         initial_ids
     );
     assert_eq!(builds.get(), 1);
-    assert_eq!(rt.external_draws.len(), 1);
-    assert_eq!(rt.external_schedules.len(), 1);
-    assert!(Arc::ptr_eq(&draw, &rt.external_draws[&42]));
-    assert!(Arc::ptr_eq(&schedule, &rt.external_schedules[&42]));
+    assert_eq!(rt.externals.draws.len(), 1);
+    assert_eq!(rt.externals.schedules.len(), 1);
+    assert!(Arc::ptr_eq(&draw, &rt.externals.draws[&42]));
+    assert!(Arc::ptr_eq(&schedule, &rt.externals.schedules[&42]));
 
     assert!(!rt.set_viewport(Viewport::new(1200, 80, 1.0)));
     assert!(rt.update(Instant::now()).request_redraw);
@@ -281,8 +281,8 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
     assert!(rt.update(Instant::now()).request_redraw);
     assert!(rt.pending_delta.take().unwrap().is_empty());
     assert_eq!(builds.get(), 1);
-    assert!(Arc::ptr_eq(&draw, &rt.external_draws[&42]));
-    assert!(Arc::ptr_eq(&schedule, &rt.external_schedules[&42]));
+    assert!(Arc::ptr_eq(&draw, &rt.externals.draws[&42]));
+    assert!(Arc::ptr_eq(&schedule, &rt.externals.schedules[&42]));
 }
 
 #[test]

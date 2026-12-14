@@ -184,6 +184,21 @@ pub struct PointerInteraction {
     capture: PointerCaptureState,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PointerAction {
+    Local(TerminalEventOutcome),
+    ForwardMouse {
+        outcome: TerminalEventOutcome,
+        reported: Option<TerminalPointerEvent>,
+    },
+}
+
+impl Default for PointerAction {
+    fn default() -> Self {
+        Self::Local(TerminalEventOutcome::default())
+    }
+}
+
 impl Default for PointerInteraction {
     fn default() -> Self {
         Self::new()
@@ -310,6 +325,65 @@ impl PointerInteraction {
         self.capture.release_vt_or_pending(pointer_id)
     }
 
+    pub(crate) fn route_sample(
+        &mut self,
+        screen: &mut Screen,
+        pointer: TerminalPointerEvent,
+        now: Instant,
+    ) -> PointerAction {
+        let modes = screen.input_modes();
+        if !self.has_viewport() || modes.mouse_tracking != crate::model::MouseTrackingMode::Disabled
+        {
+            let interrupted = self.cancel_local_pointer();
+            let mut outcome = TerminalEventOutcome {
+                redraw: interrupted.redraw,
+                release_pointer: interrupted.release_pointer,
+                ..TerminalEventOutcome::default()
+            };
+            let mut reported = self.prepare_mouse_event(pointer);
+            let position = if self.has_viewport() {
+                self.report_position_for_grid(
+                    reported.position,
+                    modes.mouse_encoding(),
+                    screen.rows(),
+                    screen.cols(),
+                )
+            } else {
+                Some(reported.position)
+            };
+            let reported = position.map(|position| {
+                reported.position = position;
+                reported
+            });
+            outcome.capture_pointer = match pointer.phase {
+                TerminalPointerPhase::Down => {
+                    self.begin_vt_capture(pointer.pointer_id);
+                    Some(pointer.pointer_id)
+                }
+                _ => None,
+            };
+            let vt_release = match pointer.phase {
+                TerminalPointerPhase::Up | TerminalPointerPhase::Cancel
+                    if self.release_vt_or_pending(pointer.pointer_id) =>
+                {
+                    Some(pointer.pointer_id)
+                }
+                _ => None,
+            };
+            outcome.release_pointer = vt_release.or(outcome.release_pointer);
+            return PointerAction::ForwardMouse { outcome, reported };
+        }
+        PointerAction::Local(self.handle_pointer(screen, pointer, now))
+    }
+
+    pub(crate) fn wheel_delta(phase: TerminalPointerPhase) -> Option<(f32, bool)> {
+        match phase {
+            TerminalPointerPhase::WheelLine { dy, .. } => Some((dy, false)),
+            TerminalPointerPhase::WheelPixel { dy, .. } => Some((dy, true)),
+            _ => None,
+        }
+    }
+
     /// Projects using the snapshot's encoding units, retaining pixel precision.
     /// Negative pixels clamp to the origin; the encoder rejects non-finite and
     /// unrepresentable upper coordinates rather than wrapping or upper-clamping.
@@ -318,8 +392,24 @@ impl PointerInteraction {
         position: (f32, f32),
         snapshot: &crate::model::TerminalSnapshot,
     ) -> Option<(f32, f32)> {
+        self.report_position_for_grid(
+            position,
+            snapshot.input_modes.mouse_encoding(),
+            snapshot.rows,
+            snapshot.cols,
+        )
+    }
+
+    /// Projects using explicit mouse encoding and grid dimensions without a full snapshot clone.
+    pub fn report_position_for_grid(
+        &self,
+        position: (f32, f32),
+        mouse_encoding: crate::model::MouseEncoding,
+        rows: usize,
+        cols: usize,
+    ) -> Option<(f32, f32)> {
         let viewport = self.viewport?;
-        if snapshot.input_modes.mouse_encoding() == crate::model::MouseEncoding::SgrPixel {
+        if mouse_encoding == crate::model::MouseEncoding::SgrPixel {
             let physical = self.physical_position(position);
             let x = physical.0 - viewport.allocation_origin.0 - viewport.padding;
             let y = physical.1 - viewport.allocation_origin.1 - viewport.padding;
@@ -328,7 +418,7 @@ impl PointerInteraction {
             }
             return Some((x.max(0.0), y.max(0.0)));
         }
-        let (row, col) = self.grid_cell(position, snapshot, &viewport);
+        let (row, col) = self.grid_cell_for_dims(position, rows, cols, &viewport);
         Some((col as f32, row as f32))
     }
 
@@ -420,12 +510,9 @@ impl PointerInteraction {
             };
         }
 
-        if let TerminalPointerPhase::WheelLine { dy, .. }
-        | TerminalPointerPhase::WheelPixel { dy, .. } = event.phase
-        {
+        if let Some((dy, is_pixel)) = Self::wheel_delta(event.phase) {
             let redraw = self.selection.cancel() != SelectionOutcome::None;
             let interrupted = self.capture.local_interruption(redraw);
-            let is_pixel = matches!(event.phase, TerminalPointerPhase::WheelPixel { .. });
             let lines = screen.scroll_wheel(dy, is_pixel);
             return TerminalEventOutcome {
                 redraw: lines != 0 || interrupted.redraw,
@@ -626,9 +713,11 @@ impl PointerInteraction {
     }
 
     pub fn tick(&mut self, screen: &mut Screen, now: Instant) -> bool {
-        let snapshot = screen.terminal_snapshot();
-        let Some((direction, cursor)) = self.selection.compute_auto_scroll_cursor(now, &snapshot)
-        else {
+        let Some((direction, cursor)) = self.selection.compute_auto_scroll_cursor_for_scroll(
+            now,
+            screen.view_offset(),
+            screen.scroll_count(),
+        ) else {
             return false;
         };
         match direction {
@@ -645,19 +734,18 @@ impl PointerInteraction {
         (position.0 * self.input_scale, position.1 * self.input_scale)
     }
 
-    /// Maps a logical pointer position to a clamped grid cell `(row, col)`.
-    fn grid_cell(
+    fn grid_cell_for_dims(
         &self,
         position: (f32, f32),
-        snapshot: &crate::model::TerminalSnapshot,
+        rows: usize,
+        cols: usize,
         viewport: &RenderViewport,
     ) -> (usize, usize) {
         let position = self.physical_position(position);
         let x = (position.0 - viewport.allocation_origin.0 - viewport.padding).max(0.0);
         let y = (position.1 - viewport.allocation_origin.1 - viewport.padding).max(0.0);
-        let row =
-            ((y / viewport.line_height).floor() as usize).min(snapshot.rows.saturating_sub(1));
-        let col = ((x / viewport.cell_width).floor() as usize).min(snapshot.cols.saturating_sub(1));
+        let row = ((y / viewport.line_height).floor() as usize).min(rows.saturating_sub(1));
+        let col = ((x / viewport.cell_width).floor() as usize).min(cols.saturating_sub(1));
         (row, col)
     }
 
@@ -667,7 +755,7 @@ impl PointerInteraction {
         snapshot: &crate::model::TerminalSnapshot,
         viewport: &RenderViewport,
     ) -> GenPos {
-        let (row, col) = self.grid_cell(position, snapshot, viewport);
+        let (row, col) = self.grid_cell_for_dims(position, snapshot.rows, snapshot.cols, viewport);
         GenPos::new(snapshot.view_start_generation() + row as u64, col)
     }
 }

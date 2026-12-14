@@ -23,7 +23,6 @@ fn prepare(
     ime: Option<&Preedit>,
 ) {
     layer.prepare_with_dirty(gpu, snap, dirty, viewport, ime);
-    layer.prepare_preedit(gpu, ime, snap, viewport);
 }
 
 fn idle() {

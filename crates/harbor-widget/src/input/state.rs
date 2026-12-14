@@ -1,13 +1,11 @@
-use crate::fiber::{FiberArena, FiberId};
-use crate::input::event_ctx::EventCommand;
+use crate::fiber::FiberId;
 use std::collections::HashMap;
 
 // ── InputState ──────────────────────────────────────────────────────────────
 
 /// Per-Runtime input state: focus, hover, and pointer captures.
 ///
-/// Commands accumulated by `EventCtx` during the event walk are applied
-/// atomically via `apply()` after the walk completes.
+/// Focus transitions and command orchestration are owned by `EventRouter`.
 pub struct InputState {
     pub(crate) focused: Option<FiberId>,
     pub(crate) hovered: Option<FiberId>,
@@ -64,39 +62,6 @@ impl InputState {
         self.pointer_captures.remove(&pointer_id);
     }
 
-    /// Applies accumulated EventCtx commands after the event walk.
-    /// Returns true if a paint invalidation was requested.
-    pub(crate) fn apply(&mut self, commands: Vec<EventCommand>, _arena: &FiberArena) -> bool {
-        let mut needs_paint = false;
-        for cmd in commands {
-            match cmd {
-                EventCommand::RequestFocus(id) => {
-                    if self.focused != Some(id) {
-                        self.focused = Some(id);
-                        self.focus_visible = true;
-                    }
-                }
-                EventCommand::RequestFocusWithVisibility { id, focus_visible } => {
-                    self.focused = Some(id);
-                    self.focus_visible = focus_visible;
-                }
-                EventCommand::CapturePointer { pointer_id, captor } => {
-                    self.capture_pointer(pointer_id, captor);
-                }
-                EventCommand::ReleasePointer(pointer_id) => {
-                    self.release_pointer(pointer_id);
-                }
-                EventCommand::NavigateFocus { .. } => {
-                    // Focus navigation over the fiber hierarchy is handled by EventRouter.
-                }
-                EventCommand::InvalidatePaint => {
-                    needs_paint = true;
-                }
-            }
-        }
-        needs_paint
-    }
-
     /// Clears focus when the current live target no longer satisfies its contract.
     pub(crate) fn clear_focus_if(&mut self, should_clear: impl FnOnce(FiberId) -> bool) -> bool {
         if self.focused.is_some_and(should_clear) {
@@ -132,59 +97,16 @@ mod tests {
     }
 
     #[test]
-    fn apply_request_focus() {
+    fn capture_and_release_pointer() {
         let mut state = InputState::new();
         let mut arena = FiberArena::new();
         let fid = make_fiber(&mut arena);
 
-        let needs_paint = state.apply(vec![EventCommand::RequestFocus(fid)], &arena);
-        assert!(!needs_paint);
-        assert_eq!(state.focused, Some(fid));
-    }
-
-    #[test]
-    fn apply_capture_pointer() {
-        let mut state = InputState::new();
-        let mut arena = FiberArena::new();
-        let fid = make_fiber(&mut arena);
-
-        let needs_paint = state.apply(
-            vec![EventCommand::CapturePointer {
-                pointer_id: 1,
-                captor: fid,
-            }],
-            &arena,
-        );
-        assert!(!needs_paint);
-        assert_eq!(state.captor(1), Some(fid));
-    }
-
-    #[test]
-    fn apply_release_pointer() {
-        let mut state = InputState::new();
-        let mut arena = FiberArena::new();
-        let fid = make_fiber(&mut arena);
-
-        state.apply(
-            vec![EventCommand::CapturePointer {
-                pointer_id: 1,
-                captor: fid,
-            }],
-            &arena,
-        );
+        state.capture_pointer(1, fid);
         assert_eq!(state.captor(1), Some(fid));
 
-        let needs_paint = state.apply(vec![EventCommand::ReleasePointer(1)], &arena);
-        assert!(!needs_paint);
+        state.release_pointer(1);
         assert!(state.captor(1).is_none());
-    }
-
-    #[test]
-    fn apply_invalidate_paint() {
-        let mut state = InputState::new();
-        let arena = FiberArena::new();
-        let needs_paint = state.apply(vec![EventCommand::InvalidatePaint], &arena);
-        assert!(needs_paint);
     }
 
     #[test]
@@ -213,19 +135,8 @@ mod tests {
         let fid = make_fiber(&mut arena);
         let live = make_fiber(&mut arena);
 
-        state.apply(
-            vec![
-                EventCommand::CapturePointer {
-                    pointer_id: 1,
-                    captor: fid,
-                },
-                EventCommand::CapturePointer {
-                    pointer_id: 2,
-                    captor: live,
-                },
-            ],
-            &arena,
-        );
+        state.capture_pointer(1, fid);
+        state.capture_pointer(2, live);
         state.clear_capture_if(|id| arena.contains(id));
         assert_eq!(state.captor(1), Some(fid));
         assert_eq!(state.captor(2), Some(live));
@@ -237,45 +148,16 @@ mod tests {
     }
 
     #[test]
-    fn apply_multiple_commands() {
-        let mut state = InputState::new();
-        let mut arena = FiberArena::new();
-        let fid = make_fiber(&mut arena);
-
-        let needs_paint = state.apply(
-            vec![
-                EventCommand::RequestFocus(fid),
-                EventCommand::InvalidatePaint,
-            ],
-            &arena,
-        );
-        assert!(needs_paint);
-        assert_eq!(state.focused, Some(fid));
-    }
-
-    #[test]
     fn capture_pointer_overwrites() {
         let mut state = InputState::new();
         let mut arena = FiberArena::new();
         let fid = make_fiber(&mut arena);
         let fid2 = make_fiber(&mut arena);
 
-        state.apply(
-            vec![EventCommand::CapturePointer {
-                pointer_id: 1,
-                captor: fid,
-            }],
-            &arena,
-        );
+        state.capture_pointer(1, fid);
         assert_eq!(state.captor(1), Some(fid));
 
-        state.apply(
-            vec![EventCommand::CapturePointer {
-                pointer_id: 1,
-                captor: fid2,
-            }],
-            &arena,
-        );
+        state.capture_pointer(1, fid2);
         assert_eq!(state.captor(1), Some(fid2)); // overwrites
     }
 }

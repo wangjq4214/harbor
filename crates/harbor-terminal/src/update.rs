@@ -55,10 +55,17 @@ impl TerminalUpdate {
         &self.projection
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MutationRevisions {
+    pub(crate) screen: [crate::revision::Revision; 4],
+    pub(crate) selection: crate::revision::Revision,
+    pub(crate) blink: crate::revision::Revision,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Acknowledgement {
     pub(crate) snapshot: std::sync::Arc<TerminalSnapshot>,
-    pub(crate) revisions: [crate::revision::Revision; 6],
+    pub(crate) revisions: MutationRevisions,
     pub(crate) session: crate::read_model::SessionId,
     pub(crate) presentation: u64,
     pub(crate) full_upload: bool,
@@ -71,6 +78,84 @@ impl Acknowledgement {
             (false, UpdateDamage::Ranges(ranges)) => *ranges == self.snapshot.dirty_ranges,
             _ => false,
         }
+    }
+}
+
+/// Groups engine-side presentation revision, full-upload, and snapshot cache state.
+pub(crate) struct PresentationState {
+    pub(crate) pending_ordinary_present: bool,
+    pending_preedit_redraw: bool,
+    update_needs_full: bool,
+    projection_epoch: u64,
+    presentation_revision: u64,
+    cached_snapshot: std::cell::RefCell<SnapshotCache>,
+}
+
+impl Default for PresentationState {
+    fn default() -> Self {
+        Self {
+            pending_ordinary_present: false,
+            pending_preedit_redraw: false,
+            update_needs_full: true,
+            projection_epoch: 0,
+            presentation_revision: 0,
+            cached_snapshot: std::cell::RefCell::new(SnapshotCache::default()),
+        }
+    }
+}
+
+impl PresentationState {
+    pub(crate) const fn requires_full_update(&self) -> bool {
+        self.update_needs_full
+    }
+
+    pub(crate) const fn has_pending_redraw(&self) -> bool {
+        self.pending_ordinary_present || self.pending_preedit_redraw
+    }
+
+    pub(crate) fn mark_ordinary_present(&mut self) {
+        self.pending_ordinary_present = true;
+    }
+
+    pub(crate) fn mark_preedit_redraw(&mut self, changed: bool) {
+        self.pending_preedit_redraw |= changed;
+        if changed {
+            self.advance_revision();
+        }
+    }
+
+    pub(crate) fn advance_revision(&mut self) {
+        self.presentation_revision = self
+            .presentation_revision
+            .checked_add(1)
+            .expect("terminal presentation revision exhausted");
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.update_needs_full = true;
+        self.projection_epoch = self.projection_epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn project_snapshot(
+        &self,
+        screen: &crate::Screen,
+    ) -> std::sync::Arc<TerminalSnapshot> {
+        self.cached_snapshot.borrow_mut().project(screen)
+    }
+
+    pub(crate) const fn projection_epoch(&self) -> u64 {
+        self.projection_epoch
+    }
+
+    pub(crate) const fn presentation_revision(&self) -> u64 {
+        self.presentation_revision
+    }
+
+    pub(crate) fn acknowledge_applied(&mut self) {
+        self.update_needs_full = false;
+        self.pending_ordinary_present = false;
+        self.pending_preedit_redraw = false;
+        self.projection_epoch = self.projection_epoch.wrapping_add(1);
     }
 }
 

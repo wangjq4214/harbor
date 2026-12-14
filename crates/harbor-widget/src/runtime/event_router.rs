@@ -14,6 +14,17 @@ use crate::view::EnsureVisibleResult;
 use crate::widgets::shortcut_map::KeyChord;
 use std::any::Any;
 
+const MAX_FOCUS_TRANSITION_DEPTH: u8 = 8;
+
+/// Tracks preedit ownership across focus shifts and tree rebuilds so a retired
+/// session swallows a trailing commit even if focus returns to the same fiber.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImeSession {
+    Inactive,
+    Active(FiberId),
+    Retired,
+}
+
 /// A canceled action retains only its key ownership until release/new press.
 struct ConsumedShortcut {
     key: Key,
@@ -29,9 +40,7 @@ pub(crate) struct EventRouter {
     pending_clipboard: Option<String>,
     pending_editor_clipboard: Option<crate::effects::EditorClipboardRequest>,
     clipboard_target: Option<(u64, FiberId)>,
-    // Outer Some means a preedit may still commit. Inner None quarantines a
-    // retired owner, even if focus later returns to that same mounted target.
-    ime_target: Option<Option<FiberId>>,
+    ime_session: ImeSession,
     pending_cursor: Option<CursorEffect>,
     hover_path: Vec<FiberId>,
     last_cursor: Option<CursorShape>,
@@ -52,7 +61,7 @@ impl EventRouter {
             pending_clipboard: None,
             pending_editor_clipboard: None,
             clipboard_target: None,
-            ime_target: None,
+            ime_session: ImeSession::Inactive,
             pending_cursor: None,
             hover_path: Vec::new(),
             last_cursor: None,
@@ -65,9 +74,15 @@ impl EventRouter {
         }
     }
 
+    fn retire_ime(&mut self) {
+        if !matches!(self.ime_session, ImeSession::Inactive) {
+            self.ime_session = ImeSession::Retired;
+        }
+    }
+
     pub(crate) fn retire_ime_from(&mut self, previous: &Self) {
-        if previous.ime_target.is_some() {
-            self.ime_target = Some(None);
+        if !matches!(previous.ime_session, ImeSession::Inactive) {
+            self.ime_session = ImeSession::Retired;
         }
     }
 
@@ -236,20 +251,22 @@ impl EventRouter {
     ) -> bool {
         match event {
             UiEvent::ImePreedit(preedit) if !preedit.text.is_empty() => {
-                self.ime_target = Some(self.focused_event_target(arena));
+                self.ime_session = match self.focused_event_target(arena) {
+                    Some(owner) => ImeSession::Active(owner),
+                    None => ImeSession::Retired,
+                };
             }
             UiEvent::Keyboard(KeyboardEvent::Ime(_)) => {
-                if let Some(owner) = self.ime_target.take()
-                    && (owner.is_none() || owner != self.focused_event_target(arena))
-                {
-                    return true;
+                match std::mem::replace(&mut self.ime_session, ImeSession::Inactive) {
+                    ImeSession::Inactive => {}
+                    ImeSession::Active(owner)
+                        if Some(owner) == self.focused_event_target(arena) => {}
+                    ImeSession::Active(_) | ImeSession::Retired => return true,
                 }
             }
             UiEvent::Focus(FocusEvent::Lost) => {
                 self.window_focused = false;
-                if self.ime_target.is_some() {
-                    self.ime_target = Some(None);
-                }
+                self.retire_ime();
             }
             UiEvent::Focus(FocusEvent::Gained | FocusEvent::GainedVisible) => {
                 self.window_focused = true;
@@ -448,7 +465,16 @@ impl EventRouter {
         self.finish_event(arena, ctx)
     }
 
-    pub(crate) fn finish_event(&mut self, arena: &FiberArena, mut ctx: EventCtx) -> bool {
+    pub(crate) fn finish_event(&mut self, arena: &FiberArena, ctx: EventCtx) -> bool {
+        self.finish_event_with_depth(arena, ctx, 0)
+    }
+
+    fn finish_event_with_depth(
+        &mut self,
+        arena: &FiberArena,
+        mut ctx: EventCtx,
+        focus_depth: u8,
+    ) -> bool {
         if let Some((key, editor)) = ctx.take_consumed_key() {
             let key = KeyChord::new(key, Default::default()).key();
             if !self.consumed_shortcuts.iter().any(|press| press.key == key) {
@@ -474,12 +500,10 @@ impl EventRouter {
         }
         let mut target_focus = self.input.focused;
         let mut target_visible = self.input.focus_visible;
-        let mut needs_paint = false;
         let mut navigated_scopes = Vec::new();
         let mut pointer_commands = Vec::new();
 
-        let commands = ctx.take_commands();
-        for cmd in commands {
+        for cmd in ctx.take_commands() {
             match cmd {
                 EventCommand::RequestFocus(id) => {
                     if target_focus != Some(id) {
@@ -503,18 +527,30 @@ impl EventRouter {
                 | EventCommand::ReleasePointer(_)) => {
                     pointer_commands.push(command);
                 }
-                EventCommand::InvalidatePaint => {
-                    needs_paint = true;
-                }
             }
         }
 
-        let focus_needs_paint =
-            self.transition_focus_with_visibility(arena, target_focus, target_visible);
+        let focus_needs_paint = if focus_depth < MAX_FOCUS_TRANSITION_DEPTH {
+            self.transition_focus_inner(arena, target_focus, target_visible, focus_depth)
+        } else {
+            false
+        };
         // Retire the old focus's gesture before installing this event's new
         // capture. Its FocusLost release must not revoke the new press.
-        self.input.apply(pointer_commands, arena);
-        needs_paint || ctx.needs_paint() || focus_needs_paint
+        for command in pointer_commands {
+            match command {
+                EventCommand::CapturePointer { pointer_id, captor } => {
+                    self.input.capture_pointer(pointer_id, captor);
+                }
+                EventCommand::ReleasePointer(pointer_id) => {
+                    self.input.release_pointer(pointer_id);
+                }
+                EventCommand::RequestFocus(_)
+                | EventCommand::RequestFocusWithVisibility { .. }
+                | EventCommand::NavigateFocus { .. } => {}
+            }
+        }
+        ctx.needs_paint() || focus_needs_paint
     }
 
     pub(crate) fn transition_focus(&mut self, arena: &FiberArena, next: Option<FiberId>) -> bool {
@@ -527,6 +563,16 @@ impl EventRouter {
         next: Option<FiberId>,
         next_visible: bool,
     ) -> bool {
+        self.transition_focus_inner(arena, next, next_visible, 0)
+    }
+
+    fn transition_focus_inner(
+        &mut self,
+        arena: &FiberArena,
+        next: Option<FiberId>,
+        next_visible: bool,
+        focus_depth: u8,
+    ) -> bool {
         let previous = self.input.focused;
         let previous_visible = self.input.focus_visible;
         if previous == next && previous_visible == next_visible {
@@ -537,17 +583,21 @@ impl EventRouter {
         if previous.map(|id| Self::resolve_focused_event_target(arena, id))
             != next.map(|id| Self::resolve_focused_event_target(arena, id))
         {
-            if self.ime_target.is_some() {
-                self.ime_target = Some(None);
-            }
+            self.retire_ime();
             for press in &mut self.consumed_shortcuts {
                 press.editor = None;
             }
             self.last_focus_scope = next.and_then(|target| Self::focus_scope_for(arena, target));
-            let notified = self.notify_focus_transition(arena, previous, next, next_visible);
+            let notified =
+                self.notify_focus_transition(arena, previous, next, next_visible, focus_depth);
             notified | self.ensure_focus_visible(arena)
         } else if let Some(fiber) = next {
-            self.notify_focus(arena, fiber, FocusEvent::VisibilityChanged(next_visible))
+            self.notify_focus(
+                arena,
+                fiber,
+                FocusEvent::VisibilityChanged(next_visible),
+                focus_depth,
+            )
         } else {
             false
         }
@@ -603,7 +653,12 @@ impl EventRouter {
                 unavailable = true;
                 continue;
             };
-            match view.ensure_visible(rect, &mut target_rect) {
+            let result = view
+                .as_scrollable()
+                .map_or(EnsureVisibleResult::NotApplicable, |scrollable| {
+                    scrollable.ensure_visible(rect, &mut target_rect)
+                });
+            match result {
                 EnsureVisibleResult::NotApplicable => {}
                 EnsureVisibleResult::Resolved(moved) => changed |= moved,
                 EnsureVisibleResult::Unavailable => unavailable = true,
@@ -619,10 +674,11 @@ impl EventRouter {
         previous: Option<FiberId>,
         next: Option<FiberId>,
         focus_visible: bool,
+        focus_depth: u8,
     ) -> bool {
         let mut needs_paint = previous != next;
         if let Some(fiber) = previous {
-            needs_paint |= self.notify_focus(arena, fiber, FocusEvent::Lost);
+            needs_paint |= self.notify_focus(arena, fiber, FocusEvent::Lost, focus_depth);
         }
         if let Some(fiber) = next {
             let gained = if focus_visible {
@@ -630,12 +686,18 @@ impl EventRouter {
             } else {
                 FocusEvent::Gained
             };
-            needs_paint |= self.notify_focus(arena, fiber, gained);
+            needs_paint |= self.notify_focus(arena, fiber, gained, focus_depth);
         }
         needs_paint
     }
 
-    fn notify_focus(&mut self, arena: &FiberArena, fiber: FiberId, event: FocusEvent) -> bool {
+    fn notify_focus(
+        &mut self,
+        arena: &FiberArena,
+        fiber: FiberId,
+        event: FocusEvent,
+        focus_depth: u8,
+    ) -> bool {
         if !self.window_focused {
             return false;
         }
@@ -652,12 +714,8 @@ impl EventRouter {
                     .layout_rect
                     .unwrap_or_else(|| Rect::from_min_size(Point::ZERO, crate::layout::Size::ZERO)),
             );
-            let external = ctx.take_external_input();
-            if !external.is_empty() {
-                self.pending_external_input.extend(external);
-            }
         }
-        self.input.apply(ctx.take_commands(), arena) || ctx.needs_paint()
+        self.finish_event_with_depth(arena, ctx, focus_depth + 1)
     }
 
     fn update_hover_path(
@@ -746,7 +804,8 @@ impl EventRouter {
                     arena
                         .get(source)
                         .and_then(|fiber| fiber.view.as_ref())
-                        .and_then(|view| view.shortcut_action(chord))
+                        .and_then(|view| view.as_action_provider())
+                        .and_then(|provider| provider.shortcut_action(chord))
                         .map(|action| (source, action))
                 });
         }
@@ -763,7 +822,8 @@ impl EventRouter {
             if let Some(action) = fiber
                 .view
                 .as_ref()
-                .and_then(|view| view.shortcut_action(chord))
+                .and_then(|view| view.as_action_provider())
+                .and_then(|provider| provider.shortcut_action(chord))
             {
                 matched = Some((source, action));
             }
@@ -786,7 +846,8 @@ impl EventRouter {
             if let Some(outcome) = arena
                 .get(fiber)
                 .and_then(|fiber| fiber.view.as_ref())
-                .and_then(|view| view.invoke_action(action))
+                .and_then(|view| view.as_action_provider())
+                .and_then(|provider| provider.invoke_action(action))
             {
                 return Some(outcome);
             }

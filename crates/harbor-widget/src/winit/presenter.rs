@@ -118,7 +118,7 @@ impl WindowPresenter {
                 runtime,
                 size.width,
                 size.height,
-                adapter.scale_factor,
+                adapter.scale_factor(),
             )),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 adapter.set_scale_factor(*scale_factor as f32);
@@ -129,7 +129,7 @@ impl WindowPresenter {
                     runtime,
                     width,
                     height,
-                    adapter.scale_factor,
+                    adapter.scale_factor(),
                 ))
             }
             _ => None,

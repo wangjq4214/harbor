@@ -183,17 +183,21 @@ impl WinitAdapter {
         }
     }
 
+    pub(crate) const fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
     /// Returns the latest modifier state received for this window.
     pub const fn modifiers(&self) -> ModifiersState {
         self.modifiers
     }
 
-    /// Handles one window event and returns whether it was supported plus any
-    /// effects produced by the widget runtime, folded through the scheduler.
+    /// Translates one window input event and returns whether it was handled
+    /// plus raw effects from [`Runtime::dispatch`].
     ///
-    /// Prefer [`Self::handle_event_with_size`] when the host can supply the
-    /// window's current physical size so scale-factor changes combine with
-    /// post-DPI dimensions rather than a stale SurfaceState snapshot.
+    /// Hosts driving surface resizes and DPI changes should prefer
+    /// [`WindowPresenter::handle_event_with_size`], which handles surface
+    /// transitions and folds effects through the frame scheduler.
     pub fn handle_event(
         &mut self,
         runtime: &mut Runtime,
@@ -202,8 +206,9 @@ impl WinitAdapter {
         self.handle_event_with_size(runtime, event, None)
     }
 
-    /// Like [`Self::handle_event`], but accepts the host's current physical
-    /// window size for resize/DPI lifecycle transitions.
+    /// Equivalent to [`Self::handle_event`]; `physical_size` is retained for
+    /// signature compatibility while surface transitions live on
+    /// [`WindowPresenter::handle_event_with_size`].
     pub fn handle_event_with_size(
         &mut self,
         runtime: &mut Runtime,

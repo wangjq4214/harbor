@@ -95,7 +95,7 @@ fn should_retain_gpu_handles_and_external_allocations_across_flex_resize_and_dpi
                 "scale-only transition has identical logical scene"
             );
         }
-        assert!(Arc::ptr_eq(rt.external_draws.get(&99).unwrap(), &handler));
+        assert!(Arc::ptr_eq(rt.externals.draws.get(&99).unwrap(), &handler));
         let allocation = rt
             .scene_graph
             .items()

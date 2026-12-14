@@ -166,7 +166,7 @@ impl Terminal {
         drop(barrier);
         if matches!(result, Ok(true)) {
             // Geometry requires presentation, but is not child output/unread text.
-            self.pending_ordinary_present = true;
+            self.presentation.mark_ordinary_present();
         }
         result
     }

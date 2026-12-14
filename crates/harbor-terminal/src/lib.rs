@@ -114,16 +114,7 @@ pub struct Terminal {
     focused: bool,
     /// GPU-independent cursor blink and redraw timing.
     blink: Revisioned<CursorBlinkState>,
-    /// Set when ingest returns synchronized output to eligible; cleared on acknowledgement.
-    pub(crate) pending_ordinary_present: bool,
-    /// Redraw for transient preedit changes, retained until preparation or acknowledgement.
-    pending_preedit_redraw: bool,
-    /// True until a renderer explicitly acknowledges a coherent update.
-    update_needs_full: bool,
-    /// Invalidates acknowledgements read before a renderer projection was lost.
-    projection_epoch: u64,
-    presentation_revision: u64,
-    cached_snapshot: std::cell::RefCell<update::SnapshotCache>,
+    presentation: update::PresentationState,
     pub(crate) pending_resize: Option<TerminalSize>,
     /// Application-owned admission prevents drains/draws from doing an unbounded tab sweep.
     pub(crate) host_driven_resize: bool,
@@ -147,7 +138,7 @@ impl Terminal {
     }
 
     pub fn projection_requires_full_update(&self) -> bool {
-        self.update_needs_full
+        self.presentation.requires_full_update()
     }
     /// Attaches the sole PTY session to a newly created headless engine.
     ///
@@ -228,14 +219,9 @@ impl Terminal {
             preedit: None,
             focused: false,
             blink: CursorBlinkState::new(Instant::now()).into(),
-            pending_ordinary_present: false,
-            pending_preedit_redraw: false,
-            update_needs_full: true,
-            projection_epoch: 0,
-            presentation_revision: 0,
+            presentation: update::PresentationState::default(),
             pending_resize: None,
             host_driven_resize: false,
-            cached_snapshot: Default::default(),
         }
     }
 
@@ -278,7 +264,7 @@ impl Terminal {
     /// tint changes on the next prepare.
     pub fn set_backdrop_available(&mut self, available: bool) {
         if self.backdrop_available != available {
-            self.advance_presentation_revision();
+            self.presentation.advance_revision();
             self.backdrop_available = available;
         }
     }
@@ -351,9 +337,7 @@ impl Terminal {
         let ordinary_present_eligible = self.screen.ordinary_present_eligible();
         let mut demand = FrameDemand {
             redraw_now: ordinary_present_eligible
-                && (self.blink.pending_redraw()
-                    || self.pending_ordinary_present
-                    || self.pending_preedit_redraw),
+                && (self.blink.pending_redraw() || self.presentation.has_pending_redraw()),
             deadline: (self.focused && self.screen.cursor_visible() && self.screen.cursor_blink())
                 .then(|| self.blink.next_deadline(now)),
             ordinary_present_eligible,
@@ -375,7 +359,7 @@ impl Terminal {
         let was_eligible = self.screen.ordinary_present_eligible();
         let result = ingest(&mut self.io, &mut self.screen, &mut self.pointer);
         if !was_eligible && self.screen.ordinary_present_eligible() {
-            self.pending_ordinary_present = true;
+            self.presentation.mark_ordinary_present();
         }
         result
     }
@@ -528,10 +512,7 @@ impl Terminal {
                         self.io.set_suppress_scroll_snap(false);
                     }
                     outcome.redraw = self.preedit.as_ref() != Some(next);
-                    self.pending_preedit_redraw |= outcome.redraw;
-                    if outcome.redraw {
-                        self.advance_presentation_revision();
-                    }
+                    self.presentation.mark_preedit_redraw(outcome.redraw);
                     self.preedit = Some(next.clone());
                 }
                 return Ok(outcome);
@@ -600,68 +581,48 @@ impl Terminal {
         pointer: TerminalPointerEvent,
         before: (usize, usize),
     ) -> anyhow::Result<TerminalEventOutcome> {
-        let mut outcome = TerminalEventOutcome::default();
         if self.pointer.has_viewport()
             && self.screen.input_modes().mouse_tracking == MouseTrackingMode::Disabled
         {
             self.io.set_suppress_scroll_snap(true);
         }
         self.ingest_screen(|io, screen, pointer| io.drain(screen, pointer));
-        if !self.pointer.has_viewport()
-            || self.screen.input_modes().mouse_tracking != MouseTrackingMode::Disabled
+        if self.pointer.has_viewport()
+            && self.screen.input_modes().mouse_tracking == MouseTrackingMode::Disabled
         {
-            let interrupted = self.pointer.cancel_local_pointer();
-            outcome.redraw = interrupted.redraw;
-            outcome.release_pointer = interrupted.release_pointer;
-            let mut reported = self.pointer.prepare_mouse_event(pointer);
-            let modes = self.screen.input_modes();
-            let position = if self.pointer.has_viewport() {
-                self.pointer
-                    .report_position(reported.position, &self.screen.terminal_snapshot())
-            } else {
-                Some(reported.position)
-            };
-            let wrote = if let Some(position) = position {
-                reported.position = position;
-                if modes.mouse_tracking == MouseTrackingMode::Disabled {
-                    self.io
-                        .handle_current_event(&mut self.screen, TerminalEvent::Pointer(reported))?
-                } else {
-                    self.io.write_mouse_event(reported, modes)?
-                }
-            } else {
-                false
-            };
-            outcome.capture_pointer = match pointer.phase {
-                TerminalPointerPhase::Down => {
-                    self.pointer.begin_vt_capture(pointer.pointer_id);
-                    Some(pointer.pointer_id)
-                }
-                _ => None,
-            };
-            let vt_release = match pointer.phase {
-                TerminalPointerPhase::Up | TerminalPointerPhase::Cancel
-                    if self.pointer.release_vt_or_pending(pointer.pointer_id) =>
-                {
-                    Some(pointer.pointer_id)
-                }
-                _ => None,
-            };
-            outcome.release_pointer = vt_release.or(outcome.release_pointer);
-            self.maybe_reset_blink(before, wrote);
-            return Ok(outcome);
+            // Preserve the review position while applying local pointer intent; queued
+            // output must not snap it before hit testing.
+            self.io.set_suppress_scroll_snap(true);
         }
-        // Preserve the review position while applying local pointer intent; queued
-        // output must not snap it before hit testing.
-        self.io.set_suppress_scroll_snap(true);
-        outcome = self
+        let modes = self.screen.input_modes();
+        match self
             .pointer
-            .handle_pointer(&mut self.screen, pointer, Instant::now());
-        if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
-            self.io.set_suppress_scroll_snap(false);
+            .route_sample(&mut self.screen, pointer, Instant::now())
+        {
+            pointer::PointerAction::ForwardMouse { outcome, reported } => {
+                let wrote = if let Some(reported) = reported {
+                    if modes.mouse_tracking == MouseTrackingMode::Disabled {
+                        self.io.handle_current_event(
+                            &mut self.screen,
+                            TerminalEvent::Pointer(reported),
+                        )?
+                    } else {
+                        self.io.write_mouse_event(reported, modes)?
+                    }
+                } else {
+                    false
+                };
+                self.maybe_reset_blink(before, wrote);
+                Ok(outcome)
+            }
+            pointer::PointerAction::Local(outcome) => {
+                if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
+                    self.io.set_suppress_scroll_snap(false);
+                }
+                self.maybe_reset_blink(before, false);
+                Ok(outcome)
+            }
         }
-        self.maybe_reset_blink(before, false);
-        Ok(outcome)
     }
 
     /// When true, `process_output` skips the scroll-to-bottom snap.
@@ -685,8 +646,9 @@ impl Terminal {
     /// The first projection and projections after `invalidate_update` require a full upload.
     /// Call `acknowledge_update` only once the renderer has prepared this exact state.
     pub fn read_update(&self, now: Instant) -> TerminalUpdate {
-        let snapshot = self.cached_snapshot.borrow_mut().project(&self.screen);
-        let damage = if self.update_needs_full {
+        let snapshot = self.presentation.project_snapshot(&self.screen);
+        let full_upload = self.presentation.requires_full_update();
+        let damage = if full_upload {
             UpdateDamage::FullUpload
         } else {
             UpdateDamage::Ranges(snapshot.dirty_ranges.clone())
@@ -696,8 +658,8 @@ impl Terminal {
                 snapshot: snapshot.clone(),
                 revisions: self.mutation_revisions(),
                 session: self.read_session,
-                presentation: self.presentation_revision,
-                full_upload: self.update_needs_full,
+                presentation: self.presentation.presentation_revision(),
+                full_upload,
             },
             projection: TerminalProjection {
                 snapshot,
@@ -708,7 +670,7 @@ impl Terminal {
                 backdrop_available: self.backdrop_available,
                 frame_demand: self.current_frame_demand(now),
             },
-            projection_epoch: self.projection_epoch,
+            projection_epoch: self.presentation.projection_epoch(),
         }
     }
 
@@ -716,12 +678,12 @@ impl Terminal {
     /// No grid-cell comparison is performed, including for A -> B -> A mutations.
     /// Returns false on intervening changes, so a later read can replay them.
     pub fn acknowledge_update(&mut self, update: &TerminalUpdate) -> bool {
-        if self.projection_epoch != update.projection_epoch {
+        if self.presentation.projection_epoch() != update.projection_epoch {
             return false;
         }
         if update.acknowledgement.session != self.read_session
             || update.acknowledgement.revisions != self.mutation_revisions()
-            || update.acknowledgement.presentation != self.presentation_revision
+            || update.acknowledgement.presentation != self.presentation.presentation_revision()
             || !Arc::ptr_eq(&update.acknowledgement.snapshot, &update.snapshot)
             || !update.acknowledgement.matches_damage(&update.damage)
             || self.pointer.bounds() != update.selection
@@ -732,46 +694,30 @@ impl Terminal {
             return false;
         }
         self.screen.clear_dirty();
-        self.update_needs_full = false;
         self.blink.take_pending_redraw();
-        self.pending_ordinary_present = false;
-        self.pending_preedit_redraw = false;
-        self.projection_epoch = self.projection_epoch.wrapping_add(1);
+        self.presentation.acknowledge_applied();
         true
     }
 
-    fn mutation_revisions(&self) -> [revision::Revision; 6] {
-        let screen = self.screen.mutation_revisions();
-        [
-            screen[0],
-            screen[1],
-            screen[2],
-            screen[3],
-            self.pointer.mutation_revision(),
-            self.blink.stamp(),
-        ]
-    }
-
-    fn advance_presentation_revision(&mut self) {
-        self.presentation_revision = self
-            .presentation_revision
-            .checked_add(1)
-            .expect("terminal presentation revision exhausted");
+    fn mutation_revisions(&self) -> update::MutationRevisions {
+        update::MutationRevisions {
+            screen: self.screen.mutation_revisions(),
+            selection: self.pointer.mutation_revision(),
+            blink: self.blink.stamp(),
+        }
     }
 
     /// Request a full reconstruction when a renderer's retained projection is uncertain.
     pub fn invalidate_update(&mut self) {
-        self.update_needs_full = true;
-        self.projection_epoch = self.projection_epoch.wrapping_add(1);
+        self.presentation.invalidate();
     }
 
     /// Clears transient IME composition without affecting terminal protocol state.
     pub fn clear_preedit(&mut self) -> bool {
         let cleared = self.preedit.take().is_some();
         if cleared {
-            self.advance_presentation_revision();
+            self.presentation.mark_preedit_redraw(true);
             self.blink.reset(Instant::now());
-            self.pending_preedit_redraw = true;
         }
         cleared
     }

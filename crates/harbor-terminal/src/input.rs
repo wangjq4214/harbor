@@ -21,40 +21,33 @@ pub(super) const fn encode_focus(event: TerminalFocusEvent) -> &'static [u8] {
 
 pub(super) fn encode(event: &TerminalEvent, modes: InputModes) -> Option<Vec<u8>> {
     match event {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key,
-            modifiers,
-            metadata,
-        }) => {
+        TerminalEvent::Keyboard(
+            keyboard @ (TerminalKeyboardEvent::KeyDown {
+                key,
+                modifiers,
+                metadata,
+            }
+            | TerminalKeyboardEvent::KeyUp {
+                key,
+                modifiers,
+                metadata,
+            }),
+        ) => {
+            let is_up = matches!(keyboard, TerminalKeyboardEvent::KeyUp { .. });
             let kitty_flags = modes.kitty_keyboard_flags & IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
             if kitty_flags == 0 {
-                encode_key(*key, *modifiers, modes)
+                (!is_up)
+                    .then(|| encode_key(*key, *modifiers, modes))
+                    .flatten()
             } else {
-                let event_type = if metadata.repeat {
+                let event_type = if is_up {
+                    KittyEventType::Release
+                } else if metadata.repeat {
                     KittyEventType::Repeat
                 } else {
                     KittyEventType::Press
                 };
                 encode_kitty_key(*key, *modifiers, metadata, event_type, kitty_flags, modes)
-            }
-        }
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key,
-            modifiers,
-            metadata,
-        }) => {
-            let kitty_flags = modes.kitty_keyboard_flags & IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
-            if kitty_flags == 0 {
-                None
-            } else {
-                encode_kitty_key(
-                    *key,
-                    *modifiers,
-                    metadata,
-                    KittyEventType::Release,
-                    kitty_flags,
-                    modes,
-                )
             }
         }
         TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(text)) if !text.is_empty() => {
@@ -307,7 +300,7 @@ struct KittyAlternates {
     base_layout: Option<u32>,
 }
 
-fn kitty_modifier_bits(modifiers: TerminalModifiers) -> u8 {
+fn non_lock_modifier_bits(modifiers: TerminalModifiers) -> u8 {
     let mut bits = 0;
     if modifiers.shift {
         bits |= 1;
@@ -321,6 +314,11 @@ fn kitty_modifier_bits(modifiers: TerminalModifiers) -> u8 {
     if modifiers.meta {
         bits |= 8;
     }
+    bits
+}
+
+fn kitty_modifier_bits(modifiers: TerminalModifiers) -> u8 {
+    let mut bits = non_lock_modifier_bits(modifiers);
     if modifiers.caps_lock {
         bits |= 64;
     }
@@ -493,6 +491,15 @@ fn kitty_associated_text(
     }
 }
 
+fn kitty_plain_fallback(
+    event_type: KittyEventType,
+    bytes: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    (event_type != KittyEventType::Release)
+        .then(bytes)
+        .flatten()
+}
+
 fn encode_kitty_key(
     key: TerminalKey,
     modifiers: TerminalModifiers,
@@ -518,7 +525,7 @@ fn encode_kitty_key(
     };
 
     let mod_bits = kitty_modifier_bits(modifiers);
-    let has_non_lock_mod = modifiers.shift || modifiers.alt || modifiers.ctrl || modifiers.meta;
+    let has_non_lock_mod = non_lock_modifier_bits(modifiers) != 0;
     let has_text_disambig_mod = modifiers.alt || modifiers.ctrl || modifiers.meta;
 
     if let Some(code) = kitty_standalone_modifier_codepoint(key) {
@@ -548,11 +555,7 @@ fn encode_kitty_key(
                 &[],
             ));
         }
-        return if event_type == KittyEventType::Release {
-            None
-        } else {
-            encode_key(key, modifiers, modes)
-        };
+        return kitty_plain_fallback(event_type, || encode_key(key, modifiers, modes));
     }
 
     if let Some(form) = kitty_legacy_csi_form(key) {
@@ -573,48 +576,18 @@ fn encode_kitty_key(
         TerminalKey::Menu => KittyKeyForm::CsiU(57363),
         TerminalKey::NumpadEnter => KittyKeyForm::CsiU(57414),
         TerminalKey::NumpadCharacter(ch) => KittyKeyForm::CsiU(kitty_numpad_codepoint(ch)),
-        TerminalKey::Enter => {
-            if report_all_keys || has_non_lock_mod {
-                KittyKeyForm::CsiU(13)
+        TerminalKey::Enter | TerminalKey::Tab | TerminalKey::Backspace | TerminalKey::Space => {
+            let (codepoint, legacy, force_disambig) = match key {
+                TerminalKey::Enter => (13, b"\r".as_slice(), has_non_lock_mod),
+                TerminalKey::Tab => (9, b"\t".as_slice(), has_non_lock_mod),
+                TerminalKey::Backspace => (127, b"\x7f".as_slice(), has_non_lock_mod),
+                TerminalKey::Space => (32, b" ".as_slice(), has_text_disambig_mod),
+                _ => unreachable!(),
+            };
+            if report_all_keys || force_disambig {
+                KittyKeyForm::CsiU(codepoint)
             } else {
-                return if event_type == KittyEventType::Release {
-                    None
-                } else {
-                    Some(b"\r".to_vec())
-                };
-            }
-        }
-        TerminalKey::Tab => {
-            if report_all_keys || has_non_lock_mod {
-                KittyKeyForm::CsiU(9)
-            } else {
-                return if event_type == KittyEventType::Release {
-                    None
-                } else {
-                    Some(b"\t".to_vec())
-                };
-            }
-        }
-        TerminalKey::Backspace => {
-            if report_all_keys || has_non_lock_mod {
-                KittyKeyForm::CsiU(127)
-            } else {
-                return if event_type == KittyEventType::Release {
-                    None
-                } else {
-                    Some(b"\x7f".to_vec())
-                };
-            }
-        }
-        TerminalKey::Space => {
-            if report_all_keys || has_text_disambig_mod {
-                KittyKeyForm::CsiU(32)
-            } else {
-                return if event_type == KittyEventType::Release {
-                    None
-                } else {
-                    Some(b" ".to_vec())
-                };
+                return kitty_plain_fallback(event_type, || Some(legacy.to_vec()));
             }
         }
         TerminalKey::Character('\0') => return None,
@@ -644,12 +617,10 @@ fn encode_kitty_key(
                 }
                 KittyKeyForm::CsiU(primary_code)
             } else {
-                return if event_type == KittyEventType::Release {
-                    None
-                } else {
+                return kitty_plain_fallback(event_type, || {
                     let mut utf8 = [0; 4];
                     Some(ch.encode_utf8(&mut utf8).as_bytes().to_vec())
-                };
+                });
             }
         }
         _ => return None,
@@ -676,20 +647,7 @@ fn mouse_modifier_code(modifiers: TerminalModifiers) -> u8 {
 }
 
 fn modifier_code(modifiers: TerminalModifiers) -> u8 {
-    let mut code = 1;
-    if modifiers.shift {
-        code += 1;
-    }
-    if modifiers.alt {
-        code += 2;
-    }
-    if modifiers.ctrl {
-        code += 4;
-    }
-    if modifiers.meta {
-        code += 8;
-    }
-    code
+    1 + non_lock_modifier_bits(modifiers)
 }
 
 fn keypad_sequence(key: TerminalKey) -> Option<&'static [u8]> {
