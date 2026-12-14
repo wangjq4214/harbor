@@ -518,8 +518,7 @@ pub const KITTY_KEYBOARD_FLAGS_MASK: u8 = KITTY_KEYBOARD_FLAG_DISAMBIGUATE
     | KITTY_KEYBOARD_FLAG_REPORT_TEXT;
 /// Strictly masks advertised (`CSI ? u`) and active (`InputModes`) Kitty keyboard flags
 /// to implemented progressive enhancement bits.
-pub const IMPLEMENTED_KITTY_KEYBOARD_FLAGS: u8 =
-    KITTY_KEYBOARD_FLAG_DISAMBIGUATE | KITTY_KEYBOARD_FLAG_REPORT_EVENTS;
+pub const IMPLEMENTED_KITTY_KEYBOARD_FLAGS: u8 = KITTY_KEYBOARD_FLAGS_MASK;
 
 /// Lightweight snapshot of terminal modes that affect input encoding.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

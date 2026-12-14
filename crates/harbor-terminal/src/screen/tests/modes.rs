@@ -319,29 +319,28 @@ fn kitty_keyboard_query_and_input_modes_mask_to_implemented_flags() {
     let mut screen = Screen::new(4, 16);
     let mut parser = TerminalParser::default();
 
-    parser.put_bytes(&mut screen, b"\x1b[>31u\x1b[?u");
+    parser.put_bytes(&mut screen, b"\x1b[>255u\x1b[?u");
     assert_eq!(screen.kitty_keyboard_raw_flags(), 31);
     assert_eq!(
         screen.kitty_keyboard_flags(),
-        31 & crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS
+        crate::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(
         screen.input_modes().kitty_keyboard_flags,
-        31 & crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS
+        crate::KITTY_KEYBOARD_FLAGS_MASK
     );
-    assert_eq!(
-        screen.drain_replies(),
-        format!("\x1b[?{}u", 31 & crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS).as_bytes()
-    );
+    assert_eq!(screen.drain_replies(), b"\x1b[?31u");
     assert_eq!(
         crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
-        crate::KITTY_KEYBOARD_FLAG_DISAMBIGUATE | crate::KITTY_KEYBOARD_FLAG_REPORT_EVENTS
+        crate::KITTY_KEYBOARD_FLAGS_MASK
     );
 
     parser.put_bytes(&mut screen, b"\x1b[>1u\x1b[?u");
     assert_eq!(screen.drain_replies(), b"\x1b[?1u");
     parser.put_bytes(&mut screen, b"\x1b[>2u\x1b[?u");
     assert_eq!(screen.drain_replies(), b"\x1b[?2u");
+    parser.put_bytes(&mut screen, b"\x1b[>31u\x1b[?u");
+    assert_eq!(screen.drain_replies(), b"\x1b[?31u");
 
     // Malformed queries with parameters or intermediates must not emit a reply.
     parser.put_bytes(&mut screen, b"\x1b[?1u\x1b[?$u");

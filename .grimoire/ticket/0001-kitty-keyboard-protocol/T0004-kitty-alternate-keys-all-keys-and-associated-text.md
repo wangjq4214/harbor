@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0057](../../spec/0057-transport-gated-kitty-keyboard-protocol.md), GitHub Issue #161, [ADR 0117](../../adr/0117-transport-gated-kitty-keyboard-protocol.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,9 +28,9 @@ Extend `crates/harbor-terminal/src/input.rs` to implement Flag `4` (Report alter
 
 ## Acceptance
 
-- [ ] `CSI ? u` advertises all 5 implemented bits (`31` when all 5 are pushed, masking out any higher undefined bits).
-- [ ] Encoder unit tests cover Flag `4` (shifted + base-layout sub-parameters), Flag `8` (plain keys + standalone left/right modifier keys), Flag `16` (single/multi-codepoint associated text and suppression on release), and combinations with Flags `1` and `2`.
-- [ ] `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal` passes with zero regressions.
+- [x] `CSI ? u` advertises all 5 implemented bits (`31` when all 5 are pushed, masking out any higher undefined bits).
+- [x] Encoder unit tests cover Flag `4` (shifted + base-layout sub-parameters), Flag `8` (plain keys + standalone left/right modifier keys), Flag `16` (single/multi-codepoint associated text and suppression on release), and combinations with Flags `1` and `2`.
+- [x] `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal` passes with zero regressions.
 
 ## Out of Scope
 
