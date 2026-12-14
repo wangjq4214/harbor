@@ -8,6 +8,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 
 
 SCHEMA = 1
@@ -258,25 +259,95 @@ def render_report(report):
     return "\n".join(lines) + "\n"
 
 
+def _terminate_process_tree(proc):
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    if proc.poll() is None:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _drain_stream(stream, chunks):
+    if stream is None:
+        return
+    try:
+        for chunk in iter(lambda: stream.read(4096), ""):
+            chunks.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def command(args, *, cwd=None, env=None, timeout=1800, log=None):
     merged_env = None if env is None else {**os.environ, **env}
-    result = subprocess.run(
+    proc = subprocess.Popen(
         args,
         cwd=cwd,
         env=merged_env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
-        check=False,
     )
+    out_chunks = []
+    err_chunks = []
+    out_thread = threading.Thread(
+        target=_drain_stream, args=(proc.stdout, out_chunks), daemon=True
+    )
+    err_thread = threading.Thread(
+        target=_drain_stream, args=(proc.stderr, err_chunks), daemon=True
+    )
+    out_thread.start()
+    err_thread.start()
+
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        out_thread.join(timeout=5)
+        err_thread.join(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        partial_out = "".join(out_chunks)
+        partial_err = "".join(err_chunks)
+        if log:
+            log.write_text(partial_out + partial_err, encoding="utf-8")
+        print(
+            f"Command timed out after {timeout}s: {(partial_out + partial_err)[-8000:]!r}",
+            file=sys.stderr,
+        )
+        raise subprocess.TimeoutExpired(
+            args, timeout, output=partial_out, stderr=partial_err
+        )
+
+    out_thread.join(timeout=15)
+    err_thread.join(timeout=15)
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    stdout = "".join(out_chunks)
+    stderr = "".join(err_chunks)
     if log:
-        log.write_text(result.stdout + result.stderr, encoding="utf-8")
-    if result.returncode:
-        print(f"Command diagnostic: {(result.stdout + result.stderr)[-8000:]!r}", file=sys.stderr)
-        raise RuntimeError(f"command exited {result.returncode}; see {log}")
-    return result.stdout
+        log.write_text(stdout + stderr, encoding="utf-8")
+    if proc.returncode:
+        print(f"Command diagnostic: {(stdout + stderr)[-8000:]!r}", file=sys.stderr)
+        raise RuntimeError(f"command exited {proc.returncode}; see {log}")
+    return stdout
 
 
 def parse_llvm_cov_env(raw_env):

@@ -246,6 +246,24 @@ fn probe_status(pipe_name: &str) -> harbor_ipc::protocol::ServerStatusDto {
     }
 }
 
+fn wait_for_status(
+    pipe_name: &str,
+    timeout: Duration,
+    pred: impl Fn(&harbor_ipc::protocol::ServerStatusDto) -> bool,
+) -> harbor_ipc::protocol::ServerStatusDto {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = probe_status(pipe_name);
+        if pred(&status) {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for expected server status; last observed: {status:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 struct TestClient {
     writer: PipeWriter,
     rx: mpsc::Receiver<Result<ServerMessage, String>>,
@@ -508,7 +526,7 @@ fn window_close_detaches_while_terminal_continues_and_reattaches() {
 
     // Closing the frontend detaches cleanly; server stays running with both tabs intact.
     client.detach();
-    let status = probe_status(&pipe);
+    let status = wait_for_status(&pipe, Duration::from_secs(2), |s| !s.attached);
     assert!(!status.attached);
     assert_eq!(status.tab_count, 2);
     assert!(server.try_wait().is_none());
@@ -546,7 +564,9 @@ fn closing_last_tab_leaves_server_alive_with_zero_sessions_and_reattach_creates_
     });
     client.detach();
 
-    let status = probe_status(&pipe);
+    let status = wait_for_status(&pipe, Duration::from_secs(2), |s| {
+        !s.attached && s.tab_count == 0
+    });
     assert!(!status.attached);
     assert_eq!(status.tab_count, 0);
     assert!(server.try_wait().is_none());

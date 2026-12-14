@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::protocol::{
-    ClientMessage, ConnectMode, HandshakeOutcome, ServerMessage, SessionIdDto, TabActionDto,
-    TerminalProjectionDto,
+    ClientMessage, ConnectMode, HandshakeOutcome, ServerMessage, ServerStatusDto, SessionIdDto,
+    TabActionDto, TerminalProjectionDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 use harbor_server::{ServerOptions, spawn_server_in_process};
@@ -68,6 +68,29 @@ fn spawn_reader(mut reader: PipeReader) -> std::sync::mpsc::Receiver<ServerMessa
         }
     });
     rx
+}
+
+fn wait_for_status(
+    pipe: &str,
+    timeout: Duration,
+    pred: impl Fn(&ServerStatusDto) -> bool,
+) -> ServerStatusDto {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut probe = PipeStream::connect(pipe, Duration::from_secs(2)).expect("probe connect");
+        let hello =
+            client_handshake(&mut probe, ConnectMode::ProbeStatus).expect("probe handshake");
+        let HandshakeOutcome::Status(status) = hello.outcome else {
+            panic!("expected Status outcome, got {:?}", hello.outcome);
+        };
+        if pred(&status) {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for expected server status; last observed: {status:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn connect_attach(
@@ -243,14 +266,9 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
     drop(rx);
 
     // Confirm server is still alive with 1 tab and 0 attached clients while detached.
-    let mut probe = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("probe connect");
-    let probe_hello = client_handshake(&mut probe, ConnectMode::ProbeStatus).expect("probe");
-    let HandshakeOutcome::Status(status) = probe_hello.outcome else {
-        panic!("expected Status");
-    };
+    let status = wait_for_status(&pipe, Duration::from_secs(2), |s| !s.attached);
     assert_eq!(status.tab_count, 1);
     assert!(!status.attached);
-    drop(probe);
 
     // Wait briefly for the detached command to execute inside the server-owned PTY.
     std::thread::sleep(Duration::from_millis(2000));
@@ -321,13 +339,11 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
     drop(rx);
 
     // Probe status: server still alive with 0 tabs and detached.
-    let mut probe2 = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("probe2");
-    let probe2_hello = client_handshake(&mut probe2, ConnectMode::ProbeStatus).expect("probe2");
-    assert!(matches!(
-        probe2_hello.outcome,
-        HandshakeOutcome::Status(s) if s.tab_count == 0 && !s.attached
-    ));
-    drop(probe2);
+    let status2 = wait_for_status(&pipe, Duration::from_secs(2), |s| {
+        s.tab_count == 0 && !s.attached
+    });
+    assert_eq!(status2.tab_count, 0);
+    assert!(!status2.attached);
 
     // Reattaching when 0 tabs exist auto-creates a fresh tab with a new session ID.
     let (rx, mut writer, fresh_session, _) = connect_attach(&pipe);

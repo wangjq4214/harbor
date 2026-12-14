@@ -295,3 +295,30 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
 
     server.join().expect("server thread");
 }
+
+#[test]
+fn closing_writer_unblocks_concurrent_reader_without_deadlock() {
+    let pipe = unique_pipe_name("close-unblocks-reader");
+    let listener = PipeListener::bind(&pipe).expect("bind");
+    let iterations = 50;
+
+    let server = std::thread::spawn(move || {
+        let mut streams = Vec::with_capacity(iterations);
+        for _ in 0..iterations {
+            streams.push(listener.accept().expect("accept"));
+        }
+        streams
+    });
+
+    for _ in 0..iterations {
+        let stream = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("connect");
+        let (mut reader, writer) = stream.try_split().expect("split");
+        let reader_thread =
+            std::thread::spawn(move || read_message::<_, ServerMessage>(&mut reader));
+        writer.close();
+        let res = reader_thread.join().expect("reader thread must not panic");
+        assert!(res.is_err(), "closed reader should fail cleanly");
+    }
+
+    let _kept_alive = server.join().expect("server thread");
+}

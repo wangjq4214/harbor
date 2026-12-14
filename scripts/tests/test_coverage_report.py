@@ -7,8 +7,10 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.request
@@ -411,6 +413,36 @@ class CoverageReportTests(unittest.TestCase):
             self.assertIsNone(written["revisions"]["base"]["total"])
             self.assertIsNone(written["revisions"]["candidate"]["error"])
             self.assertEqual(written["revisions"]["candidate"]["total"], metric(8, 10, 8, 10, 2, 2))
+
+    def test_command_timeout_kills_process_tree_and_preserves_partial_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pid_file = root / "grandchild.pid"
+            log_file = root / "cmd.log"
+            script = (
+                "import pathlib, subprocess, sys, time; "
+                "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8'); "
+                "print('BEFORE_TIMEOUT_MARKER', flush=True); "
+                "time.sleep(60)"
+            )
+            t0 = time.monotonic()
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(subprocess.TimeoutExpired) as ctx:
+                    report.command([sys.executable, "-c", script], timeout=1.5, log=log_file)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 10.0)
+            self.assertIn("BEFORE_TIMEOUT_MARKER", log_file.read_text(encoding="utf-8"))
+            self.assertIn("BEFORE_TIMEOUT_MARKER", ctx.exception.output)
+            gc_pid = int(pid_file.read_text(encoding="utf-8"))
+            if os.name == "nt":
+                probe = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {gc_pid}", "/NH"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotIn(str(gc_pid), probe.stdout)
 
 
 class PublisherTests(unittest.TestCase):

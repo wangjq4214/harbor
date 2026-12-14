@@ -60,25 +60,32 @@ fn is_pipe_closed_code(code: u32) -> bool {
 #[derive(Debug)]
 struct SharedPipeHandle {
     handle: OwnedHandle,
+    close_event: OwnedHandle,
     closed: AtomicBool,
 }
 
 impl SharedPipeHandle {
-    fn new(handle: OwnedHandle) -> Self {
-        Self {
+    fn new(handle: OwnedHandle) -> io::Result<Self> {
+        Ok(Self {
             handle,
+            close_event: create_manual_event()?,
             closed: AtomicBool::new(false),
-        }
+        })
     }
 
     fn raw(&self) -> HANDLE {
         HANDLE(self.handle.as_raw_handle())
     }
 
+    fn close_event_raw(&self) -> HANDLE {
+        HANDLE(self.close_event.as_raw_handle())
+    }
+
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            // SAFETY: `self.handle` remains valid until all `Arc<SharedPipeHandle>` clones drop.
+            // SAFETY: `self.close_event` and `self.handle` remain valid until all `Arc<SharedPipeHandle>` clones drop.
             unsafe {
+                let _ = SetEvent(self.close_event_raw());
                 let _ = CancelIoEx(self.raw(), None);
             }
         }
@@ -264,7 +271,7 @@ pub struct PipeWriter {
 impl PipeStream {
     fn from_owned(handle: OwnedHandle) -> Result<Self, IpcError> {
         Ok(Self {
-            shared: Arc::new(SharedPipeHandle::new(handle)),
+            shared: Arc::new(SharedPipeHandle::new(handle)?),
             read_event: create_manual_event()?,
             write_event: create_manual_event()?,
         })
@@ -385,6 +392,7 @@ fn overlapped_read(
             Some(&mut overlapped),
         )
     };
+    let mut pending = false;
     if let Err(err) = res {
         let code = win32_err_code(&err);
         if code != ERROR_IO_PENDING.0 {
@@ -392,6 +400,22 @@ fn overlapped_read(
                 return Ok(0);
             }
             return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        pending = true;
+    }
+
+    if pending {
+        let events = [ev, shared.close_event_raw()];
+        // SAFETY: Both event handles remain valid while `self`/`shared` is borrowed.
+        let wait = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
+        if wait.0 == WAIT_OBJECT_0.0 + 1 || shared.closed.load(Ordering::Acquire) {
+            // SAFETY: Cancel and drain the pending overlapped I/O before `overlapped`/`buf` leave scope.
+            unsafe {
+                let _ = CancelIoEx(shared.raw(), Some(&overlapped));
+                let mut transferred = 0u32;
+                let _ = GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true);
+            }
+            return Ok(0);
         }
     }
 
@@ -432,6 +456,7 @@ fn overlapped_write(
     let len = buf.len().min(u32::MAX as usize);
     // SAFETY: `shared.raw()` is valid and `buf[..len]` + `overlapped` remain live until `GetOverlappedResult`.
     let res = unsafe { WriteFile(shared.raw(), Some(&buf[..len]), None, Some(&mut overlapped)) };
+    let mut pending = false;
     if let Err(err) = res {
         let code = win32_err_code(&err);
         if code != ERROR_IO_PENDING.0 {
@@ -439,6 +464,22 @@ fn overlapped_write(
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe broken"));
             }
             return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        pending = true;
+    }
+
+    if pending {
+        let events = [ev, shared.close_event_raw()];
+        // SAFETY: Both event handles remain valid while `self`/`shared` is borrowed.
+        let wait = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
+        if wait.0 == WAIT_OBJECT_0.0 + 1 || shared.closed.load(Ordering::Acquire) {
+            // SAFETY: Cancel and drain the pending overlapped I/O before `overlapped`/`buf` leave scope.
+            unsafe {
+                let _ = CancelIoEx(shared.raw(), Some(&overlapped));
+                let mut transferred = 0u32;
+                let _ = GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true);
+            }
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"));
         }
     }
 
