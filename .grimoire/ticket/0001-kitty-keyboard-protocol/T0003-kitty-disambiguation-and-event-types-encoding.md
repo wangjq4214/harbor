@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0057](../../spec/0057-transport-gated-kitty-keyboard-protocol.md), GitHub Issue #161, [ADR 0117](../../adr/0117-transport-gated-kitty-keyboard-protocol.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -27,9 +27,9 @@ Implement Kitty keyboard encoding for Flag `1` (Disambiguate escape codes) and F
 
 ## Acceptance
 
-- [ ] `CSI ? u` advertises up to `1 | 2` (`3`), masking out unimplemented bits `4 | 8 | 16` even if pushed by an application.
-- [ ] Exhaustive encoder unit tests verify Flag `1` disambiguation (`Ctrl+a`, `Shift+Enter`, `Escape`, `Tab`, `Backspace`, modified arrows/F-keys/keypad) and Flag `2` press/repeat/release (`:2`, `:3`) transitions.
-- [ ] With flags `== 0`, all existing legacy xterm input tests pass byte-for-byte.
+- [x] `CSI ? u` advertises up to `1 | 2` (`3`), masking out unimplemented bits `4 | 8 | 16` even if pushed by an application.
+- [x] Exhaustive encoder unit tests verify Flag `1` disambiguation (`Ctrl+a`, `Shift+Enter`, `Escape`, `Tab`, `Backspace`, modified arrows/F-keys/keypad) and Flag `2` press/repeat/release (`:2`, `:3`) transitions.
+- [x] With flags `== 0`, all existing legacy xterm input tests pass byte-for-byte.
 
 ## Out of Scope
 
