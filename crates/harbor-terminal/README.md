@@ -84,10 +84,10 @@ use harbor_terminal::{
 
 fn send_enter(terminal: &mut Terminal) -> anyhow::Result<()> {
     terminal.handle_event(TerminalEvent::Keyboard(
-        TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Enter,
-            modifiers: TerminalModifiers::default(),
-        },
+        TerminalKeyboardEvent::key_down(
+            TerminalKey::Enter,
+            TerminalModifiers::default(),
+        ),
     ))
 }
 ```
