@@ -207,7 +207,7 @@ class ReportTests(unittest.TestCase):
                 if arguments[:2] == ["cargo", "clean"]:
                     self.assertEqual(
                         arguments,
-                        ["cargo", "clean", "--locked", "--workspace", "--target-dir", str(out / "build")],
+                        ["cargo", "clean", "--locked", "--release", "--workspace", "--target-dir", str(out / "build")],
                     )
                     return ""
                 self.assertEqual(arguments[:2], ["cargo", "build"])

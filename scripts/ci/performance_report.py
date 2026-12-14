@@ -204,7 +204,7 @@ def build(root, out, label, probe):
     try:
         example.parent.mkdir(parents=True, exist_ok=True)
         example.write_bytes(probe)
-        command(["cargo", "clean", "--locked", "--workspace",
+        command(["cargo", "clean", "--locked", "--release", "--workspace",
                  "--target-dir", str(out / "build")],
                 cwd=root, log=out / f"clean-{label}.log")
         command(["cargo", "build", "--locked", "--release", "-p", "harbor-terminal",
