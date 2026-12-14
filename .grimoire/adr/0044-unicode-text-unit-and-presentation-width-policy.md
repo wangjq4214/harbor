@@ -2,8 +2,8 @@
 
 **Status:** Completed
 **Date:** 2026-09-26
-**Superseded in part by:** [ADR 0073](./0073-session-history-accounting-and-text-unit-overflow.md), only the unqualified source-text retention of exceptionally large text units beyond a fixed protective limit. This newly approved exception is not implemented; ordinary unit/width/fallback policy remains applicable.
-**Refined by:** [ADR 0105](./0105-two-cell-sequence-promotion-wraps-with-decawm-disabled.md), the implemented sequence-promotion exception (integrated runtime acceptance pending) that wraps right-edge two-cell sequence promotion even with DECAWM disabled.
+- Only the unqualified source-text retention of exceptionally large text units beyond a fixed protective limit is superseded in part by [ADR 0073](./0073-session-history-accounting-and-text-unit-overflow.md) and parameterized by [ADR 0075](./0075-calibrated-history-and-text-unit-limits.md).
+**Refined by:** [ADR 0105](./0105-two-cell-sequence-promotion-wraps-with-decawm-disabled.md), which wraps right-edge two-cell sequence promotion even with DECAWM disabled.
 
 ## Context
 

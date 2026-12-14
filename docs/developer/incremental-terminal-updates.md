@@ -3,7 +3,7 @@
 ## Scope and source snapshot
 
 - Date: 2026-10-27.
-- Contract: [spec 0045](../../.grimoire/spec/0045-mutation-revisions-and-incremental-terminal-updates.md), [ADR 0094](../../.grimoire/adr/0094-mutation-revisions-and-incremental-terminal-updates.md).
+- Contract: [ADR 0094](../../.grimoire/adr/0094-mutation-revisions-and-incremental-terminal-updates.md).
 - Base revision: `ef1cde4`; implementation and verification are uncommitted changes on that base. No commit or release acceptance is implied.
 - Dirty implementation scope: `crates/harbor-terminal/src/{lib,model,normal_buf,screen,pointer,update,revision,snapshot,update_tests}.rs`; configuration candidate ownership; existing core/palette/history/terminal and renderer fixture migrations; the pipeline test's adapter diagnostic; `examples/update_projection.rs`. Documentation scope: terminal concepts/embedding/security, session ownership, this record and the linked spec/ADR. The implementation plan is `.grimoire/plans/0058-incremental-terminal-updates.md` (local, ignored by existing repository policy).
 - Inline review/check covered the complete production/test diff and new files, update consumers, configuration candidates, cache/overflow mutation paths, public ownership changes and spec R1–R5. No confirmed remaining product blocker was found. Remaining evidence/gate limitations below prevent a claim of complete acceptance.

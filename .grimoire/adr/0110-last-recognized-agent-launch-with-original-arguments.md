@@ -1,33 +1,20 @@
-# Last Recognized Agent Launch with Original Arguments
+# Session Preset Quick Save, Agent Relaunch, and Safe Configuration Writes
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-11-04
-**Sources:** Owner refinement correction: copy original agent arguments, remember the last agent rather than require it to remain running, and defer virtual-environment support.
-**Supersedes:** [ADR 0109](./0109-environment-aware-project-presets-and-recognized-agents.md) for running-at-save-time eligibility, first-version virtual-environment scope and mandatory fresh-agent-session semantics. Original arguments govern resume behavior; Harbor adds no resume options.
+**Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0057](./0057-windows-installation-and-portable-isolation.md).
 
 ## Context
 
-Limiting recognition to an agent still running when Save is opened loses the useful launch recipe after that agent exits. Starting only a bare default agent command also loses the owner's selected launch options. The owner explicitly requests the most recent agent invocation with its original arguments and narrows the first version by deferring virtual environments.
+Quick-saving a session as a reusable preset must capture useful project/agent context even after an agent exits without scraping live shell environments, silently guessing unknown directories, or clobbering user comments and concurrent edits in `config.toml`.
 
 ## Decision
 
-Remember the most recent recognized invocation of a supported agent (pi, Codex, Claude Code or OpenCode), including its original launch arguments, for reuse by project preset saving. The agent does not need to remain running at save time. This is a bounded agent-launch record, not general command-history persistence or arbitrary last-command replay.
-
-The owner confirms that the last-agent record is scoped to the current terminal and execution environment, not shared across tabs or SSH hosts. Ordinary commands do not overwrite it. The project directory captured for saving is the current directory at save initiation, not implicitly the directory of the earlier agent invocation.
-
-Preserve the meaning of original agent arguments: existing conversation-resume options remain effective, rather than forcing a fresh session; Harbor does not add resume options. Credentials are not directly persisted. On detecting suspected password/token arguments, require user handling rather than silently dropping them and claiming the complete invocation was saved. This policy does not claim that every possible secret can be detected.
-
-Defer virtual-environment detection and activation from the current delivery scope. Execution-context recognition for local/WSL/SSH project launches remains the selected direction. Guided shell integration, explicit save confirmation and non-destructive selected-file persistence remain applicable.
-
-### Coverage and unknown-state handling confirmed 2026-11-04
-
-The owner selects local pwsh, WSL bash and direct-SSH bash for the first version, excluding multi-layer nesting. Missing or unusable execution-context/current-directory recognition must be explicit and correctable; the old silent fallback to the initial directory is not acceptable for project preset capture. This supersedes that capture fallback in [ADR 0108](./0108-explicit-session-preset-snapshots-and-safe-configuration-writes.md), not ADR 0106's separate local named-launch directory precedence.
+- **Last recognized agent launch with original arguments:** Record the most recent recognized invocation of supported agents (`pi`, Codex, Claude Code, OpenCode) scoped to the terminal and execution environment (isolated across tabs and SSH hosts; ordinary commands do not overwrite it). The agent need not still be running at save time; original arguments (including resume flags) are preserved without adding synthetic resume options. Virtual-environment recognition/activation is deferred.
+- **First-version environment scope & explicit unknown handling:** Support local `pwsh`, WSL `bash`, and direct-SSH `bash` (excluding multi-layer nesting), using guided shell integration and the current directory at save initiation. When execution environment or current directory is unknown/unusable, display the gap and allow user correction rather than silently substituting the session's initial directory.
+- **Credential & environment protection:** Do not scrape the inherited system or running shell environment; existing configured overrides are excluded by default unless explicitly opted in. Suspected password/token arguments require explicit user handling rather than silent persistence or silent removal claiming an exact copy. Environment values must not leak into logs or diagnostics.
+- **Conflict-safe, comment-preserving configuration writes:** Only final user confirmation in the in-window overlay writes the new preset into the process-selected configuration file (`harbor.portable` writes only beside the executable, never `~/.harbor/config.toml`). Preserve unrelated settings and comments, reject duplicate preset names, and fail visibly on external file modification, invalid content, or write failure while retaining user input for retry.
 
 ## Consequences
 
-- Recognition must retain relevant launch information beyond process exit. The concrete observation mechanism is not selected here, and arbitrary commands or wrappers are not assumed reliably recognizable.
-- Last-agent selection is isolated by terminal and execution environment; arbitrary command history is neither persisted nor replayed.
-- Original resume arguments supersede the earlier mandatory-fresh-session rule. Sensitive argument handling must be visible and must not turn a modified invocation into a claimed exact copy.
-- First-version support is local pwsh, bash inside WSL, and bash reached through a direct SSH connection. Multi-layer nested execution environments are deferred.
-- If the execution environment or current directory cannot be recognized, show that limitation and allow correction; do not silently substitute the source session's initial directory.
-- This is a requirements-direction change, not a claim that capture or relaunch has been implemented or verified.
+- Preset saving never silently persists guessed recipes, overwrites external `config.toml` edits, or leaks configured/captured secrets.

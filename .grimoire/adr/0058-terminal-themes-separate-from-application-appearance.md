@@ -1,6 +1,6 @@
 # Terminal Themes Separate from Application Appearance
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-10-14
 **Sources:** User clarification during default Catppuccin Mocha refinement: themes should apply only to the terminal, while the overall application should have only day and night modes.
 

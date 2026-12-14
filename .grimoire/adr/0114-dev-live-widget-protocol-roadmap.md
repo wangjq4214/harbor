@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Date:** 2026-12-11
-**Related:** [ADR 0001](./0001-widget-crate-separation.md), [ADR 0029](./0029-widget-store-state-action-boundary.md), [ADR 0113](./0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md)
+**Related:** [ADR 0113](./0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md)
 
 ## Context
 

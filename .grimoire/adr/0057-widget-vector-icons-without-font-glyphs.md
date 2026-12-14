@@ -1,13 +1,13 @@
 # Reusable Widget Vector Icons Without Font Glyphs
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-10-14
 
 ## Context
 
 The application side rail currently paints terminal, unread, new-terminal, and close marks using text in `crates/harbor-app/src/ui.rs`. The existing `harbor-widget::IconButton` also uses a text glyph rather than an independent icon component. The user accepted the recommendation to introduce a reusable vector icon component with size and color controls, using an existing SVG outline icon collection instead of system-installed icon fonts.
 
-This extends the generic widget visual capabilities established in [ADR 0003](./0003-widget-independent-pipeline.md). Image/path icons were deferred from the original tab delivery in [Spec 0010](../spec/0010-desktop-terminal-tabs-and-view-macro.md); this is a subsequent capability, not a claim that the original tab delivery required it.
+This extends generic widget rendering with vector icons; image/path icons were deferred from the initial tab delivery.
 
 ## Decision
 

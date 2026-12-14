@@ -1,26 +1,21 @@
-# Root-Composable Escape and Quiet Configuration Notices
+# Root-Composable Portal Escape and Quiet Three-Second Notices
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-10-15
-**Sources:** User refinement request and subsequent explicit approval of the proposed Portal semantics, notification classification, interaction rules, and spec-only route.
-**Supersedes in part:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md), only mandatory user-facing feedback for missing configuration files and routine successful/no-change reloads. Strict candidate acceptance and actionable ignored-setting, failure and restart-required reports remain unchanged.
+**Supersedes in part:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md) (quiet notification policy for absent files and routine reloads); [ADR 0064](./0064-widget-and-application-component-ownership.md) (notification auto-expiry override, formerly ADR 0071).
 **Related:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md).
 
 ## Context
 
-The main-window UI currently renders `configuration_result` as a `TextLabel` beneath the terminal in `crates/harbor-app/src/ui.rs`. The application composes reload summaries, warnings and failures in `src/shell.rs`. The user rejects the bottom presentation and wants a reusable escape capability rather than a configuration-specific placement workaround.
+Rendering configuration notices below the terminal consumed terminal space, and keeping error notifications permanently visible cluttered the workspace. Harbor needed a reusable root-level overlay escape plus quiet, auto-expiring top-right floating notices.
 
 ## Decision
 
-Provide a reusable Portal-like escape component that can be composed at the application root. Content is declared in the component tree but presented in a root-level overlay, outside its original parent's layout and clipping, without consuming terminal space. Build the notification component on this capability rather than a configuration-specific placement workaround.
-
-Configuration notifications use a non-modal floating presentation at the top right, replacing the bottom notice. An absent configuration file must not produce a user-facing notice: startup uses defaults, while a missing file during live reload retains the last accepted configuration. Routine successful/no-change reloads and ordinary automatic recovery/system fallback remain silent. Notify when requested configuration did not take effect, a change requires restart, observation is unavailable, or an unrecovered failure needs attention; repeated identical problems must not flood notifications.
-
-Silence is a presentation policy, not permission to change strict acceptance, install defaults during a rejected live reload, or disguise failure as success. Existing explicit ignored-setting and failure reporting remains actionable under this boundary; ordinary fallback does not mean every configuration mistake is silently repaired.
+- **Reusable `Portal` escape:** `harbor-widget` provides a root-composable `Portal` component whose declared content renders in a root-level overlay outside parent layout and clipping without consuming terminal space.
+- **Quiet notification policy:** Floating configuration notices render non-modally at top-right without focus theft. Absent configuration files (startup uses defaults; live reload retains accepted config), routine successful/no-change reloads, and ordinary fallback remain silent. Notify only when requested config failed to apply, a change requires restart, watching is unavailable, or an unrecovered failure needs attention; suppress duplicate error floods.
+- **Three-second auto-expiry (including errors):** All main-window floating notices—including actionable errors and unrecovered-failure notices—automatically close after three seconds (manual early dismissal remains available). Repeated identical errors do not extend the timer or resurrect after expiry.
+- **Silence/expiry is presentation only:** Neither quiet suppression nor 3-second auto-close relaxes strict candidate acceptance or disguises a rejected reload as success.
 
 ## Consequences
 
-- Escape capability and notification presentation are separate reusable concepts; configuration-specific reporting is a consumer.
-- Removing the bottom notice must not merely relocate every existing diagnostic into a noisy floating feed.
-- Portal semantics and the notification policy are confirmed; API spelling, visual styling, and internal overlay machinery are not selected by this decision. Existing strict acceptance, confidentiality, watcher availability and compensation-failure obligations remain applicable.
-- This records the settled direction only. It is not a spec, implementation plan, implementation or runtime acceptance claim.
+- Escape capability (`Portal`) and notification presentation stay reusable in `harbor-widget`, while eligibility, deduplication, and 3-second lifecycle stay application-owned.

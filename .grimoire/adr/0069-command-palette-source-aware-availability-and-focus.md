@@ -1,25 +1,20 @@
-# Command Palette Source-Aware Availability and Focus
+# Command Palette Source-Aware Availability, Focus, and Disabled Items
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-10-18
-**Sources:** [Issue #156](https://github.com/wangjq4214/harbor/issues/156); the user's approval of the proposed first-delivery palette direction and Spec → Slice endpoint on 2026-10-18.
-**Related:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0029](./0029-widget-store-state-action-boundary.md), [ADR 0064](./0064-widget-and-application-component-ownership.md), [ADR 0065](./0065-layered-widget-text-input.md).
-**Superseded by:** [ADR 0078](./0078-command-palette-disabled-items-without-reasons.md), only the reason-display requirement in decision 2; all other decisions remain applicable.
+**Related:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0064](./0064-widget-and-application-component-ownership.md).
 
 ## Context
 
-The command registry and shared typed execution path already exist. Shortcut routing deliberately permits some commands to pass input through: copy-or-interrupt without selection and primary-buffer scrolling in an alternate screen. A palette introduces a different source: an Enter used to select an unavailable action must not become terminal input. Execution can also change the appropriate focus target, including opening search, activating a new tab or opening paste confirmation.
+Shortcuts allow context-sensitive commands (such as `terminal.copy-or-interrupt` without selection or primary scrolling in alt-screen) to pass through to the PTY, whereas selecting an unavailable command in the command palette must never leak navigation/Enter input to the PTY. Execution must also honor each command's resulting focus destination.
 
 ## Decision
 
-1. Keep the palette application-owned and reuse the existing command registry, typed dispatcher and Host execution. Reuse the widget text editor rather than add a palette-specific editor. These apply the existing ownership decisions, not a second command system.
-2. Share command availability facts across palette presentation and command invocation, while retaining source-specific routing semantics. A palette-visible but currently unavailable command is disabled with a reason and is rechecked before execution. Palette rejection never falls back to sending its confirmation/navigation input to the PTY. Existing shortcut pass-through behavior remains unchanged; copy-or-interrupt remains palette-hidden.
-3. Closing/cancelling the palette restores terminal focus and eligible terminal IME behavior. Executing an action respects that action's resulting focus destination rather than unconditionally refocusing the previously active terminal. Search enters the search field, tab creation/activation enters the resulting terminal, and paste confirmation retains its existing cross-window input gate and focus policy.
-4. Palette query edits, navigation, IME confirmation/cancellation and execution input must remain separate from terminal input. IME composition uses the reusable editor contract; confirming a candidate must not also execute an action.
+1. **Reuse application command infrastructure and widget text input:** Keep the palette application-owned, sharing `AppCommand` registry, availability, and Host-owned dispatcher execution alongside `harbor-widget` text editing rather than building a second command or editor system.
+2. **Source-aware availability without PTY leakage or reason text:** Share availability state between shortcuts and palette, while keeping shortcut `PassThrough` unchanged (`terminal.copy-or-interrupt` stays palette-hidden). Unavailable palette-visible commands render visibly disabled without displaying reason text or hover tooltips, are revalidated before execution, and never forward palette navigation/Enter input to the PTY.
+3. **Result-aware focus restoration:** Cancelling/closing the palette restores terminal focus and eligible IME behavior. Executing an action routes focus to that action's destination (e.g., search field, activated tab's terminal, or confirmation overlay) rather than unconditionally refocusing the prior terminal.
+4. **Isolate IME composition:** Palette query editing and IME candidate confirmation/cancellation remain isolated from terminal input and must not trigger action execution on IME commit.
 
 ## Consequences
 
-- Availability is not equivalent to a shortcut's `Consumed`/`PassThrough` result; presentation, invocation revalidation and input routing must agree without conflating these concepts.
-- Palette commands do not bypass terminal clipboard authorization, confirmation windows or Host-owned effects.
-- Tests must observe actual queue/execution counts, focus destinations and PTY writes, with Windows runtime evidence for native focus/IME behavior.
-- This records approved constraints, not implementation or acceptance. Opening chord, matching rules, first-delivery command scope and detailed verification belong in the requirements contract, not a second architectural policy record.
+- Command availability and shortcut `PassThrough` stay cleanly decoupled without leaking palette keystrokes to the PTY.

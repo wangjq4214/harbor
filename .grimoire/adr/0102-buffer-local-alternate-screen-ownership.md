@@ -2,7 +2,6 @@
 
 **Status:** Completed
 **Date:** 2026-10-31
-**Supersedes in part:** [ADR 0019](./0019-alternate-screen-buffer-isolation.md), only the whole-Screen swap implementation primitive; per-buffer cursor/pen/modes and observable alternate-screen semantics remain unchanged.
 
 ## Context
 

@@ -1,8 +1,8 @@
 # History calibration protocol
 
-This is optional measurement guidance for [Spec 0031 R4–R6](../../.grimoire/spec/0031-bounded-history-and-performance-budgets.md). The former calibration ticket is retired; the [Spec 0031 result summary](../../.grimoire/spec/0031-bounded-history-and-performance-budgets.md#delivery-and-closure-summary) preserves its results and closure disposition. Procedures are not results. The [profiling guide](profiling.md) explains DHAT and lifecycle attribution.
+This is optional measurement guidance for bounded history and performance calibration (issue #166). The calibrated limits and rationale live in [ADR 0075](../../.grimoire/adr/0075-calibrated-history-and-text-unit-limits.md) and [configuration](../../docs/app/configuration.md#history-limits). Procedures are not results. The [profiling guide](profiling.md) explains DHAT and lifecycle attribution.
 
-**Closure:** [Spec 0031's result summary](../../.grimoire/spec/0031-bounded-history-and-performance-budgets.md#delivery-and-closure-summary) retains the calibration rationale, implemented values and limited Windows outcomes. The owner adopted ADR 0075 and waived remaining measurements/acceptance for closure. Raw issue captures were deleted; this protocol remains optional future guidance, not proof of results or an outstanding task.
+**Closure:** [ADR 0075](../../.grimoire/adr/0075-calibrated-history-and-text-unit-limits.md) retains the calibration rationale and adopted limits. The owner adopted ADR 0075 and waived remaining measurements/acceptance for closure. Raw issue captures were deleted; this protocol remains optional future guidance, not proof of results or an outstanding task.
 
 Resource categories and standard commands are documented in the [testing guide](testing.md). `just test-perf` runs only release diagnostics, not desktop/font acceptance.
 
@@ -69,7 +69,7 @@ python -B -m unittest discover -s scripts/tests -v
 
 ## Required host matrix and phases
 
-Execute every row in two topologies when reusing this protocol for future measurements: **A:** one visible session, no hidden sessions; **B:** four retained sessions, one visible/active and three hidden, with each session receiving the declared output. Repeat each complete scenario at least three times, preserving per-run samples rather than only a favorable pooled statistic. Hidden sessions must remain retained, not minimized extra windows or panes. Pane capability remains separate under [#158](https://github.com/wangjq4214/harbor/issues/158); the former deferred pane-measurement ticket was retired after the [owner-approved waiver](../../.grimoire/spec/0031-bounded-history-and-performance-budgets.md#waived-work-and-retained-limitations).
+Execute every row in two topologies when reusing this protocol for future measurements: **A:** one visible session, no hidden sessions; **B:** four retained sessions, one visible/active and three hidden, with each session receiving the declared output. Repeat each complete scenario at least three times, preserving per-run samples rather than only a favorable pooled statistic. Hidden sessions must remain retained, not minimized extra windows or panes. Pane capability remains separate under [#158](https://github.com/wangjq4214/harbor/issues/158); the former deferred pane-measurement ticket was retired after the owner-approved closure waiver.
 
 | Scenario | Input/action and phase boundaries |
 | --- | --- |

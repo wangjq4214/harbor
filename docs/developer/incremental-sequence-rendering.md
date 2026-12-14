@@ -1,6 +1,6 @@
 # Incremental Sequence rendering verification
 
-Implementation/evidence for [spec 0048](../../.grimoire/spec/0048-incremental-emoji-sequence-rendering.md), preserving [spec 0020](../../.grimoire/spec/0020-color-emoji-sequence-presentation.md) and the scalar-atlas/update contracts.
+Implementation/evidence for incremental emoji sequence rendering ([`crates/harbor-terminal/src/render/sequence.rs`](../../crates/harbor-terminal/src/render/sequence.rs)), preserving [ADR 0054](../../.grimoire/adr/0054-color-emoji-offscreen-presentation.md) and the scalar-atlas/update contracts.
 
 ## Scope and implementation
 
