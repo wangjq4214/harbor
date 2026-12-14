@@ -964,6 +964,11 @@ impl TerminalWidgetBridge {
         if let BridgeBackend::Remote { handle, .. } = &self.backend {
             handle.clear_images();
         }
+        if let Some(renderer) = &self.renderer
+            && let Ok(mut renderer) = renderer.lock()
+        {
+            renderer.clear_images();
+        }
     }
 
     /// Advance one Host-admitted resize for an unpublished allocation.
@@ -1067,6 +1072,10 @@ fn draw_local_projection<'pass>(
             tracing::warn!("terminal projection preparation rejected; update retained");
             return;
         }
+        renderer.retain_images(|id, _rev| term.image_data(id).is_some());
+        renderer.prepare_images(gpu, &update.image_placements, |id, _rev| {
+            term.image_data(id)
+        });
         Some(update)
     } else {
         None
@@ -1127,6 +1136,19 @@ fn draw_remote_projection<'pass>(
             tracing::warn!("remote terminal projection preparation rejected");
             return;
         }
+        renderer.retain_images(|id, rev| {
+            state
+                .images
+                .get(&id)
+                .is_some_and(|(cached_rev, _)| *cached_rev == rev)
+        });
+        renderer.prepare_images(gpu, &projection.image_placements, |id, rev| {
+            state
+                .images
+                .get(&id)
+                .filter(|(cached_rev, _)| *cached_rev == rev)
+                .map(|(_, img)| Arc::clone(img))
+        });
         state.last_prepared_update_id = Some(update_id);
         state.last_viewport = Some((viewport, target.scale_factor));
         state.dirty = false;

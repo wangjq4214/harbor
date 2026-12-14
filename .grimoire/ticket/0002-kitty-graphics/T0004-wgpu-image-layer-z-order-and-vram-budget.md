@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0058](../../spec/0058-transport-gated-static-kitty-graphics.md), GitHub Issues #163 and #177, [ADR 0118](../../adr/0118-transport-gated-static-kitty-graphics.md), [ADR 0045](../../adr/0045-gpu-independent-terminal-core-boundary.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,9 +28,9 @@ Add an isolated `ImageLayer` inside `TerminalRenderPipeline` (`renderer` feature
 
 ## Acceptance
 
-- [ ] `ImageLayer` renders below-text (`z < 0`) and above-text (`z >= 0`) placements in deterministic order with accurate cell geometry and pane-bounds clipping.
-- [ ] GPU texture residency stays strictly `<= 128 MiB`, evicting LRU textures and reclaiming textures on image deletion, pane close, or detach.
-- [ ] `harbor-terminal` builds both with `--no-default-features` and with `--features renderer`, and renderer/GPU tests pass.
+- [x] `ImageLayer` renders below-text (`z < 0`) and above-text (`z >= 0`) placements in deterministic order with accurate cell geometry and pane-bounds clipping.
+- [x] GPU texture residency stays strictly `<= 128 MiB`, evicting LRU textures and reclaiming textures on image deletion, pane close, or detach.
+- [x] `harbor-terminal` builds both with `--no-default-features` and with `--features renderer`, and renderer/GPU tests pass.
 
 ## Out of Scope
 

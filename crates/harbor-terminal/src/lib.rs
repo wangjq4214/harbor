@@ -62,8 +62,8 @@ pub use parser::TerminalParser;
 pub use pointer::PointerInteraction;
 #[cfg(feature = "renderer")]
 pub use render::{
-    Background, Cursor, Decoration, Scrollbar, Selection, TerminalGpuAccess,
-    TerminalRenderPipeline, Text, UploadMode, UploadPlan, UploadPolicy,
+    Background, Cursor, Decoration, ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES, Scrollbar, Selection,
+    TerminalGpuAccess, TerminalRenderPipeline, Text, UploadMode, UploadPlan, UploadPolicy,
     alpha_mode_supports_transparency,
 };
 pub use screen::{

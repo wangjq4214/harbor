@@ -1,6 +1,8 @@
 use super::box_drawing::BoxDrawing;
+use super::image::ImageLayer;
 use crate::TerminalProjection;
 use crate::damage::DirtyRange;
+use crate::graphics::{DecodedImage, ImagePlacementDescriptor};
 use crate::model::UpdateDamage;
 use crate::render::{
     Background, Cursor, Decoration, RenderViewport, Scrollbar, Selection, TerminalGpuAccess, Text,
@@ -17,6 +19,7 @@ pub struct TerminalRenderPipeline {
     boxes: BoxDrawing,
     decoration: Decoration,
     highlights: super::highlight::Highlights,
+    images: ImageLayer,
     selection: Selection,
     cursor: Cursor,
     scrollbar: Scrollbar,
@@ -117,6 +120,7 @@ impl TerminalRenderPipeline {
         let cursor =
             Cursor::new_with_pipeline(gpu, Arc::clone(&colored_quad_pipeline), palette.cursor);
         let scrollbar = Scrollbar::new(gpu, snap, &viewport);
+        let images = ImageLayer::new(gpu.device(), gpu.format());
 
         Ok(Self {
             viewport,
@@ -125,6 +129,7 @@ impl TerminalRenderPipeline {
             boxes,
             decoration,
             highlights: super::highlight::Highlights::new(gpu, colored_quad_pipeline),
+            images,
             selection,
             cursor,
             scrollbar,
@@ -238,6 +243,7 @@ impl TerminalRenderPipeline {
             self.boxes.invalidate_projection();
             self.decoration.invalidate_projection();
             self.highlights.invalidate_projection();
+            self.images.invalidate_draws();
             self.selection.invalidate_projection();
             self.cursor.invalidate_projection();
         }
@@ -274,6 +280,32 @@ impl TerminalRenderPipeline {
         spans: &[crate::read_model::CellSpan],
     ) {
         self.highlights.prepare(gpu, spans, self.viewport);
+    }
+
+    /// Uploads missing static Kitty images within the `128 MiB` VRAM LRU cache and stages quads.
+    pub fn prepare_images(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        descriptors: &[ImagePlacementDescriptor],
+        resolve_image: impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
+    ) {
+        self.images
+            .prepare(gpu, descriptors, &self.viewport, resolve_image);
+    }
+
+    /// Drops cached GPU textures whose `(image_id, revision)` are no longer live.
+    pub fn retain_images(&mut self, keep: impl FnMut(u32, u64) -> bool) {
+        self.images.retain_images(keep);
+    }
+
+    /// Releases all GPU-resident image textures and staged quads.
+    pub fn clear_images(&mut self) {
+        self.images.clear();
+    }
+
+    /// Total GPU texture memory currently resident in `ImageLayer`.
+    pub fn image_vram_bytes(&self) -> usize {
+        self.images.vram_bytes()
     }
 
     /// Prepare every retained GPU layer from one coherent, read-only engine update.
@@ -318,10 +350,12 @@ impl TerminalRenderPipeline {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
         self.background.draw(pass);
+        self.images.draw_below_text(pass);
         self.highlights.draw(pass);
         self.boxes.draw(pass);
         self.text.draw(pass);
         self.decoration.draw(pass);
+        self.images.draw_above_text(pass);
         self.selection.draw(pass);
         self.cursor.draw(pass);
         self.scrollbar.draw(pass);

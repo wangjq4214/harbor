@@ -466,12 +466,26 @@ impl<T: bytemuck::Pod> VertexBuffer<T> {
         if self.count == 0 {
             return;
         }
+        self.draw_range(pass, pipeline, bind_group, 0, self.count);
+    }
+
+    pub(crate) fn draw_range(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        pipeline: &wgpu::RenderPipeline,
+        bind_group: Option<&wgpu::BindGroup>,
+        start: u32,
+        count: u32,
+    ) {
+        if count == 0 {
+            return;
+        }
         pass.set_pipeline(pipeline);
         if let Some(bind_group) = bind_group {
             pass.set_bind_group(0, bind_group, &[]);
         }
         pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw(0..self.count, 0..1);
+        pass.draw(start..start + count, 0..1);
     }
 }
 
