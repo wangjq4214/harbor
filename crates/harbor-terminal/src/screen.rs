@@ -794,6 +794,32 @@ impl Screen {
         self.active.cursor.set_application_keypad(enabled);
     }
 
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        self.active.cursor.modes.kitty_keyboard.active_effective()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kitty_keyboard_raw_flags(&self) -> u8 {
+        self.active.cursor.modes.kitty_keyboard.active_raw()
+    }
+
+    pub fn push_kitty_keyboard_flags(&mut self, flags: usize) {
+        self.active.cursor.modes.kitty_keyboard.push(flags);
+    }
+
+    pub fn pop_kitty_keyboard_flags(&mut self, count: usize) {
+        self.active.cursor.modes.kitty_keyboard.pop(count);
+    }
+
+    pub fn set_kitty_keyboard_flags(&mut self, flags: usize, mode: usize) {
+        self.active.cursor.modes.kitty_keyboard.set(flags, mode);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kitty_keyboard_stack_len(&self) -> usize {
+        self.active.cursor.modes.kitty_keyboard.len()
+    }
+
     pub(crate) fn ordinary_present_eligible(&self) -> bool {
         self.synchronized_output.ordinary_present_eligible()
     }

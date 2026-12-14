@@ -274,4 +274,22 @@ fn client_and_server_messages_round_trip_all_variants() {
         let decoded: ServerMessage = read_message(&mut &buf[..]).unwrap();
         assert_eq!(decoded, msg);
     }
+
+    let mut modes_dto = TerminalProjectionDto::from_projection(
+        Terminal::new_headless(2, 4)
+            .read_update(Instant::now())
+            .projection(),
+        true,
+        Instant::now(),
+    );
+    modes_dto.input_modes.kitty_keyboard_flags = 31;
+    let msg = ServerMessage::TerminalUpdate {
+        session_id: SessionIdDto(7),
+        update_id: 9,
+        projection: modes_dto,
+    };
+    let mut buf = Vec::new();
+    write_message(&mut buf, &msg).unwrap();
+    let decoded: ServerMessage = read_message(&mut &buf[..]).unwrap();
+    assert_eq!(decoded, msg);
 }

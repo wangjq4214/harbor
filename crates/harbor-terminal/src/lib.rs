@@ -50,7 +50,10 @@ pub use layout::RenderViewport;
 pub use model::should_confirm_multiline;
 pub use model::{DirtyRange, HyperlinkId, TextUnitOverflow, UnderlineStyle};
 pub use model::{
-    InputModes, MouseEncoding, MouseTrackingMode, PasteDisposition, TerminalSize, TerminalSnapshot,
+    IMPLEMENTED_KITTY_KEYBOARD_FLAGS, InputModes, KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
+    KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS, KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,
+    KITTY_KEYBOARD_FLAG_REPORT_EVENTS, KITTY_KEYBOARD_FLAG_REPORT_TEXT, KITTY_KEYBOARD_FLAGS_MASK,
+    MouseEncoding, MouseTrackingMode, PasteDisposition, TerminalSize, TerminalSnapshot,
     UpdateDamage, safe_preview_line,
 };
 pub use normal_buf::NormalBuf;

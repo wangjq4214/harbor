@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0057](../../spec/0057-transport-gated-kitty-keyboard-protocol.md), GitHub Issue #161, [ADR 0117](../../adr/0117-transport-gated-kitty-keyboard-protocol.md), [ADR 0102](../../adr/0102-buffer-local-alternate-screen-ownership.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,11 +29,11 @@ Implement Kitty keyboard protocol CSI negotiation (`CSI ? u`, `CSI > flags u`, `
 
 ## Acceptance
 
-- [ ] `CSI > flags u` pushes onto the active buffer stack, `CSI < [n] u` pops `n` (default `1`, clamping to empty), and `CSI = flags ; mode u` updates the active top (pushing if empty) for modes `1`, `2`, `3`.
-- [ ] `CSI ? u` responds with `CSI ? <active & IMPLEMENTED_KITTY_KEYBOARD_FLAGS> u` (verified `0` in `T0001`) and masks stored/reported bits strictly to `1..=31`.
-- [ ] Entering the alternate screen starts with an empty alternate stack while leaving primary intact; exiting restores primary's stack.
-- [ ] `RIS` (`ESC c`) resets the active stack; stack capacity is bounded against unbounded memory growth.
-- [ ] Unit tests in `crates/harbor-terminal` pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal`.
+- [x] `CSI > flags u` pushes onto the active buffer stack, `CSI < [n] u` pops `n` (default `1`, clamping to empty), and `CSI = flags ; mode u` updates the active top (pushing if empty) for modes `1`, `2`, `3`.
+- [x] `CSI ? u` responds with `CSI ? <active & IMPLEMENTED_KITTY_KEYBOARD_FLAGS> u` (verified `0` in `T0001`) and masks stored/reported bits strictly to `1..=31`.
+- [x] Entering the alternate screen starts with an empty alternate stack while leaving primary intact; exiting restores primary's stack.
+- [x] `RIS` (`ESC c`) resets the active stack; stack capacity is bounded against unbounded memory growth.
+- [x] Unit tests in `crates/harbor-terminal` pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal`.
 
 ## Out of Scope
 

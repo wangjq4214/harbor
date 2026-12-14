@@ -504,6 +504,22 @@ pub enum MouseEncoding {
     SgrPixel,
 }
 
+/// Kitty keyboard progressive enhancement flag bits (Spec 0057 / ADR 0117).
+pub const KITTY_KEYBOARD_FLAG_DISAMBIGUATE: u8 = 1 << 0;
+pub const KITTY_KEYBOARD_FLAG_REPORT_EVENTS: u8 = 1 << 1;
+pub const KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES: u8 = 1 << 2;
+pub const KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS: u8 = 1 << 3;
+pub const KITTY_KEYBOARD_FLAG_REPORT_TEXT: u8 = 1 << 4;
+/// Bitmask of all 5 defined Kitty keyboard progressive enhancement flags (`1..=31`).
+pub const KITTY_KEYBOARD_FLAGS_MASK: u8 = KITTY_KEYBOARD_FLAG_DISAMBIGUATE
+    | KITTY_KEYBOARD_FLAG_REPORT_EVENTS
+    | KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES
+    | KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS
+    | KITTY_KEYBOARD_FLAG_REPORT_TEXT;
+/// Strictly masks advertised (`CSI ? u`) and active (`InputModes`) Kitty keyboard flags
+/// to implemented progressive enhancement bits.
+pub const IMPLEMENTED_KITTY_KEYBOARD_FLAGS: u8 = 0;
+
 /// Lightweight snapshot of terminal modes that affect input encoding.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InputModes {
@@ -515,6 +531,7 @@ pub struct InputModes {
     pub mouse_utf8: bool,
     pub mouse_urxvt: bool,
     pub mouse_sgr_pixel: bool,
+    pub kitty_keyboard_flags: u8,
 }
 
 impl InputModes {

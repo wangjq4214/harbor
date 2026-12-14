@@ -807,7 +807,8 @@ impl Encode for InputModes {
         self.mouse_sgr.encode(out)?;
         self.mouse_utf8.encode(out)?;
         self.mouse_urxvt.encode(out)?;
-        self.mouse_sgr_pixel.encode(out)
+        self.mouse_sgr_pixel.encode(out)?;
+        self.kitty_keyboard_flags.encode(out)
     }
 }
 impl Decode for InputModes {
@@ -821,6 +822,7 @@ impl Decode for InputModes {
             mouse_utf8: bool::decode(input)?,
             mouse_urxvt: bool::decode(input)?,
             mouse_sgr_pixel: bool::decode(input)?,
+            kitty_keyboard_flags: u8::decode(input)?,
         })
     }
 }
