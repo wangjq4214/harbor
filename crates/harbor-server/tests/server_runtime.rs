@@ -373,3 +373,73 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
 
     server.join().expect("server clean shutdown");
 }
+
+#[test]
+fn detach_after_input_burst_drains_buffered_client_messages() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").expect("write initial empty config");
+
+    let pipe = unique_pipe("detach-drain");
+    let server = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        config_path_override: Some(config_path),
+        enable_tray: false,
+    })
+    .expect("spawn server");
+
+    let (rx, mut writer, session_id, mut proj) = connect_attach(&pipe);
+    let ready_marker = "HARBOR_DRAIN_READY";
+    send_line(&mut writer, session_id, &format!("echo {ready_marker}"));
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            ready_marker,
+            Duration::from_secs(10),
+        ),
+        "expected ready marker, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    // Burst many TerminalInput messages followed immediately by Detach and pipe close
+    // without draining server replies, forcing server-side writes to fail mid-burst.
+    let padding = "a".repeat(180);
+    send_line(
+        &mut writer,
+        session_id,
+        &format!("$null = '{padding}'; echo ('HARBOR_DETACH_' + 'DRAIN_OK')"),
+    );
+    write_message(&mut writer, &ClientMessage::Detach).expect("send detach");
+    writer.close();
+    drop(writer);
+    drop(rx);
+
+    let status = wait_for_status(&pipe, Duration::from_secs(3), |s| !s.attached);
+    assert_eq!(status.tab_count, 1);
+    assert!(!status.attached);
+
+    let (rx, mut writer, reattached_session, mut proj) = connect_attach(&pipe);
+    assert_eq!(reattached_session, session_id);
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "HARBOR_DETACH_DRAIN_OK",
+            Duration::from_secs(8),
+        ),
+        "expected full input burst before detach to execute, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    write_message(&mut writer, &ClientMessage::QuitServer).expect("send quit");
+    writer.close();
+    drop(writer);
+    drop(rx);
+
+    server.join().expect("server clean shutdown");
+}

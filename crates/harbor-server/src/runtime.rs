@@ -66,12 +66,17 @@ struct AttachedClient {
     id: u64,
     writer: PipeWriter,
     reader_thread: Option<JoinHandle<()>>,
+    write_broken: bool,
 }
 
 impl AttachedClient {
     fn send(&mut self, msg: &ServerMessage) -> bool {
+        if self.write_broken {
+            return false;
+        }
         if let Err(err) = write_message(&mut self.writer, msg) {
             tracing::warn!(%err, client_id = self.id, "failed to write IPC message to client");
+            self.write_broken = true;
             return false;
         }
         true
@@ -188,17 +193,17 @@ struct ServerState {
 }
 
 impl ServerState {
+    fn has_writable_client(&self) -> bool {
+        self.attached.as_ref().is_some_and(|c| !c.write_broken)
+    }
+
     fn send(&mut self, msg: &ServerMessage) -> bool {
         let Some(client) = self.attached.as_mut() else {
             return false;
         };
-        if client.send(msg) {
-            return true;
-        }
-        if let Some(dead) = self.attached.take() {
-            dead.close();
-        }
-        false
+        // Keep the reader half open after a write failure so buffered ClientMessages
+        // (e.g. TerminalInput + Detach) finish draining before disconnect cleanup.
+        client.send(msg)
     }
 
     fn send_error_notice(&mut self, message: String) {
@@ -214,7 +219,7 @@ impl ServerState {
                 let _ = client.send(&ServerMessage::LastTabClosed);
                 client.close();
             }
-        } else if changed && self.attached.is_some() {
+        } else if changed && self.has_writable_client() {
             let topology = self.workspace.topology();
             let title = self.workspace.active_window_title();
             if self.send(&ServerMessage::WorkspaceTopologyChanged(topology)) {
@@ -282,6 +287,9 @@ impl ServerState {
                     let _ = reply.send(HandshakeOutcome::FocusedExisting);
                     return;
                 }
+                if let Some(dead) = self.attached.take() {
+                    dead.close();
+                }
 
                 if let Err(err) = self.workspace.ensure_default_tab(&self.control_tx) {
                     tracing::error!(%err, "failed to create default tab on attach");
@@ -337,6 +345,7 @@ impl ServerState {
                     id: client_id,
                     writer,
                     reader_thread,
+                    write_broken: false,
                 };
                 let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
                 if client.send(&snapshot) {
@@ -487,9 +496,9 @@ impl ServerState {
     }
 
     fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
-        let outcome = self
-            .workspace
-            .drain_session_output(session_id, self.attached.is_some(), now);
+        let outcome =
+            self.workspace
+                .drain_session_output(session_id, self.has_writable_client(), now);
         if outcome.more_pending {
             let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
         }
@@ -517,9 +526,9 @@ impl ServerState {
 
     fn handle_pty_exited(&mut self, session_id: SessionIdDto, now: Instant) {
         // Drain any remaining buffered output before closing the pane.
-        let outcome = self
-            .workspace
-            .drain_session_output(session_id, self.attached.is_some(), now);
+        let outcome =
+            self.workspace
+                .drain_session_output(session_id, self.has_writable_client(), now);
         if let Some(msg) = outcome.terminal_update
             && self.send(&msg)
         {
@@ -691,7 +700,7 @@ fn run_server_loop(
         let now = Instant::now();
         for msg in state
             .workspace
-            .poll_pending_resizes(state.attached.is_some(), now)
+            .poll_pending_resizes(state.has_writable_client(), now)
         {
             if !state.send(&msg) {
                 break;
