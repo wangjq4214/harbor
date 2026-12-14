@@ -50,8 +50,10 @@ pub struct WorkspaceUiController {
     >,
     search_focus: FocusHandle,
     palette_focus: FocusHandle,
+    disconnect_focus: FocusHandle,
     allocation: TerminalAllocationMailbox,
-    pub(crate) pane_allocations: crate::pane_layout::PaneAllocations,
+    #[doc(hidden)]
+    pub pane_allocations: crate::pane_layout::PaneAllocations,
 }
 
 impl WorkspaceUiController {
@@ -67,6 +69,7 @@ impl WorkspaceUiController {
             pane_focus: Default::default(),
             search_focus: FocusHandle::new(),
             palette_focus: FocusHandle::new(),
+            disconnect_focus: FocusHandle::new(),
             allocation: TerminalAllocationMailbox::new(),
             pane_allocations: Default::default(),
         }
@@ -167,6 +170,10 @@ impl WorkspaceUiController {
 
     pub fn palette_focus(&self) -> FocusHandle {
         self.palette_focus
+    }
+
+    pub fn disconnect_focus(&self) -> FocusHandle {
+        self.disconnect_focus
     }
 
     pub fn allocation_observer(&self) -> LayoutObserver {
@@ -279,7 +286,8 @@ impl WorkspaceUiController {
             .entry(binding.session)
             .or_default()
     }
-    pub(crate) fn pane_focused(&self, binding: crate::tab_manager::PaneBinding) {
+    #[doc(hidden)]
+    pub fn pane_focused(&self, binding: crate::tab_manager::PaneBinding) {
         if self.tabs.state.read().snapshots.iter().any(|tab| {
             tab.active && tab.binding.workspace == binding.workspace && tab.binding != binding
         }) {

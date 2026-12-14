@@ -12,12 +12,15 @@ use harbor_widget::{
     ComponentExt as _, ConstrainedBox, CrossAxisAlignment, DecoratedBox, Expanded, Flexible,
     FocusScope, Icon, Insets, KeyChord, LucideIcon, MainAxisAlignment, Padding, Portal, Row,
     ScrollView, Separator, ShortcutMap, Stack, ThemeProvider,
-    input::event::{Key, Modifiers, UiEvent},
-    input::event_ctx::{EventCtx, EventHandled},
-    layout::{BoxConstraints, Rect, Size},
-    scene::primitive::{Color, Primitive},
-    text::TextMetrics,
-    view::{BuildCx, PrimitiveLeaf, View},
+    input::event::{Key, Modifiers},
+    scene::primitive::Color,
+    view::{BuildCx, View},
+};
+#[cfg(test)]
+use harbor_widget::{
+    input::event::UiEvent,
+    layout::{Rect, Size},
+    scene::primitive::Primitive,
 };
 use std::sync::Arc;
 
@@ -148,7 +151,7 @@ fn panel(
     harbor_widget::view! {
         Portal::new().keyed(format!("confirmation-{generation}")) => {
             Stack::new() => {
-                View::leaf(ConfirmationBarrier);
+                View::leaf(crate::appearance::ModalPointerBarrier);
                 Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
                     ConstrainedBox::new().max_width(600.0).max_height(520.0) => {
                         FocusScope::new().modal(true) => {
@@ -259,38 +262,6 @@ enum OverlayShortcut {
     Confirm,
     ScrollLines(f32),
     ScrollPage(f32),
-}
-
-/// Transparent modal pointer barrier: leaves the terminal backdrop undimmed while
-/// preventing outside clicks/scrolls from activating background panes or rails.
-#[derive(Clone)]
-struct ConfirmationBarrier;
-
-impl PrimitiveLeaf for ConfirmationBarrier {
-    fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            0.0
-        };
-        let height = if constraints.max.height.is_finite() {
-            constraints.max.height
-        } else {
-            0.0
-        };
-        constraints.constrain(Size::new(width, height))
-    }
-
-    fn paint_primitives(&self, _rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
-        Vec::new()
-    }
-
-    fn handle_event(&self, event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
-        match event {
-            UiEvent::Pointer(_) | UiEvent::PointerBoundary(_) => EventHandled::Handled,
-            _ => EventHandled::Ignored,
-        }
-    }
 }
 
 #[cfg(test)]

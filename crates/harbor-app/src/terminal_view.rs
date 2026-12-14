@@ -23,8 +23,6 @@ use harbor_widget::widgets::external_surface::{ExternalInputFn, ExternalSurface}
 
 use harbor_widget::layout::{Point, Rect};
 use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::Color;
-use harbor_widget::{BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, DecoratedBox};
 
 /// Converts widget external-draw geometry into a terminal-owned [`RenderTarget`].
 pub(crate) fn render_target_from_context(context: &ExternalDrawContext) -> RenderTarget {
@@ -414,6 +412,21 @@ impl RemoteTerminalHandle {
                 .as_ref()
                 .map(|(_, p, _)| Arc::clone(&p.snapshot))
         })
+    }
+
+    /// Returns a cloned copy of the latest projection, if any.
+    pub fn latest_projection(&self) -> Option<harbor_terminal::TerminalProjection> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.projection.as_ref().map(|(_, p, _)| p.clone()))
+    }
+
+    /// Marks the bridge dirty so the next draw re-prepares against current renderer state.
+    pub fn mark_dirty(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dirty = true;
+        }
     }
 
     /// Updates search highlight spans projected by the server.
@@ -1051,7 +1064,8 @@ pub fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
 }
 
 /// Attach product focus intent without making the generic surface interpret pane IDs.
-pub(crate) fn terminal_widget_with_focus(
+#[doc(hidden)]
+pub fn terminal_widget_with_focus(
     bridge: TerminalWidgetBridge,
     focused: impl Fn() + 'static,
     geometry: impl Fn() -> Option<(RenderTarget, TextMetrics)> + 'static,
@@ -1120,35 +1134,6 @@ pub(crate) fn schedule_demand_for_terminal(
         redraw_now: demand.redraw_now,
         deadline: demand.deadline,
         ordinary_present_eligible: demand.ordinary_present_eligible,
-    }
-}
-
-/// Product appearance for the main Harbor terminal.
-pub struct TerminalDecorationPreset;
-
-impl TerminalDecorationPreset {
-    pub fn decoration() -> BoxDecoration {
-        let shadow = BoxShadow::new()
-            .try_color(Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.10,
-            })
-            .expect("product shadow color is finite")
-            .try_offset(Point::new(0.0, 1.0))
-            .expect("product shadow offset is finite")
-            .try_blur_radius(1.0)
-            .expect("product shadow blur is finite and non-negative");
-        BoxDecoration::new()
-            .border_radius(
-                BorderRadius::all(8.0).expect("product radius is finite and non-negative"),
-            )
-            .shadow(shadow)
-    }
-
-    pub fn container() -> DecoratedBox {
-        DecoratedBox::new(Self::decoration()).clip_behavior(ClipBehavior::AntiAlias)
     }
 }
 

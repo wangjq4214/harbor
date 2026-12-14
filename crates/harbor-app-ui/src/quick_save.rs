@@ -99,7 +99,7 @@ fn review_divider(key: &'static str) -> View {
 }
 
 /// A label stays closer to its field than to the next field or section.
-pub(super) fn review_field(label: &str, field: View) -> View {
+pub(super) fn review_field(label: &str, field: impl harbor_widget::IntoChildView) -> View {
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)

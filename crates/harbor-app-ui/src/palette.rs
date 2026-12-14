@@ -182,7 +182,7 @@ pub(crate) fn render(
         .unwrap_or(1)
         .max(1);
     let entries_count = entries.len();
-    let input = View::deferred(input.keyed(format!("palette-editor-{generation}")));
+    let input = input.keyed(format!("palette-editor-{generation}"));
     let visible = entries.len().min(5);
     let row_height = palette.row_height.clone();
     let scroll = palette.scroll.clone();
@@ -229,7 +229,8 @@ pub(crate) fn render(
                                                 context,
                                                 profiles_revision,
                                                 input,
-                                            );
+                                            )
+                                            .keyed(format!("profile-input-row-{generation}"));
                                         } else {
                                             input;
                                         }
@@ -317,7 +318,7 @@ pub(crate) fn render(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn profile_input_row(
+fn profile_input_row<I: Component + Clone + 'static>(
     cx: &BuildCx,
     controller: &WorkspaceUiController,
     palette: &PaletteState,
@@ -325,8 +326,8 @@ fn profile_input_row(
     snapshots: &[TabSnapshot],
     context: Option<CommandContext>,
     revision: u64,
-    input: View,
-) -> View {
+    input: I,
+) -> impl Component + use<I> {
     let generation = palette.generation;
     let back = controller.dispatcher();
     let confirm = controller.clone();
@@ -348,7 +349,7 @@ fn profile_input_row(
         .unwrap_or_default();
     // A separate component owns button hooks; command/profile levels cannot
     // shift the parent palette's retained ScrollView hook sequence.
-    let input_row = move |_cx: &mut BuildCx| {
+    move |_cx: &mut BuildCx| {
         let back = back.clone();
         let confirm = confirm.clone();
         let back = popup_icon_button(LucideIcon::ArrowLeft, style.clone())
@@ -378,8 +379,7 @@ fn profile_input_row(
                 }
             }
         }
-    };
-    View::deferred(input_row.keyed(format!("profile-input-row-{generation}")))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,7 +395,7 @@ fn palette_entry_row(
     snapshots: &[TabSnapshot],
     context: CommandContext,
     foreground: Color,
-) -> View {
+) -> impl Component + use<> {
     let generation = palette.generation;
     let profiles_level = palette.level == PaletteLevel::Profiles;
     let disabled = palette.invocation.is_some()
@@ -409,15 +409,12 @@ fn palette_entry_row(
         .foreground(foreground)
         .expect("valid color")
         .ellipsis();
-    let shortcuts = if profiles_level {
-        View::deferred(
-            TextLabel::new(entry.id.clone())
-                .foreground(foreground)
-                .expect("valid color"),
-        )
-    } else {
-        shortcut_badges(bindings, entry.command, foreground)
-    };
+    let profile_id_label = profiles_level.then(|| {
+        TextLabel::new(entry.id.clone())
+            .foreground(foreground)
+            .expect("valid color")
+    });
+    let shortcuts = (!profiles_level).then(|| shortcut_badges(bindings, entry.command, foreground));
     let row = harbor_widget::view! {
         Row::new().cross_axis_alignment(CrossAxisAlignment::Center) => {
             View::leaf(PaletteRowHeight { shortcut_rows });
@@ -428,7 +425,11 @@ fn palette_entry_row(
                 bottom: 0.0,
                 left: 12.0,
             }) => {
-                shortcuts;
+                if let Some(profile_id_label) = profile_id_label {
+                    profile_id_label;
+                } else if let Some(shortcuts) = shortcuts {
+                    shortcuts;
+                }
             }
         }
     };
@@ -473,11 +474,11 @@ fn palette_entry_row(
                 None => content,
             }
         });
-    View::deferred(region.keyed(if profiles_level {
+    region.keyed(if profiles_level {
         format!("palette-row-{generation}-{}-{profiles_revision}", entry.id)
     } else {
         format!("palette-row-{generation}-{}", entry.id)
-    }))
+    })
 }
 
 fn palette_footer(

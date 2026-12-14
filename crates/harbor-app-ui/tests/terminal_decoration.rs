@@ -1,4 +1,4 @@
-use harbor_app::terminal_view::*;
+use harbor_app_ui::workspace::TerminalDecorationPreset;
 use harbor_widget::layout::{Point, Rect, Size};
 use harbor_widget::renderer::Viewport;
 use harbor_widget::runtime::Runtime;

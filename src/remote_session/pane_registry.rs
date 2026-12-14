@@ -1,0 +1,560 @@
+//! Remote pane GPU/font registry, topology projection, and allocation synchronization.
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::Result;
+use harbor_app::pane_layout::PaneLayout;
+use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
+use harbor_app::terminal_view::{
+    RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
+};
+use harbor_app::workspace::WorkspaceUiController;
+use harbor_config::{FontSettings, Palette};
+use harbor_ipc::protocol::{
+    ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
+};
+use harbor_terminal::{
+    Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
+    TerminalSize, TextMetrics, load_system_fonts, read_model::CellSpan,
+};
+use harbor_widget::scene::primitive::ExternalDrawId;
+use harbor_widget::winit::{SharedGpu, WinitWindowHost};
+use harbor_widget::{SplitAxis, SplitController};
+
+use super::ipc_slot::{IpcSessionSlot, send_via_slot};
+use crate::ipc_client::IpcClient;
+use crate::window_helpers::format_window_title;
+
+pub(super) struct RemotePaneEntry {
+    pub(super) draw_id: ExternalDrawId,
+    pub(super) bridge: TerminalWidgetBridge,
+    pub(super) remote: RemoteTerminalHandle,
+    last_sent_size: Option<TerminalSize>,
+    last_sent_geom: Option<(f32, (u32, u32), harbor_widget::layout::Rect)>,
+}
+
+pub(super) struct RemotePaneRegistry {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    font_settings: FontSettings,
+    metrics: TextMetrics,
+    palette: Palette,
+    backdrop_available: bool,
+    topology: WorkspaceTopologyDto,
+    panes: HashMap<SessionIdDto, RemotePaneEntry>,
+    next_draw_id: u64,
+    writer: Arc<Mutex<Option<IpcClient>>>,
+    input_gate: Arc<AtomicBool>,
+}
+
+impl RemotePaneRegistry {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        gpu: &SharedGpu,
+        format: wgpu::TextureFormat,
+        font_settings: FontSettings,
+        palette: Palette,
+        backdrop_available: bool,
+        topology: WorkspaceTopologyDto,
+        writer: Arc<Mutex<Option<IpcClient>>>,
+        input_gate: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        Self::from_device_queue(
+            gpu.device().clone(),
+            gpu.queue().clone(),
+            format,
+            font_settings,
+            palette,
+            backdrop_available,
+            topology,
+            writer,
+            input_gate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_device_queue(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        font_settings: FontSettings,
+        palette: Palette,
+        backdrop_available: bool,
+        topology: WorkspaceTopologyDto,
+        writer: Arc<Mutex<Option<IpcClient>>>,
+        input_gate: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let fonts = load_system_fonts(&font_settings)?;
+        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        Ok(Self {
+            device,
+            queue,
+            format,
+            font_settings,
+            metrics,
+            palette,
+            backdrop_available,
+            topology,
+            panes: HashMap::new(),
+            next_draw_id: 1,
+            writer,
+            input_gate,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn metrics(&self) -> TextMetrics {
+        self.metrics
+    }
+
+    pub(super) fn backdrop_available(&self) -> bool {
+        self.backdrop_available
+    }
+
+    fn alloc_draw_id(&mut self) -> ExternalDrawId {
+        let id = ExternalDrawId::new(self.next_draw_id);
+        self.next_draw_id += 1;
+        id
+    }
+
+    pub(super) fn apply_config(&mut self, palette: Palette, next_fonts: FontSettings) {
+        self.palette = palette;
+        if next_fonts == self.font_settings {
+            return;
+        }
+        let fonts = match load_system_fonts(&next_fonts) {
+            Ok(fonts) => fonts,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load updated terminal fonts");
+                return;
+            }
+        };
+        self.metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        self.font_settings = next_fonts;
+
+        let mut first_fonts = Some(fonts);
+        for entry in self.panes.values_mut() {
+            entry.last_sent_size = None;
+            entry.last_sent_geom = None;
+            let Some(renderer_arc) = entry.bridge.renderer() else {
+                continue;
+            };
+            let Ok(mut renderer) = renderer_arc.lock() else {
+                continue;
+            };
+            let pane_fonts = match first_fonts.take() {
+                Some(fonts) => Ok(fonts),
+                None => load_system_fonts(&self.font_settings),
+            };
+            let Ok(pane_fonts) = pane_fonts else {
+                continue;
+            };
+            let projection = entry
+                .remote
+                .latest_projection()
+                .unwrap_or_else(|| default_projection(self.backdrop_available));
+            let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+            if let Err(err) = renderer.replace_fonts(gpu, pane_fonts, &projection) {
+                tracing::warn!(%err, "failed to reload remote pane fonts");
+            } else {
+                entry.remote.mark_dirty();
+            }
+        }
+    }
+
+    pub(super) fn apply_workspace_snapshot(
+        &mut self,
+        topology: WorkspaceTopologyDto,
+        sessions: Vec<SessionSnapshotDto>,
+        surface_size: (u32, u32),
+        logical_width: f64,
+        workspace_ui: &WorkspaceUiController,
+    ) -> Result<()> {
+        let now = Instant::now();
+        let mut session_map: HashMap<SessionIdDto, SessionSnapshotDto> =
+            sessions.into_iter().map(|s| (s.session_id, s)).collect();
+
+        let live_ids = collect_topology_session_ids(&topology);
+        self.retain_live_panes(&live_ids);
+
+        for sid in &live_ids {
+            let initial = session_map.remove(sid).and_then(|s| {
+                let update_id = s.update_id;
+                s.projection
+                    .into_projection(None, now)
+                    .ok()
+                    .map(|(p, blink)| (update_id, p, blink))
+            });
+            self.ensure_pane_entry(*sid, initial, surface_size)?;
+        }
+
+        self.topology = topology;
+        self.sync_ui_from_topology(workspace_ui, logical_width);
+        Ok(())
+    }
+
+    pub(super) fn apply_topology_changed(
+        &mut self,
+        topology: WorkspaceTopologyDto,
+        surface_size: (u32, u32),
+        logical_width: f64,
+        workspace_ui: &WorkspaceUiController,
+    ) {
+        let live_ids = collect_topology_session_ids(&topology);
+        self.retain_live_panes(&live_ids);
+        for sid in &live_ids {
+            if let Err(err) = self.ensure_pane_entry(*sid, None, surface_size) {
+                tracing::warn!(%err, "failed to create remote pane entry");
+            }
+        }
+        self.topology = topology;
+        self.sync_ui_from_topology(workspace_ui, logical_width);
+    }
+
+    fn retain_live_panes(&mut self, live_ids: &[SessionIdDto]) {
+        self.panes.retain(|sid, entry| {
+            let keep = live_ids.contains(sid);
+            if !keep {
+                entry.bridge.retire();
+            }
+            keep
+        });
+    }
+
+    fn ensure_pane_entry(
+        &mut self,
+        session_id: SessionIdDto,
+        initial: Option<(u64, TerminalProjection, bool)>,
+        surface_size: (u32, u32),
+    ) -> Result<()> {
+        if let Some(entry) = self.panes.get(&session_id) {
+            if let Some((update_id, proj, blink)) = initial {
+                entry.remote.apply_projection(update_id, proj, blink);
+            }
+            return Ok(());
+        }
+
+        let draw_id = self.alloc_draw_id();
+        let fonts = load_system_fonts(&self.font_settings)?;
+        let (init_update_id, init_proj, init_blink) =
+            initial.unwrap_or_else(|| (0, default_projection(self.backdrop_available), true));
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let renderer = TerminalRenderPipeline::new(
+            gpu,
+            (surface_size.0.max(1), surface_size.1.max(1)),
+            fonts,
+            self.metrics,
+            &init_proj,
+        )?;
+
+        let event_ipc = Arc::clone(&self.writer);
+        let on_event = Arc::new(move |event: TerminalEvent| {
+            send_via_slot(
+                &event_ipc,
+                &ClientMessage::TerminalInput { session_id, event },
+            );
+        });
+
+        let ack_ipc = Arc::clone(&self.writer);
+        let on_ack = Arc::new(move |update_id: u64| {
+            if update_id == 0 {
+                return;
+            }
+            send_via_slot(
+                &ack_ipc,
+                &ClientMessage::AcknowledgeUpdate {
+                    session_id,
+                    update_id,
+                },
+            );
+        });
+
+        let sync_ipc = Arc::clone(&self.writer);
+        let on_sync = Arc::new(move || {
+            send_via_slot(&sync_ipc, &ClientMessage::RequestFullSync { session_id });
+        });
+
+        let (bridge, remote) = TerminalWidgetBridge::new_remote(
+            draw_id,
+            Some(renderer),
+            Arc::clone(&self.input_gate),
+            on_event,
+            on_ack,
+            on_sync,
+        );
+        if init_update_id > 0 {
+            remote.apply_projection(init_update_id, init_proj, init_blink);
+        } else {
+            remote.apply_projection(0, init_proj, init_blink);
+            send_via_slot(&self.writer, &ClientMessage::RequestFullSync { session_id });
+        }
+
+        self.panes.insert(
+            session_id,
+            RemotePaneEntry {
+                draw_id,
+                bridge,
+                remote,
+                last_sent_size: None,
+                last_sent_geom: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn sync_ui_from_topology(&self, workspace_ui: &WorkspaceUiController, logical_width: f64) {
+        let mut snapshots = Vec::with_capacity(self.topology.tabs.len());
+        let mut active_bridge = None;
+        let mut active_layout = None;
+        let mut live_sessions = Vec::new();
+
+        for tab in &self.topology.tabs {
+            let active = self.topology.active_tab == Some(tab.id);
+            let focused_session =
+                find_session_for_pane(&tab.tree, tab.focused_pane).unwrap_or(SessionIdDto(0));
+            let draw_id = self
+                .panes
+                .get(&focused_session)
+                .map(|p| p.draw_id)
+                .unwrap_or_else(|| ExternalDrawId::new(1));
+            let binding = PaneBinding {
+                workspace: TabId(tab.id.0),
+                pane: PaneId(tab.focused_pane.0),
+                session: SessionId(focused_session.0),
+            };
+            if active {
+                active_bridge = self.panes.get(&focused_session).map(|p| p.bridge.clone());
+                active_layout =
+                    build_pane_layout(TabId(tab.id.0), &tab.tree, tab.maximized_pane, &self.panes);
+            }
+            for sid in collect_tree_sessions(&tab.tree) {
+                live_sessions.push(SessionId(sid.0));
+            }
+            snapshots.push(TabSnapshot {
+                id: TabId(tab.id.0),
+                binding,
+                title: tab.title.clone(),
+                working_directory: None,
+                shell_integration: None,
+                unread: tab.unread,
+                draw_id,
+                active,
+            });
+        }
+
+        workspace_ui.sync_remote_panes(
+            snapshots,
+            active_bridge,
+            active_layout,
+            &live_sessions,
+            logical_width,
+        );
+    }
+
+    pub(super) fn sync_pane_allocations(
+        &mut self,
+        workspace_ui: &WorkspaceUiController,
+        host: &WinitWindowHost,
+        ipc: &IpcSessionSlot,
+    ) {
+        let viewport = host.viewport();
+        let scale = viewport.scale_factor;
+        let surface = viewport.physical_size;
+        workspace_ui.publish_pane_input_metrics(scale, surface, self.metrics);
+
+        let allocations = workspace_ui.pane_allocations();
+        let mut resizes = Vec::new();
+        let mut geometries = Vec::new();
+
+        for alloc in allocations {
+            let sid = SessionIdDto(alloc.binding.session.0);
+            let Some(entry) = self.panes.get_mut(&sid) else {
+                continue;
+            };
+            let Some((target, size)) =
+                terminal_target_and_size(alloc.rect, scale, surface, &self.metrics)
+            else {
+                continue;
+            };
+            if entry.last_sent_size != Some(size) {
+                entry.last_sent_size = Some(size);
+                resizes.push(PaneResizeDto {
+                    session_id: sid,
+                    rows: size.rows,
+                    cols: size.cols,
+                });
+            }
+            let geom_key = (scale, surface, alloc.rect);
+            if entry.last_sent_geom != Some(geom_key) {
+                entry.last_sent_geom = Some(geom_key);
+                geometries.push(PaneGeometryDto {
+                    session_id: sid,
+                    allocation_origin: target.allocation_origin,
+                    allocation_size: target.allocation_size,
+                    surface_size: target.surface_size,
+                    scale_factor: target.scale_factor,
+                    cell_width: self.metrics.cell_width,
+                    line_height: self.metrics.line_height,
+                    ascent: self.metrics.ascent,
+                    underline_position: self.metrics.underline_position,
+                    underline_thickness: self.metrics.underline_thickness,
+                    strikethrough_position: self.metrics.strikethrough_position,
+                    strikethrough_thickness: self.metrics.strikethrough_thickness,
+                });
+            }
+        }
+
+        if !geometries.is_empty() {
+            ipc.send(&ClientMessage::SetPaneGeometry(geometries));
+        }
+        if !resizes.is_empty() {
+            ipc.send(&ClientMessage::ResizePanes(resizes));
+        }
+    }
+
+    pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
+        let active = self.topology.active_tab?;
+        let tab = self.topology.tabs.iter().find(|t| t.id == active)?;
+        find_session_for_pane(&tab.tree, tab.focused_pane)
+    }
+
+    pub(super) fn active_window_title(&self) -> String {
+        if let Some(active) = self.topology.active_tab
+            && let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active)
+        {
+            return format_window_title(&tab.title);
+        }
+        "Harbor".to_owned()
+    }
+
+    pub(super) fn is_session_live(&self, id: SessionId) -> bool {
+        self.active_session_id()
+            .is_some_and(|active| active.0 == id.0 && self.panes.contains_key(&active))
+    }
+
+    pub(super) fn get(&self, id: &SessionIdDto) -> Option<&RemotePaneEntry> {
+        self.panes.get(id)
+    }
+
+    pub(super) fn set_highlight_spans(
+        &self,
+        session_id: &SessionIdDto,
+        spans: Vec<(u64, usize, usize)>,
+    ) {
+        if let Some(entry) = self.panes.get(session_id) {
+            let converted: Vec<CellSpan> = spans
+                .into_iter()
+                .map(|(row, start_col, end_col)| CellSpan {
+                    row: row as usize,
+                    start_col,
+                    end_col,
+                })
+                .collect();
+            entry.remote.set_highlight_spans(converted);
+        }
+    }
+
+    pub(super) fn clear_highlight_spans(&self, session_id: &SessionIdDto) {
+        if let Some(entry) = self.panes.get(session_id) {
+            entry.remote.set_highlight_spans(Vec::new());
+        }
+    }
+}
+
+fn default_projection(backdrop_available: bool) -> TerminalProjection {
+    let mut terminal = Terminal::new_headless(24, 80);
+    terminal.set_backdrop_available(backdrop_available);
+    terminal.read_update(Instant::now()).projection().clone()
+}
+
+fn collect_topology_session_ids(topology: &WorkspaceTopologyDto) -> Vec<SessionIdDto> {
+    let mut ids = Vec::new();
+    for tab in &topology.tabs {
+        ids.extend(collect_tree_sessions(&tab.tree));
+    }
+    ids
+}
+
+fn collect_tree_sessions(node: &PaneNodeDto) -> Vec<SessionIdDto> {
+    match node {
+        PaneNodeDto::Leaf { session_id, .. } => vec![*session_id],
+        PaneNodeDto::Split { first, second, .. } => {
+            let mut out = collect_tree_sessions(first);
+            out.extend(collect_tree_sessions(second));
+            out
+        }
+    }
+}
+
+fn find_session_for_pane(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdDto> {
+    match node {
+        PaneNodeDto::Leaf {
+            pane_id,
+            session_id,
+        } if *pane_id == target => Some(*session_id),
+        PaneNodeDto::Leaf { .. } => None,
+        PaneNodeDto::Split { first, second, .. } => {
+            find_session_for_pane(first, target).or_else(|| find_session_for_pane(second, target))
+        }
+    }
+}
+
+fn build_pane_layout(
+    tab_id: TabId,
+    node: &PaneNodeDto,
+    maximized: Option<PaneIdDto>,
+    panes: &HashMap<SessionIdDto, RemotePaneEntry>,
+) -> Option<PaneLayout> {
+    if let Some(max_pane) = maximized {
+        let sid = find_session_for_pane(node, max_pane)?;
+        let entry = panes.get(&sid)?;
+        return Some(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: tab_id,
+                pane: PaneId(max_pane.0),
+                session: SessionId(sid.0),
+            },
+            bridge: entry.bridge.clone(),
+        });
+    }
+    match node {
+        PaneNodeDto::Leaf {
+            pane_id,
+            session_id,
+        } => {
+            let entry = panes.get(session_id)?;
+            Some(PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: tab_id,
+                    pane: PaneId(pane_id.0),
+                    session: SessionId(session_id.0),
+                },
+                bridge: entry.bridge.clone(),
+            })
+        }
+        PaneNodeDto::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let first = build_pane_layout(tab_id, first, None, panes)?;
+            let second = build_pane_layout(tab_id, second, None, panes)?;
+            let axis = match axis {
+                SplitAxisDto::Horizontal => SplitAxis::Horizontal,
+                SplitAxisDto::Vertical => SplitAxis::Vertical,
+            };
+            Some(PaneLayout::Split {
+                axis,
+                ratio: SplitController::new(*ratio),
+                first: Box::new(first),
+                second: Box::new(second),
+            })
+        }
+    }
+}
