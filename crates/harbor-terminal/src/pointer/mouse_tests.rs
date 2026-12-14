@@ -192,6 +192,7 @@ fn mouse_all_buttons_modifiers_and_event_codes() {
                     alt: bits & 2 != 0,
                     meta: bits & 4 != 0,
                     ctrl: bits & 8 != 0,
+                    ..TerminalModifiers::default()
                 };
                 for (phase, code, release) in [
                     (TerminalPointerPhase::Down, identity, false),
@@ -341,6 +342,7 @@ fn mouse_wheels_both_units_signs_order_modifiers_and_multiplicity() {
                             alt: true,
                             meta: true,
                             ctrl: true,
+                            ..TerminalModifiers::default()
                         });
                 t.handle_event(TerminalEvent::Pointer(pointer)).unwrap();
                 let expected = codes

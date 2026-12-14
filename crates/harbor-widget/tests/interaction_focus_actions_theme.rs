@@ -193,16 +193,16 @@ fn focus_scope_uses_explicit_order_and_focus_handles() {
     );
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let first_fiber = runtime.input().focused().expect("first focus target");
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let second_fiber = runtime.input().focused().expect("second focus target");
     assert_ne!(
         first_fiber, second_fiber,
@@ -228,28 +228,28 @@ fn tab_traversal_skips_external_surface_in_both_directions() {
     );
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let first = runtime.input().focused().expect("first ordinary tab stop");
     assert!(runtime.drain_external_input().is_empty());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let second = runtime.input().focused().expect("second ordinary tab stop");
     assert_ne!(second, first);
     assert!(runtime.drain_external_input().is_empty());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
             shift: true,
             ..Modifiers::default()
         },
-    }));
+    )));
 
     assert_eq!(runtime.input().focused(), Some(first));
     assert!(runtime.drain_external_input().is_empty());
@@ -267,14 +267,14 @@ fn focus_wrapper_delegates_keyboard_activation_to_its_child() {
     );
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Enter,
+        Modifiers::default(),
+    )));
 
     assert_eq!(activations.load(Ordering::SeqCst), 1);
 }
@@ -285,15 +285,15 @@ fn focus_wrapper_contributes_one_logical_tab_stop() {
     runtime.set_root(Focus::new().child(Button::text("Wrapped")).tab_order(-10));
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let first = runtime.input().focused().expect("wrapper receives focus");
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
 
     assert_eq!(runtime.input().focused(), Some(first));
 }
@@ -312,10 +312,10 @@ fn non_focusable_wrapper_skips_tab_but_preserves_subtree_pointer_activation() {
     );
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
 
     assert!(runtime.input().focused().is_none());
     runtime.dispatch(pointer(Point::new(10.0, 10.0), PointerPhase::Down));
@@ -333,10 +333,10 @@ fn root_traversal_enters_a_nested_focus_scope() {
     );
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
 
     assert!(runtime.input().focused().is_some());
 }
@@ -389,10 +389,10 @@ fn removing_the_focused_child_uses_a_fallback_in_the_same_scope() {
     });
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     let removed_target = runtime.input().focused().expect("target is focused");
 
     show_target.set(false);
@@ -439,27 +439,27 @@ fn shortcuts_claim_exact_chords_and_invoke_nearest_actions_provider() {
     runtime.update(now());
     assert!(runtime.input().focused().is_none());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: Modifiers {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        Modifiers {
             ctrl: true,
             ..Modifiers::default()
         },
-    }));
+    )));
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: Key::Character('t'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Character('t'),
+        Modifiers::default(),
+    )));
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: Modifiers {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        Modifiers {
             ctrl: true,
             shift: true,
             ..Modifiers::default()
         },
-    }));
+    )));
     assert_eq!(
         invocations.load(Ordering::SeqCst),
         1,
@@ -489,10 +489,10 @@ fn shortcut_outcome_controls_focused_delivery() {
         runtime.update(now());
         assert!(runtime.focus_first_focusable());
 
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Enter,
+            Modifiers::default(),
+        )));
 
         assert_eq!(clicked.load(Ordering::SeqCst), clicked_after);
     }
@@ -520,13 +520,13 @@ fn keyboard_shortcut_restores_focus_visible_modality() {
     runtime.dispatch(pointer(Point::new(10.0, 10.0), PointerPhase::Up));
     runtime.update(now());
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: Modifiers {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        Modifiers {
             ctrl: true,
             ..Modifiers::default()
         },
-    }));
+    )));
     runtime.update(now());
 
     assert!(runtime.pending_delta().is_some_and(|delta| {
@@ -571,13 +571,13 @@ fn ctrl_tab_prefers_the_exact_shortcut_over_focus_traversal() {
     assert!(runtime.focus_first_focusable());
     let focused = runtime.input().focused();
 
-    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers {
+    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
             ctrl: true,
             ..Modifiers::default()
         },
-    }));
+    )));
 
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.input().focused(), focused);
@@ -654,9 +654,8 @@ fn standard_tab_chords_map_to_typed_actions() {
     }));
 
     for (key, modifiers, expected) in cases {
-        let effects =
-            runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+        let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
         assert_eq!(observed.load(Ordering::SeqCst), expected);
         assert!(effects.request_redraw);
     }

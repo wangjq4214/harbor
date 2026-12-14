@@ -487,6 +487,16 @@ pub enum Primitive {
 }
 
 impl Primitive {
+    /// Whether this primitive captures and filters background framebuffer pixels.
+    pub fn is_backdrop(&self) -> bool {
+        matches!(
+            self,
+            Self::BackdropBlur { .. }
+                | Self::BackdropRefract { .. }
+                | Self::BackdropMaterial { .. }
+        )
+    }
+
     /// Shared text payload for ordinary and locally scaled labels.
     pub fn text_run(&self) -> Option<(&str, Point, Color, f32)> {
         match self {

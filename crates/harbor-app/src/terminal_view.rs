@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex};
 
 use harbor_terminal::{
     Preedit, RenderTarget, RenderViewport, Terminal, TerminalEvent, TerminalFocusEvent,
-    TerminalGpuAccess, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, TerminalRenderPipeline,
-    TerminalSize, TextMetrics,
+    TerminalGpuAccess, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+    TerminalPointerPhase, TerminalRenderPipeline, TerminalSize, TextMetrics,
 };
 use harbor_widget::effects::ImeEffect;
 use harbor_widget::input::event::{
-    FocusEvent, Key, KeyboardEvent, Modifiers, PointerButton, PointerPhase, UiEvent,
+    FocusEvent, Key, KeyLocation, KeyMetadata, KeyboardEvent, Modifiers, PointerButton,
+    PointerPhase, UiEvent,
 };
 use harbor_widget::input::event_ctx::EventHandled;
 use harbor_widget::scene::primitive::{
@@ -22,8 +23,6 @@ use harbor_widget::widgets::external_surface::{ExternalInputFn, ExternalSurface}
 
 use harbor_widget::layout::{Point, Rect};
 use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::Color;
-use harbor_widget::{BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, DecoratedBox};
 
 /// Converts widget external-draw geometry into a terminal-owned [`RenderTarget`].
 pub(crate) fn render_target_from_context(context: &ExternalDrawContext) -> RenderTarget {
@@ -128,16 +127,30 @@ fn needs_live_projection(
 /// equivalent, so they are deliberately not bridged to the terminal engine.
 pub(crate) fn terminal_event_from_ui_event(event: UiEvent) -> Option<TerminalEvent> {
     match event {
-        UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }) => {
+        UiEvent::Keyboard(KeyboardEvent::KeyDown {
+            key,
+            modifiers,
+            metadata,
+        }) => {
+            let caps_lock = metadata.caps_lock;
+            let num_lock = metadata.num_lock;
             Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
                 key: map_key(key),
-                modifiers: map_modifiers(modifiers),
+                modifiers: map_modifiers_with_locks(modifiers, caps_lock, num_lock),
+                metadata: map_key_metadata(metadata),
             }))
         }
-        UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }) => {
+        UiEvent::Keyboard(KeyboardEvent::KeyUp {
+            key,
+            modifiers,
+            metadata,
+        }) => {
+            let caps_lock = metadata.caps_lock;
+            let num_lock = metadata.num_lock;
             Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
                 key: map_key(key),
-                modifiers: map_modifiers(modifiers),
+                modifiers: map_modifiers_with_locks(modifiers, caps_lock, num_lock),
+                metadata: map_key_metadata(metadata),
             }))
         }
         UiEvent::ImePreedit(preedit) => Some(TerminalEvent::Preedit(Preedit::new(
@@ -198,15 +211,59 @@ fn map_key(key: Key) -> TerminalKey {
         Key::NumpadCharacter(c) => TerminalKey::NumpadCharacter(c),
         Key::NumpadEnter => TerminalKey::NumpadEnter,
         Key::Character(c) => TerminalKey::Character(c),
+        Key::CapsLock => TerminalKey::CapsLock,
+        Key::NumLock => TerminalKey::NumLock,
+        Key::ScrollLock => TerminalKey::ScrollLock,
+        Key::PrintScreen => TerminalKey::PrintScreen,
+        Key::Pause => TerminalKey::Pause,
+        Key::Menu => TerminalKey::Menu,
+        Key::ShiftLeft => TerminalKey::ShiftLeft,
+        Key::ShiftRight => TerminalKey::ShiftRight,
+        Key::ControlLeft => TerminalKey::ControlLeft,
+        Key::ControlRight => TerminalKey::ControlRight,
+        Key::AltLeft => TerminalKey::AltLeft,
+        Key::AltRight => TerminalKey::AltRight,
+        Key::SuperLeft => TerminalKey::SuperLeft,
+        Key::SuperRight => TerminalKey::SuperRight,
+    }
+}
+
+fn map_key_location(location: KeyLocation) -> TerminalKeyLocation {
+    match location {
+        KeyLocation::Standard => TerminalKeyLocation::Standard,
+        KeyLocation::Left => TerminalKeyLocation::Left,
+        KeyLocation::Right => TerminalKeyLocation::Right,
+        KeyLocation::Numpad => TerminalKeyLocation::Numpad,
+    }
+}
+
+fn map_key_metadata(metadata: KeyMetadata) -> TerminalKeyMetadata {
+    TerminalKeyMetadata {
+        repeat: metadata.repeat,
+        location: map_key_location(metadata.location),
+        unshifted_key: metadata.unshifted_key,
+        shifted_key: metadata.shifted_key,
+        base_layout_key: metadata.base_layout_key,
+        text: metadata.text,
     }
 }
 
 fn map_modifiers(modifiers: Modifiers) -> TerminalModifiers {
+    map_modifiers_with_locks(modifiers, false, false)
+}
+
+fn map_modifiers_with_locks(
+    modifiers: Modifiers,
+    caps_lock: bool,
+    num_lock: bool,
+) -> TerminalModifiers {
     TerminalModifiers {
         shift: modifiers.shift,
         ctrl: modifiers.ctrl,
         alt: modifiers.alt,
         meta: modifiers.meta,
+        caps_lock,
+        num_lock,
     }
 }
 
@@ -320,7 +377,6 @@ struct RemoteTerminalState {
     last_viewport: Option<(RenderViewport, f32)>,
     dirty: bool,
     highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
-    input_geometry: Option<(RenderTarget, TextMetrics)>,
 }
 
 impl RemoteTerminalHandle {
@@ -332,7 +388,6 @@ impl RemoteTerminalHandle {
                 last_viewport: None,
                 dirty: false,
                 highlight_spans: Vec::new(),
-                input_geometry: None,
             })),
         }
     }
@@ -359,18 +414,26 @@ impl RemoteTerminalHandle {
         })
     }
 
+    /// Returns a cloned copy of the latest projection, if any.
+    pub fn latest_projection(&self) -> Option<harbor_terminal::TerminalProjection> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.projection.as_ref().map(|(_, p, _)| p.clone()))
+    }
+
+    /// Marks the bridge dirty so the next draw re-prepares against current renderer state.
+    pub fn mark_dirty(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dirty = true;
+        }
+    }
+
     /// Updates search highlight spans projected by the server.
     pub fn set_highlight_spans(&self, spans: Vec<harbor_terminal::read_model::CellSpan>) {
         if let Ok(mut state) = self.state.lock() {
             state.highlight_spans = spans;
             state.dirty = true;
-        }
-    }
-
-    /// Updates pane-local input geometry observed from the latest widget allocation.
-    pub fn set_input_geometry(&self, target: RenderTarget, metrics: &TextMetrics) {
-        if let Ok(mut state) = self.state.lock() {
-            state.input_geometry = Some((target, *metrics));
         }
     }
 
@@ -403,18 +466,31 @@ impl RemoteTerminalHandle {
     }
 }
 
+#[derive(Clone)]
+enum BridgeBackend {
+    Local {
+        terminal: Arc<Mutex<Terminal>>,
+        decorations: Arc<Mutex<DecorationProjection>>,
+        activate_hyperlink: Arc<dyn Fn(String) + Send + Sync>,
+    },
+    Remote {
+        handle: RemoteTerminalHandle,
+        on_event: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
+        on_ack: Arc<dyn Fn(u64) + Send + Sync>,
+        on_request_sync: Arc<dyn Fn() + Send + Sync>,
+    },
+}
+
 /// Component that owns the widget draw id and embeds a shared [`Terminal`] or remote projection via [`ExternalSurface`].
 #[derive(Clone)]
 pub struct TerminalWidgetBridge {
     retired: Arc<AtomicBool>,
-    decorations: Arc<Mutex<DecorationProjection>>,
     #[cfg(any(test, feature = "test-support"))]
     alt_screen_queries: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(test, feature = "test-support"))]
     activity: Arc<[std::sync::atomic::AtomicUsize; 2]>,
     draw_id: ExternalDrawId,
-    terminal: Option<Arc<Mutex<Terminal>>>,
-    remote: Option<RemoteTerminalHandle>,
+    backend: BridgeBackend,
     handler: Arc<ExternalDrawFn<'static>>,
     schedule: Arc<ExternalScheduleFn>,
     ime: Arc<ExternalImeFn>,
@@ -433,12 +509,15 @@ impl TerminalWidgetBridge {
         terminal: Arc<Mutex<Terminal>>,
         gate_active: Arc<AtomicBool>,
     ) -> Self {
-        Self::new_internal(
+        Self::from_backend(
             draw_id.into(),
-            terminal,
+            BridgeBackend::Local {
+                terminal,
+                decorations: Arc::new(Mutex::new(DecorationProjection::default())),
+                activate_hyperlink: Arc::new(|_| {}),
+            },
             None,
             gate_active,
-            Arc::new(|_| {}),
         )
     }
 
@@ -453,12 +532,15 @@ impl TerminalWidgetBridge {
     ) -> Self {
         #[allow(clippy::arc_with_non_send_sync)]
         let renderer = Arc::new(Mutex::new(renderer));
-        Self::new_internal(
+        Self::from_backend(
             draw_id.into(),
-            terminal,
+            BridgeBackend::Local {
+                terminal,
+                decorations: Arc::new(Mutex::new(DecorationProjection::default())),
+                activate_hyperlink,
+            },
             Some(renderer),
             gate_active,
-            activate_hyperlink,
         )
     }
 
@@ -471,12 +553,30 @@ impl TerminalWidgetBridge {
         on_ack: Arc<dyn Fn(u64) + Send + Sync>,
         on_request_sync: Arc<dyn Fn() + Send + Sync>,
     ) -> (Self, RemoteTerminalHandle) {
-        let draw_id = draw_id.into();
-        let retired = Arc::new(AtomicBool::new(false));
         let remote = RemoteTerminalHandle::new();
         #[allow(clippy::arc_with_non_send_sync)]
         let renderer = renderer.map(|r| Arc::new(Mutex::new(r)));
-        let decorations = Arc::new(Mutex::new(DecorationProjection::default()));
+        let bridge = Self::from_backend(
+            draw_id.into(),
+            BridgeBackend::Remote {
+                handle: remote.clone(),
+                on_event: on_remote_event,
+                on_ack,
+                on_request_sync,
+            },
+            renderer,
+            gate_active,
+        );
+        (bridge, remote)
+    }
+
+    fn from_backend(
+        draw_id: ExternalDrawId,
+        backend: BridgeBackend,
+        renderer: Option<Arc<Mutex<TerminalRenderPipeline>>>,
+        gate_active: Arc<AtomicBool>,
+    ) -> Self {
+        let retired = Arc::new(AtomicBool::new(false));
         #[cfg(any(test, feature = "test-support"))]
         let activity: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
         #[cfg(any(test, feature = "test-support"))]
@@ -485,10 +585,9 @@ impl TerminalWidgetBridge {
         let schedule_activity = activity.clone();
 
         let draw_retired = Arc::clone(&retired);
-        let draw_remote = remote.clone();
+        let draw_backend = backend.clone();
         let draw_renderer = renderer.clone();
-        let draw_ack = Arc::clone(&on_ack);
-        let draw_sync = Arc::clone(&on_request_sync);
+        // ExternalDrawFn is UI-thread local; both resources have this tab's lifetime.
         #[allow(clippy::arc_with_non_send_sync)]
         let handler: Arc<ExternalDrawFn<'static>> =
             Arc::new(move |id, context, external_gpu, pass, mode| {
@@ -499,9 +598,7 @@ impl TerminalWidgetBridge {
                 draw_activity[0].fetch_add(1, Ordering::Relaxed);
                 dispatch_matched_draw(draw_id, id, context, |target| {
                     let Some(renderer) = &draw_renderer else {
-                        return;
-                    };
-                    let Ok(mut state) = draw_remote.state.lock() else {
+                        // Headless bridges used by tests and the HMR host have no GPU projection.
                         return;
                     };
                     let Ok(mut renderer) = renderer.lock() else {
@@ -512,274 +609,71 @@ impl TerminalWidgetBridge {
                         external_gpu.queue(),
                         external_gpu.target_format(),
                     );
-                    let Some((update_id, ref projection, blink_visible)) = state.projection else {
-                        return;
-                    };
-                    if renderer.raster_scale() != target.scale_factor {
-                        match renderer.sync_raster_scale(gpu, target.scale_factor, projection) {
-                            Ok(true) => draw_sync(),
-                            Ok(false) => {}
-                            Err(error) => {
-                                tracing::warn!(%error, "remote terminal DPI preparation failed");
-                                return;
-                            }
-                        }
-                    }
-                    let metrics = *renderer.metrics();
-                    let viewport = RenderViewport::from_target(target, &metrics);
-                    let grid_changed = renderer.grid_size()
-                        != (TerminalSize {
-                            rows: projection.snapshot.rows,
-                            cols: projection.snapshot.cols,
-                        });
-                    let viewport_changed =
-                        state.last_viewport != Some((viewport, target.scale_factor));
-                    let needs_prepare = mode == ExternalDrawMode::Live
-                        || state.last_prepared_update_id != Some(update_id)
-                        || grid_changed
-                        || viewport_changed
-                        || state.dirty;
-
-                    let prepared_update_id = if needs_prepare {
-                        if !renderer.sync_viewport(viewport, grid_changed)
-                            || !renderer.prepare(gpu, projection, blink_visible)
-                        {
-                            tracing::warn!("remote terminal projection preparation rejected");
-                            return;
-                        }
-                        state.last_prepared_update_id = Some(update_id);
-                        state.last_viewport = Some((viewport, target.scale_factor));
-                        state.dirty = false;
-                        Some(update_id)
-                    } else {
-                        None
-                    };
-                    renderer.prepare_highlights(gpu, &state.highlight_spans);
-                    renderer.draw(pass);
-                    if let Some(ack_id) = prepared_update_id {
-                        draw_ack(ack_id);
+                    match &draw_backend {
+                        BridgeBackend::Local {
+                            terminal,
+                            decorations,
+                            ..
+                        } => draw_local_projection(
+                            terminal,
+                            decorations,
+                            &mut renderer,
+                            gpu,
+                            target,
+                            pass,
+                            mode,
+                        ),
+                        BridgeBackend::Remote {
+                            handle,
+                            on_ack,
+                            on_request_sync,
+                            ..
+                        } => draw_remote_projection(
+                            handle,
+                            on_ack.as_ref(),
+                            on_request_sync.as_ref(),
+                            &mut renderer,
+                            gpu,
+                            target,
+                            pass,
+                            mode,
+                        ),
                     }
                 });
             });
 
         let schedule_retired = Arc::clone(&retired);
-        let schedule_remote = remote.clone();
+        let schedule_backend = backend.clone();
         #[allow(clippy::arc_with_non_send_sync)]
-        let schedule: Arc<ExternalScheduleFn> = Arc::new(move |id, _now| {
+        let schedule: Arc<ExternalScheduleFn> = Arc::new(move |id, now| {
             if schedule_retired.load(Ordering::Acquire) || id != draw_id {
                 return ExternalScheduleDemand::empty();
             }
             #[cfg(any(test, feature = "test-support"))]
             schedule_activity[1].fetch_add(1, Ordering::Relaxed);
-            let Ok(state) = schedule_remote.state.lock() else {
-                return ExternalScheduleDemand::empty();
-            };
-            if let Some((_, ref proj, _)) = state.projection {
-                ExternalScheduleDemand {
-                    redraw_now: state.dirty || proj.frame_demand.redraw_now,
-                    deadline: proj.frame_demand.deadline,
-                    ordinary_present_eligible: proj.frame_demand.ordinary_present_eligible,
+            match &schedule_backend {
+                BridgeBackend::Local { terminal, .. } => {
+                    schedule_demand_for_terminal(draw_id, id, terminal, now)
                 }
-            } else {
-                ExternalScheduleDemand::empty()
-            }
-        });
-
-        let ime_retired = Arc::clone(&retired);
-        let ime_remote = remote.clone();
-        let ime_renderer = renderer.clone();
-        #[allow(clippy::arc_with_non_send_sync)]
-        let ime: Arc<ExternalImeFn> = Arc::new(move |id, context| {
-            if ime_retired.load(Ordering::Acquire) || id != draw_id {
-                return None;
-            }
-            let target = render_target_from_context(context);
-            let mut effect = ImeEffect::set_allowed(true);
-            let position = ime_renderer.as_ref().and_then(|renderer| {
-                let state = ime_remote.state.lock().ok()?;
-                let (_, proj, _) = state.projection.as_ref()?;
-                let preedit = proj.preedit.as_ref()?;
-                let renderer = renderer.lock().ok()?;
-                let viewport = RenderViewport::from_target(target, renderer.metrics());
-                let rows = proj.snapshot.rows;
-                let cols = proj.snapshot.cols;
-                let layout = crate::terminal_view::ime_anchor_for_projection(
-                    preedit,
-                    (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
-                    rows,
-                    cols,
-                    &viewport,
-                );
-                Some(layout)
-            });
-            if let Some((x, y)) = position {
-                effect.position =
-                    Some(Point::new(x / target.scale_factor, y / target.scale_factor));
-            }
-            Some(effect)
-        });
-
-        let input_retired = Arc::clone(&retired);
-        let input_event_cb = Arc::clone(&on_remote_event);
-        #[allow(clippy::arc_with_non_send_sync)]
-        let on_input: Arc<ExternalInputFn> = Arc::new(move |event, ctx| {
-            if input_retired.load(Ordering::Acquire)
-                || gate_suppresses_event(gate_active.load(Ordering::Acquire), event)
-            {
-                return EventHandled::Handled;
-            }
-            let key_wakes = wakes_redraw_for_routed_input(event);
-            let Some(mapped) = terminal_event_from_ui_event(event.clone()) else {
-                return EventHandled::Ignored;
-            };
-            input_event_cb(mapped);
-            if key_wakes {
-                ctx.invalidate_paint();
-            }
-            EventHandled::Handled
-        });
-
-        let unmount_cb = Arc::clone(&on_remote_event);
-        #[allow(clippy::arc_with_non_send_sync)]
-        let on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn> =
-            Arc::new(move || {
-                unmount_cb(TerminalEvent::Focus(TerminalFocusEvent::Lost));
-            });
-
-        let bridge = Self {
-            retired,
-            decorations,
-            #[cfg(any(test, feature = "test-support"))]
-            alt_screen_queries: Arc::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            activity,
-            draw_id,
-            terminal: None,
-            remote: Some(remote.clone()),
-            handler,
-            schedule,
-            ime,
-            on_input,
-            on_unmount,
-            renderer,
-        };
-        (bridge, remote)
-    }
-
-    fn new_internal(
-        draw_id: ExternalDrawId,
-        terminal: Arc<Mutex<Terminal>>,
-        renderer: Option<Arc<Mutex<TerminalRenderPipeline>>>,
-        gate_active: Arc<AtomicBool>,
-        activate_hyperlink: Arc<dyn Fn(String) + Send + Sync>,
-    ) -> Self {
-        let retired = Arc::new(AtomicBool::new(false));
-        #[cfg(any(test, feature = "test-support"))]
-        let activity: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
-        #[cfg(any(test, feature = "test-support"))]
-        let draw_activity = activity.clone();
-        #[cfg(any(test, feature = "test-support"))]
-        let schedule_activity = activity.clone();
-        let draw_retired = Arc::clone(&retired);
-        let decorations = Arc::new(Mutex::new(DecorationProjection::default()));
-        let draw_decorations = Arc::clone(&decorations);
-        let draw_terminal = Arc::clone(&terminal);
-        let draw_renderer = renderer.clone();
-        // ExternalDrawFn is UI-thread local; both resources have this tab's lifetime.
-        #[allow(clippy::arc_with_non_send_sync)]
-        let handler: Arc<ExternalDrawFn<'static>> = Arc::new(
-            move |id, context, external_gpu, pass, mode| {
-                if draw_retired.load(Ordering::Acquire) {
-                    return;
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                draw_activity[0].fetch_add(1, Ordering::Relaxed);
-                dispatch_matched_draw(draw_id, id, context, |target| {
-                    let Some(renderer) = &draw_renderer else {
-                        // Headless bridges used by tests and the HMR host have no GPU projection.
-                        return;
+                BridgeBackend::Remote { handle, .. } => {
+                    let Ok(state) = handle.state.lock() else {
+                        return ExternalScheduleDemand::empty();
                     };
-                    if let Ok(mut term) = draw_terminal.lock() {
-                        let Ok(mut renderer) = renderer.lock() else {
-                            return;
-                        };
-                        let gpu = TerminalGpuAccess::new(
-                            external_gpu.device(),
-                            external_gpu.queue(),
-                            external_gpu.target_format(),
-                        );
-                        if renderer.raster_scale() != target.scale_factor {
-                            let resource_update = term.read_update(std::time::Instant::now());
-                            match renderer.sync_raster_scale(
-                                gpu,
-                                target.scale_factor,
-                                &resource_update,
-                            ) {
-                                Ok(true) => term.invalidate_update(),
-                                Ok(false) => {}
-                                Err(error) => {
-                                    tracing::warn!(%error, "terminal DPI resource preparation failed; update retained");
-                                    return;
-                                }
-                            }
+                    if let Some((_, ref proj, _)) = state.projection {
+                        ExternalScheduleDemand {
+                            redraw_now: state.dirty || proj.frame_demand.redraw_now,
+                            deadline: proj.frame_demand.deadline,
+                            ordinary_present_eligible: proj.frame_demand.ordinary_present_eligible,
                         }
-                        let metrics = *renderer.metrics();
-                        // A draw before admission can already install the new viewport
-                        // with an old grid. Compare the prepared projection as well.
-                        let projection_grid_changed = renderer.grid_size()
-                            != (TerminalSize {
-                                rows: term.screen().rows(),
-                                cols: term.screen().cols(),
-                            });
-                        let live_update = if needs_live_projection(
-                            mode,
-                            &term,
-                            renderer.viewport(),
-                            target,
-                            &metrics,
-                        ) || projection_grid_changed
-                        {
-                            let now = std::time::Instant::now();
-                            let (viewport, grid_changed) =
-                                term.prepare_render_frame(target, &metrics, now);
-                            let update = term.read_update(now);
-                            if !renderer.sync_viewport(viewport, grid_changed)
-                                || !renderer.prepare(gpu, &update, term.blink_visible_at(now))
-                            {
-                                tracing::warn!(
-                                    "terminal projection preparation rejected; update retained"
-                                );
-                                return;
-                            }
-                            Some(update)
-                        } else {
-                            None
-                        };
-                        let mut decorations = draw_decorations.lock().expect("decoration lock");
-                        renderer.prepare_highlights(gpu, decorations.project(&term));
-                        renderer.draw(pass);
-                        if let Some(update) = live_update {
-                            term.acknowledge_update(&update);
-                        }
+                    } else {
+                        ExternalScheduleDemand::empty()
                     }
-                });
-            },
-        );
-
-        let schedule_retired = Arc::clone(&retired);
-        let schedule_terminal = Arc::clone(&terminal);
-        #[allow(clippy::arc_with_non_send_sync)]
-        let schedule: Arc<ExternalScheduleFn> = Arc::new(move |id, now| {
-            if schedule_retired.load(Ordering::Acquire) {
-                return ExternalScheduleDemand::empty();
+                }
             }
-            #[cfg(any(test, feature = "test-support"))]
-            schedule_activity[1].fetch_add(1, Ordering::Relaxed);
-            schedule_demand_for_terminal(draw_id, id, &schedule_terminal, now)
         });
 
         let ime_retired = Arc::clone(&retired);
-        let ime_terminal = Arc::clone(&terminal);
+        let ime_backend = backend.clone();
         let ime_renderer = renderer.clone();
         #[allow(clippy::arc_with_non_send_sync)]
         let ime: Arc<ExternalImeFn> = Arc::new(move |id, context| {
@@ -789,9 +683,26 @@ impl TerminalWidgetBridge {
             let target = render_target_from_context(context);
             let mut effect = ImeEffect::set_allowed(true);
             let position = ime_renderer.as_ref().and_then(|renderer| {
-                let term = ime_terminal.lock().ok()?;
                 let renderer = renderer.lock().ok()?;
-                term.ime_candidate_position_with_metrics(target, renderer.metrics())
+                match &ime_backend {
+                    BridgeBackend::Local { terminal, .. } => {
+                        let term = terminal.lock().ok()?;
+                        term.ime_candidate_position_with_metrics(target, renderer.metrics())
+                    }
+                    BridgeBackend::Remote { handle, .. } => {
+                        let state = handle.state.lock().ok()?;
+                        let (_, proj, _) = state.projection.as_ref()?;
+                        let preedit = proj.preedit.as_ref()?;
+                        let viewport = RenderViewport::from_target(target, renderer.metrics());
+                        Some(ime_anchor_for_projection(
+                            preedit,
+                            (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
+                            proj.snapshot.rows,
+                            proj.snapshot.cols,
+                            &viewport,
+                        ))
+                    }
+                }
             });
             if let Some((x, y)) = position {
                 effect.position =
@@ -801,7 +712,7 @@ impl TerminalWidgetBridge {
         });
 
         let input_retired = Arc::clone(&retired);
-        let input_terminal = Arc::clone(&terminal);
+        let input_backend = backend.clone();
         #[allow(clippy::arc_with_non_send_sync)]
         let on_input: Arc<ExternalInputFn> = Arc::new(move |event, ctx| {
             if input_retired.load(Ordering::Acquire)
@@ -809,80 +720,83 @@ impl TerminalWidgetBridge {
             {
                 return EventHandled::Handled;
             }
-
             let wheel = is_terminal_wheel(event);
             let key_wakes = wakes_redraw_for_routed_input(event);
             let Some(mapped) = terminal_event_from_ui_event(event.clone()) else {
                 return EventHandled::Ignored;
             };
 
-            if let Ok(mut term) = input_terminal.lock() {
-                let offset_before = wheel.then(|| term.screen().view_offset());
-                match term.handle_event_with_outcome(mapped) {
-                    Ok(outcome) => {
-                        if let Some(pointer_id) = outcome.capture_pointer {
-                            ctx.capture_pointer(pointer_id);
-                        }
-                        if let Some(pointer_id) = outcome.release_pointer {
-                            ctx.release_pointer(pointer_id);
-                        }
-                        if let Some(text) = outcome.clipboard_text {
-                            ctx.write_clipboard(text);
-                        }
-                        forward_hyperlink_activation(
-                            outcome.hyperlink_activation,
-                            activate_hyperlink.as_ref(),
-                        );
-                        let offset_moved = offset_before
-                            .is_some_and(|before| before != term.screen().view_offset());
-                        if key_wakes || offset_moved || outcome.redraw {
-                            ctx.invalidate_paint();
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %format_args!("{error:#}"),
-                            "failed to write terminal input"
-                        );
-                    }
+            let invalidate = match &input_backend {
+                BridgeBackend::Local {
+                    terminal,
+                    activate_hyperlink,
+                    ..
+                } => dispatch_local_input(
+                    terminal,
+                    activate_hyperlink.as_ref(),
+                    mapped,
+                    wheel,
+                    key_wakes,
+                    ctx,
+                ),
+                BridgeBackend::Remote { on_event, .. } => {
+                    on_event(mapped);
+                    key_wakes
                 }
+            };
+            if invalidate {
+                ctx.invalidate_paint();
             }
             EventHandled::Handled
         });
 
-        let unmount_terminal = Arc::clone(&terminal);
+        let unmount_backend = backend.clone();
         #[allow(clippy::arc_with_non_send_sync)]
         let on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn> =
             Arc::new(move || {
-                if let Ok(mut term) = unmount_terminal.lock() {
-                    let _ = term
-                        .handle_event_with_outcome(TerminalEvent::Focus(TerminalFocusEvent::Lost));
+                let lost = TerminalEvent::Focus(TerminalFocusEvent::Lost);
+                match &unmount_backend {
+                    BridgeBackend::Local { terminal, .. } => {
+                        if let Ok(mut term) = terminal.lock() {
+                            let _ = term.handle_event_with_outcome(lost);
+                        }
+                    }
+                    BridgeBackend::Remote { on_event, .. } => on_event(lost),
                 }
             });
 
         Self {
             retired,
-            decorations,
             #[cfg(any(test, feature = "test-support"))]
             alt_screen_queries: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             activity,
             draw_id,
-            renderer,
-            terminal: Some(terminal),
-            remote: None,
+            backend,
             handler,
             schedule,
             ime,
             on_input,
             on_unmount,
+            renderer,
+        }
+    }
+
+    #[cfg(test)]
+    fn decorations(&self) -> &Arc<Mutex<DecorationProjection>> {
+        match &self.backend {
+            BridgeBackend::Local { decorations, .. } => decorations,
+            BridgeBackend::Remote { .. } => panic!("remote bridge has no local decorations"),
         }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn decoration_ranges(&self) -> Vec<harbor_terminal::read_model::ContentRange> {
-        self.decorations.lock().unwrap().ranges.clone()
+        match &self.backend {
+            BridgeBackend::Local { decorations, .. } => decorations.lock().unwrap().ranges.clone(),
+            BridgeBackend::Remote { .. } => Vec::new(),
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -900,19 +814,24 @@ impl TerminalWidgetBridge {
     }
     /// Application-published proven ranges, never physical coordinates or query policy.
     pub fn set_decorations(&self, ranges: Vec<harbor_terminal::read_model::ContentRange>) {
-        self.decorations
-            .lock()
-            .expect("decoration lock")
-            .set_ranges(ranges);
+        if let BridgeBackend::Local { decorations, .. } = &self.backend {
+            decorations
+                .lock()
+                .expect("decoration lock")
+                .set_ranges(ranges);
+        }
     }
 
     pub(crate) fn shares_registration(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.retired, &other.retired)
     }
     pub(crate) fn is_bound_to(&self, terminal: &Arc<Mutex<Terminal>>) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|bound| Arc::ptr_eq(bound, terminal))
+        match &self.backend {
+            BridgeBackend::Local {
+                terminal: bound, ..
+            } => Arc::ptr_eq(bound, terminal),
+            BridgeBackend::Remote { .. } => false,
+        }
     }
 
     /// Revokes all retained callbacks; unmount alone deliberately does not do this.
@@ -929,7 +848,7 @@ impl TerminalWidgetBridge {
         surface: (u32, u32),
         metrics: &TextMetrics,
     ) -> anyhow::Result<bool> {
-        let Some(terminal) = &self.terminal else {
+        let BridgeBackend::Local { terminal, .. } = &self.backend else {
             return Ok(false);
         };
         let mut terminal = terminal
@@ -953,13 +872,12 @@ impl TerminalWidgetBridge {
         if self.retired.load(Ordering::Acquire) {
             return false;
         }
-        if let Some(remote) = &self.remote {
-            return remote.has_selection();
+        match &self.backend {
+            BridgeBackend::Remote { handle, .. } => handle.has_selection(),
+            BridgeBackend::Local { terminal, .. } => terminal
+                .lock()
+                .is_ok_and(|terminal| terminal.has_non_empty_selection()),
         }
-        self.terminal.as_ref().is_some_and(|t| {
-            t.lock()
-                .is_ok_and(|terminal| terminal.has_non_empty_selection())
-        })
     }
 
     /// Reports whether terminal input currently targets the alternate screen.
@@ -969,16 +887,169 @@ impl TerminalWidgetBridge {
         if self.retired.load(Ordering::Acquire) {
             return false;
         }
-        if let Some(remote) = &self.remote {
-            return remote.is_alt_screen();
-        }
-        self.terminal.as_ref().is_some_and(|t| {
-            t.lock().is_ok_and(|mut terminal| {
+        match &self.backend {
+            BridgeBackend::Remote { handle, .. } => handle.is_alt_screen(),
+            BridgeBackend::Local { terminal, .. } => terminal.lock().is_ok_and(|mut terminal| {
                 // Preserve fresh mode ingestion without copying the visible grid.
                 terminal.drain_pty();
                 terminal.is_alt_screen()
-            })
-        })
+            }),
+        }
+    }
+}
+
+fn draw_local_projection<'pass>(
+    terminal: &Mutex<Terminal>,
+    decorations: &Mutex<DecorationProjection>,
+    renderer: &mut TerminalRenderPipeline,
+    gpu: TerminalGpuAccess<'_>,
+    target: RenderTarget,
+    pass: &mut wgpu::RenderPass<'pass>,
+    mode: ExternalDrawMode,
+) {
+    let Ok(mut term) = terminal.lock() else {
+        return;
+    };
+    if renderer.raster_scale() != target.scale_factor {
+        let resource_update = term.read_update(std::time::Instant::now());
+        match renderer.sync_raster_scale(gpu, target.scale_factor, &resource_update) {
+            Ok(true) => term.invalidate_update(),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "terminal DPI resource preparation failed; update retained");
+                return;
+            }
+        }
+    }
+    let metrics = *renderer.metrics();
+    // A draw before admission can already install the new viewport
+    // with an old grid. Compare the prepared projection as well.
+    let projection_grid_changed = renderer.grid_size()
+        != (TerminalSize {
+            rows: term.screen().rows(),
+            cols: term.screen().cols(),
+        });
+    let live_update = if needs_live_projection(mode, &term, renderer.viewport(), target, &metrics)
+        || projection_grid_changed
+    {
+        let now = std::time::Instant::now();
+        let (viewport, grid_changed) = term.prepare_render_frame(target, &metrics, now);
+        let update = term.read_update(now);
+        if !renderer.sync_viewport(viewport, grid_changed)
+            || !renderer.prepare(gpu, &update, term.blink_visible_at(now))
+        {
+            tracing::warn!("terminal projection preparation rejected; update retained");
+            return;
+        }
+        Some(update)
+    } else {
+        None
+    };
+    let mut decorations = decorations.lock().expect("decoration lock");
+    renderer.prepare_highlights(gpu, decorations.project(&term));
+    renderer.draw(pass);
+    if let Some(update) = live_update {
+        term.acknowledge_update(&update);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_projection<'pass>(
+    remote: &RemoteTerminalHandle,
+    on_ack: &(dyn Fn(u64) + Send + Sync),
+    on_request_sync: &(dyn Fn() + Send + Sync),
+    renderer: &mut TerminalRenderPipeline,
+    gpu: TerminalGpuAccess<'_>,
+    target: RenderTarget,
+    pass: &mut wgpu::RenderPass<'pass>,
+    mode: ExternalDrawMode,
+) {
+    let Ok(mut state) = remote.state.lock() else {
+        return;
+    };
+    let Some((update_id, ref projection, blink_visible)) = state.projection else {
+        return;
+    };
+    if renderer.raster_scale() != target.scale_factor {
+        match renderer.sync_raster_scale(gpu, target.scale_factor, projection) {
+            Ok(true) => on_request_sync(),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "remote terminal DPI preparation failed");
+                return;
+            }
+        }
+    }
+    let metrics = *renderer.metrics();
+    let viewport = RenderViewport::from_target(target, &metrics);
+    let grid_changed = renderer.grid_size()
+        != (TerminalSize {
+            rows: projection.snapshot.rows,
+            cols: projection.snapshot.cols,
+        });
+    let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
+    let needs_prepare = mode == ExternalDrawMode::Live
+        || state.last_prepared_update_id != Some(update_id)
+        || grid_changed
+        || viewport_changed
+        || state.dirty;
+
+    let prepared_update_id = if needs_prepare {
+        if !renderer.sync_viewport(viewport, grid_changed)
+            || !renderer.prepare(gpu, projection, blink_visible)
+        {
+            tracing::warn!("remote terminal projection preparation rejected");
+            return;
+        }
+        state.last_prepared_update_id = Some(update_id);
+        state.last_viewport = Some((viewport, target.scale_factor));
+        state.dirty = false;
+        Some(update_id)
+    } else {
+        None
+    };
+    renderer.prepare_highlights(gpu, &state.highlight_spans);
+    renderer.draw(pass);
+    if let Some(ack_id) = prepared_update_id {
+        on_ack(ack_id);
+    }
+}
+
+fn dispatch_local_input(
+    terminal: &Mutex<Terminal>,
+    activate_hyperlink: &(dyn Fn(String) + Send + Sync),
+    mapped: TerminalEvent,
+    wheel: bool,
+    key_wakes: bool,
+    ctx: &mut harbor_widget::input::event_ctx::EventCtx,
+) -> bool {
+    let Ok(mut term) = terminal.lock() else {
+        return false;
+    };
+    let offset_before = wheel.then(|| term.screen().view_offset());
+    match term.handle_event_with_outcome(mapped) {
+        Ok(outcome) => {
+            if let Some(pointer_id) = outcome.capture_pointer {
+                ctx.capture_pointer(pointer_id);
+            }
+            if let Some(pointer_id) = outcome.release_pointer {
+                ctx.release_pointer(pointer_id);
+            }
+            if let Some(text) = outcome.clipboard_text {
+                ctx.write_clipboard(text);
+            }
+            forward_hyperlink_activation(outcome.hyperlink_activation, activate_hyperlink);
+            let offset_moved =
+                offset_before.is_some_and(|before| before != term.screen().view_offset());
+            key_wakes || offset_moved || outcome.redraw
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %format_args!("{error:#}"),
+                "failed to write terminal input"
+            );
+            false
+        }
     }
 }
 
@@ -993,15 +1064,15 @@ pub fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
 }
 
 /// Attach product focus intent without making the generic surface interpret pane IDs.
-pub(crate) fn terminal_widget_with_focus(
+#[doc(hidden)]
+pub fn terminal_widget_with_focus(
     bridge: TerminalWidgetBridge,
     focused: impl Fn() + 'static,
     geometry: impl Fn() -> Option<(RenderTarget, TextMetrics)> + 'static,
 ) -> ExternalSurface {
     let input = bridge.on_input.clone();
     let retired = bridge.retired.clone();
-    let terminal = bridge.terminal.clone();
-    let remote = bridge.remote.clone();
+    let backend = bridge.backend.clone();
     #[allow(clippy::arc_with_non_send_sync)]
     let handler: Arc<ExternalInputFn> = Arc::new(move |event, ctx| {
         if !retired.load(Ordering::Acquire)
@@ -1016,15 +1087,10 @@ pub(crate) fn terminal_widget_with_focus(
         // observation so the first click after a split/drag need not wait for draw.
         if !retired.load(Ordering::Acquire)
             && let Some((target, metrics)) = geometry()
+            && let BridgeBackend::Local { terminal, .. } = &backend
+            && let Ok(mut terminal) = terminal.lock()
         {
-            if let Some(terminal) = &terminal
-                && let Ok(mut terminal) = terminal.lock()
-            {
-                terminal.set_input_geometry(target, &metrics);
-            }
-            if let Some(remote) = &remote {
-                remote.set_input_geometry(target, &metrics);
-            }
+            terminal.set_input_geometry(target, &metrics);
         }
         input(event, ctx)
     });
@@ -1068,35 +1134,6 @@ pub(crate) fn schedule_demand_for_terminal(
         redraw_now: demand.redraw_now,
         deadline: demand.deadline,
         ordinary_present_eligible: demand.ordinary_present_eligible,
-    }
-}
-
-/// Product appearance for the main Harbor terminal.
-pub struct TerminalDecorationPreset;
-
-impl TerminalDecorationPreset {
-    pub fn decoration() -> BoxDecoration {
-        let shadow = BoxShadow::new()
-            .try_color(Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.10,
-            })
-            .expect("product shadow color is finite")
-            .try_offset(Point::new(0.0, 1.0))
-            .expect("product shadow offset is finite")
-            .try_blur_radius(1.0)
-            .expect("product shadow blur is finite and non-negative");
-        BoxDecoration::new()
-            .border_radius(
-                BorderRadius::all(8.0).expect("product radius is finite and non-negative"),
-            )
-            .shadow(shadow)
-    }
-
-    pub fn container() -> DecoratedBox {
-        DecoratedBox::new(Self::decoration()).clip_behavior(ClipBehavior::AntiAlias)
     }
 }
 

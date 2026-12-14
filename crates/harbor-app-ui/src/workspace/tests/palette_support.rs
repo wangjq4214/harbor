@@ -30,18 +30,17 @@ pub(super) fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Capture)
     let mut tabs = TabManager::new();
     tabs.create_tab(|_, draw| Ok(resources(draw, &bytes)))
         .unwrap();
-    let controller =
-        WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     (tabs, controller, runtime, bytes)
 }
 
 pub(super) fn down(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
 }
 pub(super) fn up(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
 }
 pub(super) fn tap(runtime: &mut Runtime, key: Key) {
     down(runtime, key, Modifiers::default());

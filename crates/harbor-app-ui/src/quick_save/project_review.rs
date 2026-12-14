@@ -59,18 +59,16 @@ fn correction_fields(
         } else {
             ("SSH destination", "e.g. user@host or a config alias")
         };
-        let target = View::deferred(
-            TextField::new(project.target.clone())
-                .decoration(appearance.input())
-                .padding(design::INPUT_PADDING)
-                .unwrap()
-                .foreground(design::FOREGROUND)
-                .unwrap()
-                .disabled(pending)
-                .placeholder(example)
-                .on_change(move |_| target_change.update_quick_save(generation, |_| {}))
-                .keyed("project-target"),
-        );
+        let target = TextField::new(project.target.clone())
+            .decoration(appearance.input())
+            .padding(design::INPUT_PADDING)
+            .unwrap()
+            .foreground(design::FOREGROUND)
+            .unwrap()
+            .disabled(pending)
+            .placeholder(example)
+            .on_change(move |_| target_change.update_quick_save(generation, |_| {}))
+            .keyed("project-target");
         review_field(label, target)
     });
     let directory_change = ui.clone();

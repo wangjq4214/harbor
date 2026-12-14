@@ -306,7 +306,7 @@ fn mounted_native_mixed_panes_route_markers_under_output_resize_and_close() {
         tabs.focus_pane(target);
         bindings.push(target);
     }
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.sync_panes(&tabs, 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 600, 1.0));
@@ -427,15 +427,9 @@ fn mounted_native_mixed_panes_route_markers_under_output_resize_and_close() {
         };
         for down in [true, false] {
             let event = if down {
-                KeyboardEvent::KeyDown {
-                    key,
-                    modifiers: Default::default(),
-                }
+                KeyboardEvent::key_down(key, Default::default())
             } else {
-                KeyboardEvent::KeyUp {
-                    key,
-                    modifiers: Default::default(),
-                }
+                KeyboardEvent::key_up(key, Default::default())
             };
             runtime.dispatch(UiEvent::Keyboard(event));
         }
@@ -658,7 +652,7 @@ fn pending_authentication_host_resize_preserves_late_prompt_and_identity() {
     let bridge =
         TerminalWidgetBridge::new(draw, terminal.clone(), Arc::new(AtomicBool::new(false)));
     let resources = TerminalTabResources::new(terminal.clone(), bridge.clone(), "pending");
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.sync_panes(&tabs, 1000.0);
     let focus = ui.show_split_authentication(target, bridge);
     let mut rt = Runtime::new();
@@ -833,8 +827,7 @@ mod pty {
         assert!(!nonzero_tab.close_window);
         let nonzero_session = tabs.active_session_id().unwrap();
 
-        let ui =
-            WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
 
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut saw_zero = false;

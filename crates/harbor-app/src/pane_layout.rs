@@ -1,13 +1,10 @@
 //! Application split-tree projection and identity-qualified allocation exchange.
 use crate::{
     tab_manager::{PaneBinding, PaneId},
-    terminal_view::{TerminalDecorationPreset, TerminalWidgetBridge},
+    terminal_view::TerminalWidgetBridge,
 };
 use harbor_widget::{
-    Component as _, ComponentExt as _, LayoutObserver, SplitAxis, SplitController, SplitPane,
-    layout::Rect,
-    scene::primitive::ExternalDrawId,
-    view::{BuildCx, View},
+    LayoutObserver, SplitAxis, SplitController, layout::Rect, scene::primitive::ExternalDrawId,
 };
 use std::sync::{Arc, Mutex};
 
@@ -85,46 +82,6 @@ impl PaneLayout {
             }
         }
     }
-    pub fn build(&self, cx: &mut BuildCx, ui: &crate::workspace::WorkspaceUiController) -> View {
-        match self {
-            Self::Leaf { binding, bridge } => {
-                let allocations = &ui.pane_allocations;
-                let observer = allocations
-                    .observer(*binding, bridge.draw_id())
-                    .keyed(format!(
-                        "pane-{}-{}",
-                        binding.pane.0,
-                        allocations.generation()
-                    ));
-                let focus_ui = ui.clone();
-                let target = *binding;
-                let geometry = allocations.clone();
-                let leaf = crate::terminal_view::terminal_widget_with_focus(
-                    bridge.clone(),
-                    move || focus_ui.pane_focused(target),
-                    move || geometry.input_geometry(target),
-                );
-                let focus = harbor_widget::Focus::new().focus_handle(ui.pane_focus(*binding));
-                harbor_widget::view! {
-                    observer => {
-                        TerminalDecorationPreset::container() => {
-                            focus => { leaf; }
-                        }
-                    }
-                }
-            }
-            Self::Split {
-                axis,
-                ratio,
-                first,
-                second,
-            } => {
-                let first = first.build(cx, ui);
-                let second = second.build(cx, ui);
-                SplitPane::new(*axis, ratio.clone(), first, second).build(cx)
-            }
-        }
-    }
 }
 
 /// Allocation reports carry both the original binding and external registration.
@@ -183,7 +140,8 @@ impl PaneAllocations {
         )?;
         Some((target, metrics))
     }
-    fn generation(&self) -> u64 {
+    #[doc(hidden)]
+    pub fn generation(&self) -> u64 {
         self.0.lock().expect("pane allocations").generation
     }
     pub fn latest(&self) -> Vec<PaneAllocation> {

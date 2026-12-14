@@ -43,7 +43,6 @@ use self::resize::PreparedBufferResize;
 use self::synchronized_output::SynchronizedOutput;
 use harbor_config::{Palette, Rgba};
 use hyperlink::HyperlinkRegistry;
-use unicode_width::UnicodeWidthChar;
 
 pub(crate) use self::default_colors::DefaultColorSlot;
 pub(crate) use self::resize::PreparedScreenResize;
@@ -273,33 +272,17 @@ impl Screen {
 
     /// 1-based inclusive DECSTBM top/bottom bounds.
     pub(crate) fn scroll_region(&self) -> (usize, usize) {
-        (
-            self.active.cursor.scroll_region.top + 1,
-            self.active.cursor.scroll_region.bottom + 1,
-        )
+        self.active.cursor.scroll_region()
     }
 
     /// 1-based inclusive saved DECSLRM left/right bounds.
     pub(crate) fn left_right_margins(&self) -> (usize, usize) {
-        (
-            self.active.cursor.margins.left + 1,
-            self.active.cursor.margins.right + 1,
-        )
+        self.active.cursor.left_right_margins()
     }
 
     /// Canonical DECSCUSR style derived from current shape and blink.
     pub(crate) fn cursor_style(&self) -> CursorStyleArg {
-        match (
-            self.active.cursor.cursor.shape,
-            self.active.cursor.cursor.blink,
-        ) {
-            (CursorShape::Block, true) => CursorStyleArg::BlinkingBlock,
-            (CursorShape::Block, false) => CursorStyleArg::SteadyBlock,
-            (CursorShape::Underline, true) => CursorStyleArg::BlinkingUnderline,
-            (CursorShape::Underline, false) => CursorStyleArg::SteadyUnderline,
-            (CursorShape::Bar, true) => CursorStyleArg::BlinkingBar,
-            (CursorShape::Bar, false) => CursorStyleArg::SteadyBar,
-        }
+        self.active.cursor.cursor_style()
     }
 
     /// Current DECSCA protection applied to newly written cells.
@@ -325,25 +308,7 @@ impl Screen {
 
     /// Returns the 1-based (row, col) coordinates relative to origin/margins if DECOM is enabled.
     pub fn cpr_coordinates(&self) -> (usize, usize) {
-        let row = if self.active.cursor.modes.origin {
-            self.active
-                .cursor
-                .live_cursor_y()
-                .saturating_sub(self.active.cursor.scroll_region.top)
-                + 1
-        } else {
-            self.active.cursor.live_cursor_y() + 1
-        };
-        let col = if self.active.cursor.modes.origin && self.active.cursor.margins.enabled {
-            self.active
-                .cursor
-                .cursor_x()
-                .saturating_sub(self.active.cursor.margins.left)
-                + 1
-        } else {
-            self.active.cursor.cursor_x() + 1
-        };
-        (row, col)
+        self.active.cursor.cpr_coordinates()
     }
 
     pub fn set_cursor_style(&mut self, arg: CursorStyleArg) {
@@ -794,6 +759,32 @@ impl Screen {
         self.active.cursor.set_application_keypad(enabled);
     }
 
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        self.active.cursor.modes.kitty_keyboard.active_effective()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kitty_keyboard_raw_flags(&self) -> u8 {
+        self.active.cursor.modes.kitty_keyboard.active_raw()
+    }
+
+    pub fn push_kitty_keyboard_flags(&mut self, flags: usize) {
+        self.active.cursor.modes.kitty_keyboard.push(flags);
+    }
+
+    pub fn pop_kitty_keyboard_flags(&mut self, count: usize) {
+        self.active.cursor.modes.kitty_keyboard.pop(count);
+    }
+
+    pub fn set_kitty_keyboard_flags(&mut self, flags: usize, mode: usize) {
+        self.active.cursor.modes.kitty_keyboard.set(flags, mode);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kitty_keyboard_stack_len(&self) -> usize {
+        self.active.cursor.modes.kitty_keyboard.len()
+    }
+
     pub(crate) fn ordinary_present_eligible(&self) -> bool {
         self.synchronized_output.ordinary_present_eligible()
     }
@@ -858,53 +849,23 @@ impl Screen {
             self.active.review_anchor = None;
             return;
         }
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::erase_display(pen_state, normal, cursor, mode);
+        self.edit_cells(|p, n, c| CellOps::erase_display(p, n, c, mode));
     }
 
     pub fn erase_line(&mut self, mode: usize) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::erase_line(pen_state, normal, cursor, mode);
+        self.edit_cells(|p, n, c| CellOps::erase_line(p, n, c, mode));
     }
 
     pub fn erase_chars(&mut self, n: usize) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::erase_chars(pen_state, normal, cursor, n);
+        self.edit_cells(|p, n_buf, c| CellOps::erase_chars(p, n_buf, c, n));
     }
 
     pub fn selective_erase_display(&mut self, mode: usize) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::selective_erase_display(pen_state, normal, cursor, mode);
+        self.edit_cells(|p, n, c| CellOps::selective_erase_display(p, n, c, mode));
     }
 
     pub fn selective_erase_line(&mut self, mode: usize) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::selective_erase_line(pen_state, normal, cursor, mode);
+        self.edit_cells(|p, n, c| CellOps::selective_erase_line(p, n, c, mode));
     }
 
     // ── insert / delete ────────────────────────────────────────────────
@@ -913,26 +874,14 @@ impl Screen {
         let (actual, before) = self.capture_insertion_anchor(n.max(1));
         let inserted_is_meaningful =
             actual > 0 && NormalBuf::fill_is_meaningful(self.active.pen_state.erase_cell());
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        if CellOps::insert_chars(pen_state, normal, cursor, n) {
+        if self.edit_cells(|p, n_buf, c| CellOps::insert_chars(p, n_buf, c, n)) {
             self.record_insertion_delta(before, actual, inserted_is_meaningful);
         }
     }
 
     pub fn delete_chars(&mut self, n: usize) {
         let before = self.capture_edit_anchor(n.max(1), None);
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        if CellOps::delete_chars(pen_state, normal, cursor, n) {
+        if self.edit_cells(|p, n_buf, c| CellOps::delete_chars(p, n_buf, c, n)) {
             self.record_deletion_delta(before);
         }
     }
@@ -1002,33 +951,19 @@ impl Screen {
     }
 
     pub fn decfra(&mut self, params: &Params) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::decfra(pen_state, normal, cursor, params);
+        self.edit_cells(|p, n, c| CellOps::decfra(p, n, c, params));
     }
 
     pub fn deccra(&mut self, params: &Params) {
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        CellOps::deccra(pen_state, normal, cursor, params);
+        self.edit_cells(|p, n, c| CellOps::deccra(p, n, c, params));
     }
 
     pub fn deccara(&mut self, params: &Params) {
-        let BufferState { normal, cursor, .. } = &mut self.active;
-        CellOps::deccara(normal, cursor, params);
+        self.edit_cells(|_, n, c| CellOps::deccara(n, c, params));
     }
 
     pub fn decrara(&mut self, params: &Params) {
-        let BufferState { normal, cursor, .. } = &mut self.active;
-        CellOps::decrara(normal, cursor, params);
+        self.edit_cells(|_, n, c| CellOps::decrara(n, c, params));
     }
 
     // ── tab stops ──────────────────────────────────────────────────────
@@ -1066,76 +1001,64 @@ impl Screen {
     // ── write_char (coordinator) ───────────────────────────────────────
 
     pub fn write_char(&mut self, ch: char) {
-        let mut width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if CellWriter::continuation_base(&self.active.normal, &self.active.cursor, ch).is_some() {
-            width = 0; // An existing logical atom, even if promotion moves its projection.
-        } else if (CellWriter::is_combining_mark(ch)
-            || CellWriter::is_selector(ch)
-            || ch == '\u{200d}')
-            && CellWriter::combining_base(&self.active.normal, &self.active.cursor).is_none()
-        {
-            width = 1; // An isolated zero-width scalar writes a new atom.
-        }
-        // Width promotion consumes the neighboring physical cell. Capture its
-        // content identity before the writer shifts or overwrites it.
-        let (_, right_limit) = self
-            .active
-            .cursor
-            .margins
-            .active_bounds(self.active.normal.cols());
-        let promotion = CellWriter::promotion_base(&self.active.normal, &self.active.cursor, ch)
-            .filter(|&(_, col)| col < right_limit);
-        let promoted_before = promotion.and_then(|_| {
-            let dropped = self
+        let anchor_capture = self.tracks_content_anchors().then(|| {
+            let (_, right_limit) = self
                 .active
                 .cursor
-                .modes
-                .insert
-                .then_some((right_limit, right_limit + 1));
-            self.capture_edit_anchor(1, dropped)
+                .margins
+                .active_bounds(self.active.normal.cols());
+            let width =
+                CellWriter::effective_input_width(&self.active.normal, &self.active.cursor, ch);
+            // Width promotion consumes the neighboring physical cell. Capture its
+            // content identity before the writer shifts or overwrites it.
+            let promoted_before =
+                CellWriter::promotion_base(&self.active.normal, &self.active.cursor, ch)
+                    .filter(|&(_, col)| col < right_limit)
+                    .and_then(|_| {
+                        let dropped = self
+                            .active
+                            .cursor
+                            .modes
+                            .insert
+                            .then_some((right_limit, right_limit + 1));
+                        self.capture_edit_anchor(1, dropped)
+                    });
+            let cursor_before = self.active.cursor.write_cursor_state();
+            let before_generation = self.live_cursor_position().generation;
+            let wide_wraps = width == 2
+                && self.active.cursor.modes.autowrap
+                && self.active.cursor.cursor.x == right_limit;
+            let before = if self.active.cursor.modes.insert
+                && !self.active.cursor.modes.pending_wrap
+                && width > 0
+                && !wide_wraps
+            {
+                self.capture_insertion_anchor(width).1
+            } else {
+                None
+            };
+            (promoted_before, cursor_before, before_generation, before)
         });
-        let cursor_before = (
-            self.active.cursor.cursor.x,
-            self.active.cursor.cursor.y,
-            self.active.cursor.modes.pending_wrap,
-        );
-        let before_generation = self.live_cursor_position().generation;
-        let wide_wraps = width == 2
-            && self.active.cursor.modes.autowrap
-            && self.active.cursor.cursor.x == right_limit;
-        let before = if self.active.cursor.modes.insert
-            && !self.active.cursor.modes.pending_wrap
-            && width > 0
-            && !wide_wraps
-        {
-            self.capture_insertion_anchor(width).1
-        } else {
-            None
-        };
-        let BufferState {
-            normal,
-            cursor,
-            pen_state,
-            ..
-        } = &mut self.active;
-        if !CellWriter::write_char(pen_state, normal, cursor, ch) {
+        let outcome = self.edit_cells(|p, n, c| CellWriter::write_char(p, n, c, ch));
+        if !outcome.changed {
             return;
         }
-        normal.repair_following_soft_chain(cursor.cursor.y);
-        let cursor_after = (
-            self.active.cursor.cursor.x,
-            self.active.cursor.cursor.y,
-            self.active.cursor.modes.pending_wrap,
-        );
+        let cursor_y = self.active.cursor.cursor.y;
+        self.active.normal.repair_following_soft_chain(cursor_y);
+        let Some((promoted_before, cursor_before, before_generation, before)) = anchor_capture
+        else {
+            return;
+        };
+        let cursor_after = self.active.cursor.write_cursor_state();
         let inserted_atoms = usize::from(
-            width > 0
+            outcome.width > 0
                 && cursor_after != cursor_before
                 && self.live_cursor_position().generation == before_generation,
         );
         if inserted_atoms > 0 {
             self.record_insertion_delta(before, inserted_atoms, true);
         }
-        if let Some((row, col)) = promotion
+        if let Some((row, col)) = outcome.promotion
             && self.active.normal.cell(row, col).grid_width() == 2
         {
             if self.active.cursor.modes.insert {
@@ -1177,15 +1100,11 @@ impl Screen {
         }
         if target > self.active.cursor.cursor.x {
             let spaces = target - self.active.cursor.cursor.x;
-            let BufferState {
-                normal,
-                cursor,
-                pen_state,
-                ..
-            } = &mut self.active;
-            for _ in 0..spaces {
-                CellWriter::write_internal_char(pen_state, normal, cursor, ' ');
-            }
+            self.edit_cells(|pen_state, normal, cursor| {
+                for _ in 0..spaces {
+                    CellWriter::write_internal_char(pen_state, normal, cursor, ' ');
+                }
+            });
         }
         self.active.cursor.clear_pending_wrap();
     }
@@ -1413,6 +1332,19 @@ impl Screen {
     /// scrollback generation coordinates must map to display rows first.
     pub fn is_wrapped(&self, row: usize) -> bool {
         self.active.normal.is_wrapped(row)
+    }
+
+    fn edit_cells<R>(
+        &mut self,
+        op: impl FnOnce(&mut PenState, &mut NormalBuf, &mut CursorEngine) -> R,
+    ) -> R {
+        let BufferState {
+            normal,
+            cursor,
+            pen_state,
+            ..
+        } = &mut self.active;
+        op(pen_state, normal, cursor)
     }
 }
 /// Buffer-local storage, cursor/pen, hyperlinks and anchor evidence only.

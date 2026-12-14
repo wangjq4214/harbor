@@ -30,7 +30,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         Ok(TerminalTabResources::new(terminal, bridge, "startup"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.publish_panes(&tabs);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
@@ -40,10 +40,10 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
     // On Windows the main HWND may already have focus without a Focused(true)
     // event. Route the first key using the same logical target as Shell startup.
     runtime.request_focus(&ui.terminal_focus());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('x'),
-        modifiers: Default::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('x'),
+        Default::default(),
+    )));
     assert_eq!(std::fs::read(pty.path()).unwrap(), b"x");
 }
 
@@ -119,7 +119,7 @@ fn test_workspace() -> (
         Ok(TerminalTabResources::new(terminal, bridge, "test"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.publish_panes(&tabs);
     (tabs, ui, gate, pty, reader_lifetime)
 }
@@ -166,10 +166,10 @@ fn osc52_confirmation_opens_in_window_displaces_search_gates_pty_and_resolves_on
     runtime.update(Instant::now());
     runtime.request_focus(&ui.terminal_focus());
     runtime.dispatch(harbor_widget::input::event::UiEvent::Keyboard(
-        harbor_widget::input::event::KeyboardEvent::KeyDown {
-            key: harbor_widget::input::event::Key::Character('z'),
-            modifiers: Default::default(),
-        },
+        harbor_widget::input::event::KeyboardEvent::key_down(
+            harbor_widget::input::event::Key::Character('z'),
+            Default::default(),
+        ),
     ));
     assert!(std::fs::read(pty.path()).unwrap().is_empty());
 

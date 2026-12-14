@@ -85,6 +85,16 @@ impl VtHandler for ScreenHandler<'_> {
                             self.push_cpr(true);
                         }
                     }
+                    b'u' if intermediates.is_empty() => {
+                        let valid_empty = params.is_empty()
+                            || (params.len() == 1
+                                && params.sub_params_len(0) == Some(1)
+                                && params.get(0).is_none());
+                        if valid_empty {
+                            let reply = format!("\x1b[?{}u", self.screen.kitty_keyboard_flags());
+                            self.screen.push_reply(reply.as_bytes());
+                        }
+                    }
                     _ => {
                         tracing::warn!(
                             "unsupported private CSI sequence: params={:?} final=0x{action:02x}",
@@ -95,12 +105,43 @@ impl VtHandler for ScreenHandler<'_> {
                 return;
             }
             Some(b'>') => {
-                if intermediates.is_empty() && action == b'c' && accepts_default_query(params) {
-                    self.screen.push_reply(SECONDARY_REPLY);
+                if intermediates.is_empty() {
+                    match action {
+                        b'c' if accepts_default_query(params) => {
+                            self.screen.push_reply(SECONDARY_REPLY);
+                        }
+                        b'u' if params.len() <= 1 && params.sub_params_len(0).unwrap_or(1) == 1 => {
+                            self.screen.push_kitty_keyboard_flags(params.get_or(0, 0));
+                        }
+                        _ => {}
+                    }
                 }
                 return;
             }
-            Some(b'=') => return,
+            Some(b'<') => {
+                if intermediates.is_empty() && action == b'u' {
+                    if params.len() <= 1 && params.sub_params_len(0).unwrap_or(1) == 1 {
+                        self.screen.pop_kitty_keyboard_flags(params.get_or(0, 1));
+                    }
+                } else {
+                    tracing::warn!(
+                        "unsupported CSI private marker 0x3c: params={:?} final=0x{action:02x}",
+                        params.iter_flat().collect::<Vec<_>>(),
+                    );
+                }
+                return;
+            }
+            Some(b'=') => {
+                if intermediates.is_empty()
+                    && action == b'u'
+                    && params.len() <= 2
+                    && (0..params.len()).all(|i| params.sub_params_len(i) == Some(1))
+                {
+                    self.screen
+                        .set_kitty_keyboard_flags(params.get_or(0, 0), params.get_or(1, 1));
+                }
+                return;
+            }
             Some(marker) => {
                 tracing::warn!(
                     "unsupported CSI private marker 0x{marker:02x}: params={:?} final=0x{action:02x}",

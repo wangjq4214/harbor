@@ -79,6 +79,7 @@ fn canceled_paste_press_cannot_replay_after_gate_focus_loss_or_surface_suspend()
             NativeKeyboardMetadata {
                 repeat: false,
                 is_synthetic: true,
+                ..NativeKeyboardMetadata::default()
             },
         );
         adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
@@ -94,6 +95,7 @@ fn canceled_paste_press_cannot_replay_after_gate_focus_loss_or_surface_suspend()
             NativeKeyboardMetadata {
                 repeat: false,
                 is_synthetic: true,
+                ..NativeKeyboardMetadata::default()
             },
         );
         adapter.handle_keyboard_input_with_repeat(
@@ -164,7 +166,11 @@ fn restoring_terminal_after_palette_blur_waits_for_window_focus_to_blink() {
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
     let controller = WorkspaceUiController::new(
         vec![snapshot(1, true, false)],
-        TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false))),
+        Some(TerminalWidgetBridge::new(
+            1,
+            Arc::clone(&terminal),
+            Arc::new(AtomicBool::new(false)),
+        )),
         1000.0,
     );
     let mut runtime = mount(controller.clone(), 1000, 320);
@@ -197,7 +203,11 @@ fn programmatic_terminal_focus_reaches_ime_provider_and_preedit_input() {
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
     let controller = WorkspaceUiController::new(
         vec![snapshot(1, true, false)],
-        TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false))),
+        Some(TerminalWidgetBridge::new(
+            1,
+            Arc::clone(&terminal),
+            Arc::new(AtomicBool::new(false)),
+        )),
         1000.0,
     );
     let mut runtime = mount(controller.clone(), 1000, 320);

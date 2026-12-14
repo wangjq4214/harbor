@@ -478,13 +478,7 @@ impl Text {
             let cell = snap.cell(range.row, col);
             let idx = range.row * snap.cols + col;
             if self.sequences.tile_cells.contains(&idx) {
-                verts.extend(std::iter::repeat_n(
-                    TexturedVertex {
-                        color: [0.0; 4],
-                        ..Default::default()
-                    },
-                    6,
-                ));
+                push_transparent_quad(verts);
                 continue;
             }
             if cell.ch != ' '
@@ -557,10 +551,13 @@ impl Text {
                 }
 
                 // Non-collection ordinary glyphs retain their established policy.
-                if glyph.width as f32 > assigned_width && assigned_width > 0.0 {
-                    glyph_left = cell_x;
-                    glyph_right = cell_x + assigned_width;
-                }
+                clamp_horizontal_span(
+                    cell_x,
+                    glyph.width as f32,
+                    assigned_width,
+                    &mut glyph_left,
+                    &mut glyph_right,
+                );
 
                 let color = glyph_color_with_palette(&self.palette, cell.fg, cell.bg, cell.attrs);
 
@@ -578,17 +575,11 @@ impl Text {
                     color,
                     (surf_w, surf_h),
                 ) {
-                    verts.extend(std::iter::repeat_n(TexturedVertex::default(), 6));
+                    push_transparent_quad(verts);
                 }
                 continue;
             }
-            verts.extend(std::iter::repeat_n(
-                TexturedVertex {
-                    color: [0.0; 4],
-                    ..Default::default()
-                },
-                6,
-            ));
+            push_transparent_quad(verts);
         }
     }
 
@@ -699,6 +690,7 @@ impl Text {
         let scalar_changed = result.evicted || !result.new_keys.is_empty();
         let projection_dirty = self.dirty || resized;
         self.apply_rasterize_result(gpu, result);
+        self.prepare_preedit(gpu, preedit, snap, viewport);
         let extra = self.sequences.prepare_with_dirty(
             gpu,
             &self.fonts,
@@ -881,10 +873,13 @@ fn append_overlay_glyph(
     let top = bottom - glyph.height as f32;
     let assigned_width = metrics.cell_width * cell.width as f32;
     let mut right = left + glyph.width as f32;
-    if glyph.width as f32 > assigned_width && assigned_width > 0.0 {
-        left = cell.x;
-        right = cell.x + assigned_width;
-    }
+    clamp_horizontal_span(
+        cell.x,
+        glyph.width as f32,
+        assigned_width,
+        &mut left,
+        &mut right,
+    );
     append_clipped_glyph(
         vertices,
         glyph,
@@ -898,6 +893,29 @@ fn append_overlay_glyph(
         cell.color,
         cell.surface,
     );
+}
+
+fn push_transparent_quad(verts: &mut Vec<TexturedVertex>) {
+    verts.extend(std::iter::repeat_n(
+        TexturedVertex {
+            color: [0.0; 4],
+            ..Default::default()
+        },
+        6,
+    ));
+}
+
+fn clamp_horizontal_span(
+    cell_x: f32,
+    glyph_width: f32,
+    assigned_width: f32,
+    left: &mut f32,
+    right: &mut f32,
+) {
+    if glyph_width > assigned_width && assigned_width > 0.0 {
+        *left = cell_x;
+        *right = cell_x + assigned_width;
+    }
 }
 
 fn append_clipped_glyph(

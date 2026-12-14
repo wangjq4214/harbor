@@ -46,7 +46,7 @@ fn published(tabs: &TabManager) -> usize {
     tabs.active_bridge().unwrap().decoration_ranges().len()
 }
 fn ui(tabs: &TabManager) -> WorkspaceUiController {
-    WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0)
+    WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0)
 }
 
 #[test]

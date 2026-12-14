@@ -329,13 +329,13 @@ fn should_keep_window_scale_modifiers_and_external_input_isolated() {
             ),
             (
                 ExternalDrawId::new(101),
-                UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: WidgetKey::Character('x'),
-                    modifiers: Modifiers {
+                UiEvent::Keyboard(KeyboardEvent::key_down(
+                    WidgetKey::Character('x'),
+                    Modifiers {
                         shift: true,
                         ..Modifiers::default()
                     },
-                }),
+                )),
             ),
         ]
     );
@@ -353,10 +353,10 @@ fn should_keep_window_scale_modifiers_and_external_input_isolated() {
             ),
             (
                 ExternalDrawId::new(202),
-                UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                    key: WidgetKey::Character('x'),
-                    modifiers: Modifiers::default(),
-                }),
+                UiEvent::Keyboard(KeyboardEvent::key_down(
+                    WidgetKey::Character('x'),
+                    Modifiers::default(),
+                )),
             ),
         ]
     );
@@ -388,10 +388,10 @@ fn should_reset_modifiers_for_keyboard_input_after_focus_loss() {
         runtime.drain_external_input(),
         vec![(
             ExternalDrawId::new(303),
-            UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: WidgetKey::Character('x'),
-                modifiers: Modifiers::default(),
-            }),
+            UiEvent::Keyboard(KeyboardEvent::key_down(
+                WidgetKey::Character('x'),
+                Modifiers::default(),
+            )),
         ),]
     );
 }

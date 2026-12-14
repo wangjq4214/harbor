@@ -42,27 +42,15 @@ impl WindowEffectSink for NativeWindowEffectSink<'_> {
     }
 }
 
-/// Apply tagged editor clipboard requests through the generic native host and
-/// deliver their result before the next event. Legacy app writes stay unchanged.
-pub(super) fn apply_editor_window_effects(
-    window: &Window,
-    runtime: &mut crate::runtime::Runtime,
-    mut effects: RuntimeEffects,
-) -> Option<ControlFlowEffect> {
-    if matches!(effects.clipboard, Some(ClipboardEffect::Editor(_)))
-        && let Some(ClipboardEffect::Editor(request)) = effects.clipboard.take()
-    {
-        let id = request.id;
-        let result = apply_editor_clipboard_with(
-            request,
-            || arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()),
-            |text| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)),
-        );
-        effects.merge(runtime.complete_clipboard(id, result));
-        effects.merge(runtime.update(std::time::Instant::now()));
-        effects.merge(runtime.take_pending_effects());
-    }
-    apply_window_effects(window, effects)
+/// Resolve an editor clipboard request through the system clipboard.
+pub(super) fn apply_editor_clipboard_request(
+    request: crate::effects::EditorClipboardRequest,
+) -> Result<String, ClipboardEffectError> {
+    apply_editor_clipboard_with(
+        request,
+        || arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()),
+        |text| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)),
+    )
 }
 
 fn apply_editor_clipboard_with<E>(

@@ -40,3 +40,11 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
 - **Relationships:**
   - references OSC 8 Hyperlink
   - references XTGETTCAP
+
+### Kitty Keyboard Protocol
+- **Definition:** Transport-gated progressive keyboard enhancement (`CSI > / < / = / ? u`) targeting all 5 Kitty flags (`1 | 2 | 4 | 8 | 16`), advertising only implemented bits and accepting only **Native Windows VT Input** (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`). Primary and alternate buffers own separate bounded mode stacks cleared on `RIS`/session exit, while rich keyboard metadata flows across `harbor-widget`, `harbor-app`, `harbor-ipc` (`PROTOCOL_VERSION` 2), and `harbor-terminal` behind [Application Keybindings](./CONTEXT.md#application-keybindings) and [Confirmation Input Gate](./CONTEXT.md#confirmation-input-gate) ([ADR 0117](./adr/0117-transport-gated-kitty-keyboard-protocol.md)).
+- **Relationships:**
+  - references Alternate-Screen Buffer Isolation
+  - references Application Keybindings
+  - references Confirmation Input Gate
+  - references Local IPC Transport

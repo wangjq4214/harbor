@@ -30,25 +30,24 @@ pub(crate) enum ConnectOutcome {
 /// Connected stream + initial `WorkspaceSnapshot` ready for `Shell` initialization.
 pub(crate) struct PendingIpcConnection {
     writer: PipeWriter,
-    reader: Option<PipeReader>,
+    reader: PipeReader,
     pub(crate) initial_snapshot: ServerMessage,
 }
 
 impl PendingIpcConnection {
     /// Splits off the send handle and starts a background reader forwarding server messages.
-    pub(crate) fn into_client(
-        mut self,
+    pub(crate) fn into_managed_client(
+        self,
         on_message: impl Fn(ServerMessage) + Send + 'static,
         on_disconnect: impl Fn(String) + Send + 'static,
-    ) -> IpcClient {
+    ) -> ManagedIpcClient {
         let writer = Arc::new(Mutex::new(self.writer));
         let closed = Arc::new(AtomicBool::new(false));
         let reader_closed = Arc::clone(&closed);
-        let reader = self.reader.take().expect("pending IPC reader");
+        let mut reader = self.reader;
         let reader_thread = std::thread::Builder::new()
             .name("harbor-ipc-reader".into())
             .spawn(move || {
-                let mut reader = reader;
                 loop {
                     match read_message::<_, ServerMessage>(&mut reader) {
                         Ok(message) => on_message(message),
@@ -63,10 +62,9 @@ impl PendingIpcConnection {
             })
             .ok();
 
-        IpcClient {
-            writer,
-            closed,
-            reader_thread: reader_thread.map(|handle| Arc::new(Mutex::new(Some(handle)))),
+        ManagedIpcClient {
+            client: IpcClient { writer, closed },
+            reader_thread,
         }
     }
 }
@@ -76,7 +74,6 @@ impl PendingIpcConnection {
 pub(crate) struct IpcClient {
     writer: Arc<Mutex<PipeWriter>>,
     closed: Arc<AtomicBool>,
-    reader_thread: Option<Arc<Mutex<Option<JoinHandle<()>>>>>,
 }
 
 impl IpcClient {
@@ -156,7 +153,7 @@ fn try_connect_once(pipe_name: &str, wait_timeout: Duration) -> Result<Option<Co
             Ok(Some(ConnectOutcome::Connected(Box::new(
                 PendingIpcConnection {
                     writer,
-                    reader: Some(reader),
+                    reader,
                     initial_snapshot,
                 },
             ))))
@@ -198,30 +195,17 @@ fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     Ok(())
 }
 
-// Keep `IpcClient` clean and leak-free when a session drops.
-impl PendingIpcConnection {
-    pub(crate) fn into_managed_client(
-        self,
-        on_message: impl Fn(ServerMessage) + Send + 'static,
-        on_disconnect: impl Fn(String) + Send + 'static,
-    ) -> ManagedIpcClient {
-        let mut client = self.into_client(on_message, on_disconnect);
-        let thread = client.reader_thread.take();
-        ManagedIpcClient {
-            client,
-            _thread: thread,
-        }
-    }
-}
-
 pub(crate) struct ManagedIpcClient {
     pub(crate) client: IpcClient,
-    _thread: Option<Arc<Mutex<Option<JoinHandle<()>>>>>,
+    reader_thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for ManagedIpcClient {
     fn drop(&mut self) {
         self.client.close();
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 

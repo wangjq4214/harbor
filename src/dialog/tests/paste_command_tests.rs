@@ -177,11 +177,11 @@ fn confirmation_never_redirects_to_a_survivor_or_replacement_and_is_one_shot() {
     )));
     let ui = harbor_app::workspace::WorkspaceUiController::new(
         Vec::new(),
-        harbor_app::terminal_view::TerminalWidgetBridge::new(
+        Some(harbor_app::terminal_view::TerminalWidgetBridge::new(
             harbor_widget::scene::primitive::ExternalDrawId::new(1),
             terminal.clone(),
             gate.clone(),
-        ),
+        )),
         800.0,
     );
     let target = PasteTarget::new(binding(1), &terminal);
@@ -278,7 +278,7 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
         Ok(TerminalTabResources::new(terminal, bridge, "paste-test"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 900.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 900.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(900, 600, 1.0));
     runtime.set_root(tab_workspace(ui.clone(), false));
@@ -328,14 +328,14 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
     );
 
     // PTY keyboard input is suppressed while gate is active.
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('x'),
-        modifiers: Modifiers::default(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: WidgetKey::Character('x'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('x'),
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('x'),
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     assert!(bytes.lock().unwrap().is_empty());
 
@@ -344,14 +344,14 @@ fn in_window_paste_flow_gates_pty_displaces_search_revalidates_and_guards_shutdo
     ui.drain_actions();
 
     // Pressing 'y' emits ConfirmConfirmation for current generation.
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('y'),
-        modifiers: Modifiers::default(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: WidgetKey::Character('y'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     let actions = ui.drain_actions();
     assert_eq!(actions.len(), 1);
@@ -438,11 +438,11 @@ mod pty {
             ConfirmationCoordinator::new(gate.clone(), harbor_config::Osc52WritePolicy::Confirm);
         let ui = harbor_app::workspace::WorkspaceUiController::new(
             Vec::new(),
-            harbor_app::terminal_view::TerminalWidgetBridge::new(
+            Some(harbor_app::terminal_view::TerminalWidgetBridge::new(
                 harbor_widget::scene::primitive::ExternalDrawId::new(1),
                 terminal.clone(),
                 gate.clone(),
-            ),
+            )),
             800.0,
         );
         let (_, completion) = confirmations

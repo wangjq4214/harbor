@@ -101,8 +101,7 @@ mod tests {
             Ok(TerminalTabResources::new(terminal, bridge, "test"))
         })
         .unwrap();
-        let active_bridge = tabs.active_bridge().unwrap();
-        let ui = WorkspaceUiController::new(tabs.snapshots(), active_bridge, 1000.0);
+        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
 
         let target = PaneBinding {
             workspace: TabId(1),

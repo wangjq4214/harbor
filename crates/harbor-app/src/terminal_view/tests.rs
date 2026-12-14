@@ -404,26 +404,29 @@ fn assert_rendered_bridge_replays_hidden_output_and_retained_resize(
     let range = decoration_range(&terminal.lock().unwrap(), 0, 0..2);
     bridge.set_decorations(vec![range]);
     draw(&initial, 73, ExternalDrawMode::Live);
-    assert!(!bridge.decorations.lock().unwrap().spans.is_empty());
-    let projections = bridge.decorations.lock().unwrap().projections;
+    assert!(!bridge.decorations().lock().unwrap().spans.is_empty());
+    let projections = bridge.decorations().lock().unwrap().projections;
     for mode in [
         ExternalDrawMode::Retain,
         ExternalDrawMode::Live,
         ExternalDrawMode::Retain,
     ] {
         draw(&initial, 73, mode);
-        assert_eq!(bridge.decorations.lock().unwrap().projections, projections);
+        assert_eq!(
+            bridge.decorations().lock().unwrap().projections,
+            projections
+        );
     }
     terminal.lock().unwrap().process_output(b"\rxx");
     draw(&initial, 73, ExternalDrawMode::Retain);
-    assert!(bridge.decorations.lock().unwrap().spans.is_empty());
+    assert!(bridge.decorations().lock().unwrap().spans.is_empty());
     assert_eq!(
-        bridge.decorations.lock().unwrap().projections,
+        bridge.decorations().lock().unwrap().projections,
         projections + 1
     );
     draw(&initial, 73, ExternalDrawMode::Live);
     assert_eq!(
-        bridge.decorations.lock().unwrap().projections,
+        bridge.decorations().lock().unwrap().projections,
         projections + 1
     );
     bridge.set_decorations(vec![]);
@@ -815,13 +818,13 @@ fn should_draw_when_external_draw_id_matches() {
 #[test]
 fn should_map_keyboard_key_down_with_modifiers() {
     // Arrange
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Enter,
-        modifiers: Modifiers {
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Enter,
+        Modifiers {
             ctrl: true,
             ..Modifiers::default()
         },
-    });
+    ));
 
     // Act
     let mapped = terminal_event_from_ui_event(event);
@@ -829,13 +832,13 @@ fn should_map_keyboard_key_down_with_modifiers() {
     // Assert
     assert_eq!(
         mapped,
-        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Enter,
-            modifiers: TerminalModifiers {
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Enter,
+            TerminalModifiers {
                 ctrl: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
     );
 }
 
@@ -910,10 +913,10 @@ fn should_preserve_both_wheel_axes_and_units_at_terminal_bridge() {
 
 #[test]
 fn should_suppress_non_wheel_when_gate_active() {
-    let key = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let key = UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Enter,
+        Modifiers::default(),
+    ));
     let wheel = UiEvent::Pointer(PointerEvent::new(
         Point::ZERO,
         PointerPhase::WheelLine { dx: 0.0, dy: 1.0 },
@@ -937,20 +940,20 @@ fn should_suppress_non_wheel_when_gate_active() {
 fn should_map_key_up_and_focus_lost() {
     // Arrange / Act / Assert
     assert_eq!(
-        terminal_event_from_ui_event(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: WidgetKey::Escape,
-            modifiers: Modifiers {
+        terminal_event_from_ui_event(UiEvent::Keyboard(KeyboardEvent::key_up(
+            WidgetKey::Escape,
+            Modifiers {
                 alt: true,
                 ..Modifiers::default()
             },
-        })),
-        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
-            key: TerminalKey::Escape,
-            modifiers: TerminalModifiers {
+        ))),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+            TerminalKey::Escape,
+            TerminalModifiers {
                 alt: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
     );
     assert_eq!(
         terminal_event_from_ui_event(UiEvent::Focus(FocusEvent::Lost)),
@@ -987,10 +990,10 @@ fn should_leave_scrollback_unchanged_when_page_up_reaches_terminal_bridge() {
     let offset_before = terminal.lock().unwrap().screen().view_offset();
 
     // Act
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::PageUp,
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::PageUp,
+        Modifiers::default(),
+    )));
 
     // Assert: application scroll interception has migrated out of terminal input.
     assert_eq!(
@@ -1027,18 +1030,18 @@ fn should_suppress_pty_keydown_when_gate_is_enabled() {
     let gate = Arc::new(AtomicBool::new(false));
     let mut rt = runtime_with_bridge(Arc::clone(&terminal), Arc::clone(&gate));
 
-    let _ = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('a'),
-        modifiers: Modifiers::default(),
-    }));
+    let _ = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('a'),
+        Modifiers::default(),
+    )));
     assert_eq!(written.lock().unwrap().as_slice(), b"a");
 
     written.lock().unwrap().clear();
     gate.store(true, std::sync::atomic::Ordering::Release);
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: WidgetKey::Character('b'),
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('b'),
+        Modifiers::default(),
+    )));
     assert!(written.lock().unwrap().is_empty());
     assert!(!effects.request_redraw);
 }
@@ -1500,10 +1503,10 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
     let demand = (bridge.schedule)(42.into(), now);
     assert!(demand.redraw_now);
 
-    let key = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('k'),
-        modifiers: Modifiers::default(),
-    });
+    let key = UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('k'),
+        Modifiers::default(),
+    ));
     let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
     assert_eq!(
         (bridge.on_input)(&key, &mut ctx),
@@ -1512,9 +1515,208 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
     let events = forwarded.lock().unwrap();
     assert_eq!(
         events.as_slice(),
-        &[TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('k'),
-            modifiers: TerminalModifiers::default(),
-        })]
+        &[TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('k'),
+            TerminalModifiers::default(),
+        ))]
+    );
+}
+
+#[test]
+fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
+    use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
+    use harbor_widget::input::event::{KeyLocation, KeyMetadata};
+
+    let down = UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: WidgetKey::Character('!'),
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+        metadata: KeyMetadata {
+            repeat: true,
+            location: KeyLocation::Numpad,
+            unshifted_key: Some('1'),
+            shifted_key: Some('!'),
+            base_layout_key: Some('1'),
+            text: Some("!".to_owned()),
+            caps_lock: true,
+            num_lock: true,
+        },
+    });
+    assert_eq!(
+        terminal_event_from_ui_event(down),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('!'),
+            modifiers: TerminalModifiers {
+                shift: true,
+                caps_lock: true,
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                repeat: true,
+                location: TerminalKeyLocation::Numpad,
+                unshifted_key: Some('1'),
+                shifted_key: Some('!'),
+                base_layout_key: Some('1'),
+                text: Some("!".to_owned()),
+            },
+        }))
+    );
+
+    let mod_up = UiEvent::Keyboard(KeyboardEvent::KeyUp {
+        key: WidgetKey::ShiftRight,
+        modifiers: Modifiers::default(),
+        metadata: KeyMetadata {
+            location: KeyLocation::Right,
+            caps_lock: false,
+            num_lock: true,
+            ..KeyMetadata::default()
+        },
+    });
+    assert_eq!(
+        terminal_event_from_ui_event(mod_up),
+        Some(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+            key: TerminalKey::ShiftRight,
+            modifiers: TerminalModifiers {
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                location: TerminalKeyLocation::Right,
+                ..TerminalKeyMetadata::default()
+            },
+        }))
+    );
+}
+
+#[test]
+fn should_give_app_shortcuts_precedence_and_isolate_modal_gate_under_kitty_mode() {
+    use harbor_widget::{
+        ActionHandler, ActionOutcome, Button, FocusHandle, FocusScope, KeyChord, Portal,
+        ShortcutMap, Stack, view,
+    };
+    use std::io::{Read, Write};
+
+    struct PendingReader;
+    impl Read for PendingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    #[allow(clippy::arc_with_non_send_sync)]
+    let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        8,
+        40,
+        PendingReader,
+        SharedWriter(Arc::clone(&written)),
+        || true,
+    )));
+    terminal.lock().unwrap().process_output(b"\x1b[>31u");
+
+    let gate = Arc::new(AtomicBool::new(false));
+    let bridge = TerminalWidgetBridge::new(7, Arc::clone(&terminal), gate);
+
+    // 1. ADR 0040: Application shortcut consumes bound chord before Kitty-enabled terminal input.
+    let shortcut_fired = Arc::new(AtomicBool::new(false));
+    let fired_ref = Arc::clone(&shortcut_fired);
+    let chord = KeyChord::new(
+        WidgetKey::Character('t'),
+        Modifiers {
+            shift: true,
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    let actions = ActionHandler::new(move |_: ()| {
+        fired_ref.store(true, Ordering::SeqCst);
+        ActionOutcome::Consumed
+    });
+    let shortcuts = ShortcutMap::new().bind(chord, ());
+    let mut rt = harbor_widget::runtime::Runtime::new();
+    rt.set_root(view! {
+        FocusScope::new() => {
+            actions => {
+                shortcuts => {
+                    terminal_widget(bridge.clone());
+                }
+            }
+        }
+    });
+    rt.update(std::time::Instant::now());
+    assert!(rt.focus_first_focusable());
+    let _ = rt.drain_external_input();
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('t'),
+        Modifiers {
+            shift: true,
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert!(shortcut_fired.load(Ordering::SeqCst));
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "ADR 0040 shortcut must not leak into Kitty-enabled terminal PTY"
+    );
+
+    // Unbound Ctrl+a reaches the terminal and encodes under active Kitty flags=31.
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('a'),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[97;5u");
+    written.lock().unwrap().clear();
+
+    // 2. ADR 0111: Open modal confirmation focus scope isolates Kitty terminal from KeyDown/KeyUp/Ime.
+    let modal_focus = FocusHandle::new();
+    let modal_actions = ActionHandler::new(|_: ()| ActionOutcome::Consumed);
+    rt.set_root(view! {
+        Stack::new() => {
+            terminal_widget(bridge);
+            Portal::new() => {
+                FocusScope::new().modal(true) => {
+                    modal_actions => {
+                        Button::new().focus_handle(modal_focus);
+                    }
+                }
+            }
+        }
+    });
+    rt.update(std::time::Instant::now());
+    let _ = rt.request_focus(&modal_focus);
+    let _ = rt.drain_external_input();
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        WidgetKey::Character('y'),
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("你".into())));
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "ADR 0111 modal overlay must isolate Kitty-enabled terminal from key and IME events"
     );
 }

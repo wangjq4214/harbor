@@ -197,13 +197,13 @@ fn should_forward_tab_and_shift_tab_from_pointer_focused_external_surface() {
     rt.update(Instant::now());
 
     let tab = key_down(Key::Tab);
-    let shift_tab = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers {
+    let shift_tab = UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
             shift: true,
             ..Modifiers::default()
         },
-    });
+    ));
     rt.dispatch(tab.clone());
     assert_eq!(rt.input().focused(), Some(focused));
     rt.dispatch(shift_tab.clone());

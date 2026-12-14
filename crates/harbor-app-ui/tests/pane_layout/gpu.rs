@@ -69,7 +69,7 @@ fn mixed_panes_present_simultaneous_output_clip_and_suspend_hidden_draw_and_blin
     let (c, draw) = tabs.reserve_split_ids(b).unwrap();
     tabs.attach_split(b, c, draw, make(draw), SplitAxis::Vertical)
         .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     ui.sync_panes(&tabs, 1000.0);
     let mut rt = Runtime::new();
     rt.init_renderer(&device, format);

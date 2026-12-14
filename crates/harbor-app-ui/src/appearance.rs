@@ -2,11 +2,17 @@
 pub(crate) mod design_system;
 use harbor_widget::{
     BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, ChildConstructionError, Children, ClipBehavior, DecoratedBox, EdgeRefraction,
-    GradientStop, InteractionState, LinearGradient, Paint, SingleChild, WithChildren,
-    layout::Point,
-    scene::primitive::Color,
-    view::{BuildCx, Component, View},
+    BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior, DecoratedBox,
+    EdgeRefraction, GradientStop, InteractionState, LinearGradient, Paint, SingleChild,
+    WithChildren,
+    input::{
+        event::UiEvent,
+        event_ctx::{EventCtx, EventHandled},
+    },
+    layout::{BoxConstraints, Point, Rect, Size},
+    scene::primitive::{Color, Primitive},
+    text::TextMetrics,
+    view::{BuildCx, Component, PrimitiveLeaf, View},
 };
 
 /// Transparent overlay controls share the search panel's hover/press feedback.
@@ -251,6 +257,67 @@ impl WithChildren for GlassPanel {
     fn with_children(mut self, children: Children) -> Result<Self, ChildConstructionError> {
         children.into_single("GlassPanel", &mut self.child)?;
         Ok(self)
+    }
+}
+
+/// Product appearance for the main Harbor terminal.
+pub struct TerminalDecorationPreset;
+
+impl TerminalDecorationPreset {
+    pub fn decoration() -> BoxDecoration {
+        let shadow = BoxShadow::new()
+            .try_color(Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.10,
+            })
+            .expect("product shadow color is finite")
+            .try_offset(Point::new(0.0, 1.0))
+            .expect("product shadow offset is finite")
+            .try_blur_radius(1.0)
+            .expect("product shadow blur is finite and non-negative");
+        BoxDecoration::new()
+            .border_radius(
+                BorderRadius::all(8.0).expect("product radius is finite and non-negative"),
+            )
+            .shadow(shadow)
+    }
+
+    pub fn container() -> DecoratedBox {
+        DecoratedBox::new(Self::decoration()).clip_behavior(ClipBehavior::AntiAlias)
+    }
+}
+
+/// Transparent modal pointer barrier: leaves the terminal backdrop undimmed while
+/// preventing outside clicks/scrolls from activating background panes or rails.
+#[derive(Clone)]
+pub(crate) struct ModalPointerBarrier;
+
+impl PrimitiveLeaf for ModalPointerBarrier {
+    fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
+        let width = if constraints.max.width.is_finite() {
+            constraints.max.width
+        } else {
+            0.0
+        };
+        let height = if constraints.max.height.is_finite() {
+            constraints.max.height
+        } else {
+            0.0
+        };
+        constraints.constrain(Size::new(width, height))
+    }
+
+    fn paint_primitives(&self, _rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
+        Vec::new()
+    }
+
+    fn handle_event(&self, event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
+        match event {
+            UiEvent::Pointer(_) | UiEvent::PointerBoundary(_) => EventHandled::Handled,
+            _ => EventHandled::Ignored,
+        }
     }
 }
 

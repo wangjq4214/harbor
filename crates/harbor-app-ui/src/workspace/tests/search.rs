@@ -42,14 +42,14 @@ fn search_editor_publishes_initial_no_result_instead_of_an_immediate_busy_hint()
         "No Result"
     );
     assert_eq!(controller.search_query().unwrap().1, "needle");
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('a'),
-        modifiers: ctrl(),
-    }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Backspace,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('a'),
+        ctrl(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Backspace,
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     assert_eq!(
         controller
@@ -379,10 +379,10 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
         assert!(search_button_surfaces(&runtime).is_empty());
 
         // The material wrapper must not replace the original keyboard tab stop or focus ring.
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Tab,
+            Modifiers::default(),
+        )));
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
         assert!(
@@ -395,10 +395,10 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                         if rect == buttons[0]
                 ))
         );
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Space,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Space,
+            Modifiers::default(),
+        )));
         assert_eq!(
             controller.drain_actions()[0].command,
             AppCommand::SearchPrevious
@@ -567,11 +567,10 @@ fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
         Ok(TerminalTabResources::new(engine, bridge, "test"))
     })
     .unwrap();
-    let controller =
-        WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
-    let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers });
+    let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers));
     runtime.dispatch(key(
         Key::Character('f'),
         Modifiers {
@@ -666,10 +665,10 @@ fn search_entry_limits_and_query_cancellation_are_visible_and_coalesced() {
     assert_eq!(controller.search_query().unwrap().1.len(), 128);
     assert_eq!(controller.drain_actions().len(), 1);
     for _ in 0..128 {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Backspace,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Backspace,
+            Modifiers::default(),
+        )));
     }
     assert_eq!(controller.search_query().unwrap().1, "");
     controller.sync_search_source(Some(SessionId(2)));
@@ -711,23 +710,23 @@ fn reusable_search_editor_replaces_at_limit_and_keeps_clipboard_out_of_terminal_
             controller.store.state().read().popups.generation().unwrap()
         )]
     );
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('a'),
-        modifiers: ctrl(),
-    }));
-    let copied = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('c'),
-        modifiers: ctrl(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('a'),
+        ctrl(),
+    )));
+    let copied = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('c'),
+        ctrl(),
+    )));
     assert!(matches!(copied.clipboard, Some(ClipboardEffect::Editor(_))));
     assert!(
         controller.drain_actions().is_empty(),
         "copy must not enqueue the terminal copy command"
     );
-    let paste = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let paste = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(request)) = paste.clipboard else {
         panic!("expected editor paste");
     };
@@ -740,17 +739,17 @@ fn reusable_search_editor_replaces_at_limit_and_keeps_clipboard_out_of_terminal_
             controller.store.state().read().popups.generation().unwrap()
         )]
     );
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('z'),
-        modifiers: ctrl(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('z'),
+        ctrl(),
+    )));
     assert_eq!(controller.search_query().unwrap().1.len(), 128);
     assert_eq!(controller.drain_actions().len(), 1);
     assert!(runtime.drain_external_input().is_empty());
-    let late = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let late = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     let Some(ClipboardEffect::Editor(request)) = late.clipboard else {
         panic!("expected editor paste");
     };

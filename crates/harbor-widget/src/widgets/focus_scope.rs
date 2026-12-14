@@ -87,6 +87,7 @@ impl AnyView for FocusScope {
             UiEvent::Keyboard(KeyboardEvent::KeyDown {
                 key: Key::Tab,
                 modifiers,
+                ..
             }) if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
                 if ctx.navigate_focus(!modifiers.shift) {
                     EventHandled::Handled
@@ -162,10 +163,7 @@ mod tests {
     fn focus_scope_does_not_consume_tab_when_navigation_cannot_be_queued() {
         let scope = FocusScope::new();
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
         for suppressed in [false, true] {
             let mut ctx = EventCtx::new();
             if suppressed {
@@ -184,10 +182,7 @@ mod tests {
     fn focus_scope_ignores_other_keys() {
         let scope = FocusScope::new();
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Default::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Default::default()));
         let mut ctx = EventCtx::new();
         let result = scope.handle_event(&event, &mut ctx, rect);
         assert_eq!(result, EventHandled::Ignored);
@@ -197,13 +192,13 @@ mod tests {
     fn focus_scope_handles_shift_tab_for_backward_navigation() {
         let scope = FocusScope::new();
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers {
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Tab,
+            Modifiers {
                 shift: true,
                 ..Default::default()
             },
-        });
+        ));
         let mut ctx = EventCtx::new();
         ctx.set_current_fiber(dummy_fiber_id());
         let result = scope.handle_event(&event, &mut ctx, rect);
@@ -223,10 +218,7 @@ mod tests {
     fn focus_scope_tab_forward_navigation() {
         let scope = FocusScope::new();
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-        });
+        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
         let mut ctx = EventCtx::new();
         ctx.set_current_fiber(dummy_fiber_id());
         let result = scope.handle_event(&event, &mut ctx, rect);

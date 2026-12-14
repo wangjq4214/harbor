@@ -37,6 +37,7 @@ mod split_launch;
 #[allow(dead_code)]
 mod tab_coordinator;
 mod telemetry;
+mod window_helpers;
 
 use anyhow::{Context as _, Result};
 use event::AppEvent;

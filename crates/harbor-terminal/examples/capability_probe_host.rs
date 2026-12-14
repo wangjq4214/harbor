@@ -65,10 +65,7 @@ fn main() -> anyhow::Result<()> {
                 let marker = format!("HARBOR_{stage}_READY:{mode}:{name}");
                 if !sent.contains(&marker) && lines.iter().any(|line| line.trim() == marker) {
                     terminal.handle_event(TerminalEvent::Keyboard(
-                        TerminalKeyboardEvent::KeyDown {
-                            key,
-                            modifiers: TerminalModifiers::default(),
-                        },
+                        TerminalKeyboardEvent::key_down(key, TerminalModifiers::default()),
                     ))?;
                     sent.insert(marker);
                 }

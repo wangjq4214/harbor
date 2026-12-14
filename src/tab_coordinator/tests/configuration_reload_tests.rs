@@ -90,7 +90,7 @@ impl Fixture {
             }
         }
         tabs.accept_configuration_size(TerminalSize { rows: 10, cols: 40 });
-        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 640.0);
+        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 640.0);
         ui.sync_panes(&tabs, 640.0);
         ui.publish_keybindings(
             harbor_app::command::validate_keybindings(&accepted.keybindings).unwrap(),
@@ -235,10 +235,10 @@ impl Fixture {
             ..Modifiers::default()
         };
         self._runtime
-            .dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: Key::Character(key),
+            .dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+                Key::Character(key),
                 modifiers,
-            }));
+            )));
         let actions = self.ui.drain_actions();
         assert_eq!(actions.len(), 1);
         assert_eq!(
@@ -246,10 +246,10 @@ impl Fixture {
             harbor_app::command::AppCommand::ReloadConfiguration
         );
         self._runtime
-            .dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-                key: Key::Character(key),
+            .dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+                Key::Character(key),
                 modifiers,
-            }));
+            )));
         assert!(self.ui.drain_actions().is_empty());
     }
 

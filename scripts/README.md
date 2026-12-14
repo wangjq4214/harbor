@@ -78,6 +78,7 @@ A fixture completing does not establish visual or end-to-end acceptance.
 | Manual rendering | `terminal/manual_rendering.sh`, `terminal/manual_rendering.ps1`, `terminal/manual_rendering.cmd`; visual inspection only, not automatic E2E acceptance |
 | Capability negotiation | `terminal/verify_capabilities.py` (POSIX tty in WSL/SSH); live ConPTY host and usage below |
 | Code-page & extension transport probes | `terminal/verify_extension_transport.py` (POSIX tty), `crates/harbor-terminal/examples/conpty_transport_probe.rs`, and `crates/harbor-pty/examples/conpty_native_child.rs`; probe-only diagnostics, not product support |
+| Kitty keyboard runtime trace | `terminal/verify_kitty_keyboard.py` (POSIX tty in WSL), `crates/harbor-terminal/examples/kitty_keyboard_trace.rs`, and `crates/harbor-pty/examples/conpty_native_child.rs` (`kitty-trace` subcommand); production-backed ConPTY runtime traces (`#161`) |
 | Resize and reflow | `terminal/resize_reflow_workload.ps1` |
 | Unicode and emoji | `terminal/verify_unicode_windows.ps1`, `terminal/verify_color_emoji_windows.ps1` |
 | SGR decorations | `terminal/verify_underlines_windows.ps1`, `terminal/verify_conceal_overline_windows.ps1`, `terminal/verify_modern_sgr_windows.ps1`, `terminal/verify_modern_sgr_neovim.lua` |
@@ -120,8 +121,9 @@ Generated reports belong under `target/capabilities/` or another explicitly sele
 
 For `#171` (N03/N10/N12) transport diagnostics, [the ConPTY transport probe host](../crates/harbor-terminal/examples/conpty_transport_probe.rs) captures bounded raw RX/TX ConPTY wire bytes and parses RX output through `harbor_parser::Parser` without modifying production `Screen` state. Its `--diagnostic-responder` and `--inject-kitty-keys` flags emit probe-only Kitty keyboard/graphics replies solely to test transport survival and are **not** product support.
 
-- Native Windows child fixture: `cargo build --locked -p harbor-pty --example conpty_native_child` (`codepage-probe` and `extension-probe` for `--input-mode classic|vt`).
+- Native Windows child fixture: `cargo build --locked -p harbor-pty --example conpty_native_child` (`codepage-probe`, `extension-probe`, and `kitty-trace` for `--input-mode classic|vt`).
 - POSIX WSL/SSH/tmux probe: [`verify_extension_transport.py`](terminal/verify_extension_transport.py) (`--layer harbor|tmux`, interactive POSIX tty required; SSH paths require an already-authorized remote endpoint).
+- Production-backed Kitty keyboard trace (`#161`): [`kitty_keyboard_trace.rs`](../crates/harbor-terminal/examples/kitty_keyboard_trace.rs) paired with `conpty_native_child kitty-trace` (Native Windows) or [`verify_kitty_keyboard.py`](terminal/verify_kitty_keyboard.py) (direct WSL).
 
 ## Adding Scripts
 

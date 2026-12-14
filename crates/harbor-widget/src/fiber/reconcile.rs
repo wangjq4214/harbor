@@ -94,6 +94,23 @@ fn create_fiber_from_view_with_externals(
     id
 }
 
+/// Rebuilds an existing root fiber from its stored View description.
+pub(crate) fn rebuild_root_fiber(
+    arena: &mut FiberArena,
+    id: FiberId,
+    view: View,
+    externals: &mut ExternalRegistrations,
+) {
+    let key = view.key().cloned();
+    let widget_type = view.widget_type();
+    if let Some(fiber) = arena.get_mut(id) {
+        fiber.key = key;
+        fiber.widget_type = widget_type;
+        fiber.theme = Arc::new(Theme::default());
+    }
+    reconcile_deferred_fiber(arena, id, externals, |cx| materialize_for_fiber(view, cx));
+}
+
 /// Builds a deferred view in its assigned Fiber, then reconciles the concrete
 /// tree that it returns. Its hook vector is restored before its descendants are
 /// reconciled, so state stays owned by the same Fiber across updates.
@@ -109,35 +126,48 @@ fn reconcile_fiber(
             reconcile_concrete_fiber(arena, id, inner, children, None, externals);
         }
         ViewContents::Deferred { component, .. } => {
-            let theme = arena.get(id).unwrap().theme.clone();
-            let hooks = std::mem::take(&mut arena.get_mut(id).unwrap().hooks);
-            let subscriptions = std::mem::take(&mut arena.get_mut(id).unwrap().subscriptions);
-            for subscription in subscriptions {
-                subscription.unsubscribe_all(id);
-            }
-            let mut cx = BuildCx {
-                current_fiber: Some(id),
-                hooks,
-                subscriptions: Vec::new(),
-                hook_index: 0,
-                externals: ExternalRegistrations::default(),
-                theme,
-            };
-            let materialized = materialize_for_fiber(component.build(&mut cx), &mut cx);
-            let (inner, materialized_children, _key) = materialized;
-            externals.append(&mut cx.externals);
-            let hooks = cx.hooks;
-            let subscriptions = cx.subscriptions;
-            reconcile_concrete_fiber(
-                arena,
-                id,
-                inner,
-                materialized_children,
-                Some(hooks),
-                externals,
-            );
-            arena.get_mut(id).unwrap().subscriptions = subscriptions;
+            reconcile_deferred_fiber(arena, id, externals, |cx| {
+                materialize_for_fiber(component.build(cx), cx)
+            });
         }
+    }
+}
+
+fn reconcile_deferred_fiber(
+    arena: &mut FiberArena,
+    id: FiberId,
+    externals: &mut ExternalRegistrations,
+    materialize: impl FnOnce(&mut BuildCx) -> (Arc<dyn crate::view::AnyView>, Vec<View>, Option<Key>),
+) {
+    let theme = arena.get(id).unwrap().theme.clone();
+    let hooks = std::mem::take(&mut arena.get_mut(id).unwrap().hooks);
+    let subscriptions = std::mem::take(&mut arena.get_mut(id).unwrap().subscriptions);
+    for subscription in subscriptions {
+        subscription.unsubscribe_all(id);
+    }
+    let mut cx = BuildCx {
+        current_fiber: Some(id),
+        hooks,
+        subscriptions: Vec::new(),
+        hook_index: 0,
+        externals: ExternalRegistrations::default(),
+        theme,
+    };
+    let (inner, materialized_children, _key) = materialize(&mut cx);
+    externals.append(&mut cx.externals);
+    let hooks = cx.hooks;
+    let subscriptions = cx.subscriptions;
+    reconcile_concrete_fiber(
+        arena,
+        id,
+        inner,
+        materialized_children,
+        Some(hooks),
+        externals,
+    );
+    if let Some(fiber) = arena.get_mut(id) {
+        fiber.subscriptions = subscriptions;
+        fiber.flags.remove(DirtyFlags::BUILD_DIRTY);
     }
 }
 
@@ -158,7 +188,10 @@ fn reconcile_concrete_fiber(
         .get(id)
         .map(|fiber| fiber.theme.clone())
         .unwrap_or_else(|| Arc::new(Theme::default()));
-    let effective_theme = inner.theme_override().unwrap_or(inherited_theme);
+    let effective_theme = inner
+        .as_themed()
+        .and_then(|t| t.theme_override())
+        .unwrap_or(inherited_theme);
     if let Some(fiber) = arena.get_mut(id) {
         fiber.view = Some(inner);
         fiber.theme = effective_theme;

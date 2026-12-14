@@ -94,10 +94,10 @@ fn icon_is_a_public_macro_leaf_without_keyboard_activation() {
         matches!(runtime.pending_delta().unwrap().added[0].primitive,
         Primitive::Icon { icon: LucideIcon::X, rect, .. } if rect.size() == Size::new(16.0, 16.0))
     );
-    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Default::default(),
-    }));
+    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Enter,
+        Default::default(),
+    )));
     assert!(!effects.request_redraw);
     assert!(runtime.input().focused().is_none());
 }

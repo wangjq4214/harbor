@@ -290,6 +290,22 @@ impl WorkspaceUiController {
         request: AppCommandRequest,
         tabs: &TabManager,
     ) -> Result<(), &'static str> {
+        self.validate_palette_request_with(
+            request,
+            &tabs.snapshots(),
+            tabs.active_bridge().as_ref(),
+            |id| tabs.active_live(id),
+        )
+    }
+
+    /// Host-agnostic palette validation shared between local `TabManager` and remote sessions.
+    pub fn validate_palette_request_with(
+        &self,
+        request: AppCommandRequest,
+        snapshots: &[TabSnapshot],
+        active_bridge: Option<&TerminalWidgetBridge>,
+        is_session_live: impl Fn(SessionId) -> bool,
+    ) -> Result<(), &'static str> {
         let CommandSource::Palette { generation, target } = request.source else {
             return Ok(());
         };
@@ -313,7 +329,7 @@ impl WorkspaceUiController {
             if palette.level != PaletteLevel::Profiles || state.profiles.get(id) != Some(expected) {
                 return Err("Profile changed or was removed; select it again");
             }
-            if target.is_some_and(|id| !tabs.active_live(id)) {
+            if target.is_some_and(|id| !is_session_live(id)) {
                 return Err("Profile source is no longer active and live");
             }
         } else if !palette_command_supported(request.command) {
@@ -329,8 +345,8 @@ impl WorkspaceUiController {
         availability(
             request.command,
             target,
-            &tabs.snapshots(),
-            command_context(&state, tabs.active_bridge().as_ref(), target),
+            snapshots,
+            command_context(&state, active_bridge, target),
         )
     }
 
@@ -342,10 +358,28 @@ impl WorkspaceUiController {
         tabs: &TabManager,
         input_blocked: bool,
     ) -> Result<(), &'static str> {
+        self.take_palette_request_with(
+            request,
+            &tabs.snapshots(),
+            tabs.active_bridge().as_ref(),
+            |id| tabs.active_live(id),
+            input_blocked,
+        )
+    }
+
+    /// Host-agnostic one-shot palette admission shared between local and remote sessions.
+    pub fn take_palette_request_with(
+        &self,
+        request: AppCommandRequest,
+        snapshots: &[TabSnapshot],
+        active_bridge: Option<&TerminalWidgetBridge>,
+        is_session_live: impl Fn(SessionId) -> bool,
+        input_blocked: bool,
+    ) -> Result<(), &'static str> {
         let result = if input_blocked {
             Err("Paste confirmation is active")
         } else {
-            self.validate_palette_request(request, tabs)
+            self.validate_palette_request_with(request, snapshots, active_bridge, is_session_live)
         };
         if let CommandSource::Palette { generation, .. } = request.source {
             self.close_palette(generation);

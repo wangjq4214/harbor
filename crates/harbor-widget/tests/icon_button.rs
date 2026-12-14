@@ -134,10 +134,10 @@ fn enabled_icon_button_activates_from_keyboard_and_pointer() {
     assert!(runtime.focus_first_focusable());
     runtime.update(Instant::now());
     for key in [Key::Enter, Key::Space] {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
             key,
-            modifiers: Modifiers::default(),
-        }));
+            Modifiers::default(),
+        )));
     }
     assert_eq!(activations.load(Ordering::SeqCst), 2);
 

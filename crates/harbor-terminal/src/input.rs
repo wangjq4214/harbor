@@ -1,10 +1,15 @@
 //! Terminal keyboard, focus, and mouse event encoding for the direct PTY input path.
 
 use crate::InputModes;
-use crate::model::{MouseEncoding, MouseTrackingMode};
+use crate::model::{
+    IMPLEMENTED_KITTY_KEYBOARD_FLAGS, KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
+    KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS, KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,
+    KITTY_KEYBOARD_FLAG_REPORT_EVENTS, KITTY_KEYBOARD_FLAG_REPORT_TEXT, MouseEncoding,
+    MouseTrackingMode,
+};
 use crate::types::{
-    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyMetadata, TerminalKeyboardEvent,
+    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
 
 pub(super) const fn encode_focus(event: TerminalFocusEvent) -> &'static [u8] {
@@ -16,8 +21,34 @@ pub(super) const fn encode_focus(event: TerminalFocusEvent) -> &'static [u8] {
 
 pub(super) fn encode(event: &TerminalEvent, modes: InputModes) -> Option<Vec<u8>> {
     match event {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, modifiers }) => {
-            encode_key(*key, *modifiers, modes)
+        TerminalEvent::Keyboard(
+            keyboard @ (TerminalKeyboardEvent::KeyDown {
+                key,
+                modifiers,
+                metadata,
+            }
+            | TerminalKeyboardEvent::KeyUp {
+                key,
+                modifiers,
+                metadata,
+            }),
+        ) => {
+            let is_up = matches!(keyboard, TerminalKeyboardEvent::KeyUp { .. });
+            let kitty_flags = modes.kitty_keyboard_flags & IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
+            if kitty_flags == 0 {
+                (!is_up)
+                    .then(|| encode_key(*key, *modifiers, modes))
+                    .flatten()
+            } else {
+                let event_type = if is_up {
+                    KittyEventType::Release
+                } else if metadata.repeat {
+                    KittyEventType::Repeat
+                } else {
+                    KittyEventType::Press
+                };
+                encode_kitty_key(*key, *modifiers, metadata, event_type, kitty_flags, modes)
+            }
         }
         TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(text)) if !text.is_empty() => {
             Some(text.as_bytes().to_vec())
@@ -232,7 +263,377 @@ fn encode_key(
         TerminalKey::NumpadCharacter(_) | TerminalKey::NumpadEnter => {
             unreachable!("numpad keys normalized above")
         }
+        TerminalKey::CapsLock
+        | TerminalKey::NumLock
+        | TerminalKey::ScrollLock
+        | TerminalKey::PrintScreen
+        | TerminalKey::Pause
+        | TerminalKey::Menu
+        | TerminalKey::ShiftLeft
+        | TerminalKey::ShiftRight
+        | TerminalKey::ControlLeft
+        | TerminalKey::ControlRight
+        | TerminalKey::AltLeft
+        | TerminalKey::AltRight
+        | TerminalKey::SuperLeft
+        | TerminalKey::SuperRight => return None,
     })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KittyEventType {
+    Press = 1,
+    Repeat = 2,
+    Release = 3,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KittyKeyForm {
+    CsiU(u32),
+    CsiLetter(u8),
+    CsiTilde(u8),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct KittyAlternates {
+    shifted: Option<u32>,
+    base_layout: Option<u32>,
+}
+
+fn non_lock_modifier_bits(modifiers: TerminalModifiers) -> u8 {
+    let mut bits = 0;
+    if modifiers.shift {
+        bits |= 1;
+    }
+    if modifiers.alt {
+        bits |= 2;
+    }
+    if modifiers.ctrl {
+        bits |= 4;
+    }
+    if modifiers.meta {
+        bits |= 8;
+    }
+    bits
+}
+
+fn kitty_modifier_bits(modifiers: TerminalModifiers) -> u8 {
+    let mut bits = non_lock_modifier_bits(modifiers);
+    if modifiers.caps_lock {
+        bits |= 64;
+    }
+    if modifiers.num_lock {
+        bits |= 128;
+    }
+    bits
+}
+
+fn format_kitty_csi_u_key_field(code: u32, alternates: KittyAlternates) -> String {
+    match (alternates.shifted, alternates.base_layout) {
+        (None, None) => format!("{code}"),
+        (Some(shifted), None) => format!("{code}:{shifted}"),
+        (None, Some(base)) => format!("{code}::{base}"),
+        (Some(shifted), Some(base)) => format!("{code}:{shifted}:{base}"),
+    }
+}
+
+fn format_kitty_sequence(
+    form: KittyKeyForm,
+    alternates: KittyAlternates,
+    mod_bits: u8,
+    event_type_param: Option<u8>,
+    text_codepoints: &[u32],
+) -> Vec<u8> {
+    if mod_bits == 0 && event_type_param.is_none() && text_codepoints.is_empty() {
+        return match form {
+            KittyKeyForm::CsiU(code) => {
+                format!("\x1b[{}u", format_kitty_csi_u_key_field(code, alternates)).into_bytes()
+            }
+            KittyKeyForm::CsiLetter(final_byte) => vec![0x1b, b'[', final_byte],
+            KittyKeyForm::CsiTilde(num) => format!("\x1b[{num}~").into_bytes(),
+        };
+    }
+
+    let mod_val = 1 + u16::from(mod_bits);
+    let mod_ev = match event_type_param {
+        Some(ev) => format!("{mod_val}:{ev}"),
+        None => mod_val.to_string(),
+    };
+    match form {
+        KittyKeyForm::CsiU(code) => {
+            let key_field = format_kitty_csi_u_key_field(code, alternates);
+            if text_codepoints.is_empty() {
+                format!("\x1b[{key_field};{mod_ev}u").into_bytes()
+            } else {
+                let text_field = text_codepoints
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(":");
+                format!("\x1b[{key_field};{mod_ev};{text_field}u").into_bytes()
+            }
+        }
+        KittyKeyForm::CsiLetter(final_byte) => {
+            format!("\x1b[1;{mod_ev}{}", char::from(final_byte)).into_bytes()
+        }
+        KittyKeyForm::CsiTilde(num) => format!("\x1b[{num};{mod_ev}~").into_bytes(),
+    }
+}
+
+fn kitty_legacy_csi_form(key: TerminalKey) -> Option<KittyKeyForm> {
+    Some(match key {
+        TerminalKey::ArrowUp => KittyKeyForm::CsiLetter(b'A'),
+        TerminalKey::ArrowDown => KittyKeyForm::CsiLetter(b'B'),
+        TerminalKey::ArrowRight => KittyKeyForm::CsiLetter(b'C'),
+        TerminalKey::ArrowLeft => KittyKeyForm::CsiLetter(b'D'),
+        TerminalKey::Home => KittyKeyForm::CsiLetter(b'H'),
+        TerminalKey::End => KittyKeyForm::CsiLetter(b'F'),
+        TerminalKey::F1 => KittyKeyForm::CsiLetter(b'P'),
+        TerminalKey::F2 => KittyKeyForm::CsiLetter(b'Q'),
+        TerminalKey::F3 => KittyKeyForm::CsiTilde(13),
+        TerminalKey::F4 => KittyKeyForm::CsiLetter(b'S'),
+        TerminalKey::Insert => KittyKeyForm::CsiTilde(2),
+        TerminalKey::Delete => KittyKeyForm::CsiTilde(3),
+        TerminalKey::PageUp => KittyKeyForm::CsiTilde(5),
+        TerminalKey::PageDown => KittyKeyForm::CsiTilde(6),
+        TerminalKey::F5 => KittyKeyForm::CsiTilde(15),
+        TerminalKey::F6 => KittyKeyForm::CsiTilde(17),
+        TerminalKey::F7 => KittyKeyForm::CsiTilde(18),
+        TerminalKey::F8 => KittyKeyForm::CsiTilde(19),
+        TerminalKey::F9 => KittyKeyForm::CsiTilde(20),
+        TerminalKey::F10 => KittyKeyForm::CsiTilde(21),
+        TerminalKey::F11 => KittyKeyForm::CsiTilde(23),
+        TerminalKey::F12 => KittyKeyForm::CsiTilde(24),
+        _ => return None,
+    })
+}
+
+fn kitty_numpad_codepoint(ch: char) -> u32 {
+    match ch {
+        '0'..='9' => 57399 + u32::from(ch as u8 - b'0'),
+        '.' => 57409,
+        '/' => 57410,
+        '*' => 57411,
+        '-' => 57412,
+        '+' => 57413,
+        '=' => 57415,
+        ',' => 57416,
+        _ => u32::from(ch),
+    }
+}
+
+fn kitty_standalone_modifier_codepoint(key: TerminalKey) -> Option<u32> {
+    Some(match key {
+        TerminalKey::CapsLock => 57358,
+        TerminalKey::ScrollLock => 57359,
+        TerminalKey::NumLock => 57360,
+        TerminalKey::ShiftLeft => 57441,
+        TerminalKey::ControlLeft => 57442,
+        TerminalKey::AltLeft => 57443,
+        TerminalKey::SuperLeft => 57444,
+        TerminalKey::ShiftRight => 57447,
+        TerminalKey::ControlRight => 57448,
+        TerminalKey::AltRight => 57449,
+        TerminalKey::SuperRight => 57450,
+        _ => return None,
+    })
+}
+
+fn kitty_associated_text(
+    key: TerminalKey,
+    modifiers: TerminalModifiers,
+    metadata: &TerminalKeyMetadata,
+    event_type: KittyEventType,
+    report_text: bool,
+) -> Vec<u32> {
+    if !report_text || event_type == KittyEventType::Release {
+        return Vec::new();
+    }
+    if !matches!(
+        key,
+        TerminalKey::Character(_) | TerminalKey::Space | TerminalKey::NumpadCharacter(_)
+    ) {
+        return Vec::new();
+    }
+    if let Some(text) = metadata.text.as_deref() {
+        return text
+            .chars()
+            .map(u32::from)
+            .filter(|&cp| cp >= 32 && cp != 127)
+            .collect();
+    }
+    if modifiers.ctrl || modifiers.alt || modifiers.meta {
+        return Vec::new();
+    }
+    match key {
+        TerminalKey::Character(ch) => {
+            let emitted = metadata
+                .shifted_key
+                .filter(|_| modifiers.shift)
+                .unwrap_or(ch);
+            let cp = u32::from(emitted);
+            if cp >= 32 && cp != 127 {
+                vec![cp]
+            } else {
+                Vec::new()
+            }
+        }
+        TerminalKey::Space => vec![32],
+        TerminalKey::NumpadCharacter(ch) => {
+            let cp = u32::from(ch);
+            if cp >= 32 && cp != 127 {
+                vec![cp]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn kitty_plain_fallback(
+    event_type: KittyEventType,
+    bytes: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    (event_type != KittyEventType::Release)
+        .then(bytes)
+        .flatten()
+}
+
+fn encode_kitty_key(
+    key: TerminalKey,
+    modifiers: TerminalModifiers,
+    metadata: &TerminalKeyMetadata,
+    event_type: KittyEventType,
+    kitty_flags: u8,
+    modes: InputModes,
+) -> Option<Vec<u8>> {
+    let disambiguate = (kitty_flags & KITTY_KEYBOARD_FLAG_DISAMBIGUATE) != 0;
+    let report_events = (kitty_flags & KITTY_KEYBOARD_FLAG_REPORT_EVENTS) != 0;
+    let report_alternates = (kitty_flags & KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES) != 0;
+    let report_all_keys = (kitty_flags & KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS) != 0;
+    let report_text = (kitty_flags & KITTY_KEYBOARD_FLAG_REPORT_TEXT) != 0;
+
+    if !report_events && event_type == KittyEventType::Release {
+        return None;
+    }
+
+    let event_type_param = match (report_events, event_type) {
+        (true, KittyEventType::Repeat) => Some(KittyEventType::Repeat as u8),
+        (true, KittyEventType::Release) => Some(KittyEventType::Release as u8),
+        _ => None,
+    };
+
+    let mod_bits = kitty_modifier_bits(modifiers);
+    let has_non_lock_mod = non_lock_modifier_bits(modifiers) != 0;
+    let has_text_disambig_mod = modifiers.alt || modifiers.ctrl || modifiers.meta;
+
+    if let Some(code) = kitty_standalone_modifier_codepoint(key) {
+        return if report_all_keys {
+            Some(format_kitty_sequence(
+                KittyKeyForm::CsiU(code),
+                KittyAlternates::default(),
+                mod_bits,
+                event_type_param,
+                &[],
+            ))
+        } else {
+            None
+        };
+    }
+
+    if !disambiguate && !report_all_keys {
+        if let Some(form) = kitty_legacy_csi_form(key) {
+            if event_type == KittyEventType::Press && mod_bits == 0 {
+                return encode_key(key, modifiers, modes);
+            }
+            return Some(format_kitty_sequence(
+                form,
+                KittyAlternates::default(),
+                mod_bits,
+                event_type_param,
+                &[],
+            ));
+        }
+        return kitty_plain_fallback(event_type, || encode_key(key, modifiers, modes));
+    }
+
+    if let Some(form) = kitty_legacy_csi_form(key) {
+        return Some(format_kitty_sequence(
+            form,
+            KittyAlternates::default(),
+            mod_bits,
+            event_type_param,
+            &[],
+        ));
+    }
+
+    let mut alternates = KittyAlternates::default();
+    let form = match key {
+        TerminalKey::Escape => KittyKeyForm::CsiU(27),
+        TerminalKey::PrintScreen => KittyKeyForm::CsiU(57361),
+        TerminalKey::Pause => KittyKeyForm::CsiU(57362),
+        TerminalKey::Menu => KittyKeyForm::CsiU(57363),
+        TerminalKey::NumpadEnter => KittyKeyForm::CsiU(57414),
+        TerminalKey::NumpadCharacter(ch) => KittyKeyForm::CsiU(kitty_numpad_codepoint(ch)),
+        TerminalKey::Enter | TerminalKey::Tab | TerminalKey::Backspace | TerminalKey::Space => {
+            let (codepoint, legacy, force_disambig) = match key {
+                TerminalKey::Enter => (13, b"\r".as_slice(), has_non_lock_mod),
+                TerminalKey::Tab => (9, b"\t".as_slice(), has_non_lock_mod),
+                TerminalKey::Backspace => (127, b"\x7f".as_slice(), has_non_lock_mod),
+                TerminalKey::Space => (32, b" ".as_slice(), has_text_disambig_mod),
+                _ => unreachable!(),
+            };
+            if report_all_keys || force_disambig {
+                KittyKeyForm::CsiU(codepoint)
+            } else {
+                return kitty_plain_fallback(event_type, || Some(legacy.to_vec()));
+            }
+        }
+        TerminalKey::Character('\0') => return None,
+        TerminalKey::Character(ch) => {
+            if report_all_keys || has_text_disambig_mod {
+                let base_ch = metadata.unshifted_key.unwrap_or_else(|| {
+                    if (modifiers.shift || modifiers.caps_lock) && ch.is_ascii_uppercase() {
+                        ch.to_ascii_lowercase()
+                    } else {
+                        ch
+                    }
+                });
+                let primary_code = u32::from(base_ch);
+                if report_alternates {
+                    if modifiers.shift {
+                        let shifted = metadata
+                            .shifted_key
+                            .or_else(|| (ch != base_ch).then_some(ch))
+                            .map(u32::from)
+                            .filter(|&s| s != primary_code);
+                        alternates.shifted = shifted;
+                    }
+                    alternates.base_layout = metadata
+                        .base_layout_key
+                        .map(u32::from)
+                        .filter(|&b| b != primary_code);
+                }
+                KittyKeyForm::CsiU(primary_code)
+            } else {
+                return kitty_plain_fallback(event_type, || {
+                    let mut utf8 = [0; 4];
+                    Some(ch.encode_utf8(&mut utf8).as_bytes().to_vec())
+                });
+            }
+        }
+        _ => return None,
+    };
+
+    let text_codepoints = kitty_associated_text(key, modifiers, metadata, event_type, report_text);
+    Some(format_kitty_sequence(
+        form,
+        alternates,
+        mod_bits,
+        event_type_param,
+        &text_codepoints,
+    ))
 }
 
 fn mouse_modifier_code(modifiers: TerminalModifiers) -> u8 {
@@ -246,20 +647,7 @@ fn mouse_modifier_code(modifiers: TerminalModifiers) -> u8 {
 }
 
 fn modifier_code(modifiers: TerminalModifiers) -> u8 {
-    let mut code = 1;
-    if modifiers.shift {
-        code += 1;
-    }
-    if modifiers.alt {
-        code += 2;
-    }
-    if modifiers.ctrl {
-        code += 4;
-    }
-    if modifiers.meta {
-        code += 8;
-    }
-    code
+    1 + non_lock_modifier_bits(modifiers)
 }
 
 fn keypad_sequence(key: TerminalKey) -> Option<&'static [u8]> {
@@ -320,7 +708,7 @@ mod tests {
     use super::*;
 
     fn key_down(key: TerminalKey, modifiers: TerminalModifiers) -> TerminalEvent {
-        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, modifiers })
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(key, modifiers))
     }
 
     #[test]
@@ -673,6 +1061,7 @@ mod tests {
                 ctrl: true,
                 alt: false,
                 meta: true,
+                ..TerminalModifiers::default()
             }),
         );
         assert_eq!(
@@ -730,5 +1119,778 @@ mod tests {
             1,
         ));
         assert_eq!(encode(&press, no_sgr), Some(b"\x1b[M\x20\x21\x21".to_vec()));
+    }
+
+    #[test]
+    fn legacy_encoding_ignores_keyup_standalone_modifiers_and_rich_metadata_when_flags_zero() {
+        use crate::types::{TerminalKeyLocation, TerminalKeyMetadata};
+
+        let modes = InputModes::default();
+        assert_eq!(modes.kitty_keyboard_flags, 0);
+
+        // KeyUp and standalone modifier/lock keys produce no legacy bytes.
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::Character('a'),
+                    TerminalModifiers::default(),
+                )),
+                modes,
+            ),
+            None
+        );
+
+        for mod_key in [
+            TerminalKey::CapsLock,
+            TerminalKey::NumLock,
+            TerminalKey::ScrollLock,
+            TerminalKey::PrintScreen,
+            TerminalKey::Pause,
+            TerminalKey::Menu,
+            TerminalKey::ShiftLeft,
+            TerminalKey::ShiftRight,
+            TerminalKey::ControlLeft,
+            TerminalKey::ControlRight,
+            TerminalKey::AltLeft,
+            TerminalKey::AltRight,
+            TerminalKey::SuperLeft,
+            TerminalKey::SuperRight,
+        ] {
+            assert_eq!(
+                encode(&key_down(mod_key, TerminalModifiers::default()), modes),
+                None
+            );
+        }
+
+        // Rich metadata and caps_lock/num_lock do not perturb legacy xterm output.
+        let rich = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('a'),
+            modifiers: TerminalModifiers {
+                ctrl: true,
+                caps_lock: true,
+                num_lock: true,
+                ..TerminalModifiers::default()
+            },
+            metadata: TerminalKeyMetadata {
+                repeat: true,
+                location: TerminalKeyLocation::Standard,
+                unshifted_key: Some('a'),
+                shifted_key: Some('A'),
+                base_layout_key: Some('a'),
+                text: Some("a".to_owned()),
+            },
+        });
+        assert_eq!(encode(&rich, modes), Some(vec![0x01]));
+    }
+
+    #[test]
+    fn kitty_flag_1_disambiguates_escape_modifiers_functional_and_keypad_keys() {
+        let modes = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
+            ..InputModes::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl_shift = TerminalModifiers {
+            ctrl: true,
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let alt = TerminalModifiers {
+            alt: true,
+            ..TerminalModifiers::default()
+        };
+        let meta = TerminalModifiers {
+            meta: true,
+            ..TerminalModifiers::default()
+        };
+
+        let cases: &[(TerminalKey, TerminalModifiers, &[u8])] = &[
+            (
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+                b"\x1b[27u",
+            ),
+            (TerminalKey::Escape, shift, b"\x1b[27;2u"),
+            (TerminalKey::Enter, TerminalModifiers::default(), b"\r"),
+            (TerminalKey::Enter, shift, b"\x1b[13;2u"),
+            (TerminalKey::Enter, ctrl, b"\x1b[13;5u"),
+            (TerminalKey::Tab, TerminalModifiers::default(), b"\t"),
+            (TerminalKey::Tab, shift, b"\x1b[9;2u"),
+            (TerminalKey::Tab, ctrl, b"\x1b[9;5u"),
+            (
+                TerminalKey::Backspace,
+                TerminalModifiers::default(),
+                b"\x7f",
+            ),
+            (TerminalKey::Backspace, ctrl, b"\x1b[127;5u"),
+            (TerminalKey::Space, TerminalModifiers::default(), b" "),
+            (TerminalKey::Space, shift, b" "),
+            (TerminalKey::Space, ctrl, b"\x1b[32;5u"),
+            (
+                TerminalKey::Character('a'),
+                TerminalModifiers::default(),
+                b"a",
+            ),
+            (TerminalKey::Character('A'), shift, b"A"),
+            (TerminalKey::Character('a'), ctrl, b"\x1b[97;5u"),
+            (TerminalKey::Character('A'), ctrl_shift, b"\x1b[97;6u"),
+            (TerminalKey::Character('x'), alt, b"\x1b[120;3u"),
+            (TerminalKey::Character('k'), meta, b"\x1b[107;9u"),
+            (
+                TerminalKey::ArrowUp,
+                TerminalModifiers::default(),
+                b"\x1b[A",
+            ),
+            (TerminalKey::ArrowUp, ctrl, b"\x1b[1;5A"),
+            (TerminalKey::Home, TerminalModifiers::default(), b"\x1b[H"),
+            (TerminalKey::End, shift, b"\x1b[1;2F"),
+            (TerminalKey::F1, TerminalModifiers::default(), b"\x1b[P"),
+            (TerminalKey::F1, shift, b"\x1b[1;2P"),
+            (TerminalKey::F3, TerminalModifiers::default(), b"\x1b[13~"),
+            (TerminalKey::F3, ctrl, b"\x1b[13;5~"),
+            (TerminalKey::F5, TerminalModifiers::default(), b"\x1b[15~"),
+            (TerminalKey::F12, alt, b"\x1b[24;3~"),
+            (TerminalKey::Insert, ctrl, b"\x1b[2;5~"),
+            (TerminalKey::Delete, shift, b"\x1b[3;2~"),
+            (
+                TerminalKey::PageUp,
+                TerminalModifiers::default(),
+                b"\x1b[5~",
+            ),
+            (TerminalKey::PageDown, ctrl, b"\x1b[6;5~"),
+            (
+                TerminalKey::NumpadEnter,
+                TerminalModifiers::default(),
+                b"\x1b[57414u",
+            ),
+            (TerminalKey::NumpadEnter, shift, b"\x1b[57414;2u"),
+            (
+                TerminalKey::NumpadCharacter('0'),
+                TerminalModifiers::default(),
+                b"\x1b[57399u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('9'),
+                TerminalModifiers::default(),
+                b"\x1b[57408u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('.'),
+                TerminalModifiers::default(),
+                b"\x1b[57409u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('/'),
+                TerminalModifiers::default(),
+                b"\x1b[57410u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('*'),
+                TerminalModifiers::default(),
+                b"\x1b[57411u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('-'),
+                TerminalModifiers::default(),
+                b"\x1b[57412u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('+'),
+                TerminalModifiers::default(),
+                b"\x1b[57413u",
+            ),
+            (
+                TerminalKey::NumpadCharacter('='),
+                TerminalModifiers::default(),
+                b"\x1b[57415u",
+            ),
+            (
+                TerminalKey::NumpadCharacter(','),
+                TerminalModifiers::default(),
+                b"\x1b[57416u",
+            ),
+        ];
+
+        for &(key, modifiers, expected) in cases {
+            assert_eq!(
+                encode(&key_down(key, modifiers), modes).as_deref(),
+                Some(expected),
+                "key={key:?}, modifiers={modifiers:?}",
+            );
+        }
+
+        // Ctrl+Shift+! with unshifted_key metadata uses the unshifted codepoint '1' (49).
+        let shifted_punct = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('!'),
+            modifiers: ctrl_shift,
+            metadata: TerminalKeyMetadata {
+                unshifted_key: Some('1'),
+                shifted_key: Some('!'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(encode(&shifted_punct, modes), Some(b"\x1b[49;6u".to_vec()));
+
+        // Lock-state modifier bits (64 for CapsLock, 128 for NumLock) apply to disambiguated keys.
+        let ctrl_caps = TerminalModifiers {
+            ctrl: true,
+            caps_lock: true,
+            ..TerminalModifiers::default()
+        };
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('a'), ctrl_caps), modes),
+            Some(b"\x1b[97;69u".to_vec())
+        );
+        let numlock_kp_enter = TerminalModifiers {
+            num_lock: true,
+            ..TerminalModifiers::default()
+        };
+        assert_eq!(
+            encode(&key_down(TerminalKey::NumpadEnter, numlock_kp_enter), modes),
+            Some(b"\x1b[57414;129u".to_vec())
+        );
+
+        // Flag 1 alone ignores KeyUp and repeat distinctions, and ignores standalone modifiers.
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::Escape,
+                    TerminalModifiers::default(),
+                )),
+                modes,
+            ),
+            None
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                    key: TerminalKey::Escape,
+                    modifiers: TerminalModifiers::default(),
+                    metadata: TerminalKeyMetadata {
+                        repeat: true,
+                        ..TerminalKeyMetadata::default()
+                    },
+                }),
+                modes,
+            ),
+            Some(b"\x1b[27u".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::ShiftLeft, TerminalModifiers::default()),
+                modes
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn kitty_flag_2_reports_press_repeat_release_transitions() {
+        let modes_1_2 = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_DISAMBIGUATE
+                | KITTY_KEYBOARD_FLAG_REPORT_EVENTS,
+            ..InputModes::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+
+        // Helper for press/repeat/release sequences.
+        let run = |key, modifiers, repeat, release| {
+            let metadata = TerminalKeyMetadata {
+                repeat,
+                ..TerminalKeyMetadata::default()
+            };
+            let ev = if release {
+                TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+                    key,
+                    modifiers,
+                    metadata,
+                })
+            } else {
+                TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                    key,
+                    modifiers,
+                    metadata,
+                })
+            };
+            encode(&ev, modes_1_2)
+        };
+
+        // Press omits :1, repeat emits :2, release emits :3.
+        assert_eq!(
+            run(TerminalKey::Character('a'), ctrl, false, false),
+            Some(b"\x1b[97;5u".to_vec())
+        );
+        assert_eq!(
+            run(TerminalKey::Character('a'), ctrl, true, false),
+            Some(b"\x1b[97;5:2u".to_vec())
+        );
+        assert_eq!(
+            run(TerminalKey::Character('a'), ctrl, false, true),
+            Some(b"\x1b[97;5:3u".to_vec())
+        );
+
+        assert_eq!(
+            run(
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+                false,
+                false
+            ),
+            Some(b"\x1b[27u".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+                true,
+                false
+            ),
+            Some(b"\x1b[27;1:2u".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::Escape,
+                TerminalModifiers::default(),
+                false,
+                true
+            ),
+            Some(b"\x1b[27;1:3u".to_vec())
+        );
+
+        assert_eq!(
+            run(
+                TerminalKey::ArrowUp,
+                TerminalModifiers::default(),
+                false,
+                false
+            ),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::ArrowUp,
+                TerminalModifiers::default(),
+                true,
+                false
+            ),
+            Some(b"\x1b[1;1:2A".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::ArrowUp,
+                TerminalModifiers::default(),
+                false,
+                true
+            ),
+            Some(b"\x1b[1;1:3A".to_vec())
+        );
+
+        assert_eq!(
+            run(TerminalKey::F3, shift, false, false),
+            Some(b"\x1b[13;2~".to_vec())
+        );
+        assert_eq!(
+            run(TerminalKey::F3, shift, true, false),
+            Some(b"\x1b[13;2:2~".to_vec())
+        );
+        assert_eq!(
+            run(TerminalKey::F3, shift, false, true),
+            Some(b"\x1b[13;2:3~".to_vec())
+        );
+
+        assert_eq!(
+            run(
+                TerminalKey::NumpadEnter,
+                TerminalModifiers::default(),
+                true,
+                false
+            ),
+            Some(b"\x1b[57414;1:2u".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::NumpadEnter,
+                TerminalModifiers::default(),
+                false,
+                true
+            ),
+            Some(b"\x1b[57414;1:3u".to_vec())
+        );
+
+        // Plain unmodified text keys still suppress release without Flag 8.
+        assert_eq!(
+            run(
+                TerminalKey::Character('a'),
+                TerminalModifiers::default(),
+                false,
+                false
+            ),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            run(
+                TerminalKey::Character('a'),
+                TerminalModifiers::default(),
+                false,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            run(
+                TerminalKey::ControlLeft,
+                TerminalModifiers::default(),
+                false,
+                false
+            ),
+            None
+        );
+
+        // Flag 2 alone (without Flag 1) reports event types on CSI keys while leaving legacy Ctrl+a as 0x01.
+        let modes_2_only = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_REPORT_EVENTS,
+            ..InputModes::default()
+        };
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('a'), ctrl), modes_2_only),
+            Some(vec![0x01])
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                    key: TerminalKey::ArrowUp,
+                    modifiers: TerminalModifiers::default(),
+                    metadata: TerminalKeyMetadata {
+                        repeat: true,
+                        ..TerminalKeyMetadata::default()
+                    },
+                }),
+                modes_2_only,
+            ),
+            Some(b"\x1b[1;1:2A".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::ArrowUp,
+                    TerminalModifiers::default(),
+                )),
+                modes_2_only,
+            ),
+            Some(b"\x1b[1;1:3A".to_vec())
+        );
+
+        // Undefined bits above 31 are strictly masked out.
+        let modes_masked = InputModes {
+            kitty_keyboard_flags: 0b1110_0000,
+            ..InputModes::default()
+        };
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Character('a'), TerminalModifiers::default()),
+                modes_masked
+            ),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::ShiftLeft, TerminalModifiers::default()),
+                modes_masked
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn kitty_flag_4_reports_shifted_and_base_layout_alternate_keys() {
+        let modes_4_8 = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES
+                | KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS,
+            ..InputModes::default()
+        };
+        let modes_1_4 = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_DISAMBIGUATE
+                | KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,
+            ..InputModes::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl_shift = TerminalModifiers {
+            ctrl: true,
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+
+        // Shift+a -> CSI 97:65 ; 2 u
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('A'), shift), modes_4_8),
+            Some(b"\x1b[97:65;2u".to_vec())
+        );
+
+        // Ctrl+Shift+! with base_layout='1' omits base_layout because it equals primary '1' (49).
+        let shifted_bang = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('!'),
+            modifiers: ctrl_shift,
+            metadata: TerminalKeyMetadata {
+                unshifted_key: Some('1'),
+                shifted_key: Some('!'),
+                base_layout_key: Some('1'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&shifted_bang, modes_1_4),
+            Some(b"\x1b[49:33;6u".to_vec())
+        );
+
+        // Non-US Cyrillic 'с' (1089) on physical KeyC ('c' = 99) -> CSI 1089::99 u (unmodified) & CSI 1089::99;5u (Ctrl).
+        let cyrillic_c = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('с'),
+            modifiers: TerminalModifiers::default(),
+            metadata: TerminalKeyMetadata {
+                base_layout_key: Some('c'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&cyrillic_c, modes_4_8),
+            Some(b"\x1b[1089::99u".to_vec())
+        );
+
+        let ctrl_cyrillic_c = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('с'),
+            modifiers: ctrl,
+            metadata: TerminalKeyMetadata {
+                base_layout_key: Some('c'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&ctrl_cyrillic_c, modes_1_4),
+            Some(b"\x1b[1089::99;5u".to_vec())
+        );
+
+        // Shifted Cyrillic 'С' (1057) with unshifted 'с' (1089) and base_layout 'c' (99).
+        let shift_cyrillic_c = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('С'),
+            modifiers: shift,
+            metadata: TerminalKeyMetadata {
+                unshifted_key: Some('с'),
+                shifted_key: Some('С'),
+                base_layout_key: Some('c'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&shift_cyrillic_c, modes_4_8),
+            Some(b"\x1b[1089:1057:99;2u".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_flag_8_reports_plain_keys_and_standalone_modifiers() {
+        let modes_8 = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS,
+            ..InputModes::default()
+        };
+        let modes_2_8 = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_REPORT_EVENTS
+                | KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS,
+            ..InputModes::default()
+        };
+
+        let plain_cases: &[(TerminalKey, &[u8])] = &[
+            (TerminalKey::Character('a'), b"\x1b[97u"),
+            (TerminalKey::Space, b"\x1b[32u"),
+            (TerminalKey::Enter, b"\x1b[13u"),
+            (TerminalKey::Tab, b"\x1b[9u"),
+            (TerminalKey::Backspace, b"\x1b[127u"),
+            (TerminalKey::Escape, b"\x1b[27u"),
+            (TerminalKey::CapsLock, b"\x1b[57358u"),
+            (TerminalKey::ScrollLock, b"\x1b[57359u"),
+            (TerminalKey::NumLock, b"\x1b[57360u"),
+            (TerminalKey::ShiftLeft, b"\x1b[57441u"),
+            (TerminalKey::ControlLeft, b"\x1b[57442u"),
+            (TerminalKey::AltLeft, b"\x1b[57443u"),
+            (TerminalKey::SuperLeft, b"\x1b[57444u"),
+            (TerminalKey::ShiftRight, b"\x1b[57447u"),
+            (TerminalKey::ControlRight, b"\x1b[57448u"),
+            (TerminalKey::AltRight, b"\x1b[57449u"),
+            (TerminalKey::SuperRight, b"\x1b[57450u"),
+        ];
+        for &(key, expected) in plain_cases {
+            assert_eq!(
+                encode(&key_down(key, TerminalModifiers::default()), modes_8).as_deref(),
+                Some(expected),
+                "key={key:?}"
+            );
+        }
+
+        // With Flag 2 + Flag 8, standalone modifier releases emit :3.
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::ShiftLeft,
+                    TerminalModifiers::default(),
+                )),
+                modes_2_8,
+            ),
+            Some(b"\x1b[57441;1:3u".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::Character('a'),
+                    TerminalModifiers::default(),
+                )),
+                modes_2_8,
+            ),
+            Some(b"\x1b[97;1:3u".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_flag_16_and_full_31_report_associated_text_and_omit_on_release() {
+        let modes_all = InputModes {
+            kitty_keyboard_flags: crate::KITTY_KEYBOARD_FLAGS_MASK,
+            ..InputModes::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+
+        // Single codepoint text on press and repeat.
+        let press_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('a'),
+            modifiers: TerminalModifiers::default(),
+            metadata: TerminalKeyMetadata {
+                text: Some("a".to_owned()),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(encode(&press_a, modes_all), Some(b"\x1b[97;1;97u".to_vec()));
+
+        let repeat_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('a'),
+            modifiers: TerminalModifiers::default(),
+            metadata: TerminalKeyMetadata {
+                repeat: true,
+                text: Some("a".to_owned()),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&repeat_a, modes_all),
+            Some(b"\x1b[97;1:2;97u".to_vec())
+        );
+
+        // Release omits associated text.
+        let release_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+            key: TerminalKey::Character('a'),
+            modifiers: TerminalModifiers::default(),
+            metadata: TerminalKeyMetadata {
+                text: Some("a".to_owned()),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&release_a, modes_all),
+            Some(b"\x1b[97;1:3u".to_vec())
+        );
+
+        // Combined alternates + modifiers + associated text: Shift+a -> CSI 97:65;2;65 u.
+        let shift_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('A'),
+            modifiers: shift,
+            metadata: TerminalKeyMetadata {
+                unshifted_key: Some('a'),
+                shifted_key: Some('A'),
+                base_layout_key: Some('a'),
+                text: Some("A".to_owned()),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&shift_a, modes_all),
+            Some(b"\x1b[97:65;2;65u".to_vec())
+        );
+
+        // Multi-codepoint associated text ("e\u{0301}" -> 101:769).
+        let multi_cp = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character('e'),
+            modifiers: TerminalModifiers::default(),
+            metadata: TerminalKeyMetadata {
+                text: Some("e\u{0301}".to_owned()),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&multi_cp, modes_all),
+            Some(b"\x1b[101;1;101:769u".to_vec())
+        );
+
+        // Numpad character emits keypad codepoint with associated ASCII text.
+        assert_eq!(
+            encode(
+                &key_down(
+                    TerminalKey::NumpadCharacter('5'),
+                    TerminalModifiers::default()
+                ),
+                modes_all,
+            ),
+            Some(b"\x1b[57404;1;53u".to_vec())
+        );
+
+        // Non-text keys (Escape, Enter, Ctrl+a, ShiftLeft) omit associated text under 31.
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Escape, TerminalModifiers::default()),
+                modes_all
+            ),
+            Some(b"\x1b[27u".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Enter, TerminalModifiers::default()),
+                modes_all
+            ),
+            Some(b"\x1b[13u".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('a'), ctrl), modes_all),
+            Some(b"\x1b[97;5u".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::ShiftLeft, TerminalModifiers::default()),
+                modes_all
+            ),
+            Some(b"\x1b[57441u".to_vec())
+        );
     }
 }

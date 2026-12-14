@@ -34,7 +34,6 @@ pub(crate) enum EventCommand {
     CapturePointer { pointer_id: u64, captor: FiberId },
     ReleasePointer(u64),
     NavigateFocus { scope: FiberId, forward: bool },
-    InvalidatePaint,
 }
 
 // ── EventCtx ────────────────────────────────────────────────────────────────
@@ -179,7 +178,6 @@ impl EventCtx {
     /// Mark the current widget as needing a repaint.
     pub fn invalidate_paint(&mut self) {
         self.needs_paint = true;
-        self.commands.push(EventCommand::InvalidatePaint);
     }
 
     pub(crate) fn suppress_focus_navigation(&mut self) {
@@ -293,9 +291,13 @@ mod tests {
     #[test]
     fn take_commands_drains() {
         let mut ctx = EventCtx::new();
+        let fid = dummy_fiber_id();
+        ctx.set_current_fiber(fid);
         ctx.invalidate_paint();
-        ctx.request_focus(dummy_fiber_id());
+        ctx.request_focus(fid);
+        ctx.capture_pointer(0);
         let cmds = ctx.take_commands();
+        assert!(ctx.needs_paint());
         assert_eq!(cmds.len(), 2);
         // Second take is empty
         assert!(ctx.take_commands().is_empty());
@@ -308,8 +310,10 @@ mod tests {
         ctx.set_current_fiber(fid);
         ctx.request_focus(fid);
         ctx.capture_pointer(0);
+        ctx.release_pointer(0);
         ctx.invalidate_paint();
         let cmds = ctx.take_commands();
         assert_eq!(cmds.len(), 3);
+        assert!(ctx.needs_paint());
     }
 }

@@ -187,10 +187,10 @@ fn back_retires_editor_clipboard_ime_and_old_close_without_resurrecting_search()
     let old_generation = generation(&ui);
     let old = input(&ui);
     replace(&mut runtime, "work");
-    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('v'),
-        modifiers: ctrl(),
-    }));
+    let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('v'),
+        ctrl(),
+    )));
     up(&mut runtime, Key::Character('v'), ctrl());
     let Some(ClipboardEffect::Editor(paste)) = effects.clipboard else {
         panic!("editor paste")

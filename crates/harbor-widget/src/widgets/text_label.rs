@@ -538,10 +538,10 @@ mod tests {
     fn text_label_ignores_events() {
         let label = TextLabel::new("test");
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 30.0));
-        let event = UiEvent::Keyboard(crate::input::event::KeyboardEvent::KeyDown {
-            key: crate::input::event::Key::Enter,
-            modifiers: Default::default(),
-        });
+        let event = UiEvent::Keyboard(crate::input::event::KeyboardEvent::key_down(
+            crate::input::event::Key::Enter,
+            Default::default(),
+        ));
         let mut ctx = EventCtx::new();
         assert_eq!(
             label.handle_event(&event, &mut ctx, rect),

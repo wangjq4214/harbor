@@ -522,6 +522,17 @@ impl SelectionModel {
         now: Instant,
         screen: &TerminalSnapshot,
     ) -> Option<(AutoScroll, (u64, usize))> {
+        self.compute_auto_scroll_cursor_for_scroll(now, screen.view_offset, screen.scroll_count)
+    }
+
+    /// Computes one auto-scroll tick from the current viewport scroll bounds
+    /// without requiring a full grid snapshot.
+    pub(crate) fn compute_auto_scroll_cursor_for_scroll(
+        &mut self,
+        now: Instant,
+        view_offset: usize,
+        scroll_count: usize,
+    ) -> Option<(AutoScroll, (u64, usize))> {
         let scroll = self.auto_scroll?;
         if !self.dragging {
             self.auto_scroll = None;
@@ -535,8 +546,8 @@ impl SelectionModel {
             return None;
         }
 
-        let can_scroll_up = screen.view_offset < screen.scroll_count;
-        let can_scroll_down = screen.view_offset > 0;
+        let can_scroll_up = view_offset < scroll_count;
+        let can_scroll_down = view_offset > 0;
 
         let (direction, new_gen) = match scroll {
             AutoScroll::Up if can_scroll_up => (

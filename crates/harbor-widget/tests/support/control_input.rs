@@ -22,11 +22,11 @@ pub fn pointer(runtime: &mut Runtime, position: Point, phase: PointerPhase) {
 }
 
 pub fn key(runtime: &mut Runtime, key: Key, shift: bool) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
         key,
-        modifiers: Modifiers {
+        Modifiers {
             shift,
             ..Modifiers::default()
         },
-    }));
+    )));
 }

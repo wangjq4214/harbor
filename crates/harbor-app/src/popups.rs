@@ -65,6 +65,19 @@ impl PopupSlot {
         content.downcast_ref()
     }
 
+    pub fn is_open<T: Popup>(&self) -> bool {
+        self.get::<T>().is_some()
+    }
+
+    pub fn generation_of<T: Popup>(&self) -> Option<u64> {
+        self.get::<T>()?;
+        self.generation()
+    }
+
+    pub fn is_current_of<T: Popup>(&self, generation: u64) -> bool {
+        self.is_current(generation) && self.is_open::<T>()
+    }
+
     pub fn generation(&self) -> Option<u64> {
         self.active.as_ref().map(|active| active.generation)
     }

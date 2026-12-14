@@ -66,12 +66,17 @@ struct AttachedClient {
     id: u64,
     writer: PipeWriter,
     reader_thread: Option<JoinHandle<()>>,
+    write_broken: bool,
 }
 
 impl AttachedClient {
     fn send(&mut self, msg: &ServerMessage) -> bool {
+        if self.write_broken {
+            return false;
+        }
         if let Err(err) = write_message(&mut self.writer, msg) {
             tracing::warn!(%err, client_id = self.id, "failed to write IPC message to client");
+            self.write_broken = true;
             return false;
         }
         true
@@ -177,6 +182,405 @@ fn resolve_endpoint(options: &ServerOptions) -> harbor_ipc::endpoint::PipeEndpoi
     endpoint
 }
 
+struct ServerState {
+    workspace: ServerWorkspace,
+    attached: Option<AttachedClient>,
+    next_client_id: u64,
+    control_tx: mpsc::Sender<ServerControl>,
+    quitting: Arc<AtomicBool>,
+    pipe_override: Option<String>,
+    portable: bool,
+}
+
+impl ServerState {
+    fn has_writable_client(&self) -> bool {
+        self.attached.as_ref().is_some_and(|c| !c.write_broken)
+    }
+
+    fn send(&mut self, msg: &ServerMessage) -> bool {
+        let Some(client) = self.attached.as_mut() else {
+            return false;
+        };
+        // Keep the reader half open after a write failure so buffered ClientMessages
+        // (e.g. TerminalInput + Detach) finish draining before disconnect cleanup.
+        client.send(msg)
+    }
+
+    fn send_error_notice(&mut self, message: String) {
+        self.send(&ServerMessage::HostEffect(HostEffectDto::Notice {
+            is_error: true,
+            message,
+        }));
+    }
+
+    fn broadcast_topology_or_close(&mut self, changed: bool, last_closed: bool) {
+        if last_closed {
+            if let Some(mut client) = self.attached.take() {
+                let _ = client.send(&ServerMessage::LastTabClosed);
+                client.close();
+            }
+        } else if changed && self.has_writable_client() {
+            let topology = self.workspace.topology();
+            let title = self.workspace.active_window_title();
+            if self.send(&ServerMessage::WorkspaceTopologyChanged(topology)) {
+                self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
+                    title,
+                )));
+            }
+        }
+    }
+
+    fn handle_config_reload(&mut self, now: Instant, warn_on_error: bool) {
+        match self.workspace.reload_config_from_disk(now) {
+            Ok((cfg, updates)) => {
+                if self.send(&ServerMessage::ConfigReloaded(cfg)) {
+                    for msg in updates {
+                        if !self.send(&msg) {
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if warn_on_error {
+                    tracing::warn!(%err, "ignored invalid config.toml reload");
+                }
+                self.send_error_notice(format!("Configuration reload failed: {err:#}"));
+            }
+        }
+    }
+
+    fn handle_incoming_client(
+        &mut self,
+        mut stream: PipeStream,
+        mode: ConnectMode,
+        reply: mpsc::Sender<HandshakeOutcome>,
+    ) {
+        match mode {
+            ConnectMode::ProbeStatus => {
+                let status = ServerStatusDto {
+                    server_pid: std::process::id(),
+                    tab_count: self.workspace.tab_count(),
+                    attached: self.attached.is_some(),
+                    portable: self.portable,
+                };
+                let _ = server_send_hello(&mut stream, HandshakeOutcome::Status(status));
+                let _ = reply.send(HandshakeOutcome::Status(status));
+            }
+            ConnectMode::RequestQuit => {
+                let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
+                let _ = reply.send(HandshakeOutcome::Quitting);
+                let _ = self.control_tx.send(ServerControl::TrayQuit);
+            }
+            ConnectMode::FocusOnly => {
+                if self.send(&ServerMessage::FocusWindow) {
+                    let _ = server_send_hello(&mut stream, HandshakeOutcome::FocusedExisting);
+                    let _ = reply.send(HandshakeOutcome::FocusedExisting);
+                } else {
+                    let _ = server_send_hello(&mut stream, HandshakeOutcome::Accepted);
+                    let _ = reply.send(HandshakeOutcome::Accepted);
+                }
+            }
+            ConnectMode::Attach => {
+                if self.send(&ServerMessage::FocusWindow) {
+                    let _ = server_send_hello(&mut stream, HandshakeOutcome::FocusedExisting);
+                    let _ = reply.send(HandshakeOutcome::FocusedExisting);
+                    return;
+                }
+                if let Some(dead) = self.attached.take() {
+                    dead.close();
+                }
+
+                if let Err(err) = self.workspace.ensure_default_tab(&self.control_tx) {
+                    tracing::error!(%err, "failed to create default tab on attach");
+                    let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
+                    let _ = reply.send(HandshakeOutcome::Quitting);
+                    return;
+                }
+
+                if server_send_hello(&mut stream, HandshakeOutcome::Accepted).is_err() {
+                    let _ = reply.send(HandshakeOutcome::AlreadyAttached);
+                    return;
+                }
+                let _ = reply.send(HandshakeOutcome::Accepted);
+
+                let (mut reader, writer) = match stream.try_split() {
+                    Ok(parts) => parts,
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to split client pipe stream");
+                        return;
+                    }
+                };
+                let client_id = self.next_client_id;
+                self.next_client_id += 1;
+                let reader_tx = self.control_tx.clone();
+                let reader_thread = thread::Builder::new()
+                    .name(format!("harbor-server-client-{client_id}"))
+                    .spawn(move || {
+                        loop {
+                            match read_message::<_, ClientMessage>(&mut reader) {
+                                Ok(message) => {
+                                    let is_detach = matches!(message, ClientMessage::Detach);
+                                    if reader_tx
+                                        .send(ServerControl::ClientMessage { client_id, message })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    if is_detach {
+                                        break;
+                                    }
+                                }
+                                Err(_) => {
+                                    let _ = reader_tx
+                                        .send(ServerControl::ClientDisconnected { client_id });
+                                    break;
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+
+                let mut client = AttachedClient {
+                    id: client_id,
+                    writer,
+                    reader_thread,
+                    write_broken: false,
+                };
+                let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
+                if client.send(&snapshot) {
+                    self.attached = Some(client);
+                    let title = self.workspace.active_window_title();
+                    self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
+                        title,
+                    )));
+                } else {
+                    client.close();
+                }
+            }
+        }
+    }
+
+    fn handle_client_message(&mut self, client_id: u64, message: ClientMessage, now: Instant) {
+        if self.attached.as_ref().is_none_or(|c| c.id != client_id) {
+            return;
+        }
+        match message {
+            ClientMessage::Detach => {
+                if let Some(client) = self.attached.take() {
+                    client.close();
+                }
+            }
+            ClientMessage::QuitServer => {
+                let _ = self.control_tx.send(ServerControl::TrayQuit);
+            }
+            ClientMessage::TerminalInput { session_id, event } => {
+                match self.workspace.handle_terminal_input(session_id, event, now) {
+                    Ok((maybe_update, effects)) => {
+                        if let Some(msg) = maybe_update
+                            && !self.send(&msg)
+                        {
+                            return;
+                        }
+                        for eff in effects {
+                            if !self.send(&ServerMessage::HostEffect(eff)) {
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "terminal input error");
+                    }
+                }
+            }
+            ClientMessage::PasteText { session_id, text } => {
+                if let Err(err) = self.workspace.handle_paste(session_id, &text) {
+                    self.send_error_notice(format!("Paste failed: {err}"));
+                }
+            }
+            ClientMessage::ResizePanes(resizes) => {
+                for msg in self.workspace.resize_panes(resizes, now) {
+                    if !self.send(&msg) {
+                        break;
+                    }
+                }
+            }
+            ClientMessage::AcknowledgeUpdate {
+                session_id,
+                update_id,
+            } => {
+                self.workspace.acknowledge_update(session_id, update_id);
+            }
+            ClientMessage::RequestFullSync { session_id } => {
+                if let Some(msg) = self.workspace.request_full_sync(session_id, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::TabAction(action) => {
+                match self.workspace.execute_tab_action(action, &self.control_tx) {
+                    Ok((changed, last_closed)) => {
+                        self.broadcast_topology_or_close(changed, last_closed);
+                    }
+                    Err(err) => {
+                        self.send_error_notice(format!("Tab action failed: {err:#}"));
+                    }
+                }
+            }
+            ClientMessage::PaneAction(action) => {
+                match self.workspace.execute_pane_action(action, &self.control_tx) {
+                    Ok((changed, last_closed)) => {
+                        self.broadcast_topology_or_close(changed, last_closed);
+                    }
+                    Err(err) => {
+                        self.send_error_notice(format!("Pane action failed: {err:#}"));
+                    }
+                }
+            }
+            ClientMessage::LaunchProfile {
+                profile_id,
+                in_new_tab,
+            } => {
+                if let Err(err) =
+                    self.workspace
+                        .launch_profile(&profile_id, in_new_tab, &self.control_tx)
+                {
+                    self.send_error_notice(format!("Profile launch failed: {err:#}"));
+                } else {
+                    self.broadcast_topology_or_close(true, false);
+                }
+            }
+            ClientMessage::CopySelection { session_id } => {
+                let (msg, effects) = self.workspace.copy_selection(session_id, now);
+                if let Some(m) = msg
+                    && !self.send(&m)
+                {
+                    return;
+                }
+                for eff in effects {
+                    if !self.send(&ServerMessage::HostEffect(eff)) {
+                        break;
+                    }
+                }
+            }
+            ClientMessage::ScrollAction { session_id, action } => {
+                if let Some(msg) = self.workspace.scroll_action(session_id, action, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::SearchQuery {
+                session_id,
+                query,
+                step,
+            } => {
+                let msg = self
+                    .workspace
+                    .search_query(session_id, query.as_deref(), step);
+                self.send(&msg);
+            }
+            ClientMessage::ReloadConfiguration => self.handle_config_reload(now, false),
+            ClientMessage::ClipboardReadResponse { .. } => {}
+            ClientMessage::SetBackdropAvailable(available) => {
+                for msg in self.workspace.set_backdrop_available(available, now) {
+                    if !self.send(&msg) {
+                        break;
+                    }
+                }
+            }
+            ClientMessage::Ping { seq } => {
+                self.send(&ServerMessage::Pong { seq });
+            }
+            ClientMessage::SetPaneGeometry(geometries) => {
+                self.workspace.set_pane_geometries(geometries);
+            }
+        }
+    }
+
+    fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
+        let outcome =
+            self.workspace
+                .drain_session_output(session_id, self.has_writable_client(), now);
+        if outcome.more_pending {
+            let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
+        }
+        let mut send_ok = true;
+        if let Some(msg) = outcome.terminal_update {
+            send_ok = self.send(&msg);
+        }
+        if send_ok {
+            for eff in outcome.host_effects {
+                if !self.send(&ServerMessage::HostEffect(eff)) {
+                    send_ok = false;
+                    break;
+                }
+            }
+        }
+        if send_ok && outcome.topology_changed {
+            self.send(&ServerMessage::WorkspaceTopologyChanged(
+                self.workspace.topology(),
+            ));
+        }
+        if self.workspace.is_session_closed(session_id) {
+            let _ = self.control_tx.send(ServerControl::PtyExited(session_id));
+        }
+    }
+
+    fn handle_pty_exited(&mut self, session_id: SessionIdDto, now: Instant) {
+        // Drain any remaining buffered output before closing the pane.
+        let outcome =
+            self.workspace
+                .drain_session_output(session_id, self.has_writable_client(), now);
+        if let Some(msg) = outcome.terminal_update
+            && self.send(&msg)
+        {
+            for eff in outcome.host_effects {
+                if !self.send(&ServerMessage::HostEffect(eff)) {
+                    break;
+                }
+            }
+        }
+        if self.workspace.is_session_closed(session_id) {
+            let (removed, last_closed) = self.workspace.remove_session_pane(session_id);
+            self.broadcast_topology_or_close(removed, last_closed);
+        }
+    }
+
+    fn handle_tray_open_or_focus(&mut self) {
+        if self.send(&ServerMessage::FocusWindow) {
+            return;
+        }
+        if let Err(err) = self.workspace.ensure_default_tab(&self.control_tx) {
+            tracing::warn!(%err, "tray open failed to create default tab");
+        }
+        spawn_sibling_frontend(self.pipe_override.as_deref());
+    }
+
+    fn handle_tray_new_tab(&mut self) {
+        if let Err(err) = self.workspace.create_tab(None, &self.control_tx) {
+            tracing::warn!(%err, "tray new tab failed");
+            return;
+        }
+        let topology = self.workspace.topology();
+        let title = self.workspace.active_window_title();
+        let notified = self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
+            && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
+                title,
+            )))
+            && self.send(&ServerMessage::FocusWindow);
+        if !notified {
+            spawn_sibling_frontend(self.pipe_override.as_deref());
+        }
+    }
+
+    fn begin_shutdown(&mut self) {
+        self.quitting.store(true, Ordering::Release);
+        if let Some(mut client) = self.attached.take() {
+            let _ = client.send(&ServerMessage::ServerQuitting);
+            client.close();
+        }
+        self.workspace.retire_all();
+    }
+}
+
 fn run_server_loop(
     listener: Arc<PipeListener>,
     portable: bool,
@@ -189,7 +593,7 @@ fn run_server_loop(
         None => harbor_config::load_with_path(),
     };
 
-    let mut workspace = ServerWorkspace::new(config_path.clone(), loaded);
+    let workspace = ServerWorkspace::new(config_path.clone(), loaded);
 
     let config_tx = control_tx.clone();
     let _config_watch = ServerConfigWatch::start(config_path, move || {
@@ -267,11 +671,19 @@ fn run_server_loop(
         })
         .context("spawn pipe accept thread")?;
 
-    let mut attached: Option<AttachedClient> = None;
-    let mut next_client_id: u64 = 1;
+    let mut state = ServerState {
+        workspace,
+        attached: None,
+        next_client_id: 1,
+        control_tx,
+        quitting: Arc::clone(&quitting),
+        pipe_override: options.pipe_override,
+        portable,
+    };
 
     loop {
-        let timeout = workspace
+        let timeout = state
+            .workspace
             .earliest_deadline()
             .map(|d| {
                 d.saturating_duration_since(Instant::now())
@@ -286,13 +698,11 @@ fn run_server_loop(
         };
 
         let now = Instant::now();
-        for msg in workspace.poll_pending_resizes(attached.is_some(), now) {
-            if let Some(client) = attached.as_mut()
-                && !client.send(&msg)
-            {
-                if let Some(dead) = attached.take() {
-                    dead.close();
-                }
+        for msg in state
+            .workspace
+            .poll_pending_resizes(state.has_writable_client(), now)
+        {
+            if !state.send(&msg) {
                 break;
             }
         }
@@ -303,460 +713,27 @@ fn run_server_loop(
 
         match event {
             ServerControl::IncomingClient {
-                mut stream,
+                stream,
                 mode,
                 reply,
-            } => match mode {
-                ConnectMode::ProbeStatus => {
-                    let status = ServerStatusDto {
-                        server_pid: std::process::id(),
-                        tab_count: workspace.tab_count(),
-                        attached: attached.is_some(),
-                        portable,
-                    };
-                    let _ = server_send_hello(&mut stream, HandshakeOutcome::Status(status));
-                    let _ = reply.send(HandshakeOutcome::Status(status));
-                }
-                ConnectMode::RequestQuit => {
-                    let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
-                    let _ = reply.send(HandshakeOutcome::Quitting);
-                    let _ = control_tx.send(ServerControl::TrayQuit);
-                }
-                ConnectMode::FocusOnly => {
-                    if let Some(client) = attached.as_mut() {
-                        if client.send(&ServerMessage::FocusWindow) {
-                            let _ =
-                                server_send_hello(&mut stream, HandshakeOutcome::FocusedExisting);
-                            let _ = reply.send(HandshakeOutcome::FocusedExisting);
-                        } else {
-                            if let Some(dead) = attached.take() {
-                                dead.close();
-                            }
-                            let _ = server_send_hello(&mut stream, HandshakeOutcome::Accepted);
-                            let _ = reply.send(HandshakeOutcome::Accepted);
-                        }
-                    } else {
-                        let _ = server_send_hello(&mut stream, HandshakeOutcome::Accepted);
-                        let _ = reply.send(HandshakeOutcome::Accepted);
-                    }
-                }
-                ConnectMode::Attach => {
-                    if let Some(client) = attached.as_mut() {
-                        if client.send(&ServerMessage::FocusWindow) {
-                            let _ =
-                                server_send_hello(&mut stream, HandshakeOutcome::FocusedExisting);
-                            let _ = reply.send(HandshakeOutcome::FocusedExisting);
-                            continue;
-                        }
-                        if let Some(dead) = attached.take() {
-                            dead.close();
-                        }
-                    }
-
-                    if let Err(err) = workspace.ensure_default_tab(&control_tx) {
-                        tracing::error!(%err, "failed to create default tab on attach");
-                        let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
-                        let _ = reply.send(HandshakeOutcome::Quitting);
-                        continue;
-                    }
-
-                    if server_send_hello(&mut stream, HandshakeOutcome::Accepted).is_err() {
-                        let _ = reply.send(HandshakeOutcome::AlreadyAttached);
-                        continue;
-                    }
-                    let _ = reply.send(HandshakeOutcome::Accepted);
-
-                    let (mut reader, writer) = match stream.try_split() {
-                        Ok(parts) => parts,
-                        Err(err) => {
-                            tracing::warn!(%err, "failed to split client pipe stream");
-                            continue;
-                        }
-                    };
-                    let client_id = next_client_id;
-                    next_client_id += 1;
-                    let reader_tx = control_tx.clone();
-                    let reader_thread = thread::Builder::new()
-                        .name(format!("harbor-server-client-{client_id}"))
-                        .spawn(move || {
-                            loop {
-                                match read_message::<_, ClientMessage>(&mut reader) {
-                                    Ok(message) => {
-                                        let is_detach = matches!(message, ClientMessage::Detach);
-                                        if reader_tx
-                                            .send(ServerControl::ClientMessage {
-                                                client_id,
-                                                message,
-                                            })
-                                            .is_err()
-                                        {
-                                            break;
-                                        }
-                                        if is_detach {
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => {
-                                        let _ = reader_tx
-                                            .send(ServerControl::ClientDisconnected { client_id });
-                                        break;
-                                    }
-                                }
-                            }
-                        })
-                        .ok();
-
-                    let mut client = AttachedClient {
-                        id: client_id,
-                        writer,
-                        reader_thread,
-                    };
-                    let snapshot = workspace.build_workspace_snapshot(Instant::now());
-                    if client.send(&snapshot) {
-                        let title = workspace.active_window_title();
-                        let _ = client.send(&ServerMessage::HostEffect(
-                            HostEffectDto::SetWindowTitle(title),
-                        ));
-                        attached = Some(client);
-                    } else {
-                        client.close();
-                    }
-                }
-            },
+            } => state.handle_incoming_client(stream, mode, reply),
             ServerControl::ClientMessage { client_id, message } => {
-                if attached.as_ref().is_none_or(|c| c.id != client_id) {
-                    continue;
-                }
-                match message {
-                    ClientMessage::Detach => {
-                        if let Some(client) = attached.take() {
-                            client.close();
-                        }
-                    }
-                    ClientMessage::QuitServer => {
-                        let _ = control_tx.send(ServerControl::TrayQuit);
-                    }
-                    ClientMessage::TerminalInput { session_id, event } => {
-                        match workspace.handle_terminal_input(session_id, event, now) {
-                            Ok((maybe_update, effects)) => {
-                                if let Some(client) = attached.as_mut() {
-                                    if let Some(msg) = maybe_update {
-                                        let _ = client.send(&msg);
-                                    }
-                                    for eff in effects {
-                                        let _ = client.send(&ServerMessage::HostEffect(eff));
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                tracing::warn!(%err, "terminal input error");
-                            }
-                        }
-                    }
-                    ClientMessage::PasteText { session_id, text } => {
-                        if let Err(err) = workspace.handle_paste(session_id, &text)
-                            && let Some(client) = attached.as_mut()
-                        {
-                            let _ =
-                                client.send(&ServerMessage::HostEffect(HostEffectDto::Notice {
-                                    is_error: true,
-                                    message: format!("Paste failed: {err}"),
-                                }));
-                        }
-                    }
-                    ClientMessage::ResizePanes(resizes) => {
-                        let updates = workspace.resize_panes(resizes, now);
-                        if let Some(client) = attached.as_mut() {
-                            for msg in updates {
-                                let _ = client.send(&msg);
-                            }
-                        }
-                    }
-                    ClientMessage::AcknowledgeUpdate {
-                        session_id,
-                        update_id,
-                    } => {
-                        workspace.acknowledge_update(session_id, update_id);
-                    }
-                    ClientMessage::RequestFullSync { session_id } => {
-                        if let Some(msg) = workspace.request_full_sync(session_id, now)
-                            && let Some(client) = attached.as_mut()
-                        {
-                            let _ = client.send(&msg);
-                        }
-                    }
-                    ClientMessage::TabAction(action) => {
-                        match workspace.execute_tab_action(action, &control_tx) {
-                            Ok((changed, last_closed)) => {
-                                if last_closed {
-                                    if let Some(mut client) = attached.take() {
-                                        let _ = client.send(&ServerMessage::LastTabClosed);
-                                        client.close();
-                                    }
-                                } else if changed && let Some(client) = attached.as_mut() {
-                                    let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                                        workspace.topology(),
-                                    ));
-                                    let title = workspace.active_window_title();
-                                    let _ = client.send(&ServerMessage::HostEffect(
-                                        HostEffectDto::SetWindowTitle(title),
-                                    ));
-                                }
-                            }
-                            Err(err) => {
-                                if let Some(client) = attached.as_mut() {
-                                    let _ = client.send(&ServerMessage::HostEffect(
-                                        HostEffectDto::Notice {
-                                            is_error: true,
-                                            message: format!("Tab action failed: {err:#}"),
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    ClientMessage::PaneAction(action) => {
-                        match workspace.execute_pane_action(action, &control_tx) {
-                            Ok((changed, last_closed)) => {
-                                if last_closed {
-                                    if let Some(mut client) = attached.take() {
-                                        let _ = client.send(&ServerMessage::LastTabClosed);
-                                        client.close();
-                                    }
-                                } else if changed && let Some(client) = attached.as_mut() {
-                                    let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                                        workspace.topology(),
-                                    ));
-                                    let title = workspace.active_window_title();
-                                    let _ = client.send(&ServerMessage::HostEffect(
-                                        HostEffectDto::SetWindowTitle(title),
-                                    ));
-                                }
-                            }
-                            Err(err) => {
-                                if let Some(client) = attached.as_mut() {
-                                    let _ = client.send(&ServerMessage::HostEffect(
-                                        HostEffectDto::Notice {
-                                            is_error: true,
-                                            message: format!("Pane action failed: {err:#}"),
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    ClientMessage::LaunchProfile {
-                        profile_id,
-                        in_new_tab,
-                    } => {
-                        if let Err(err) =
-                            workspace.launch_profile(&profile_id, in_new_tab, &control_tx)
-                        {
-                            if let Some(client) = attached.as_mut() {
-                                let _ = client.send(&ServerMessage::HostEffect(
-                                    HostEffectDto::Notice {
-                                        is_error: true,
-                                        message: format!("Profile launch failed: {err:#}"),
-                                    },
-                                ));
-                            }
-                        } else if let Some(client) = attached.as_mut() {
-                            let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                                workspace.topology(),
-                            ));
-                        }
-                    }
-                    ClientMessage::CopySelection { session_id } => {
-                        let (msg, effects) = workspace.copy_selection(session_id, now);
-                        if let Some(client) = attached.as_mut() {
-                            if let Some(m) = msg {
-                                let _ = client.send(&m);
-                            }
-                            for eff in effects {
-                                let _ = client.send(&ServerMessage::HostEffect(eff));
-                            }
-                        }
-                    }
-                    ClientMessage::ScrollAction { session_id, action } => {
-                        if let Some(msg) = workspace.scroll_action(session_id, action, now)
-                            && let Some(client) = attached.as_mut()
-                        {
-                            let _ = client.send(&msg);
-                        }
-                    }
-                    ClientMessage::SearchQuery {
-                        session_id,
-                        query,
-                        step,
-                    } => {
-                        let msg = workspace.search_query(session_id, query.as_deref(), step);
-                        if let Some(client) = attached.as_mut() {
-                            let _ = client.send(&msg);
-                        }
-                    }
-                    ClientMessage::ReloadConfiguration => match workspace
-                        .reload_config_from_disk(now)
-                    {
-                        Ok((cfg, updates)) => {
-                            if let Some(client) = attached.as_mut() {
-                                let _ = client.send(&ServerMessage::ConfigReloaded(cfg));
-                                for msg in updates {
-                                    let _ = client.send(&msg);
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            if let Some(client) = attached.as_mut() {
-                                let _ = client.send(&ServerMessage::HostEffect(
-                                    HostEffectDto::Notice {
-                                        is_error: true,
-                                        message: format!("Configuration reload failed: {err:#}"),
-                                    },
-                                ));
-                            }
-                        }
-                    },
-                    ClientMessage::ClipboardReadResponse { .. } => {}
-                    ClientMessage::SetBackdropAvailable(available) => {
-                        let updates = workspace.set_backdrop_available(available, now);
-                        if let Some(client) = attached.as_mut() {
-                            for msg in updates {
-                                let _ = client.send(&msg);
-                            }
-                        }
-                    }
-                    ClientMessage::Ping { seq } => {
-                        if let Some(client) = attached.as_mut() {
-                            let _ = client.send(&ServerMessage::Pong { seq });
-                        }
-                    }
-                    ClientMessage::SetPaneGeometry(geometries) => {
-                        workspace.set_pane_geometries(geometries);
-                    }
-                }
+                state.handle_client_message(client_id, message, now);
             }
             ServerControl::ClientDisconnected { client_id } => {
-                if attached.as_ref().is_some_and(|c| c.id == client_id)
-                    && let Some(client) = attached.take()
+                if state.attached.as_ref().is_some_and(|c| c.id == client_id)
+                    && let Some(client) = state.attached.take()
                 {
                     client.close();
                 }
             }
-            ServerControl::PtyOutput(session_id) => {
-                let outcome = workspace.drain_session_output(session_id, attached.is_some(), now);
-                if outcome.more_pending {
-                    let _ = control_tx.send(ServerControl::PtyOutput(session_id));
-                }
-                if let Some(client) = attached.as_mut() {
-                    if let Some(msg) = outcome.terminal_update {
-                        let _ = client.send(&msg);
-                    }
-                    for eff in outcome.host_effects {
-                        let _ = client.send(&ServerMessage::HostEffect(eff));
-                    }
-                    if outcome.topology_changed {
-                        let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                            workspace.topology(),
-                        ));
-                    }
-                }
-                if workspace.is_session_closed(session_id) {
-                    let _ = control_tx.send(ServerControl::PtyExited(session_id));
-                }
-            }
-            ServerControl::PtyExited(session_id) => {
-                // Drain any remaining buffered output before closing the pane.
-                let outcome = workspace.drain_session_output(session_id, attached.is_some(), now);
-                if let Some(client) = attached.as_mut() {
-                    if let Some(msg) = outcome.terminal_update {
-                        let _ = client.send(&msg);
-                    }
-                    for eff in outcome.host_effects {
-                        let _ = client.send(&ServerMessage::HostEffect(eff));
-                    }
-                }
-                if workspace.is_session_closed(session_id) {
-                    let (removed, last_closed) = workspace.remove_session_pane(session_id);
-                    if last_closed {
-                        if let Some(mut client) = attached.take() {
-                            let _ = client.send(&ServerMessage::LastTabClosed);
-                            client.close();
-                        }
-                    } else if removed && let Some(client) = attached.as_mut() {
-                        let _ = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                            workspace.topology(),
-                        ));
-                        let title = workspace.active_window_title();
-                        let _ = client.send(&ServerMessage::HostEffect(
-                            HostEffectDto::SetWindowTitle(title),
-                        ));
-                    }
-                }
-            }
-            ServerControl::ConfigChanged => match workspace.reload_config_from_disk(now) {
-                Ok((cfg, updates)) => {
-                    if let Some(client) = attached.as_mut() {
-                        let _ = client.send(&ServerMessage::ConfigReloaded(cfg));
-                        for msg in updates {
-                            let _ = client.send(&msg);
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(%err, "ignored invalid config.toml reload");
-                    if let Some(client) = attached.as_mut() {
-                        let _ = client.send(&ServerMessage::HostEffect(HostEffectDto::Notice {
-                            is_error: true,
-                            message: format!("Configuration reload failed: {err:#}"),
-                        }));
-                    }
-                }
-            },
-            ServerControl::TrayOpenOrFocus => {
-                let mut focused = false;
-                if let Some(client) = attached.as_mut() {
-                    if client.send(&ServerMessage::FocusWindow) {
-                        focused = true;
-                    } else if let Some(dead) = attached.take() {
-                        dead.close();
-                    }
-                }
-                if !focused {
-                    if let Err(err) = workspace.ensure_default_tab(&control_tx) {
-                        tracing::warn!(%err, "tray open failed to create default tab");
-                    }
-                    spawn_sibling_frontend(options.pipe_override.as_deref());
-                }
-            }
-            ServerControl::TrayNewTab => {
-                if let Err(err) = workspace.create_tab(None, &control_tx) {
-                    tracing::warn!(%err, "tray new tab failed");
-                } else {
-                    let mut notified = false;
-                    if let Some(client) = attached.as_mut() {
-                        let ok = client.send(&ServerMessage::WorkspaceTopologyChanged(
-                            workspace.topology(),
-                        )) && client.send(&ServerMessage::HostEffect(
-                            HostEffectDto::SetWindowTitle(workspace.active_window_title()),
-                        )) && client.send(&ServerMessage::FocusWindow);
-                        if ok {
-                            notified = true;
-                        } else if let Some(dead) = attached.take() {
-                            dead.close();
-                        }
-                    }
-                    if !notified {
-                        spawn_sibling_frontend(options.pipe_override.as_deref());
-                    }
-                }
-            }
+            ServerControl::PtyOutput(session_id) => state.handle_pty_output(session_id, now),
+            ServerControl::PtyExited(session_id) => state.handle_pty_exited(session_id, now),
+            ServerControl::ConfigChanged => state.handle_config_reload(now, true),
+            ServerControl::TrayOpenOrFocus => state.handle_tray_open_or_focus(),
+            ServerControl::TrayNewTab => state.handle_tray_new_tab(),
             ServerControl::TrayQuit | ServerControl::Shutdown => {
-                quitting.store(true, Ordering::Release);
-                if let Some(mut client) = attached.take() {
-                    let _ = client.send(&ServerMessage::ServerQuitting);
-                    client.close();
-                }
-                workspace.retire_all();
+                state.begin_shutdown();
                 #[cfg(windows)]
                 if let Some(mut tray) = tray_handle.take() {
                     tray.shutdown();

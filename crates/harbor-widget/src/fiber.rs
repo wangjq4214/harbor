@@ -10,7 +10,9 @@ pub use reconcile::{ReconcileDiagnostic, ReconcileSiblingList};
 
 pub(crate) use layout::{LayoutOutcome, layout_fiber};
 pub(crate) use paint::paint_fiber;
-pub(crate) use reconcile::{reconcile_children_with_externals, unmount_fiber};
+#[cfg(test)]
+pub(crate) use reconcile::reconcile_children_with_externals;
+pub(crate) use reconcile::{rebuild_root_fiber, unmount_fiber};
 
 /// Root overlays in logical declaration order. Lifetime remains in the Fiber tree.
 pub(crate) fn portal_roots(arena: &FiberArena, root: FiberId) -> Vec<FiberId> {

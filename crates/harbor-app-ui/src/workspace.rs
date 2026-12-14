@@ -1,16 +1,18 @@
 //! Application workspace UI composition.
 
+pub use crate::appearance::TerminalDecorationPreset;
 use crate::{notifications::configuration_notification, tab_rail::tab_rail};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, ResolvedKeybindings},
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
     tab_view::TabFocusPolicy,
-    terminal_view::{TerminalDecorationPreset, TerminalWidgetBridge, terminal_widget},
+    terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
     workspace::{MainWindowRootInputs, WorkspaceUiController},
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, ComponentExt as _, Expanded, Focus, FocusScope, Row, ShortcutMap,
+    SplitPane,
     scene::primitive::Color,
     view::{BuildCx, Component, View},
     widgets::{padding::Padding, stack::Stack},
@@ -145,59 +147,65 @@ fn disconnect_panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason
     let secondary = design::control(cx, ControlRole::Secondary);
     let primary = design::control(cx, ControlRole::Primary);
     harbor_widget::view! {
-        Portal::new() => {
+        Portal::new().keyed("disconnect-overlay") => {
             ThemeProvider::new(theme).expect("valid application theme") => {
-                Align::new(Alignment2D::CENTER) => {
-                    ConstrainedBox::new().max_width(480.0) => {
-                        GlassAppearance::command_palette().glass_panel() => {
-                            Padding::new(Insets {
-                                left: design::PANEL_PADDING,
-                                right: design::PANEL_PADDING,
-                                top: 16.0,
-                                bottom: 16.0,
-                            }) => {
-                                Column::new()
-                                    .shrink_wrap(true)
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                    .gap(12.0) => {
-                                    Row::new()
-                                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                                        .gap(10.0) => {
-                                        Icon::new(LucideIcon::TriangleAlert)
-                                            .size(20.0)
-                                            .expect("valid icon size")
-                                            .foreground(design::WARNING)
-                                            .expect("valid warning color");
-                                        design::text("Disconnected from Harbor Server", TextRole::Title);
-                                    }
-                                    design::text(
-                                        format!(
-                                            "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
-                                        ),
-                                        TextRole::Supporting,
-                                    );
-                                    Separator::horizontal().color(design::DIVIDER);
-                                    Row::new()
-                                        .main_axis_alignment(MainAxisAlignment::End)
-                                        .gap(10.0) => {
-                                        Button::text("Exit Harbor")
-                                            .style(secondary)
-                                            .unwrap()
-                                            .on_click(move |_| {
-                                                exit_dispatch.dispatch(AppCommandRequest::shortcut(
-                                                    AppCommand::ExitHarbor,
-                                                ));
-                                            })
-                                            .keyed("disconnect-exit-harbor");
-                                        Button::text("Restart Server")
-                                            .style(primary)
-                                            .unwrap()
-                                            .on_click(move |_| {
-                                                restart_dispatch.dispatch(AppCommandRequest::shortcut(
-                                                    AppCommand::RestartServer,
-                                                ));
-                                            })
-                                            .keyed("disconnect-restart-server");
+                Stack::new() => {
+                    View::leaf(crate::appearance::ModalPointerBarrier);
+                    Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
+                        ConstrainedBox::new().max_width(480.0) => {
+                            FocusScope::new().modal(true) => {
+                                GlassAppearance::command_palette().glass_panel() => {
+                                    Padding::new(Insets {
+                                        left: design::PANEL_PADDING,
+                                        right: design::PANEL_PADDING,
+                                        top: 16.0,
+                                        bottom: 16.0,
+                                    }) => {
+                                        Column::new()
+                                            .shrink_wrap(true)
+                                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                            .gap(12.0) => {
+                                            Row::new()
+                                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                                .gap(10.0) => {
+                                                Icon::new(LucideIcon::TriangleAlert)
+                                                    .size(20.0)
+                                                    .expect("valid icon size")
+                                                    .foreground(design::WARNING)
+                                                    .expect("valid warning color");
+                                                design::text("Disconnected from Harbor Server", TextRole::Title);
+                                            }
+                                            design::text(
+                                                format!(
+                                                    "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
+                                                ),
+                                                TextRole::Supporting,
+                                            );
+                                            Separator::horizontal().color(design::DIVIDER);
+                                            Row::new()
+                                                .main_axis_alignment(MainAxisAlignment::End)
+                                                .gap(10.0) => {
+                                                Button::text("Exit Harbor")
+                                                    .style(secondary)
+                                                    .unwrap()
+                                                    .on_click(move |_| {
+                                                        exit_dispatch.dispatch(AppCommandRequest::shortcut(
+                                                            AppCommand::ExitHarbor,
+                                                        ));
+                                                    })
+                                                    .keyed("disconnect-exit-harbor");
+                                                Button::text("Restart Server")
+                                                    .style(primary)
+                                                    .unwrap()
+                                                    .focus_handle(controller.disconnect_focus())
+                                                    .on_click(move |_| {
+                                                        restart_dispatch.dispatch(AppCommandRequest::shortcut(
+                                                            AppCommand::RestartServer,
+                                                        ));
+                                                    })
+                                                    .keyed("disconnect-restart-server");
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -205,6 +213,47 @@ fn disconnect_panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason
                     }
                 }
             }
+        }
+    }
+}
+
+fn build_pane_layout(cx: &mut BuildCx, layout: &PaneLayout, ui: &WorkspaceUiController) -> View {
+    match layout {
+        PaneLayout::Leaf { binding, bridge } => {
+            let allocations = &ui.pane_allocations;
+            let observer = allocations
+                .observer(*binding, bridge.draw_id())
+                .keyed(format!(
+                    "pane-{}-{}",
+                    binding.pane.0,
+                    allocations.generation()
+                ));
+            let focus_ui = ui.clone();
+            let target = *binding;
+            let geometry = allocations.clone();
+            let leaf = terminal_widget_with_focus(
+                bridge.clone(),
+                move || focus_ui.pane_focused(target),
+                move || geometry.input_geometry(target),
+            );
+            let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
+            harbor_widget::view! {
+                observer => {
+                    TerminalDecorationPreset::container() => {
+                        focus => { leaf; }
+                    }
+                }
+            }
+        }
+        PaneLayout::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let first = build_pane_layout(cx, first, ui);
+            let second = build_pane_layout(cx, second, ui);
+            SplitPane::new(*axis, ratio.clone(), first, second).build(cx)
         }
     }
 }
@@ -222,7 +271,7 @@ fn terminal_panel(
             Expanded::new().keyed("terminal-surface") => {
                 controller.allocation_observer() => {
                     if let Some(layout) = layout {
-                        layout.build(cx, controller);
+                        build_pane_layout(cx, layout, controller);
                     } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container() => {
                             Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }

@@ -441,16 +441,16 @@ fn direct_widget_input_observes_current_application_modes() {
     terminal.process_output(b"\x1b[?1h\x1b=");
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::ArrowUp,
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::ArrowUp,
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::NumpadCharacter('1'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::NumpadCharacter('1'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
 
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOA\x1bOq");
@@ -463,17 +463,83 @@ fn should_write_modified_cursor_sequence_when_widget_event_has_shift() {
         chunks: std::collections::VecDeque::new(),
     };
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
-    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-        key: TerminalKey::ArrowUp,
-        modifiers: TerminalModifiers {
+    let event = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::ArrowUp,
+        TerminalModifiers {
             shift: true,
             ..TerminalModifiers::default()
         },
-    });
+    ));
 
     // Act
     terminal.handle_event(event).unwrap();
 
     // Assert
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[1;2A");
+}
+
+#[test]
+fn kitty_ime_preedit_suppresses_character_release_and_commits_once() {
+    let reader = ScriptedReader {
+        chunks: std::collections::VecDeque::new(),
+    };
+    let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
+    terminal.process_output(b"\x1b[>31u");
+
+    terminal
+        .handle_event(TerminalEvent::Preedit(Preedit::new("ni", Some((2, 2)))))
+        .unwrap();
+    terminal
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
+            key: TerminalKey::Character('n'),
+            modifiers: TerminalModifiers::default(),
+            metadata: crate::TerminalKeyMetadata::default(),
+        }))
+        .unwrap();
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "IME-suppressed character release must not emit a Kitty :3 release sequence during preedit"
+    );
+
+    terminal
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(
+            "你".into(),
+        )))
+        .unwrap();
+    assert!(terminal.preedit().is_none());
+    assert_eq!(written.lock().unwrap().as_slice(), "你".as_bytes());
+}
+
+#[test]
+fn focus_loss_does_not_mutate_kitty_keyboard_stack_and_alt_screen_isolates_it() {
+    let reader = ScriptedReader {
+        chunks: std::collections::VecDeque::new(),
+    };
+    let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
+
+    terminal.process_output(b"\x1b[>31u");
+    terminal
+        .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
+        .unwrap();
+    terminal.process_output(b"\x1b[?u");
+    let ctrl_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::Character('a'),
+        TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        },
+    ));
+    terminal.handle_event(ctrl_a.clone()).unwrap();
+
+    // Enter alternate screen (starts empty Kitty stack), push flags=1, then leave alt-screen.
+    terminal.process_output(b"\x1b[?1049h\x1b[?u\x1b[>1u\x1b[?1049l\x1b[?u");
+    // Pop on primary stack, then RIS to prove legacy encoding returns cleanly.
+    terminal.process_output(b"\x1b[<u\x1b[?u\x1bc");
+    terminal.handle_event(ctrl_a).unwrap();
+
+    assert_eq!(
+        terminal.screen.drain_replies(),
+        b"\x1b[?31u\x1b[?0u\x1b[?31u\x1b[?0u"
+    );
+    assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[97;5u\x01");
 }

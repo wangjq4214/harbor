@@ -245,3 +245,159 @@ fn should_keep_cells_when_clear_synchronized_output_releases_nested_suppression(
     assert_eq!(screen.mode_status(true, 2026), ModeStatus::Reset);
     assert!(screen.row_text(0).contains('x'));
 }
+
+#[test]
+fn kitty_keyboard_push_pop_set_and_masking_semantics() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 0);
+
+    // CSI > flags u pushes and masks defined bits strictly to 1..=31.
+    parser.put_bytes(&mut screen, b"\x1b[>3u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 3);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 1);
+
+    parser.put_bytes(&mut screen, b"\x1b[>255u");
+    assert_eq!(
+        screen.kitty_keyboard_raw_flags(),
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+    assert_eq!(screen.kitty_keyboard_stack_len(), 2);
+
+    // Omitted push param defaults to 0.
+    parser.put_bytes(&mut screen, b"\x1b[>u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 3);
+
+    // CSI < [n] u pops n (0 or omitted defaults to 1) and clamps cleanly to empty.
+    parser.put_bytes(&mut screen, b"\x1b[<u");
+    assert_eq!(
+        screen.kitty_keyboard_raw_flags(),
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+    assert_eq!(screen.kitty_keyboard_stack_len(), 2);
+
+    parser.put_bytes(&mut screen, b"\x1b[<0u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 3);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 1);
+
+    parser.put_bytes(&mut screen, b"\x1b[<10u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 0);
+
+    // CSI = flags ; mode u pushes when empty and supports modes 1, 2, 3.
+    parser.put_bytes(&mut screen, b"\x1b[=5;1u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 5);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 1);
+
+    parser.put_bytes(&mut screen, b"\x1b[=10;2u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 15);
+
+    parser.put_bytes(&mut screen, b"\x1b[=6;3u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 9);
+
+    // Omitted mode defaults to replace (1), masking out bits > 31.
+    parser.put_bytes(&mut screen, b"\x1b[=65535u");
+    assert_eq!(
+        screen.kitty_keyboard_raw_flags(),
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+
+    // Invalid set modes leave the stack untouched.
+    parser.put_bytes(&mut screen, b"\x1b[=1;0u\x1b[=1;4u\x1b[=1;99u");
+    assert_eq!(
+        screen.kitty_keyboard_raw_flags(),
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+}
+
+#[test]
+fn kitty_keyboard_query_and_input_modes_mask_to_implemented_flags() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    parser.put_bytes(&mut screen, b"\x1b[>255u\x1b[?u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 31);
+    assert_eq!(
+        screen.kitty_keyboard_flags(),
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+    assert_eq!(
+        screen.input_modes().kitty_keyboard_flags,
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+    assert_eq!(screen.drain_replies(), b"\x1b[?31u");
+    assert_eq!(
+        crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
+        crate::KITTY_KEYBOARD_FLAGS_MASK
+    );
+
+    parser.put_bytes(&mut screen, b"\x1b[>1u\x1b[?u");
+    assert_eq!(screen.drain_replies(), b"\x1b[?1u");
+    parser.put_bytes(&mut screen, b"\x1b[>2u\x1b[?u");
+    assert_eq!(screen.drain_replies(), b"\x1b[?2u");
+    parser.put_bytes(&mut screen, b"\x1b[>31u\x1b[?u");
+    assert_eq!(screen.drain_replies(), b"\x1b[?31u");
+
+    // Malformed queries with parameters or intermediates must not emit a reply.
+    parser.put_bytes(&mut screen, b"\x1b[?1u\x1b[?$u");
+    assert!(screen.drain_replies().is_empty());
+}
+
+#[test]
+fn kitty_keyboard_stacks_are_buffer_local_and_reset_on_ris() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    // Primary buffer pushes 5.
+    parser.put_bytes(&mut screen, b"\x1b[>5u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 5);
+
+    // Entering alternate screen starts with an empty stack without mutating primary.
+    screen.enter_alt(true);
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 0);
+
+    parser.put_bytes(&mut screen, b"\x1b[>17u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 17);
+
+    // Exiting alternate screen restores primary's stack intact.
+    screen.exit_alt();
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 5);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 1);
+
+    // RIS (ESC c) resets the active stack (even when invoked from alt screen).
+    screen.enter_alt(true);
+    parser.put_bytes(&mut screen, b"\x1b[>31u");
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 31);
+    parser.put_bytes(&mut screen, b"\x1bc");
+    assert!(!screen.is_alt());
+    assert_eq!(screen.kitty_keyboard_raw_flags(), 0);
+    assert_eq!(screen.kitty_keyboard_stack_len(), 0);
+}
+
+#[test]
+fn kitty_keyboard_stack_is_bounded_and_ignores_malformed_csi_params() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    let cap = crate::screen::cursor::KITTY_KEYBOARD_STACK_CAPACITY;
+    for i in 0..(cap + 36) {
+        let flags = (i % 31) + 1;
+        parser.put_bytes(&mut screen, format!("\x1b[>{flags}u").as_bytes());
+    }
+    assert_eq!(screen.kitty_keyboard_stack_len(), cap);
+    let expected_top = ((cap + 36 - 1) % 31) + 1;
+    assert_eq!(screen.kitty_keyboard_raw_flags(), expected_top as u8);
+
+    // Malformed sub-parameters or extra parameters must not corrupt stack state.
+    parser.put_bytes(
+        &mut screen,
+        b"\x1b[>1;2u\x1b[>1:2u\x1b[<1;2u\x1b[<1:2u\x1b[=1;2;3u\x1b[=1:2;1u",
+    );
+    assert_eq!(screen.kitty_keyboard_stack_len(), cap);
+    assert_eq!(screen.kitty_keyboard_raw_flags(), expected_top as u8);
+}

@@ -82,9 +82,9 @@ fn clear_root_drops_tree_callbacks_and_resets_root_derived_state() {
     assert!(weak_callback.upgrade().is_none());
     assert!(rt.root_id.is_none());
     assert!(!rt.arena.contains(old_root));
-    assert!(rt.external_draws.is_empty());
-    assert!(rt.external_schedules.is_empty());
-    assert!(rt.external_eligible.is_empty());
+    assert!(rt.externals.draws.is_empty());
+    assert!(rt.externals.schedules.is_empty());
+    assert!(rt.externals.eligible.is_empty());
     assert!(rt.pending_layout_notifications.is_empty());
     assert!(rt.scene_graph.items().is_empty());
     assert!(rt.input().focused.is_none());
@@ -145,7 +145,7 @@ fn clear_root_contains_unsubscribe_panics_after_detaching_old_state() {
 
     assert!(rt.root_id.is_none());
     assert!(!rt.arena.contains(root));
-    assert!(rt.external_draws.is_empty());
+    assert!(rt.externals.draws.is_empty());
     assert!(rt.scene_graph.items().is_empty());
 }
 #[test]
@@ -166,10 +166,7 @@ fn dispatch_does_not_attribute_pending_focus_redraw_to_consumed_keyboard_event()
     );
     assert!(rt.update(Instant::now()).request_redraw);
     assert!(rt.focus_first_focusable());
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::PageUp,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::PageUp, Modifiers::default()));
 
     assert_eq!(rt.dispatch(event.clone()), RuntimeEffects::default());
     assert_eq!(deliveries.load(Ordering::SeqCst), 1);
@@ -243,8 +240,8 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
                 .then_some(item.id)
         })
         .unwrap();
-    let draw = rt.external_draws[&42].clone();
-    let schedule = rt.external_schedules[&42].clone();
+    let draw = rt.externals.draws[&42].clone();
+    let schedule = rt.externals.schedules[&42].clone();
 
     rt.set_viewport(Viewport::new(1200, 80, 1.0));
     let effects = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
@@ -271,10 +268,10 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
         initial_ids
     );
     assert_eq!(builds.get(), 1);
-    assert_eq!(rt.external_draws.len(), 1);
-    assert_eq!(rt.external_schedules.len(), 1);
-    assert!(Arc::ptr_eq(&draw, &rt.external_draws[&42]));
-    assert!(Arc::ptr_eq(&schedule, &rt.external_schedules[&42]));
+    assert_eq!(rt.externals.draws.len(), 1);
+    assert_eq!(rt.externals.schedules.len(), 1);
+    assert!(Arc::ptr_eq(&draw, &rt.externals.draws[&42]));
+    assert!(Arc::ptr_eq(&schedule, &rt.externals.schedules[&42]));
 
     assert!(!rt.set_viewport(Viewport::new(1200, 80, 1.0)));
     assert!(rt.update(Instant::now()).request_redraw);
@@ -284,8 +281,8 @@ fn consumed_resize_delta_only_modifies_content_and_preserves_registrations() {
     assert!(rt.update(Instant::now()).request_redraw);
     assert!(rt.pending_delta.take().unwrap().is_empty());
     assert_eq!(builds.get(), 1);
-    assert!(Arc::ptr_eq(&draw, &rt.external_draws[&42]));
-    assert!(Arc::ptr_eq(&schedule, &rt.external_schedules[&42]));
+    assert!(Arc::ptr_eq(&draw, &rt.externals.draws[&42]));
+    assert!(Arc::ptr_eq(&schedule, &rt.externals.schedules[&42]));
 }
 
 #[test]
@@ -824,10 +821,7 @@ fn route_to_single_with_live_fiber() {
     rt.update(Instant::now());
 
     let root_id = rt.root_id().unwrap();
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
     let needs_redraw = rt.route_to_single(root_id, &event);
     // Button handles Enter, invalidates paint internally — but route_to_single
     // calls finish_event which may also return true from ctx.needs_paint()
@@ -1060,10 +1054,10 @@ fn focus_transition_notifies_old_and_new_fibers_and_requests_redraw() {
     rt.drain_external_input();
 
     let first = rt.input().focused;
-    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    let effects = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
 
     assert!(effects.request_redraw);
     assert_ne!(rt.input().focused, first);
@@ -1104,10 +1098,7 @@ fn route_event_keyboard_no_focused_returns_false() {
     rt.set_root(SizedBox::new(Size::new(100.0, 50.0)).unwrap());
     rt.update(Instant::now());
 
-    let event = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    });
+    let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
     // No focused widget; keyboard path = [root_id] only
     let needs_redraw = rt.route_event(&event);
     assert!(!needs_redraw);

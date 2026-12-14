@@ -390,17 +390,6 @@ pub(crate) trait AnyView: 'static {
         None
     }
 
-    /// Requests the minimum movement needed to reveal an absolute target rect.
-    /// Implementations adjust `target` by the accepted movement so outer
-    /// ancestors coordinate against its eventual position.
-    fn ensure_visible(&self, rect: Rect, target: &mut Rect) -> EnsureVisibleResult {
-        if let Some(scrollable) = self.as_scrollable() {
-            scrollable.ensure_visible(rect, target)
-        } else {
-            EnsureVisibleResult::NotApplicable
-        }
-    }
-
     /// Returns true if the point (in widget-local coordinates) is inside
     /// the widget's hit-testable region.
     /// Default: point-in-rect test.
@@ -488,33 +477,11 @@ pub(crate) trait AnyView: 'static {
         None
     }
 
-    /// Replaces the inherited theme for descendants during reconciliation.
-    fn theme_override(&self) -> Option<Arc<Theme>> {
-        self.as_themed().and_then(|t| t.theme_override())
-    }
-
     /// Optional capability query for action and shortcut providers.
     fn as_action_provider(&self) -> Option<&dyn ActionProviderView> {
         None
     }
 
-    /// Returns the typed action bound to this exact chord, if any.
-    fn shortcut_action(
-        &self,
-        chord: crate::widgets::shortcut_map::KeyChord,
-    ) -> Option<Box<dyn std::any::Any>> {
-        self.as_action_provider()
-            .and_then(|p| p.shortcut_action(chord))
-    }
-
-    /// Delivers a pending action to a compatible typed provider.
-    fn invoke_action(
-        &self,
-        action: &dyn std::any::Any,
-    ) -> Option<crate::widgets::action_handler::ActionOutcome> {
-        self.as_action_provider()
-            .and_then(|provider| provider.invoke_action(action))
-    }
     /// Whether this widget is a modal scope — events targeting widgets outside
     /// its subtree should be blocked.
     /// Default: false.

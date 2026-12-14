@@ -79,10 +79,10 @@ fn should_request_redraw_without_deadline_after_input_write_when_headless() {
 
     // Act
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('a'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('a'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     let demand = terminal.frame_demand(Instant::now());
 
@@ -236,10 +236,10 @@ fn should_set_redraw_now_when_input_drain_consumes_matching_2026_disable() {
 
     // Act
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('a'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('a'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     let demand = terminal.frame_demand(Instant::now());
 

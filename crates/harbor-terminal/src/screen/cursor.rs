@@ -6,7 +6,7 @@
 
 use crate::InputModes;
 use crate::content_anchor::ContentAnchor;
-use crate::model::CursorShape;
+use crate::model::{CursorShape, IMPLEMENTED_KITTY_KEYBOARD_FLAGS, KITTY_KEYBOARD_FLAGS_MASK};
 use crate::normal_buf::NormalBuf;
 
 use super::edit::Rect;
@@ -123,6 +123,83 @@ impl Margins {
     }
 }
 
+/// Bounded per-buffer capacity for Kitty keyboard protocol push/pop stacks.
+pub(crate) const KITTY_KEYBOARD_STACK_CAPACITY: usize = 64;
+
+/// Bounded Kitty keyboard progressive-enhancement stack owned by a single screen buffer.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct KittyKeyboardStack {
+    entries: [u8; KITTY_KEYBOARD_STACK_CAPACITY],
+    len: u8,
+}
+
+impl Default for KittyKeyboardStack {
+    fn default() -> Self {
+        Self {
+            entries: [0; KITTY_KEYBOARD_STACK_CAPACITY],
+            len: 0,
+        }
+    }
+}
+
+impl KittyKeyboardStack {
+    /// Returns the unmasked top-of-stack flags (or `0` when empty).
+    pub(crate) fn active_raw(&self) -> u8 {
+        if self.len == 0 {
+            0
+        } else {
+            self.entries[usize::from(self.len) - 1]
+        }
+    }
+
+    /// Returns active flags strictly masked to `IMPLEMENTED_KITTY_KEYBOARD_FLAGS`.
+    pub(crate) fn active_effective(&self) -> u8 {
+        self.active_raw() & IMPLEMENTED_KITTY_KEYBOARD_FLAGS
+    }
+
+    /// Pushes `flags` (masked to defined bits `1..=31`), evicting the oldest entry at capacity.
+    pub(crate) fn push(&mut self, flags: usize) {
+        let masked = (flags & usize::from(KITTY_KEYBOARD_FLAGS_MASK)) as u8;
+        if usize::from(self.len) == KITTY_KEYBOARD_STACK_CAPACITY {
+            self.entries.copy_within(1.., 0);
+            self.entries[KITTY_KEYBOARD_STACK_CAPACITY - 1] = masked;
+        } else {
+            self.entries[usize::from(self.len)] = masked;
+            self.len += 1;
+        }
+    }
+
+    /// Pops `count` entries (clamped to empty; `0` pops `1` per Kitty spec).
+    pub(crate) fn pop(&mut self, count: usize) {
+        let n = count.max(1).min(usize::from(u8::MAX)) as u8;
+        self.len = self.len.saturating_sub(n);
+    }
+
+    /// Updates top-of-stack flags using Kitty set mode (`1` replace, `2` OR, `3` AND-NOT).
+    pub(crate) fn set(&mut self, flags: usize, mode: usize) {
+        if !matches!(mode, 1..=3) {
+            return;
+        }
+        let masked = (flags & usize::from(KITTY_KEYBOARD_FLAGS_MASK)) as u8;
+        if self.len == 0 {
+            self.entries[0] = 0;
+            self.len = 1;
+        }
+        let top = &mut self.entries[usize::from(self.len) - 1];
+        match mode {
+            1 => *top = masked,
+            2 => *top |= masked,
+            3 => *top &= !masked,
+            _ => unreachable!("mode validated to 1..=3"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+}
+
 /// Set of binary terminal modes — each maps to a DEC private or standard
 /// mode whose state is stored directly in the screen.
 #[derive(Debug, Clone, Copy)]
@@ -158,6 +235,8 @@ pub(crate) struct TerminalModes {
     pub(crate) mouse_urxvt: bool,
     /// SGR physical-pixel mouse encoding (DECSET ?1016).
     pub(crate) mouse_sgr_pixel: bool,
+    /// Buffer-local Kitty keyboard progressive-enhancement stack.
+    pub(crate) kitty_keyboard: KittyKeyboardStack,
 }
 
 impl TerminalModes {
@@ -178,6 +257,7 @@ impl TerminalModes {
             mouse_utf8: false,
             mouse_urxvt: false,
             mouse_sgr_pixel: false,
+            kitty_keyboard: KittyKeyboardStack::default(),
         }
     }
 
@@ -273,6 +353,47 @@ impl CursorEngine {
         self.cursor.visible
     }
 
+    pub(crate) fn write_cursor_state(&self) -> (usize, usize, bool) {
+        (self.cursor.x, self.cursor.y, self.modes.pending_wrap)
+    }
+
+    /// 1-based inclusive DECSTBM top/bottom bounds.
+    pub(crate) fn scroll_region(&self) -> (usize, usize) {
+        (self.scroll_region.top + 1, self.scroll_region.bottom + 1)
+    }
+
+    /// 1-based inclusive saved DECSLRM left/right bounds.
+    pub(crate) fn left_right_margins(&self) -> (usize, usize) {
+        (self.margins.left + 1, self.margins.right + 1)
+    }
+
+    /// Canonical DECSCUSR style derived from current shape and blink.
+    pub(crate) fn cursor_style(&self) -> crate::model::CursorStyleArg {
+        match (self.cursor.shape, self.cursor.blink) {
+            (CursorShape::Block, true) => crate::model::CursorStyleArg::BlinkingBlock,
+            (CursorShape::Block, false) => crate::model::CursorStyleArg::SteadyBlock,
+            (CursorShape::Underline, true) => crate::model::CursorStyleArg::BlinkingUnderline,
+            (CursorShape::Underline, false) => crate::model::CursorStyleArg::SteadyUnderline,
+            (CursorShape::Bar, true) => crate::model::CursorStyleArg::BlinkingBar,
+            (CursorShape::Bar, false) => crate::model::CursorStyleArg::SteadyBar,
+        }
+    }
+
+    /// Returns the 1-based (row, col) coordinates relative to origin/margins if DECOM is enabled.
+    pub(crate) fn cpr_coordinates(&self) -> (usize, usize) {
+        let row = if self.modes.origin {
+            self.live_cursor_y().saturating_sub(self.scroll_region.top) + 1
+        } else {
+            self.live_cursor_y() + 1
+        };
+        let col = if self.modes.origin && self.margins.enabled {
+            self.cursor_x().saturating_sub(self.margins.left) + 1
+        } else {
+            self.cursor_x() + 1
+        };
+        (row, col)
+    }
+
     pub(crate) fn set_cursor_style(&mut self, arg: crate::model::CursorStyleArg) {
         let (shape, blink) = match arg {
             crate::model::CursorStyleArg::BlinkingBlock => (CursorShape::Block, true),
@@ -296,6 +417,7 @@ impl CursorEngine {
             mouse_utf8: self.modes.mouse_utf8,
             mouse_urxvt: self.modes.mouse_urxvt,
             mouse_sgr_pixel: self.modes.mouse_sgr_pixel,
+            kitty_keyboard_flags: self.modes.kitty_keyboard.active_effective(),
         }
     }
 

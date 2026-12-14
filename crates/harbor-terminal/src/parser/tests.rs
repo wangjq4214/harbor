@@ -1756,7 +1756,6 @@ fn unsupported_identity_and_extension_queries_stay_silent_without_side_effects()
         b"\x1b[=c".as_slice(), // Tertiary DA.
         b"\x1b[>q",
         b"\x1b[>0q",                   // XTVERSION: no Kitty/xterm version claim.
-        b"\x1b[?u",                    // Kitty keyboard protocol query.
         b"\x1b_Gi=194,a=q;AAAA\x1b\\", // Kitty graphics query.
         b"\x1bPtmux;\x1b\x1b[c\x1b\\", // No passthrough wrapper.
     ] {

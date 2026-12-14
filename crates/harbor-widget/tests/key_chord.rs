@@ -91,7 +91,7 @@ impl PrimitiveLeaf for KeySink {
     }
 
     fn handle_event(&self, event: &UiEvent, _: &mut EventCtx, _: Rect) -> EventHandled {
-        if let UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }) = event {
+        if let UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) = event {
             self.0.borrow_mut().push((*key, *modifiers));
         }
         EventHandled::Ignored
@@ -99,8 +99,8 @@ impl PrimitiveLeaf for KeySink {
 }
 
 fn press(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
 }
 
 #[test]

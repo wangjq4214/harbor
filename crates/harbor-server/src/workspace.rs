@@ -72,6 +72,39 @@ impl ServerSession {
         }
         id
     }
+
+    fn capture_update_msg(&mut self, update: TerminalUpdate, now: Instant) -> ServerMessage {
+        let blink = self.terminal.blink_visible_at(now);
+        let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
+        let update_id = self.record_update(update);
+        ServerMessage::TerminalUpdate {
+            session_id: self.id,
+            update_id,
+            projection: dto,
+        }
+    }
+
+    fn capture_terminal_update(&mut self, now: Instant, invalidate: bool) -> ServerMessage {
+        if invalidate {
+            self.terminal.invalidate_update();
+        }
+        let update = self.terminal.read_update(now);
+        self.capture_update_msg(update, now)
+    }
+
+    fn capture_snapshot_dto(&mut self, now: Instant) -> SessionSnapshotDto {
+        self.terminal.invalidate_update();
+        let update = self.terminal.read_update(now);
+        let blink = self.terminal.blink_visible_at(now);
+        let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
+        let update_id = self.record_update(update);
+        SessionSnapshotDto {
+            session_id: self.id,
+            title: self.title.clone(),
+            update_id,
+            projection: dto,
+        }
+    }
 }
 
 /// Outcome of draining PTY output and events for one session.
@@ -90,10 +123,10 @@ pub struct ServerWorkspace {
     next_tab_id: u64,
     next_pane_id: u64,
     next_session_id: u64,
-    pub settings: Settings,
-    pub config_path: Option<PathBuf>,
-    pub config_diagnostics: Vec<(bool, String)>,
-    pub backdrop_available: bool,
+    settings: Settings,
+    config_path: Option<PathBuf>,
+    config_diagnostics: Vec<(bool, String)>,
+    backdrop_available: bool,
     search_gate: LiteralSearch,
 }
 
@@ -570,18 +603,24 @@ impl ServerWorkspace {
             let new_pane = self.alloc_pane_id();
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
                 let source = tab.focused_pane;
-                let _ = split_tree(
+                if !split_tree(
                     &mut tab.tree,
                     source,
                     new_pane,
                     new_session,
                     SplitAxisDto::Vertical,
-                );
+                ) {
+                    if let Some(mut session) = self.sessions.remove(&new_session) {
+                        session.retire();
+                    }
+                    return Err(anyhow!("failed to split focused pane for profile"));
+                }
                 tab.panes.push(ServerPane {
                     id: new_pane,
                     session_id: new_session,
                 });
                 tab.focused_pane = new_pane;
+                tab.maximized_pane = None;
             }
         }
         Ok(())
@@ -635,20 +674,11 @@ impl ServerWorkspace {
     pub fn build_workspace_snapshot(&mut self, now: Instant) -> ServerMessage {
         let topology = self.topology();
         let config = self.config_dto();
-        let mut sessions = Vec::with_capacity(self.sessions.len());
-        for session in self.sessions.values_mut() {
-            session.terminal.invalidate_update();
-            let update = session.terminal.read_update(now);
-            let blink = session.terminal.blink_visible_at(now);
-            let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            sessions.push(SessionSnapshotDto {
-                session_id: session.id,
-                title: session.title.clone(),
-                update_id,
-                projection: dto,
-            });
-        }
+        let sessions = self
+            .sessions
+            .values_mut()
+            .map(|session| session.capture_snapshot_dto(now))
+            .collect();
         ServerMessage::WorkspaceSnapshot {
             topology,
             sessions,
@@ -662,16 +692,7 @@ impl ServerWorkspace {
         now: Instant,
     ) -> Option<ServerMessage> {
         let session = self.sessions.get_mut(&session_id)?;
-        session.terminal.invalidate_update();
-        let update = session.terminal.read_update(now);
-        let blink = session.terminal.blink_visible_at(now);
-        let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-        let update_id = session.record_update(update);
-        Some(ServerMessage::TerminalUpdate {
-            session_id,
-            update_id,
-            projection: dto,
-        })
+        Some(session.capture_terminal_update(now, true))
     }
 
     pub fn drain_session_output(
@@ -776,18 +797,8 @@ impl ServerWorkspace {
                 UpdateDamage::FullUpload => true,
                 UpdateDamage::Ranges(ranges) => !ranges.is_empty(),
             };
-            if parsed_any || has_damage || update.frame_demand.redraw_now {
-                let blink = session.terminal.blink_visible_at(now);
-                let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-                let update_id = session.record_update(update);
-                Some(ServerMessage::TerminalUpdate {
-                    session_id,
-                    update_id,
-                    projection: dto,
-                })
-            } else {
-                None
-            }
+            (parsed_any || has_damage || update.frame_demand.redraw_now)
+                .then(|| session.capture_update_msg(update, now))
         } else {
             None
         };
@@ -841,18 +852,8 @@ impl ServerWorkspace {
             UpdateDamage::FullUpload => true,
             UpdateDamage::Ranges(r) => !r.is_empty(),
         };
-        let msg = if outcome.redraw || has_damage || update.frame_demand.redraw_now {
-            let blink = session.terminal.blink_visible_at(now);
-            let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            Some(ServerMessage::TerminalUpdate {
-                session_id,
-                update_id,
-                projection: dto,
-            })
-        } else {
-            None
-        };
+        let msg = (outcome.redraw || has_damage || update.frame_demand.redraw_now)
+            .then(|| session.capture_update_msg(update, now));
         Ok((msg, effects))
     }
 
@@ -905,16 +906,7 @@ impl ServerWorkspace {
                 if session.size != target {
                     session.size = target;
                     session.terminal.resize(target.rows, target.cols);
-                    let update = session.terminal.read_update(now);
-                    let blink = session.terminal.blink_visible_at(now);
-                    let dto =
-                        TerminalProjectionDto::from_projection(update.projection(), blink, now);
-                    let update_id = session.record_update(update);
-                    updates.push(ServerMessage::TerminalUpdate {
-                        session_id: resize.session_id,
-                        update_id,
-                        projection: dto,
-                    });
+                    updates.push(session.capture_terminal_update(now, false));
                 }
             }
         }
@@ -934,19 +926,9 @@ impl ServerWorkspace {
         if let Some(text) = outcome.clipboard_text {
             effects.push(HostEffectDto::SetClipboard(text));
         }
-        let msg = if outcome.redraw {
-            let update = session.terminal.read_update(now);
-            let blink = session.terminal.blink_visible_at(now);
-            let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            Some(ServerMessage::TerminalUpdate {
-                session_id,
-                update_id,
-                projection: dto,
-            })
-        } else {
-            None
-        };
+        let msg = outcome
+            .redraw
+            .then(|| session.capture_terminal_update(now, false));
         (msg, effects)
     }
 
@@ -963,19 +945,9 @@ impl ServerWorkspace {
             ScrollActionDto::Top => session.terminal.command_scroll_to_top(),
             ScrollActionDto::Bottom => session.terminal.command_scroll_to_bottom(),
         };
-        if outcome.redraw {
-            let update = session.terminal.read_update(now);
-            let blink = session.terminal.blink_visible_at(now);
-            let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            Some(ServerMessage::TerminalUpdate {
-                session_id,
-                update_id,
-                projection: dto,
-            })
-        } else {
-            None
-        }
+        outcome
+            .redraw
+            .then(|| session.capture_terminal_update(now, false))
     }
 
     pub fn search_query(
@@ -1054,15 +1026,7 @@ impl ServerWorkspace {
         let mut updates = Vec::new();
         for session in self.sessions.values_mut() {
             session.terminal.set_backdrop_available(available);
-            let update = session.terminal.read_update(now);
-            let blink = session.terminal.blink_visible_at(now);
-            let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            updates.push(ServerMessage::TerminalUpdate {
-                session_id: session.id,
-                update_id,
-                projection: dto,
-            });
+            updates.push(session.capture_terminal_update(now, false));
         }
         updates
     }
@@ -1087,16 +1051,7 @@ impl ServerWorkspace {
             {
                 tx.commit(self.settings.colors, None, 1.0);
             }
-            session.terminal.invalidate_update();
-            let update = session.terminal.read_update(now);
-            let blink = session.terminal.blink_visible_at(now);
-            let proj_dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-            let update_id = session.record_update(update);
-            updates.push(ServerMessage::TerminalUpdate {
-                session_id: session.id,
-                update_id,
-                projection: proj_dto,
-            });
+            updates.push(session.capture_terminal_update(now, true));
         }
 
         (dto, updates)
@@ -1143,15 +1098,7 @@ impl ServerWorkspace {
         for session in self.sessions.values_mut() {
             if session.terminal.resize_pending() && session.terminal.drain_pty() && client_attached
             {
-                let update = session.terminal.read_update(now);
-                let blink = session.terminal.blink_visible_at(now);
-                let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
-                let update_id = session.record_update(update);
-                updates.push(ServerMessage::TerminalUpdate {
-                    session_id: session.id,
-                    update_id,
-                    projection: dto,
-                });
+                updates.push(session.capture_terminal_update(now, false));
             }
         }
         updates

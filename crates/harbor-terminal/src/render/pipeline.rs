@@ -70,13 +70,7 @@ impl TerminalRenderPipeline {
             "invalid terminal raster scale"
         );
         anyhow::ensure!(
-            super::decoration::slot_count(&update.snapshot, gpu.device().limits().max_buffer_size)
-                .is_some()
-                && super::box_drawing::slot_count(
-                    &update.snapshot,
-                    gpu.device().limits().max_buffer_size
-                )
-                .is_some(),
+            supports_snapshot_slots(gpu.device(), &update.snapshot),
             "terminal grid exceeds resource capacity"
         );
         let snap = &update.snapshot;
@@ -269,8 +263,7 @@ impl TerminalRenderPipeline {
 
     fn can_prepare(&self, gpu: TerminalGpuAccess<'_>, update: &TerminalProjection) -> bool {
         let snap = &update.snapshot;
-        super::decoration::slot_count(snap, gpu.device().limits().max_buffer_size).is_some()
-            && super::box_drawing::slot_count(snap, gpu.device().limits().max_buffer_size).is_some()
+        supports_snapshot_slots(gpu.device(), snap)
             && valid_projection(&self.viewport, (snap.rows, snap.cols), self.metrics())
     }
 
@@ -310,8 +303,6 @@ impl TerminalRenderPipeline {
             .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport, update.preedit.as_ref());
         self.decoration
             .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport);
-        self.text
-            .prepare_preedit(gpu, update.preedit.as_ref(), snap, &viewport);
         self.selection.set_bounds(update.selection);
         self.selection.prepare(gpu, Some(snap), &viewport);
         self.cursor.prepare(
@@ -386,6 +377,12 @@ fn valid_projection(view: &RenderViewport, grid: (usize, usize), metrics: &TextM
         && [y, bottom]
             .into_iter()
             .all(|v| v.abs() / f64::from(view.surface_size.1) < limit)
+}
+
+fn supports_snapshot_slots(device: &wgpu::Device, snap: &crate::TerminalSnapshot) -> bool {
+    let max_buffer_size = device.limits().max_buffer_size;
+    super::decoration::slot_count(snap, max_buffer_size).is_some()
+        && super::box_drawing::slot_count(snap, max_buffer_size).is_some()
 }
 
 /// Translate explicit full damage into complete ranges for the existing layer upload policy.

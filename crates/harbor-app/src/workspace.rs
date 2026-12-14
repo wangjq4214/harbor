@@ -50,14 +50,16 @@ pub struct WorkspaceUiController {
     >,
     search_focus: FocusHandle,
     palette_focus: FocusHandle,
+    disconnect_focus: FocusHandle,
     allocation: TerminalAllocationMailbox,
-    pub(crate) pane_allocations: crate::pane_layout::PaneAllocations,
+    #[doc(hidden)]
+    pub pane_allocations: crate::pane_layout::PaneAllocations,
 }
 
 impl WorkspaceUiController {
     pub fn new(
         snapshots: Vec<TabSnapshot>,
-        active_bridge: TerminalWidgetBridge,
+        active_bridge: Option<TerminalWidgetBridge>,
         logical_width: f64,
     ) -> Self {
         Self {
@@ -67,6 +69,7 @@ impl WorkspaceUiController {
             pane_focus: Default::default(),
             search_focus: FocusHandle::new(),
             palette_focus: FocusHandle::new(),
+            disconnect_focus: FocusHandle::new(),
             allocation: TerminalAllocationMailbox::new(),
             pane_allocations: Default::default(),
         }
@@ -169,6 +172,10 @@ impl WorkspaceUiController {
         self.palette_focus
     }
 
+    pub fn disconnect_focus(&self) -> FocusHandle {
+        self.disconnect_focus
+    }
+
     pub fn allocation_observer(&self) -> LayoutObserver {
         self.allocation.observer()
     }
@@ -210,34 +217,27 @@ impl WorkspaceUiController {
             .state()
             .read()
             .popups
-            .get::<crate::confirmation::ConfirmationOverlayState>()
-            .is_some()
+            .is_open::<crate::confirmation::ConfirmationOverlayState>()
     }
 
     pub fn confirmation_kind(&self) -> Option<crate::confirmation::ConfirmationKind> {
+        self.read_popup(crate::confirmation::ConfirmationOverlayState::kind)
+    }
+
+    pub fn confirmation_generation(&self) -> Option<u64> {
         self.store
             .state()
             .read()
             .popups
-            .get::<crate::confirmation::ConfirmationOverlayState>()
-            .map(crate::confirmation::ConfirmationOverlayState::kind)
-    }
-
-    pub fn confirmation_generation(&self) -> Option<u64> {
-        let state = self.store.state().read();
-        state
-            .popups
-            .get::<crate::confirmation::ConfirmationOverlayState>()?;
-        state.popups.generation()
+            .generation_of::<crate::confirmation::ConfirmationOverlayState>()
     }
 
     pub fn is_confirmation_current(&self, generation: u64) -> bool {
-        let state = self.store.state().read();
-        state.popups.is_current(generation)
-            && state
-                .popups
-                .get::<crate::confirmation::ConfirmationOverlayState>()
-                .is_some()
+        self.store
+            .state()
+            .read()
+            .popups
+            .is_current_of::<crate::confirmation::ConfirmationOverlayState>(generation)
     }
 
     pub fn close_confirmation(&self, generation: u64) -> bool {
@@ -249,19 +249,19 @@ impl WorkspaceUiController {
     }
 
     pub fn close_active_confirmation(&self) -> bool {
-        let Some(generation) = self.confirmation_generation() else {
-            return false;
-        };
-        self.close_confirmation(generation)
+        self.update_state(|state| {
+            state
+                .popups
+                .close_active_if::<crate::confirmation::ConfirmationOverlayState>()
+        })
     }
 
     pub fn confirmation_scroll_controller(&self) -> Option<harbor_widget::ScrollController> {
-        self.store
-            .state()
-            .read()
-            .popups
-            .get::<crate::confirmation::ConfirmationOverlayState>()
-            .map(crate::confirmation::ConfirmationOverlayState::scroll_controller)
+        self.read_popup(crate::confirmation::ConfirmationOverlayState::scroll_controller)
+    }
+
+    fn read_popup<T: crate::popups::Popup, R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        self.store.state().read().popups.get::<T>().map(read)
     }
 
     pub fn tabs(&self) -> &TabUiController {
@@ -286,7 +286,8 @@ impl WorkspaceUiController {
             .entry(binding.session)
             .or_default()
     }
-    pub(crate) fn pane_focused(&self, binding: crate::tab_manager::PaneBinding) {
+    #[doc(hidden)]
+    pub fn pane_focused(&self, binding: crate::tab_manager::PaneBinding) {
         if self.tabs.state.read().snapshots.iter().any(|tab| {
             tab.active && tab.binding.workspace == binding.workspace && tab.binding != binding
         }) {

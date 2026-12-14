@@ -229,10 +229,10 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
         &mut cwriter,
         &ClientMessage::TerminalInput {
             session_id: SessionIdDto(1),
-            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-                key: TerminalKey::Enter,
-                modifiers: TerminalModifiers::default(),
-            }),
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Enter,
+                TerminalModifiers::default(),
+            )),
         },
     )
     .expect("input");

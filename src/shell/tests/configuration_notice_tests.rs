@@ -426,7 +426,7 @@ fn palette_reload_fifo_applies_once_and_rejected_candidate_keeps_effective_bindi
         Ok(TerminalTabResources::new(terminal, bridge, "synthetic"))
     })
     .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
     runtime.set_root(tab_workspace(ui.clone(), false));
@@ -453,28 +453,28 @@ fn palette_reload_fifo_applies_once_and_rejected_candidate_keeps_effective_bindi
             shift: true,
             ..Modifiers::default()
         };
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('p'),
-            modifiers: mods,
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('p'),
+            mods,
+        )));
         assert_eq!(
             ui.drain_actions(),
             [AppCommandRequest::shortcut(AppCommand::OpenCommandPalette)]
         );
         runtime.request_focus(&ui.open_palette());
         runtime.update(Instant::now());
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Character('p'),
-            modifiers: mods,
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Character('p'),
+            mods,
+        )));
         runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime(
             "app.reload-configuration".into(),
         )));
         for _ in 0..2 {
-            runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: Key::Enter,
-                modifiers: Modifiers::default(),
-            }));
+            runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+                Key::Enter,
+                Modifiers::default(),
+            )));
         }
         let actions = ui.drain_actions();
         assert_eq!(actions.len(), 1);
@@ -510,10 +510,10 @@ fn palette_reload_fifo_applies_once_and_rejected_candidate_keeps_effective_bindi
         assert!(ui.take_palette_request(request, &tabs, false).is_err());
         runtime.request_focus(&ui.terminal_focus());
         runtime.update(Instant::now());
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Enter,
+            Modifiers::default(),
+        )));
         assert!(ui.drain_actions().is_empty());
     }
 }

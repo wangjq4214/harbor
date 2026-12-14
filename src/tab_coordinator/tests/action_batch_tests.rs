@@ -40,7 +40,7 @@ fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Bytes) {
     let mut tabs = TabManager::new();
     tabs.create_tab(|_, draw| Ok(resources(draw, &bytes)))
         .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge().unwrap(), 1000.0);
+    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
     runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
@@ -50,8 +50,8 @@ fn fixture() -> (TabManager, WorkspaceUiController, Runtime, Bytes) {
 }
 
 fn key(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
 }
 fn shortcut(runtime: &mut Runtime, key_char: char, shift: bool) {
     key(

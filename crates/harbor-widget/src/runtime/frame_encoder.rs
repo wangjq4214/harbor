@@ -169,16 +169,7 @@ impl FrameEncoder {
         fonts: harbor_text::FontBook,
     ) {
         let atlas = Rc::new(RefCell::new(WidgetTextAtlas::new(device, queue, fonts)));
-        {
-            let atlas_ref = atlas.borrow();
-            self.init_text_renderer(
-                device,
-                format,
-                atlas_ref.bind_group_layout(),
-                atlas_ref.bind_group(),
-            );
-        }
-        self.text_atlas = Some(atlas);
+        self.bind_text_atlas(device, format, atlas);
     }
 
     pub(crate) fn inherit_text_resources(
@@ -190,6 +181,15 @@ impl FrameEncoder {
         let Some(atlas) = parent.text_atlas.as_ref().map(Rc::clone) else {
             return;
         };
+        self.bind_text_atlas(device, format, atlas);
+    }
+
+    fn bind_text_atlas(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        atlas: Rc<RefCell<WidgetTextAtlas>>,
+    ) {
         {
             let atlas_ref = atlas.borrow();
             self.init_text_renderer(
@@ -349,12 +349,11 @@ impl FrameEncoder {
         mut scene: EncodeScene<'_>,
     ) {
         assert!(
-            !scene.scene_graph.items().iter().any(|item| matches!(
-                item.primitive,
-                Primitive::BackdropBlur { .. }
-                    | Primitive::BackdropRefract { .. }
-                    | Primitive::BackdropMaterial { .. }
-            )),
+            !scene
+                .scene_graph
+                .items()
+                .iter()
+                .any(|item| item.primitive.is_backdrop()),
             "BackdropFilter requires Runtime::encode_frame"
         );
         let plan = self.prepare(gpu, &viewport, &mut scene);
@@ -381,16 +380,7 @@ impl FrameEncoder {
         }
         let plan = self.prepare(gpu, &viewport, &mut scene);
         let items = scene.scene_graph.items();
-        if self.backdrop.is_none()
-            && items.iter().any(|i| {
-                matches!(
-                    i.primitive,
-                    Primitive::BackdropBlur { .. }
-                        | Primitive::BackdropRefract { .. }
-                        | Primitive::BackdropMaterial { .. }
-                )
-            })
-        {
+        if self.backdrop.is_none() && items.iter().any(|i| i.primitive.is_backdrop()) {
             self.backdrop = Some(BackdropRenderer::new(gpu.device(), gpu.target_format()));
         }
         if let Some(backdrop) = &mut self.backdrop {
@@ -404,12 +394,7 @@ impl FrameEncoder {
         let mut start = 0;
         let mut load = wgpu::LoadOp::Clear(target.clear_color);
         for (index, item) in items.iter().enumerate() {
-            if !matches!(
-                item.primitive,
-                Primitive::BackdropBlur { .. }
-                    | Primitive::BackdropRefract { .. }
-                    | Primitive::BackdropMaterial { .. }
-            ) {
+            if !item.primitive.is_backdrop() {
                 continue;
             }
             {
@@ -546,9 +531,7 @@ impl FrameEncoder {
                         tr.encode_item(pass, item.id);
                     }
                 }
-                Primitive::BackdropBlur { .. }
-                | Primitive::BackdropRefract { .. }
-                | Primitive::BackdropMaterial { .. } => {
+                primitive if primitive.is_backdrop() => {
                     quad_run.flush(renderer, pass);
                 }
                 _ => {

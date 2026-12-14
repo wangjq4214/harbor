@@ -46,12 +46,13 @@ mod imp {
 
     pub fn main() -> anyhow::Result<()> {
         let mut args = std::env::args().skip(1);
-        let subcommand = args
-            .next()
-            .context("usage: conpty_native_child <codepage-probe|extension-probe> [OPTIONS]")?;
+        let subcommand = args.next().context(
+            "usage: conpty_native_child <codepage-probe|extension-probe|kitty-trace> [OPTIONS]",
+        )?;
         match subcommand.as_str() {
             "codepage-probe" => run_codepage_probe(args.collect()),
             "extension-probe" => run_extension_probe(args.collect()),
+            "kitty-trace" => run_kitty_trace(args.collect()),
             other => bail!("unknown subcommand: {other}"),
         }
     }
@@ -852,6 +853,293 @@ mod imp {
         }
         fs::write(&report_path, json.as_bytes())?;
         let _ = write_file_checked(stdout_h, b"HARBOR_NATIVE_PROBE_DONE\r\n");
+        Ok(())
+    }
+
+    fn read_kitty_reply_or_key(
+        stdin_h: HANDLE,
+        input_mode: &str,
+        timeout_ms: u64,
+    ) -> (Vec<String>, Vec<u8>) {
+        if input_mode == "vt" {
+            let mut out = Vec::new();
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while Instant::now() < deadline {
+                let mut avail = 0u32;
+                if unsafe { GetNumberOfConsoleInputEvents(stdin_h, &mut avail) }.is_err() {
+                    break;
+                }
+                if avail == 0 {
+                    if !out.is_empty() {
+                        // Brief settle for split escape sequence bytes; stop immediately once
+                        // a complete CSI ... u frame or single legacy byte arrived.
+                        if out == b"\x01"
+                            || (out.starts_with(b"\x1b[")
+                                && out[2..].iter().any(|b| (0x40..=0x7e).contains(b)))
+                        {
+                            break;
+                        }
+                    }
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let _ = unsafe { WaitForSingleObject(stdin_h, rem.as_millis().min(20) as u32) };
+                    continue;
+                }
+                let mut buf = [0u8; 512];
+                let mut read = 0u32;
+                if unsafe { ReadFile(stdin_h, Some(&mut buf), Some(&mut read), None) }.is_ok()
+                    && read > 0
+                {
+                    out.extend_from_slice(&buf[..read as usize]);
+                    if out == b"\x01"
+                        || (out.starts_with(b"\x1b[")
+                            && out[2..].iter().any(|b| (0x40..=0x7e).contains(b)))
+                    {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            (Vec::new(), out)
+        } else {
+            read_available_console_input(stdin_h, timeout_ms)
+        }
+    }
+
+    fn run_kitty_trace(args: Vec<String>) -> anyhow::Result<()> {
+        let mut input_mode = "vt".to_string();
+        let mut report_path: Option<PathBuf> = None;
+        let mut timeout_ms = 1200u64;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--input-mode" => {
+                    i += 1;
+                    input_mode = args.get(i).context("--input-mode needs value")?.clone();
+                }
+                "--report" => {
+                    i += 1;
+                    report_path = Some(PathBuf::from(args.get(i).context("--report needs value")?));
+                }
+                "--timeout-ms" => {
+                    i += 1;
+                    timeout_ms = args.get(i).context("--timeout-ms needs value")?.parse()?;
+                }
+                other => bail!("unknown argument to kitty-trace: {other}"),
+            }
+            i += 1;
+        }
+        if input_mode != "classic" && input_mode != "vt" {
+            bail!("--input-mode must be 'classic' or 'vt'");
+        }
+        let report_path = report_path.context("--report is required")?;
+
+        let stdin_h = unsafe { GetStdHandle(STD_INPUT_HANDLE) }?;
+        let stdout_h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }?;
+        let orig_in_mode = console_mode(stdin_h);
+        let orig_out_mode = console_mode(stdout_h);
+
+        if let Some(m) = orig_out_mode {
+            let desired_out =
+                CONSOLE_MODE(m | ENABLE_PROCESSED_OUTPUT.0 | ENABLE_VIRTUAL_TERMINAL_PROCESSING.0);
+            let _ = unsafe { SetConsoleMode(stdout_h, desired_out) };
+        }
+        if let Some(m) = orig_in_mode {
+            let base = m & !(ENABLE_LINE_INPUT.0 | ENABLE_ECHO_INPUT.0 | ENABLE_PROCESSED_INPUT.0);
+            let desired_in = if input_mode == "vt" {
+                CONSOLE_MODE(base | ENABLE_VIRTUAL_TERMINAL_INPUT.0)
+            } else {
+                CONSOLE_MODE(base & !ENABLE_VIRTUAL_TERMINAL_INPUT.0)
+            };
+            let _ = unsafe { SetConsoleMode(stdin_h, desired_in) };
+        }
+        let active_in_mode = console_mode(stdin_h);
+        let active_out_mode = console_mode(stdout_h);
+        let effective_timeout_ms = if input_mode == "classic" {
+            timeout_ms.min(250)
+        } else {
+            timeout_ms
+        };
+
+        drain_input(stdin_h);
+
+        let mut case_jsons = Vec::new();
+        let mut all_pass = true;
+        let mut record =
+            |name: &str, request: &[u8], expected: &[u8], recs: &[String], obs: &[u8]| {
+                let passed = obs == expected;
+                if !passed {
+                    all_pass = false;
+                }
+                let status = if passed { "PASS" } else { "FAIL" };
+                case_jsons.push(format!(
+                    concat!(
+                        "{{\"name\":{},\"status\":{},\"request_hex\":{},\"expected_hex\":{},",
+                        "\"observed_hex\":{},\"observed_utf8_lossy\":{},\"console_records\":[{}]}}"
+                    ),
+                    json_escape(name),
+                    json_escape(status),
+                    json_escape(&bytes_to_hex(request)),
+                    json_escape(&bytes_to_hex(expected)),
+                    json_escape(&bytes_to_hex(obs)),
+                    json_escape(&String::from_utf8_lossy(obs)),
+                    recs.join(",")
+                ));
+            };
+
+        // Phase 1: Initial query -> CSI ? 0 u
+        let _ = write_file_checked(stdout_h, b"\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record("query_initial", b"\x1b[?u", b"\x1b[?0u", &recs, &obs);
+
+        // Phase 2: Push flags 31 and query -> CSI ? 31 u
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b[>31u\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record(
+            "push_31_and_query",
+            b"\x1b[>31u\x1b[?u",
+            b"\x1b[?31u",
+            &recs,
+            &obs,
+        );
+
+        // Phase 3: Full 5-flag key encoding checks via host readiness markers
+        let key_steps: &[(&str, &str, &[u8])] = &[
+            ("key_ctrl_a", "HARBOR_KITTY_KEY:ctrl_a\r\n", b"\x1b[97;5u"),
+            (
+                "key_shift_enter",
+                "HARBOR_KITTY_KEY:shift_enter\r\n",
+                b"\x1b[13;2u",
+            ),
+            (
+                "key_a_repeat",
+                "HARBOR_KITTY_KEY:a_repeat\r\n",
+                b"\x1b[97;1:2;97u",
+            ),
+            (
+                "key_a_release",
+                "HARBOR_KITTY_KEY:a_release\r\n",
+                b"\x1b[97;1:3u",
+            ),
+            (
+                "key_shift_1",
+                "HARBOR_KITTY_KEY:shift_1\r\n",
+                b"\x1b[49:33;2;33u",
+            ),
+            (
+                "key_non_us_ctrl_c",
+                "HARBOR_KITTY_KEY:non_us_ctrl_c\r\n",
+                b"\x1b[1089::99;5u",
+            ),
+            (
+                "key_shift_left",
+                "HARBOR_KITTY_KEY:shift_left\r\n",
+                b"\x1b[57441u",
+            ),
+            (
+                "key_plain_x",
+                "HARBOR_KITTY_KEY:plain_x\r\n",
+                b"\x1b[120;1;120u",
+            ),
+        ];
+        for (name, marker, expected) in key_steps {
+            drain_input(stdin_h);
+            let _ = write_file_checked(stdout_h, marker.as_bytes());
+            let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+            record(name, marker.as_bytes(), expected, &recs, &obs);
+        }
+
+        // Phase 4: Alternate screen stack isolation (enter clean 0 -> push 1 -> exit restores 31)
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b[?1049h\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record(
+            "alt_screen_isolation",
+            b"\x1b[?1049h\x1b[?u",
+            b"\x1b[?0u",
+            &recs,
+            &obs,
+        );
+
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b[>1u\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record(
+            "alt_screen_push_1",
+            b"\x1b[>1u\x1b[?u",
+            b"\x1b[?1u",
+            &recs,
+            &obs,
+        );
+
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b[?1049l\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record(
+            "alt_screen_exit_restores_primary_31",
+            b"\x1b[?1049l\x1b[?u",
+            b"\x1b[?31u",
+            &recs,
+            &obs,
+        );
+
+        // Phase 5: Pop primary stack and verify legacy Ctrl+a (\x01)
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"\x1b[<u\x1b[?u");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record("pop_to_legacy", b"\x1b[<u\x1b[?u", b"\x1b[?0u", &recs, &obs);
+
+        drain_input(stdin_h);
+        let _ = write_file_checked(stdout_h, b"HARBOR_KITTY_KEY:legacy_ctrl_a\r\n");
+        let (recs, obs) = read_kitty_reply_or_key(stdin_h, &input_mode, effective_timeout_ms);
+        record(
+            "key_legacy_ctrl_a",
+            b"HARBOR_KITTY_KEY:legacy_ctrl_a\r\n",
+            b"\x01",
+            &recs,
+            &obs,
+        );
+
+        if let Some(m) = orig_in_mode {
+            let _ = unsafe { SetConsoleMode(stdin_h, CONSOLE_MODE(m)) };
+        }
+        if let Some(m) = orig_out_mode {
+            let _ = unsafe { SetConsoleMode(stdout_h, CONSOLE_MODE(m)) };
+        }
+
+        let json = format!(
+            concat!(
+                "{{\"trace\":\"kitty-keyboard-native\",\"input_mode\":{},\"overall\":{},",
+                "\"orig_stdin_mode\":{},\"active_stdin_mode\":{},",
+                "\"orig_stdout_mode\":{},\"active_stdout_mode\":{},",
+                "\"cases\":[{}]}}\n"
+            ),
+            json_escape(&input_mode),
+            json_escape(if all_pass { "PASS" } else { "FAIL" }),
+            opt_u32_json(orig_in_mode),
+            opt_u32_json(active_in_mode),
+            opt_u32_json(orig_out_mode),
+            opt_u32_json(active_out_mode),
+            case_jsons.join(",")
+        );
+
+        if let Some(parent) = report_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&report_path, json.as_bytes())?;
+        let done_marker = if all_pass {
+            b"HARBOR_KITTY_TRACE_DONE:PASS\r\n".as_slice()
+        } else {
+            b"HARBOR_KITTY_TRACE_DONE:FAIL\r\n".as_slice()
+        };
+        let _ = write_file_checked(stdout_h, done_marker);
         Ok(())
     }
 }

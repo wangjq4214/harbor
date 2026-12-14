@@ -66,7 +66,7 @@ fn bridge(draw_id: u64) -> TerminalWidgetBridge {
 }
 
 fn controller(width: f64, snapshots: Vec<TabSnapshot>, active_draw: u64) -> WorkspaceUiController {
-    WorkspaceUiController::new(snapshots, bridge(active_draw), width)
+    WorkspaceUiController::new(snapshots, Some(bridge(active_draw)), width)
 }
 
 fn mount(controller: WorkspaceUiController, width: u32, height: u32) -> Runtime {
@@ -233,14 +233,14 @@ fn disconnect_overlay_mounts_with_restart_and_exit_buttons_and_blocks_shortcuts(
     rt.update(Instant::now());
 
     // Shortcuts should be suppressed while disconnect modal is active.
-    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: Modifiers {
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        Modifiers {
             ctrl: true,
             shift: true,
             ..Modifiers::default()
         },
-    }));
+    )));
     assert!(ui.drain_actions().is_empty());
 
     // Verify disconnect panel fibers mounted with Restart Server and Exit Harbor buttons.
@@ -261,4 +261,65 @@ fn disconnect_overlay_mounts_with_restart_and_exit_buttons_and_blocks_shortcuts(
 
     ui.set_disconnected(None);
     assert!(!ui.is_disconnected());
+}
+
+#[test]
+fn disconnect_overlay_traps_tab_focus_and_blocks_background_clicks() {
+    let ui = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ui.clone(), 1000, 700);
+    rt.request_focus(&ui.terminal_focus());
+    let terminal_fiber = rt.input().focused();
+
+    ui.set_disconnected(Some("server pipe broken".to_owned()));
+    rt.update(Instant::now());
+    rt.request_focus(&ui.disconnect_focus());
+    let modal_focus = rt.input().focused();
+    assert!(modal_focus.is_some());
+
+    // Clicking over the underlying tab rail / workspace must be absorbed by the modal barrier.
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(20.0, 20.0),
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    assert!(ui.drain_actions().is_empty());
+    assert_eq!(rt.input().focused(), modal_focus);
+    assert_ne!(modal_focus, terminal_fiber);
+
+    // Tab traversal must stay trapped inside the modal FocusScope (only disconnect buttons).
+    let mut emitted = Vec::new();
+    for _ in 0..4 {
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Tab,
+            Modifiers::default(),
+        )));
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Tab,
+            Modifiers::default(),
+        )));
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Enter,
+            Modifiers::default(),
+        )));
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Enter,
+            Modifiers::default(),
+        )));
+        rt.update(Instant::now());
+        for req in ui.drain_actions() {
+            emitted.push(req.command);
+        }
+    }
+    assert_eq!(emitted.len(), 4);
+    assert!(
+        emitted
+            .iter()
+            .all(|cmd| matches!(cmd, AppCommand::ExitHarbor | AppCommand::RestartServer)),
+        "Tab focus escaped disconnect modal: {emitted:?}"
+    );
+    assert!(emitted.contains(&AppCommand::ExitHarbor));
+    assert!(emitted.contains(&AppCommand::RestartServer));
 }

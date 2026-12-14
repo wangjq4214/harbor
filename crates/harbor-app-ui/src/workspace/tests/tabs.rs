@@ -58,8 +58,8 @@ fn declarative_workspace_binds_all_tab_shortcuts() {
     }));
 
     for (key, modifiers, command) in shortcuts {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
         assert_eq!(
             controller.drain_actions(),
             [AppCommandRequest::shortcut(AppCommand::Tab(command))]
@@ -77,23 +77,23 @@ fn terminal_shortcuts_enqueue_only_when_context_consumes() {
         ..Modifiers::default()
     };
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('C'),
-        modifiers: ctrl_shift,
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('C'),
+        ctrl_shift,
+    )));
     assert_eq!(
         controller.drain_actions(),
         [AppCommandRequest::shortcut(AppCommand::Copy)]
     );
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-        key: Key::Character('C'),
-        modifiers: ctrl_shift,
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Character('C'),
+        ctrl_shift,
+    )));
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('c'),
-        modifiers: ctrl(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('c'),
+        ctrl(),
+    )));
     assert!(controller.drain_actions().is_empty());
 
     for (key, command) in [
@@ -106,7 +106,7 @@ fn terminal_shortcuts_enqueue_only_when_context_consumes() {
         } else {
             Modifiers::default()
         };
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
         assert_eq!(
             controller.drain_actions(),
             [AppCommandRequest::shortcut(command)]
@@ -231,10 +231,10 @@ fn shortcuts_and_pointer_controls_enqueue_distinct_focus_policies() {
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let mut runtime = mount(controller.clone(), 1000, 320);
 
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('t'),
-        modifiers: ctrl(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('t'),
+        ctrl(),
+    )));
     assert_eq!(
         controller.drain_actions(),
         [AppCommandRequest::shortcut(AppCommand::Tab(
@@ -300,26 +300,26 @@ fn compact_rail_has_no_close_control_or_close_focus_stop() {
     runtime.request_focus(&controller.tabs().tab_focus(TabId(2)).unwrap());
     runtime.update(Instant::now());
     assert!(!close_is_visible(&runtime, rows[1]));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Enter,
+        Modifiers::default(),
+    )));
     assert_eq!(
         controller.drain_actions(),
         [AppCommandRequest::rail(TabCommand::New)]
     );
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('w'),
-        modifiers: Modifiers {
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('w'),
+        Modifiers {
             shift: true,
             ..ctrl()
         },
-    }));
+    )));
     assert_eq!(
         controller.drain_actions(),
         [AppCommandRequest::shortcut(AppCommand::Tab(
@@ -370,16 +370,16 @@ fn close_affordance_follows_selection_hover_and_both_keyboard_stops() {
     runtime.request_focus(&controller.tabs().tab_focus(TabId(2)).unwrap());
     runtime.update(Instant::now());
     assert!(close_is_visible(&runtime, rows[1]));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     runtime.update(Instant::now());
     assert!(close_is_visible(&runtime, rows[1]));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Enter,
+        Modifiers::default(),
+    )));
     assert_eq!(
         controller.drain_actions(),
         [AppCommandRequest::close_rail(TabId(2))]
@@ -470,14 +470,14 @@ fn bottom_action_focus_survives_responsive_orientation_changes() {
         runtime.set_viewport(Viewport::new(width, 320, 1.0));
         runtime.update(Instant::now());
         assert_eq!(runtime.input().focused(), Some(focused));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        }));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Enter,
+            Modifiers::default(),
+        )));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Enter,
+            Modifiers::default(),
+        )));
         runtime.update(Instant::now());
         assert_eq!(
             controller.drain_actions(),
@@ -714,10 +714,10 @@ fn many_tabs_scroll_and_offset_clamps_after_content_shrinks() {
     assert!(controller.tabs.scroll.metrics().max_scroll_extent() > 0.0);
 
     for _ in 0..24 {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Tab,
+            Modifiers::default(),
+        )));
         runtime.update(Instant::now());
     }
     assert!(controller.tabs.scroll.metrics().offset() > 0.0);
@@ -903,7 +903,7 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
     let bridge =
         TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false)));
     let controller =
-        WorkspaceUiController::new(vec![snapshot(1, true, false)], bridge.clone(), 1000.0);
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge.clone()), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
     let surface = fiber_ids(&runtime)
         .into_iter()
@@ -927,10 +927,10 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
         focused.control_flow,
         Some(harbor_widget::ControlFlowEffect::WaitUntil(_))
     ));
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
     assert_eq!(&*bytes.lock().unwrap(), b"	", "Tab stays terminal input");
     assert_eq!(runtime.input().focused(), Some(surface));
     runtime.dispatch(UiEvent::ImePreedit(ImePreedit::new("draft", Some((0, 5)))));
@@ -986,7 +986,11 @@ fn clearing_workspace_releases_the_last_terminal_bridge() {
     let weak = Arc::downgrade(&terminal);
     let controller = WorkspaceUiController::new(
         vec![snapshot(1, true, false)],
-        TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false))),
+        Some(TerminalWidgetBridge::new(
+            1,
+            Arc::clone(&terminal),
+            Arc::new(AtomicBool::new(false)),
+        )),
         1000.0,
     );
     let mut runtime = mount(controller.clone(), 1000, 320);
@@ -1205,14 +1209,14 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
             Some("watch unavailable")
         );
         runtime.request_focus(&controller.terminal_focus());
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Character('q'),
-            modifiers: Modifiers::default(),
-        }));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
-            key: Key::Character('q'),
-            modifiers: Modifiers::default(),
-        }));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Character('q'),
+            Modifiers::default(),
+        )));
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::Character('q'),
+            Modifiers::default(),
+        )));
         assert_eq!(
             controller.drain_actions(),
             [AppCommandRequest::shortcut(AppCommand::ReloadConfiguration)]
@@ -1246,10 +1250,10 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
     runtime.set_root(tab_workspace(controller.clone(), false));
     runtime.update(Instant::now());
     runtime.request_focus(&controller.terminal_focus());
-    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
-        key: Key::Character('q'),
-        modifiers: Modifiers::default(),
-    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('q'),
+        Modifiers::default(),
+    )));
     assert_eq!(controller.drain_actions().len(), 1);
     assert_eq!(controller.tabs.state.read().snapshots.len(), 2);
     assert_eq!(

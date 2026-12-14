@@ -87,14 +87,14 @@ fn ctrl_shift_c_is_encoded_after_copy_migration() {
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
 
     let outcome = terminal
-        .handle_event_with_outcome(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Character('C'),
-            modifiers: TerminalModifiers {
+        .handle_event_with_outcome(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('C'),
+            TerminalModifiers {
                 ctrl: true,
                 shift: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .expect("terminal input should be encoded");
 
     assert_eq!(outcome.clipboard_text, None);
@@ -197,10 +197,10 @@ fn bare_navigation_keys_encode_after_scroll_migration() {
         TerminalKey::End,
     ] {
         terminal
-            .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
                 key,
-                modifiers: TerminalModifiers::default(),
-            }))
+                TerminalModifiers::default(),
+            )))
             .unwrap();
     }
 
@@ -485,13 +485,13 @@ fn modified_or_alt_screen_navigation_encodes_to_pty() {
     }
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::PageUp,
-            modifiers: TerminalModifiers {
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::PageUp,
+            TerminalModifiers {
                 shift: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
     assert!(!written.lock().unwrap().is_empty());
@@ -500,10 +500,10 @@ fn modified_or_alt_screen_navigation_encodes_to_pty() {
     terminal.process_output(b"\x1b[?1049h");
     assert!(terminal.is_alt_screen());
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::Home,
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Home,
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     assert!(!written.lock().unwrap().is_empty());
 }
@@ -904,13 +904,13 @@ fn should_encode_navigation_to_pty_when_ctrl_or_alt_modifier_set() {
 
     // Act / Assert — ctrl PageUp encodes, does not scroll
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::PageUp,
-            modifiers: TerminalModifiers {
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::PageUp,
+            TerminalModifiers {
                 ctrl: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
     assert!(!written.lock().unwrap().is_empty());
@@ -918,13 +918,13 @@ fn should_encode_navigation_to_pty_when_ctrl_or_alt_modifier_set() {
 
     // Act / Assert — alt PageDown encodes, does not scroll
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::PageDown,
-            modifiers: TerminalModifiers {
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::PageDown,
+            TerminalModifiers {
                 alt: true,
                 ..TerminalModifiers::default()
             },
-        }))
+        )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
     assert!(!written.lock().unwrap().is_empty());
@@ -946,16 +946,16 @@ fn queued_output_updates_modes_before_input_encoding() {
         .expect("mode update should finish reading");
 
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::ArrowUp,
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::ArrowUp,
+            TerminalModifiers::default(),
+        )))
         .unwrap();
     terminal
-        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
-            key: TerminalKey::NumpadCharacter('1'),
-            modifiers: TerminalModifiers::default(),
-        }))
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::NumpadCharacter('1'),
+            TerminalModifiers::default(),
+        )))
         .unwrap();
 
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOA\x1bOq");

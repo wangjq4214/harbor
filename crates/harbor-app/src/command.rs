@@ -554,6 +554,18 @@ fn parse_key(token: &str) -> Result<Key, &'static str> {
         "down" => Some(Key::ArrowDown),
         "left" => Some(Key::ArrowLeft),
         "right" => Some(Key::ArrowRight),
+        "f1" => Some(Key::F1),
+        "f2" => Some(Key::F2),
+        "f3" => Some(Key::F3),
+        "f4" => Some(Key::F4),
+        "f5" => Some(Key::F5),
+        "f6" => Some(Key::F6),
+        "f7" => Some(Key::F7),
+        "f8" => Some(Key::F8),
+        "f9" => Some(Key::F9),
+        "f10" => Some(Key::F10),
+        "f11" => Some(Key::F11),
+        "f12" => Some(Key::F12),
         _ => None,
     };
     if let Some(key) = named {
@@ -940,5 +952,36 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn parse_key_recognizes_function_keys_f1_through_f12() {
+        let expected = [
+            ("f1", Key::F1),
+            ("f2", Key::F2),
+            ("f3", Key::F3),
+            ("f4", Key::F4),
+            ("f5", Key::F5),
+            ("f6", Key::F6),
+            ("f7", Key::F7),
+            ("f8", Key::F8),
+            ("f9", Key::F9),
+            ("f10", Key::F10),
+            ("f11", Key::F11),
+            ("f12", Key::F12),
+        ];
+        for (token, key) in expected {
+            assert_eq!(super::parse_key(token), Ok(key));
+        }
+        assert!(super::parse_key("f0").is_err());
+        assert!(super::parse_key("f13").is_err());
+        let validated = validate_keybindings(&raw(vec![(
+            "app.reload-configuration",
+            vec![binding(&["ctrl", "shift"], "f5")],
+        )]))
+        .unwrap();
+        assert!(validated.bindings().any(|(key, cmd)| {
+            key == chord(Key::F5, true, true) && cmd == AppCommand::ReloadConfiguration
+        }));
     }
 }

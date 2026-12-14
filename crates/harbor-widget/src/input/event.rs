@@ -63,11 +63,62 @@ pub enum PointerButton {
 
 // ── KeyboardEvent ───────────────────────────────────────────────────────────
 
+/// Physical location of a key event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum KeyLocation {
+    #[default]
+    Standard,
+    Left,
+    Right,
+    Numpad,
+}
+
+/// Platform-neutral keyboard metadata preserved for terminal protocol encoding.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KeyMetadata {
+    pub repeat: bool,
+    pub location: KeyLocation,
+    pub unshifted_key: Option<char>,
+    pub shifted_key: Option<char>,
+    pub base_layout_key: Option<char>,
+    pub text: Option<String>,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyboardEvent {
-    KeyDown { key: Key, modifiers: Modifiers },
-    KeyUp { key: Key, modifiers: Modifiers },
+    KeyDown {
+        key: Key,
+        modifiers: Modifiers,
+        metadata: KeyMetadata,
+    },
+    KeyUp {
+        key: Key,
+        modifiers: Modifiers,
+        metadata: KeyMetadata,
+    },
     Ime(String),
+}
+
+impl KeyboardEvent {
+    /// Constructs a `KeyDown` with default empty [`KeyMetadata`].
+    pub fn key_down(key: Key, modifiers: Modifiers) -> Self {
+        Self::KeyDown {
+            key,
+            modifiers,
+            metadata: KeyMetadata::default(),
+        }
+    }
+
+    /// Constructs a `KeyUp` with default empty [`KeyMetadata`].
+    pub fn key_up(key: Key, modifiers: Modifiers) -> Self {
+        Self::KeyUp {
+            key,
+            modifiers,
+            metadata: KeyMetadata::default(),
+        }
+    }
 }
 
 /// Platform-neutral transient IME composition update.
@@ -121,6 +172,20 @@ pub enum Key {
     /// Enter emitted from the numeric keypad.
     NumpadEnter,
     Character(char),
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    PrintScreen,
+    Pause,
+    Menu,
+    ShiftLeft,
+    ShiftRight,
+    ControlLeft,
+    ControlRight,
+    AltLeft,
+    AltRight,
+    SuperLeft,
+    SuperRight,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -207,10 +272,7 @@ mod tests {
         let event = UiEvent::Pointer(pe);
         assert_eq!(event.pointer_id(), Some(42));
 
-        let kb = UiEvent::Keyboard(KeyboardEvent::KeyDown {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-        });
+        let kb = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Modifiers::default()));
         assert_eq!(kb.pointer_id(), None);
     }
 
