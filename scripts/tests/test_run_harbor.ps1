@@ -193,7 +193,7 @@ function Assert-Calls($Fixture, $Result, [switch]$Release, [switch]$VersionOnly)
         Assert-True ($call.cwd -eq $Fixture.Repo) "Cargo was not invoked from the script-relative repository root: $($call.cwd)"
     }
     if (-not $VersionOnly) {
-        $expected = @('build', '--locked', '--package', 'harbor', '--bin', 'harbor', '--message-format=json-render-diagnostics')
+        $expected = @('build', '--locked', '--package', 'harbor', '--bin', 'harbor', '--package', 'harbor-server', '--bin', 'harbor-server', '--message-format=json-render-diagnostics')
         if ($Release) { $expected += '--release' }
         $actual = ConvertTo-Json -InputObject @($Result.Calls[1].arguments) -Compress
         Assert-True ($actual -ceq (ConvertTo-Json -InputObject $expected -Compress)) "Incorrect build arguments: $actual"

@@ -34,6 +34,7 @@ pub struct WorkspaceUiState {
     pub(crate) profiles_revision: u64,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
+    pub disconnect_reason: Option<String>,
 }
 
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
@@ -309,6 +310,38 @@ impl WorkspaceUiController {
             layout,
             logical_width,
         );
+    }
+
+    /// Publishes remote server-driven tab snapshots and pane layout without a local `TabManager`.
+    pub fn sync_remote_panes(
+        &self,
+        snapshots: Vec<TabSnapshot>,
+        active_bridge: Option<TerminalWidgetBridge>,
+        layout: Option<crate::pane_layout::PaneLayout>,
+        live_sessions: &[crate::tab_manager::SessionId],
+        logical_width: f64,
+    ) {
+        self.pane_focus
+            .borrow_mut()
+            .retain(|session, _| live_sessions.contains(session));
+        self.pane_allocations.publish(layout.as_ref());
+        self.tabs
+            .sync_with_layout(snapshots, active_bridge, layout, logical_width);
+    }
+
+    /// Shows or clears the actionable server-disconnect modal overlay.
+    pub fn set_disconnected(&self, reason: Option<String>) {
+        self.update_state(|state| {
+            if state.disconnect_reason == reason {
+                return false;
+            }
+            state.disconnect_reason = reason;
+            true
+        });
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.store.state().read().disconnect_reason.is_some()
     }
     pub fn publish_panes(&self, tabs: &crate::tab_manager::TabManager) {
         self.pane_focus

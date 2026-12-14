@@ -11,11 +11,18 @@ use harbor_app::tab_manager::SessionId;
 #[derive(Debug)]
 pub(crate) enum AppEvent {
     /// The terminal reader queued output for one Host-owned session.
+    #[allow(dead_code)]
     TerminalOutputReady(SessionId),
     /// A confirmed terminal hyperlink click ready for Host policy.
+    #[allow(dead_code)]
     OpenHyperlink(SessionId, String),
     /// Default-on configuration observation; never carries a parsed candidate.
+    #[allow(dead_code)]
     ConfigurationWatch,
+    /// Message pushed by `harbor-server` over the local Named Pipe.
+    ServerMessage(Box<harbor_ipc::protocol::ServerMessage>),
+    /// Unexpected IPC disconnection from `harbor-server`.
+    ServerDisconnected(String),
     /// Device-level work; not terminal invalidation or a redraw.
     GpuWake,
     /// Background diagnostic bundle export finished on a worker thread.
@@ -32,13 +39,24 @@ impl From<harbor_widget::winit::GpuWakeEvent> for AppEvent {
 }
 
 /// Maps host wake events to source-agnostic runtime invalidation.
+#[allow(dead_code)]
 pub(crate) fn external_invalidation_for_app_event(
     event: &AppEvent,
 ) -> Option<ExternalInvalidation> {
     match event {
         AppEvent::TerminalOutputReady(_) => Some(ExternalInvalidation::new()),
+        AppEvent::ServerMessage(msg) => match msg.as_ref() {
+            harbor_ipc::protocol::ServerMessage::TerminalUpdate { .. }
+            | harbor_ipc::protocol::ServerMessage::WorkspaceSnapshot { .. }
+            | harbor_ipc::protocol::ServerMessage::WorkspaceTopologyChanged(_)
+            | harbor_ipc::protocol::ServerMessage::SearchMatches { .. } => {
+                Some(ExternalInvalidation::new())
+            }
+            _ => None,
+        },
         AppEvent::OpenHyperlink(_, _)
         | AppEvent::ConfigurationWatch
+        | AppEvent::ServerDisconnected(_)
         | AppEvent::GpuWake
         | AppEvent::DiagnosticsExported(_) => None,
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]

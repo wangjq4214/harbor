@@ -99,6 +99,7 @@ try {
                 if ($stagingBuildExit -ne 0) { $global:LASTEXITCODE = $stagingBuildExit; return }
                 New-Item -ItemType Directory -Force -Path $stagingRelease | Out-Null
                 Copy-Item -LiteralPath $stagingBinary -Destination (Join-Path $stagingRelease 'harbor.exe') -Force
+                Copy-Item -LiteralPath $stagingBinary -Destination (Join-Path $stagingRelease 'harbor-server.exe') -Force
             } else { throw "Unexpected Cargo command: $args" }
             $global:LASTEXITCODE = 0
         }
@@ -140,6 +141,7 @@ try {
         $payload = Join-Path $temporary 'release'
         New-Item -ItemType Directory -Path $payload | Out-Null
         Copy-Item -LiteralPath (Join-Path $release 'harbor.exe') -Destination $payload
+        Copy-Item -LiteralPath (Join-Path $release 'harbor-server.exe') -Destination $payload
         Copy-Item -LiteralPath (Join-Path $release 'conpty') -Destination $payload -Recurse
         $output = Join-Path $temporary 'artifacts'
         $hostPath = Join-Path $payload 'conpty/x86/OpenConsole.exe'
@@ -161,7 +163,7 @@ try {
             if (@($archive.Entries | Where-Object { $_.FullName.Contains('\') }).Count -ne 0) {
                 throw 'ZIP entry names contain Windows path separators.'
             }
-            foreach ($relative in @('harbor.exe', 'harbor.portable', 'conpty/conpty.dll',
+            foreach ($relative in @('harbor.exe', 'harbor-server.exe', 'harbor.portable', 'conpty/conpty.dll',
                 'conpty/x64/OpenConsole.exe', 'conpty/arm64/OpenConsole.exe',
                 'conpty/x86/OpenConsole.exe', 'conpty/LICENSE', 'conpty/VERSION')) {
                 if (-not $archive.GetEntry($relative)) { throw "ZIP consumer cannot resolve required path: $relative" }

@@ -1,0 +1,10 @@
+//! Headless Harbor background daemon owning PTYs, terminal engines, workspaces, and config reload.
+
+pub mod config_watch;
+pub mod diagnostics;
+pub mod runtime;
+#[cfg(windows)]
+pub mod tray;
+pub mod workspace;
+
+pub use runtime::{ServerHandle, ServerOptions, run_server, spawn_server_in_process};

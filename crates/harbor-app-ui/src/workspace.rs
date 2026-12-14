@@ -55,16 +55,14 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let tab_state = props.controller.tabs().state().read().clone();
     let dispatcher = props.controller.dispatcher();
     let action_dispatcher = dispatcher.clone();
-    let active_bridge = tab_state
-        .active_bridge
-        .clone()
-        .expect("workspace has an active terminal until window exit");
+    let active_bridge = tab_state.active_bridge.clone();
     let root = root_padding(props.backdrop_available, props.backdrop_fallback);
     let bindings = state.keybindings.as_ref().unwrap_or(&props.keybindings);
-    let shortcuts = if state
-        .popups
-        .active()
-        .is_some_and(|popup| popup.blocks_shortcuts())
+    let shortcuts = if state.disconnect_reason.is_some()
+        || state
+            .popups
+            .active()
+            .is_some_and(|popup| popup.blocks_shortcuts())
     {
         ShortcutMap::new()
     } else {
@@ -72,7 +70,11 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     };
     let command_bridge = active_bridge.clone();
     let actions = ActionHandler::new(move |command| {
-        let outcome = command_outcome(command, &command_bridge);
+        let outcome = command_bridge
+            .as_ref()
+            .map_or(ActionOutcome::Consumed, |bridge| {
+                command_outcome(command, bridge)
+            });
         if outcome == ActionOutcome::Consumed {
             action_dispatcher.dispatch(AppCommandRequest::shortcut(command));
         }
@@ -94,6 +96,10 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
             })
         })
     });
+    let disconnect_overlay = state
+        .disconnect_reason
+        .as_ref()
+        .map(|reason| disconnect_panel(cx, &props.controller, reason));
     harbor_widget::view! { Stack::new() => {
         root => {
             FocusScope::new() => {
@@ -117,13 +123,117 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
         if let Some(notification) = notification {
             notification.keyed(format!("configuration-notification-{}", state.notices.revision));
         }
+        if let Some(disconnect_overlay) = disconnect_overlay {
+            disconnect_overlay;
+        }
     } }
+}
+
+fn disconnect_panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason: &str) -> View {
+    use crate::appearance::{
+        GlassAppearance,
+        design_system::{self as design, ControlRole, TextRole},
+    };
+    use harbor_widget::{
+        Align, Alignment2D, Button, Column, ConstrainedBox, CrossAxisAlignment, Icon, Insets,
+        LucideIcon, MainAxisAlignment, Padding, Portal, Row, Separator, ThemeProvider,
+    };
+
+    let restart_dispatch = controller.dispatcher();
+    let exit_dispatch = controller.dispatcher();
+    let inner = Padding::new(Insets {
+        left: design::PANEL_PADDING,
+        right: design::PANEL_PADDING,
+        top: 16.0,
+        bottom: 16.0,
+    })
+    .unwrap()
+    .child(
+        Column::new()
+            .shrink_wrap(true)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .gap(12.0)
+            .unwrap()
+            .push_child(
+                Row::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .gap(10.0)
+                    .unwrap()
+                    .push_child(
+                        Icon::new(LucideIcon::TriangleAlert)
+                            .size(20.0)
+                            .expect("valid icon size")
+                            .foreground(design::WARNING)
+                            .expect("valid warning color")
+                            .build(cx),
+                    )
+                    .push_child(
+                        design::text("Disconnected from Harbor Server", TextRole::Title).build(cx),
+                    )
+                    .build(cx),
+            )
+            .push_child(
+                design::text(
+                    format!(
+                        "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
+                    ),
+                    TextRole::Supporting,
+                )
+                .build(cx),
+            )
+            .push_child(
+                Separator::horizontal()
+                    .color(design::DIVIDER)
+                    .unwrap()
+                    .build(cx),
+            )
+            .push_child(
+                Row::new()
+                    .main_axis_alignment(MainAxisAlignment::End)
+                    .gap(10.0)
+                    .unwrap()
+                    .push_child(View::deferred(
+                        Button::text("Exit Harbor")
+                            .style(design::control(cx, ControlRole::Secondary))
+                            .unwrap()
+                            .on_click(move |_| {
+                                exit_dispatch.dispatch(AppCommandRequest::shortcut(
+                                    AppCommand::ExitHarbor,
+                                ));
+                            })
+                            .keyed("disconnect-exit-harbor"),
+                    ))
+                    .push_child(View::deferred(
+                        Button::text("Restart Server")
+                            .style(design::control(cx, ControlRole::Primary))
+                            .unwrap()
+                            .on_click(move |_| {
+                                restart_dispatch.dispatch(AppCommandRequest::shortcut(
+                                    AppCommand::RestartServer,
+                                ));
+                            })
+                            .keyed("disconnect-restart-server"),
+                    ))
+                    .build(cx),
+            )
+            .build(cx),
+    )
+    .build(cx);
+
+    let card = GlassAppearance::command_palette().panel(cx, inner);
+    let constrained = ConstrainedBox::new().max_width(480.0).child(card).build(cx);
+    let centered = Align::new(Alignment2D::CENTER).child(constrained).build(cx);
+    let theme = ThemeProvider::new(design::theme(cx.theme()))
+        .expect("valid application theme")
+        .child(centered)
+        .build(cx);
+    Portal::new().child(theme).build(cx)
 }
 
 fn terminal_panel(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
-    active_bridge: TerminalWidgetBridge,
+    active_bridge: Option<TerminalWidgetBridge>,
     layout: Option<&PaneLayout>,
     popups: &PopupSlot,
     bindings: &ResolvedKeybindings,
@@ -134,10 +244,12 @@ fn terminal_panel(
                 controller.allocation_observer() => {
                     if let Some(layout) = layout {
                         layout.build(cx, controller);
-                    } else {
+                    } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container() => {
                             Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
                         }
+                    } else {
+                        harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
                     }
                 }
             }

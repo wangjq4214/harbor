@@ -1,0 +1,13 @@
+[package]
+name = "harbor-ipc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+harbor-config = { workspace = true }
+harbor-terminal = { workspace = true, default-features = false }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target."cfg(windows)".dependencies]
+windows = { workspace = true }

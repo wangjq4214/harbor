@@ -31,7 +31,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not identify Cargo.' }
     $flavor = if ("$version" -match 'huacnlee/cargo') { 'huacnlee/cargo (shared build cache)' } else { 'standard/other Cargo' }
     Write-Host "Using $flavor`: $version"
-    $buildArgs = @('build', '--locked', '--package', 'harbor', '--bin', 'harbor', '--message-format=json-render-diagnostics')
+    $buildArgs = @('build', '--locked', '--package', 'harbor', '--bin', 'harbor', '--package', 'harbor-server', '--bin', 'harbor-server', '--message-format=json-render-diagnostics')
     if ($Release) { $buildArgs += '--release' }
     $executables = [Collections.Generic.HashSet[string]]::new()
     & $CargoPath @buildArgs | ForEach-Object {

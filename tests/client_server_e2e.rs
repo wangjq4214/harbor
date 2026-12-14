@@ -1,0 +1,766 @@
+#![cfg(windows)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use harbor_ipc::IpcError;
+use harbor_ipc::codec::{read_message, write_message};
+use harbor_ipc::endpoint::{InstallMode, PIPE_ENV_VAR, resolve_pipe_name_for};
+use harbor_ipc::protocol::{
+    ClientMessage, ConnectMode, HandshakeOutcome, PaneActionDto, PaneNodeDto, ServerMessage,
+    SessionIdDto, TabActionDto,
+};
+use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
+use harbor_terminal::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSnapshot,
+};
+
+static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+static SERVER_BIN_BUILD: OnceLock<PathBuf> = OnceLock::new();
+
+fn next_unique_pipe(label: &str) -> String {
+    let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(r"\\.\pipe\harbor-e2e-{label}-{}-{seq}", std::process::id())
+}
+
+fn ensure_server_binary() -> &'static PathBuf {
+    SERVER_BIN_BUILD.get_or_init(|| {
+        let client_exe = Path::new(env!("CARGO_BIN_EXE_harbor"));
+        let bin_dir = client_exe.parent().expect("harbor binary parent dir");
+        let server_exe = bin_dir.join("harbor-server.exe");
+        let status = Command::new("cargo")
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "harbor-server",
+                "--bin",
+                "harbor-server",
+            ])
+            .status()
+            .expect("invoke cargo build for harbor-server");
+        assert!(status.success(), "cargo build harbor-server failed");
+        assert!(
+            server_exe.is_file(),
+            "expected built harbor-server.exe at {}",
+            server_exe.display()
+        );
+        server_exe
+    })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path);
+        } else {
+            fs::copy(&src_path, &dst_path).unwrap();
+        }
+    }
+}
+
+fn stage_conpty(app_dir: &Path) {
+    let dst_conpty = app_dir.join("conpty");
+    let current_exe = std::env::current_exe().ok();
+    let deps_conpty = current_exe
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("conpty"));
+    if let Some(src) = deps_conpty.filter(|p| p.join("conpty.dll").is_file()) {
+        copy_dir_recursive(&src, &dst_conpty);
+        return;
+    }
+
+    let client_conpty = Path::new(env!("CARGO_BIN_EXE_harbor"))
+        .parent()
+        .map(|dir| dir.join("conpty"));
+    if let Some(src) = client_conpty.filter(|p| p.join("conpty.dll").is_file()) {
+        copy_dir_recursive(&src, &dst_conpty);
+        return;
+    }
+
+    let repo_conpty = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("third_party/conpty");
+    fs::create_dir_all(dst_conpty.join("x64")).unwrap();
+    fs::copy(
+        repo_conpty.join("x64/conpty.dll"),
+        dst_conpty.join("conpty.dll"),
+    )
+    .unwrap();
+    fs::copy(
+        repo_conpty.join("x64/OpenConsole.exe"),
+        dst_conpty.join("x64/OpenConsole.exe"),
+    )
+    .unwrap();
+    let _ = fs::copy(repo_conpty.join("LICENSE"), dst_conpty.join("LICENSE"));
+    let _ = fs::copy(repo_conpty.join("VERSION"), dst_conpty.join("VERSION"));
+}
+
+struct IsolatedAppDir {
+    _temp: tempfile::TempDir,
+    app_dir: PathBuf,
+    server_exe: PathBuf,
+    client_exe: PathBuf,
+}
+
+impl IsolatedAppDir {
+    fn new(portable: bool) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let app_dir = temp.path().join("harbor");
+        fs::create_dir_all(&app_dir).unwrap();
+
+        let src_client = Path::new(env!("CARGO_BIN_EXE_harbor"));
+        let src_server = ensure_server_binary();
+        let client_exe = app_dir.join("harbor.exe");
+        let server_exe = app_dir.join("harbor-server.exe");
+        fs::copy(src_client, &client_exe).unwrap();
+        fs::copy(src_server, &server_exe).unwrap();
+        stage_conpty(&app_dir);
+
+        if portable {
+            fs::write(app_dir.join("harbor.portable"), b"").unwrap();
+        }
+        fs::write(
+            app_dir.join("config.toml"),
+            "[shell]\nprogram = \"cmd.exe\"\nargs = []\n",
+        )
+        .unwrap();
+
+        Self {
+            _temp: temp,
+            app_dir,
+            server_exe,
+            client_exe,
+        }
+    }
+
+    fn spawn_server(&self, pipe_name: &str, extra_env: &[(&str, &str)]) -> ServerGuard {
+        let mut cmd = Command::new(&self.server_exe);
+        cmd.current_dir(&self.app_dir)
+            .env(PIPE_ENV_VAR, pipe_name)
+            .env("HARBOR_SERVER_NO_TRAY", "1")
+            .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let child = cmd.spawn().expect("spawn isolated harbor-server.exe");
+        wait_for_server_ready(pipe_name, Duration::from_secs(5));
+        ServerGuard {
+            child: Some(child),
+            pipe_name: pipe_name.to_owned(),
+        }
+    }
+}
+
+struct ServerGuard {
+    child: Option<Child>,
+    pipe_name: String,
+}
+
+impl ServerGuard {
+    fn kill_and_wait(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        self.child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+    }
+
+    fn wait_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.try_wait() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for harbor-server to exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && let Ok(None) = child.try_wait()
+        {
+            if let Ok(mut stream) = PipeStream::connect(&self.pipe_name, Duration::ZERO) {
+                let _ = client_handshake(&mut stream, ConnectMode::RequestQuit);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if let Ok(None) = child.try_wait() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+fn wait_for_server_ready(pipe_name: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match PipeStream::connect(pipe_name, Duration::from_millis(100)) {
+            Ok(mut stream) => {
+                if let Ok(hello) = client_handshake(&mut stream, ConnectMode::ProbeStatus)
+                    && matches!(hello.outcome, HandshakeOutcome::Status(_))
+                {
+                    return;
+                }
+            }
+            Err(IpcError::ServerUnavailable(_)) => {}
+            Err(err) => panic!("unexpected connect error while waiting for server: {err}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for server on {pipe_name}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn probe_status(pipe_name: &str) -> harbor_ipc::protocol::ServerStatusDto {
+    let mut stream =
+        PipeStream::connect(pipe_name, Duration::from_secs(2)).expect("connect for status probe");
+    let hello = client_handshake(&mut stream, ConnectMode::ProbeStatus).expect("probe handshake");
+    match hello.outcome {
+        HandshakeOutcome::Status(status) => status,
+        other => panic!("expected Status outcome, got {other:?}"),
+    }
+}
+
+fn wait_for_status(
+    pipe_name: &str,
+    timeout: Duration,
+    pred: impl Fn(&harbor_ipc::protocol::ServerStatusDto) -> bool,
+) -> harbor_ipc::protocol::ServerStatusDto {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = probe_status(pipe_name);
+        if pred(&status) {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for expected server status; last observed: {status:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct TestClient {
+    writer: PipeWriter,
+    rx: mpsc::Receiver<Result<ServerMessage, String>>,
+    _reader_thread: Option<std::thread::JoinHandle<()>>,
+    snapshots: HashMap<SessionIdDto, Arc<TerminalSnapshot>>,
+}
+
+impl TestClient {
+    fn attach(pipe_name: &str) -> (Self, ServerMessage) {
+        let mut stream =
+            PipeStream::connect(pipe_name, Duration::from_secs(2)).expect("connect to pipe");
+        let hello = client_handshake(&mut stream, ConnectMode::Attach).expect("attach handshake");
+        assert_eq!(hello.outcome, HandshakeOutcome::Accepted);
+        let (mut reader, writer) = stream.try_split().expect("split pipe");
+        let initial_snapshot: ServerMessage =
+            read_message(&mut reader).expect("read initial WorkspaceSnapshot");
+
+        let (tx, rx) = mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut reader: PipeReader = reader;
+            loop {
+                match read_message::<_, ServerMessage>(&mut reader) {
+                    Ok(msg) => {
+                        if tx.send(Ok(msg)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut client = Self {
+            writer,
+            rx,
+            _reader_thread: Some(reader_thread),
+            snapshots: HashMap::new(),
+        };
+        client.ingest_message(&initial_snapshot);
+        (client, initial_snapshot)
+    }
+
+    fn ingest_message(&mut self, msg: &ServerMessage) {
+        match msg {
+            ServerMessage::WorkspaceSnapshot { sessions, .. } => {
+                self.snapshots.clear();
+                for sess in sessions {
+                    let prev = self.snapshots.get(&sess.session_id).map(Arc::as_ref);
+                    if let Ok((proj, _)) = sess
+                        .projection
+                        .clone()
+                        .into_projection(prev, Instant::now())
+                    {
+                        self.snapshots.insert(sess.session_id, proj.snapshot);
+                    }
+                }
+            }
+            ServerMessage::TerminalUpdate {
+                session_id,
+                update_id,
+                projection,
+            } => {
+                let prev = self.snapshots.get(session_id).map(Arc::as_ref);
+                if let Ok((proj, _)) = projection.clone().into_projection(prev, Instant::now()) {
+                    self.snapshots.insert(*session_id, proj.snapshot);
+                }
+                let _ = write_message(
+                    &mut self.writer,
+                    &ClientMessage::AcknowledgeUpdate {
+                        session_id: *session_id,
+                        update_id: *update_id,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn send(&mut self, msg: &ClientMessage) {
+        write_message(&mut self.writer, msg).expect("write ClientMessage");
+    }
+
+    fn send_command_line(&mut self, session_id: SessionIdDto, command: &str) {
+        self.send(&ClientMessage::TerminalInput {
+            session_id,
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(command.to_owned())),
+        });
+        self.send(&ClientMessage::TerminalInput {
+            session_id,
+            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                key: TerminalKey::Enter,
+                modifiers: TerminalModifiers::default(),
+            }),
+        });
+    }
+
+    fn visible_text(&self, session_id: SessionIdDto) -> String {
+        let Some(snap) = self.snapshots.get(&session_id) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for row in 0..snap.rows {
+            for col in 0..snap.cols {
+                out.push(snap.cell(row, col).ch);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn recv_until<T>(
+        &mut self,
+        timeout: Duration,
+        mut pred: impl FnMut(&ServerMessage) -> Option<T>,
+    ) -> T {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for ServerMessage");
+            match self.rx.recv_timeout(remaining) {
+                Ok(Ok(msg)) => {
+                    self.ingest_message(&msg);
+                    if let Some(found) = pred(&msg) {
+                        return found;
+                    }
+                }
+                Ok(Err(err)) => panic!("pipe disconnected unexpectedly while waiting: {err}"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("timed out waiting for expected ServerMessage");
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("reader channel closed unexpectedly");
+                }
+            }
+        }
+    }
+
+    fn wait_for_text(&mut self, session_id: SessionIdDto, needle: &str, timeout: Duration) {
+        if self.visible_text(session_id).contains(needle) {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                panic!(
+                    "timed out waiting for {needle:?} in terminal session {session_id:?}; got:\n{}",
+                    self.visible_text(session_id)
+                );
+            }
+            match self.rx.recv_timeout(remaining) {
+                Ok(Ok(msg)) => {
+                    self.ingest_message(&msg);
+                    if self.visible_text(session_id).contains(needle) {
+                        return;
+                    }
+                }
+                Ok(Err(err)) => panic!("unexpected disconnect waiting for text: {err}"),
+                Err(_) => panic!(
+                    "timed out waiting for {needle:?} in terminal session {session_id:?}; got:\n{}",
+                    self.visible_text(session_id)
+                ),
+            }
+        }
+    }
+
+    fn wait_for_disconnect(&self, timeout: Duration) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for client disconnect"
+            );
+            match self.rx.recv_timeout(remaining) {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => return err,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return "channel closed".to_owned(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("timed out waiting for disconnect event");
+                }
+            }
+        }
+    }
+
+    fn detach(mut self) {
+        let _ = write_message(&mut self.writer, &ClientMessage::Detach);
+        self.writer.close();
+        if let Some(handle) = self._reader_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for TestClient {
+    fn drop(&mut self) {
+        self.writer.close();
+        if let Some(handle) = self._reader_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn first_session_id(snapshot: &ServerMessage) -> SessionIdDto {
+    match snapshot {
+        ServerMessage::WorkspaceSnapshot { sessions, .. } => sessions[0].session_id,
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    }
+}
+
+#[test]
+fn cold_launch_spawns_server_attaches_and_runs_interactive_terminal() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("cold-launch");
+    let _server = app.spawn_server(&pipe, &[]);
+
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let session_id = first_session_id(&snapshot);
+
+    let marker = "HARBOR_E2E_COLD_ECHO_7711";
+    client.send_command_line(session_id, &format!("echo {marker}"));
+    client.wait_for_text(session_id, marker, Duration::from_secs(6));
+    client.detach();
+}
+
+#[test]
+fn window_close_detaches_while_terminal_continues_and_reattaches() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("detach-reattach");
+    let mut server = app.spawn_server(&pipe, &[]);
+
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let session1 = first_session_id(&snapshot);
+
+    // Split vertically and add a second tab so topology must survive detach.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SplitVertical));
+    let split_topo = client.recv_until(Duration::from_secs(5), |msg| match msg {
+        ServerMessage::WorkspaceTopologyChanged(topo)
+            if matches!(topo.tabs[0].tree, PaneNodeDto::Split { .. }) =>
+        {
+            Some(topo.clone())
+        }
+        _ => None,
+    });
+    assert!(matches!(split_topo.tabs[0].tree, PaneNodeDto::Split { .. }));
+
+    client.send(&ClientMessage::TabAction(TabActionDto::New));
+    let two_tab_topo = client.recv_until(Duration::from_secs(5), |msg| match msg {
+        ServerMessage::WorkspaceTopologyChanged(topo) if topo.tabs.len() == 2 => Some(topo.clone()),
+        _ => None,
+    });
+    assert_eq!(two_tab_topo.tabs.len(), 2);
+
+    let marker = "HARBOR_E2E_PERSISTED_AFTER_DETACH_8822";
+    client.send_command_line(session1, &format!("echo {marker}"));
+    client.wait_for_text(session1, marker, Duration::from_secs(6));
+
+    // Closing the frontend detaches cleanly; server stays running with both tabs intact.
+    client.detach();
+    let status = wait_for_status(&pipe, Duration::from_secs(2), |s| !s.attached);
+    assert!(!status.attached);
+    assert_eq!(status.tab_count, 2);
+    assert!(server.try_wait().is_none());
+
+    // Re-attaching restores both tabs, the vertical split, and preserved terminal output.
+    let (client2, reattach_snapshot) = TestClient::attach(&pipe);
+    match &reattach_snapshot {
+        ServerMessage::WorkspaceSnapshot {
+            topology, sessions, ..
+        } => {
+            assert_eq!(topology.tabs.len(), 2);
+            assert!(matches!(topology.tabs[0].tree, PaneNodeDto::Split { .. }));
+            assert!(sessions.len() >= 3);
+        }
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    }
+    assert!(
+        client2.visible_text(session1).contains(marker),
+        "reattached snapshot lost prior terminal output:\n{}",
+        client2.visible_text(session1)
+    );
+    client2.detach();
+}
+
+#[test]
+fn closing_last_tab_leaves_server_alive_with_zero_sessions_and_reattach_creates_default_tab() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("last-tab");
+    let mut server = app.spawn_server(&pipe, &[]);
+
+    let (mut client, _snapshot) = TestClient::attach(&pipe);
+    client.send(&ClientMessage::TabAction(TabActionDto::CloseActive));
+    client.recv_until(Duration::from_secs(5), |msg| {
+        matches!(msg, ServerMessage::LastTabClosed).then_some(())
+    });
+    client.detach();
+
+    let status = wait_for_status(&pipe, Duration::from_secs(2), |s| {
+        !s.attached && s.tab_count == 0
+    });
+    assert!(!status.attached);
+    assert_eq!(status.tab_count, 0);
+    assert!(server.try_wait().is_none());
+
+    // Re-attaching to a zero-session server opens a fresh default tab.
+    let (client2, snapshot2) = TestClient::attach(&pipe);
+    match &snapshot2 {
+        ServerMessage::WorkspaceSnapshot {
+            topology, sessions, ..
+        } => {
+            assert_eq!(topology.tabs.len(), 1);
+            assert_eq!(sessions.len(), 1);
+        }
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    }
+    client2.detach();
+}
+
+#[test]
+fn duplicate_attach_focuses_existing_attached_client() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("duplicate-focus");
+    let _server = app.spawn_server(&pipe, &[]);
+
+    let (mut client1, _snapshot) = TestClient::attach(&pipe);
+
+    let mut second_stream =
+        PipeStream::connect(&pipe, Duration::from_secs(2)).expect("second connect");
+    let hello =
+        client_handshake(&mut second_stream, ConnectMode::Attach).expect("second handshake");
+    assert_eq!(hello.outcome, HandshakeOutcome::FocusedExisting);
+
+    client1.recv_until(Duration::from_secs(4), |msg| {
+        matches!(msg, ServerMessage::FocusWindow).then_some(())
+    });
+    client1.detach();
+}
+
+#[test]
+fn quit_request_terminates_server_cleanly_and_notifies_attached_client() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("quit-clean");
+    let mut server = app.spawn_server(&pipe, &[]);
+
+    let (mut client1, _snapshot) = TestClient::attach(&pipe);
+
+    let mut quit_stream = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("quit connect");
+    let hello =
+        client_handshake(&mut quit_stream, ConnectMode::RequestQuit).expect("quit handshake");
+    assert_eq!(hello.outcome, HandshakeOutcome::Quitting);
+
+    client1.recv_until(Duration::from_secs(4), |msg| {
+        matches!(msg, ServerMessage::ServerQuitting).then_some(())
+    });
+    let exit_status = server.wait_exit(Duration::from_secs(5));
+    assert!(
+        exit_status.success(),
+        "expected clean exit after quit, got {exit_status:?}"
+    );
+}
+
+#[test]
+fn installed_and_portable_instances_stay_isolated() {
+    let installed_app = IsolatedAppDir::new(false);
+    let portable_a = IsolatedAppDir::new(true);
+    let portable_b = IsolatedAppDir::new(true);
+
+    let installed_ep = resolve_pipe_name_for(Some(&installed_app.client_exe), "e2e-user");
+    let portable_a_ep = resolve_pipe_name_for(Some(&portable_a.client_exe), "e2e-user");
+    let portable_b_ep = resolve_pipe_name_for(Some(&portable_b.client_exe), "e2e-user");
+
+    assert_eq!(installed_ep.mode, InstallMode::Installed);
+    assert_eq!(portable_a_ep.mode, InstallMode::Portable);
+    assert_eq!(portable_b_ep.mode, InstallMode::Portable);
+    assert_ne!(installed_ep.pipe_name, portable_a_ep.pipe_name);
+    assert_ne!(portable_a_ep.pipe_name, portable_b_ep.pipe_name);
+
+    let pipe_installed = next_unique_pipe("isolated-installed");
+    let pipe_portable = next_unique_pipe("isolated-portable");
+    let _srv_installed = installed_app.spawn_server(&pipe_installed, &[]);
+    let _srv_portable = portable_a.spawn_server(&pipe_portable, &[]);
+
+    let st_installed = probe_status(&pipe_installed);
+    let st_portable = probe_status(&pipe_portable);
+    assert!(!st_installed.portable);
+    assert!(st_portable.portable);
+    assert_ne!(st_installed.server_pid, st_portable.server_pid);
+
+    let (mut client_i, snap_i) = TestClient::attach(&pipe_installed);
+    let (mut client_p, snap_p) = TestClient::attach(&pipe_portable);
+    let sess_i = first_session_id(&snap_i);
+    let sess_p = first_session_id(&snap_p);
+
+    client_i.send_command_line(sess_i, "echo INSTALLED_ONLY_MARKER");
+    client_p.send_command_line(sess_p, "echo PORTABLE_ONLY_MARKER");
+    client_i.wait_for_text(sess_i, "INSTALLED_ONLY_MARKER", Duration::from_secs(6));
+    client_p.wait_for_text(sess_p, "PORTABLE_ONLY_MARKER", Duration::from_secs(6));
+
+    assert!(
+        !client_i
+            .visible_text(sess_i)
+            .contains("PORTABLE_ONLY_MARKER")
+    );
+    assert!(
+        !client_p
+            .visible_text(sess_p)
+            .contains("INSTALLED_ONLY_MARKER")
+    );
+
+    client_i.detach();
+    client_p.detach();
+}
+
+#[test]
+fn unexpected_server_exit_surfaces_disconnect_and_allows_relaunch() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("unexpected-exit");
+    let mut server = app.spawn_server(&pipe, &[]);
+
+    let (client, _snapshot) = TestClient::attach(&pipe);
+    server.kill_and_wait();
+
+    // Attached reader must observe disconnect immediately instead of hanging.
+    let err = client.wait_for_disconnect(Duration::from_secs(3));
+    assert!(!err.is_empty());
+    drop(client);
+
+    // Launching a fresh server on the same endpoint allows immediate recovery.
+    let _restarted = app.spawn_server(&pipe, &[]);
+    let (client2, snapshot2) = TestClient::attach(&pipe);
+    match snapshot2 {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => assert_eq!(topology.tabs.len(), 1),
+        other => panic!("expected WorkspaceSnapshot after restart, got {other:?}"),
+    }
+    client2.detach();
+}
+
+#[test]
+fn diagnostics_cli_collects_server_and_client_logs_and_live_server_status() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("diag-unified");
+    let out_dir = app._temp.path().join("diag-out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    // Run server with info-level logs so harbor-server.log is actively written in app_dir.
+    let _server = app.spawn_server(&pipe, &[("RUST_LOG", "info")]);
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let session_id = first_session_id(&snapshot);
+    let terminal_secret = "HARBOR_DIAG_TERMINAL_SECRET_4455";
+    client.send_command_line(session_id, &format!("echo {terminal_secret}"));
+    client.wait_for_text(session_id, terminal_secret, Duration::from_secs(6));
+    client.detach();
+
+    // Wait briefly for server tracing_appender background flush to write harbor-server.log.
+    let server_log = app.app_dir.join("harbor-server.log");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !server_log.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    fs::write(
+        app.app_dir.join("harbor.log"),
+        "{\"level\":\"INFO\",\"fields\":{\"message\":\"client ok\"}}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(&app.client_exe)
+        .args(["--diagnostics", "--output"])
+        .arg(&out_dir)
+        .current_dir(&app.app_dir)
+        .env(PIPE_ENV_VAR, &pipe)
+        .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+        .output()
+        .expect("run harbor --diagnostics");
+    assert!(
+        output.status.success(),
+        "harbor --diagnostics failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bundle_path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    assert!(bundle_path.is_dir());
+    let summary = fs::read_to_string(bundle_path.join("summary.json")).unwrap();
+    assert!(summary.contains("\"server\": {"));
+    assert!(summary.contains("\"reachable\": true"));
+    assert!(summary.contains("\"tab_count\": 1"));
+    assert!(summary.contains("\"portable\": true"));
+    assert!(bundle_path.join("harbor.log").is_file());
+    assert!(
+        bundle_path.join("harbor-server.log").is_file(),
+        "expected harbor-server.log in {}",
+        bundle_path.display()
+    );
+    assert!(!summary.contains(terminal_secret));
+    let server_log_copy = fs::read_to_string(bundle_path.join("harbor-server.log")).unwrap();
+    assert!(!server_log_copy.contains(terminal_secret));
+}

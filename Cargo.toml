@@ -18,6 +18,7 @@ harbor-text = { path = "crates/harbor-text" }
 harbor-widget = { path = "crates/harbor-widget" }
 harbor-app = { path = "crates/harbor-app" }
 harbor-app-ui = { path = "crates/harbor-app-ui" }
+harbor-ipc = { path = "crates/harbor-ipc" }
 harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 
@@ -65,6 +66,7 @@ harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true }
 harbor-app = { workspace = true }
 harbor-app-ui = { workspace = true }
+harbor-ipc = { workspace = true }
 harbor-dev-dylib = { workspace = true, optional = true }
 harbor-widget = { workspace = true, features = ["winit"] }
 

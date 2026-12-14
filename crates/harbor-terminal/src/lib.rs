@@ -48,7 +48,7 @@ pub use harbor_text::{AtlasGlyph, FontBook, TextMetrics, load_system_fonts, load
 use io::TerminalIo;
 pub use layout::RenderViewport;
 pub use model::should_confirm_multiline;
-pub use model::{DirtyRange, TextUnitOverflow, UnderlineStyle};
+pub use model::{DirtyRange, HyperlinkId, TextUnitOverflow, UnderlineStyle};
 pub use model::{
     InputModes, MouseEncoding, MouseTrackingMode, PasteDisposition, TerminalSize, TerminalSnapshot,
     UpdateDamage, safe_preview_line,

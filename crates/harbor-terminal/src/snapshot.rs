@@ -32,6 +32,14 @@ impl SnapshotCells {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Constructs a row-shared grid snapshot from a flat row-major cell vector.
+    pub fn from_grid(cells: Vec<Cell>, cols: usize) -> Self {
+        if cols == 0 || cells.is_empty() || !cells.len().is_multiple_of(cols) {
+            return Self::from(cells);
+        }
+        let rows: Vec<Arc<[Cell]>> = cells.chunks_exact(cols).map(Arc::from).collect();
+        Self::from_rows(rows, cols)
+    }
     pub fn get(&self, index: usize) -> Option<&Cell> {
         (index < self.len).then(|| &self.rows[index / self.cols][index % self.cols])
     }

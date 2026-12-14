@@ -50,6 +50,16 @@ impl CellAttrs {
     pub const OVERLINE: u16 = 1 << 11;
     const UNDERLINE_MASK: u16 = 7 << 8;
 
+    /// Wraps raw attribute bitflags serialized across process boundaries.
+    pub const fn from_raw(raw: u16) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw attribute bitflags.
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
     pub fn underline_style(self) -> UnderlineStyle {
         UnderlineStyle::from_sgr(usize::from((self.0 & Self::UNDERLINE_MASK) >> 8))
             .expect("underline bits are only written by set_underline_style")
@@ -98,6 +108,19 @@ impl HyperlinkId {
     pub(crate) const fn from_nonzero(value: std::num::NonZeroU32) -> Self {
         Self(value)
     }
+
+    /// Reconstructs a screen-local hyperlink ID from a non-zero u32.
+    pub const fn from_u32(value: u32) -> Option<Self> {
+        match std::num::NonZeroU32::new(value) {
+            Some(nz) => Some(Self(nz)),
+            None => None,
+        }
+    }
+
+    /// Returns the underlying non-zero u32 value.
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
 }
 
 /// Returns whether a character is a Unicode variation selector.
@@ -116,6 +139,18 @@ pub(crate) const MAX_TEXT_UNIT_BYTES: usize = 1024;
 pub struct TextUnitOverflow {
     // None before overflow; afterwards remember only the latest input tail.
     tail_is_zwj: Option<bool>,
+}
+
+impl TextUnitOverflow {
+    /// Reconstructs overflow bookkeeping from serialized state.
+    pub const fn from_tail_is_zwj(tail_is_zwj: Option<bool>) -> Self {
+        Self { tail_is_zwj }
+    }
+
+    /// Returns the retained overflow tail state, if overflow occurred.
+    pub const fn tail_is_zwj(self) -> Option<bool> {
+        self.tail_is_zwj
+    }
 }
 
 /// One visible terminal grid cell.
