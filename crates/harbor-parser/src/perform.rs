@@ -39,4 +39,16 @@ pub trait VtHandler {
     /// APC/PM/SOS start; payload via `dcs_put` until `dcs_unhook`.
     /// `kind` is introducer final (`b'_'`, `b'^'`, `b'X'`).
     fn start_string(&mut self, kind: u8);
+
+    /// Starts a streaming Kitty graphics APC (`ESC _ G ... ST`) without the `4096`-byte string cap.
+    fn kitty_graphics_start(&mut self) {}
+
+    /// Delivers one payload byte for the active streaming Kitty graphics APC.
+    fn kitty_graphics_put(&mut self, _byte: u8) {}
+
+    /// Ends the active streaming Kitty graphics APC.
+    ///
+    /// `terminated` is `true` for a completed 7-bit or enabled 8-bit ST, and
+    /// `false` when CAN/SUB cancels the frame.
+    fn kitty_graphics_end(&mut self, _terminated: bool) {}
 }

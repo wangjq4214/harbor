@@ -13,6 +13,14 @@ pub(crate) use preparation::{CellSource, DetachedRow, StorageError};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LogicalLineId(pub u64);
 
+/// Original ConPTY live-top split point when a non-cursor boundary line was
+/// visually rejoined across history and live rows on widen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ProducerLiveBoundary {
+    pub(crate) logical_line_id: LogicalLineId,
+    pub(crate) atom_offset: usize,
+}
+
 /// Metadata carried atomically with one physical ring row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RowMetadata {
@@ -125,6 +133,8 @@ pub struct NormalBuf {
     /// Monotonically increasing scrollback generation base.
     /// Incremented when ring-buffer wraparound evicts old rows.
     history_start: u64,
+    /// Producer's true live-top offset after rejoining a cross-boundary line.
+    producer_live_boundary: Option<ProducerLiveBoundary>,
 }
 
 // Buffer equality describes storage/content, not read-model provenance. Detached
@@ -146,6 +156,7 @@ impl PartialEq for NormalBuf {
             && self.max_history_bytes == other.max_history_bytes
             && self.history_bytes == other.history_bytes
             && self.history_start == other.history_start
+            && self.producer_live_boundary == other.producer_live_boundary
     }
 }
 impl Eq for NormalBuf {}
@@ -155,11 +166,25 @@ impl NormalBuf {
     }
 
     fn touch_ring_row(&mut self, ring_row: usize) {
+        if let Some(boundary) = self.producer_live_boundary
+            && (ring_row == self.visible_start
+                || self.row_metadata[ring_row].logical_line_id == boundary.logical_line_id)
+        {
+            self.producer_live_boundary = None;
+        }
         self.content_revision = self
             .content_revision
             .checked_add(1)
             .expect("terminal content revision exhausted");
         self.row_versions[ring_row] = self.content_revision;
+    }
+
+    pub(crate) fn producer_live_boundary(&self) -> Option<ProducerLiveBoundary> {
+        self.producer_live_boundary
+    }
+
+    pub(crate) fn set_producer_live_boundary(&mut self, boundary: Option<ProducerLiveBoundary>) {
+        self.producer_live_boundary = boundary;
     }
 
     pub(crate) fn content_generation(&self) -> u64 {
@@ -231,6 +256,7 @@ impl NormalBuf {
             history_bytes: 0,
             view_offset: 0,
             history_start: 0,
+            producer_live_boundary: None,
             damage_tracker: DamageTracker::new(rows, cols),
         }
     }
@@ -771,6 +797,43 @@ impl NormalBuf {
         self.next_logical_line_id
     }
 
+    pub(crate) fn display_row_metadata(&self, display_row: usize) -> RowMetadata {
+        let ring_row = self.display_to_ring(display_row.min(self.visible_rows.saturating_sub(1)));
+        self.row_metadata[ring_row]
+    }
+
+    pub(crate) fn contains_logical_line(&self, line_id: LogicalLineId) -> bool {
+        self.retained_rows()
+            .any(|row| row.metadata.logical_line_id == line_id)
+    }
+
+    /// Resolves `(line_id, logical_col)` to viewport-relative `(row, col)` across scrollback and reflow.
+    pub(crate) fn resolve_logical_anchor(
+        &self,
+        line_id: LogicalLineId,
+        logical_col: usize,
+    ) -> Option<(i32, i32)> {
+        let view_start = self.view_start_generation();
+        let mut last_match: Option<(u64, usize)> = None;
+        for row in self.retained_rows() {
+            if row.metadata.logical_line_id != line_id {
+                continue;
+            }
+            let start = row.metadata.logical_start;
+            last_match = Some((row.generation, start));
+            if logical_col >= start && logical_col < start.saturating_add(self.cols) {
+                let v_row = (row.generation as i64 - view_start as i64) as i32;
+                let v_col = (logical_col - start) as i32;
+                return Some((v_row, v_col));
+            }
+        }
+        last_match.map(|(generation, start)| {
+            let v_row = (generation as i64 - view_start as i64) as i32;
+            let v_col = (logical_col.saturating_sub(start)) as i32;
+            (v_row, v_col)
+        })
+    }
+
     pub(crate) fn newest_generation_exclusive(&self) -> Option<u64> {
         let retained = self.scroll_count.checked_add(self.visible_rows)?;
         self.history_start
@@ -954,6 +1017,9 @@ impl NormalBuf {
         );
 
         let n = n.min(self.visible_rows);
+        if n > 0 {
+            self.producer_live_boundary = None;
+        }
         let reviewing = self.view_offset > 0;
         for _ in 0..n {
             self.history_bytes += self.ring_source_bytes(self.visible_start);
@@ -1083,6 +1149,7 @@ impl NormalBuf {
         self.damage_tracker.resize(rows, cols);
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
+        self.producer_live_boundary = None;
         self.row_versions = vec![0; new_total];
         self.history_bytes = self
             .retained_rows()
@@ -1133,6 +1200,7 @@ impl NormalBuf {
             "fill_all_with: replacing all visible rows"
         );
 
+        self.producer_live_boundary = None;
         for display_row in 0..self.visible_rows {
             self.fill_row_with(display_row, cell.clone());
         }
@@ -1142,6 +1210,7 @@ impl NormalBuf {
     pub(crate) fn reset_all_retained(&mut self) {
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
+        self.producer_live_boundary = None;
         self.row_versions.fill(0);
         self.cells.fill(Cell::default());
         self.cell_state.fill(CellState::default());

@@ -143,6 +143,7 @@ impl NormalBuf {
             detached.row_metadata[ring] = metadata;
         }
         detached.history_bytes = bytes;
+        detached.producer_live_boundary = self.producer_live_boundary;
         Ok(detached)
     }
 
@@ -312,6 +313,7 @@ impl NormalBuf {
             max_history_bytes: limits.max_bytes,
             history_bytes: 0,
             history_start,
+            producer_live_boundary: None,
         })
     }
 }

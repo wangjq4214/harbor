@@ -7,6 +7,8 @@ use crate::perform::VtHandler;
 mod property_tests;
 
 #[cfg(test)]
+mod kitty_graphics_tests;
+#[cfg(test)]
 mod osc52_tests;
 /// High-level ANSI/VT parser states for incremental parsing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +28,9 @@ enum State {
     DcsPassthrough,
     DcsIgnore,
     DcsEscape,
+    ApcEntry,
+    KittyGraphicsApc,
+    KittyGraphicsApcEscape,
     SosPmApcString,
     SosPmApcEscape,
 }
@@ -95,6 +100,9 @@ impl Parser {
             State::DcsPassthrough => self.dcs_passthrough(handler, byte),
             State::DcsIgnore => self.dcs_ignore(handler, byte),
             State::DcsEscape => self.dcs_escape(handler, byte),
+            State::ApcEntry => self.apc_entry(handler, byte),
+            State::KittyGraphicsApc => self.kitty_graphics_apc(handler, byte),
+            State::KittyGraphicsApcEscape => self.kitty_graphics_apc_escape(handler, byte),
             State::SosPmApcString => self.sos_pm_apc_string(handler, byte),
             State::SosPmApcEscape => self.sos_pm_apc_escape(handler, byte),
         }
@@ -132,12 +140,17 @@ impl Parser {
                 self.clear_string();
                 self.state = State::DcsEntry;
             }
-            0x98 | 0x9e | 0x9f => {
-                // SOS / PM / APC
+            0x98 | 0x9e => {
+                // SOS / PM
                 self.clear_string();
                 handler.start_string(byte - 0x40);
                 self.hooked = true;
                 self.state = State::SosPmApcString;
+            }
+            0x9f => {
+                // APC (may branch into streaming Kitty graphics `G`)
+                self.clear_string();
+                self.state = State::ApcEntry;
             }
             0x9c => {
                 // ST
@@ -222,11 +235,15 @@ impl Parser {
                 self.clear_string();
                 self.state = State::DcsEntry;
             }
-            b'X' | b'^' | b'_' => {
+            b'X' | b'^' => {
                 self.clear_string();
                 handler.start_string(byte);
                 self.hooked = true;
                 self.state = State::SosPmApcString;
+            }
+            b'_' => {
+                self.clear_string();
+                self.state = State::ApcEntry;
             }
             0x20..=0x2f => {
                 self.clear_csi();
@@ -656,6 +673,70 @@ impl Parser {
     }
 
     // ── SOS / PM / APC ───────────────────────────────────────────────────
+
+    fn apc_entry<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
+        match byte {
+            b'G' => {
+                handler.kitty_graphics_start();
+                self.state = State::KittyGraphicsApc;
+            }
+            0x18 | 0x1a => {
+                handler.start_string(b'_');
+                handler.dcs_unhook(false);
+                self.enter_ground();
+            }
+            0x1b => {
+                handler.start_string(b'_');
+                self.hooked = true;
+                self.state = State::SosPmApcEscape;
+            }
+            0x9c if self.c1_enabled => {
+                handler.start_string(b'_');
+                handler.dcs_unhook(true);
+                self.enter_ground();
+            }
+            _ => {
+                handler.start_string(b'_');
+                self.hooked = true;
+                self.put_string_byte(handler, byte);
+                self.state = State::SosPmApcString;
+            }
+        }
+    }
+
+    fn kitty_graphics_apc<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
+        match byte {
+            0x18 | 0x1a => {
+                handler.kitty_graphics_end(false);
+                self.enter_ground();
+            }
+            0x1b => self.state = State::KittyGraphicsApcEscape,
+            0x9c if self.c1_enabled => {
+                handler.kitty_graphics_end(true);
+                self.enter_ground();
+            }
+            _ => handler.kitty_graphics_put(byte),
+        }
+    }
+
+    fn kitty_graphics_apc_escape<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
+        match byte {
+            b'\\' | 0x9c if byte == b'\\' || self.c1_enabled => {
+                handler.kitty_graphics_end(true);
+                self.enter_ground();
+            }
+            0x18 | 0x1a => {
+                handler.kitty_graphics_end(false);
+                self.enter_ground();
+            }
+            0x1b => self.state = State::KittyGraphicsApcEscape,
+            _ => {
+                handler.kitty_graphics_put(0x1b);
+                handler.kitty_graphics_put(byte);
+                self.state = State::KittyGraphicsApc;
+            }
+        }
+    }
 
     fn sos_pm_apc_string<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
         match byte {

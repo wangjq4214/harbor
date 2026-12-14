@@ -244,10 +244,17 @@ fn malformed_glyphs_cannot_hide_inside_simple_runs() {
             _ => glyph.glyph.cell.width = 2,
         }
         let mut expected_rows = Vec::new();
-        let expected = reference::pack_line(&line, 7, None, &[], &mut expected_rows);
+        let expected = reference::pack_line(&line, 7, None, None, &[], &mut expected_rows);
         let mut actual_rows = Vec::new();
         assert_eq!(
-            pack_line(&mut borrow_line(&line), 7, None, &[], &mut actual_rows),
+            pack_line(
+                &mut borrow_line(&line),
+                7,
+                None,
+                None,
+                &[],
+                &mut actual_rows
+            ),
             expected
         );
         assert!(expected.is_err());
@@ -296,7 +303,7 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
                 &source.cells[logical.source_span.start_col]
             ));
         }
-        pack_line(line, 3, None, &[], &mut rows).unwrap();
+        pack_line(line, 3, None, None, &[], &mut rows).unwrap();
     }
     assert_eq!(SOURCE_COPIES.get(), 0);
     let source_count = rows

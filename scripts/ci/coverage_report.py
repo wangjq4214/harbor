@@ -381,6 +381,12 @@ def measure_revision(root, out, label):
         env=target_env,
         log=out / f"clean-{label}.log",
     )
+    command(
+        ["cargo", "clean", "--locked", "--workspace"],
+        cwd=root,
+        env=target_env,
+        log=out / f"clean-artifacts-{label}.log",
+    )
     env_text = command(
         ["cargo", "llvm-cov", "show-env"],
         cwd=root,

@@ -200,8 +200,17 @@ class ReportTests(unittest.TestCase):
             out.mkdir()
             probe = b"the same probe"
             seen = []
+            calls = []
 
-            def compile_probe(*args, **kwargs):
+            def compile_probe(arguments, **kwargs):
+                calls.append(arguments[:2])
+                if arguments[:2] == ["cargo", "clean"]:
+                    self.assertEqual(
+                        arguments,
+                        ["cargo", "clean", "--locked", "--release", "--workspace", "--target-dir", str(out / "build")],
+                    )
+                    return ""
+                self.assertEqual(arguments[:2], ["cargo", "build"])
                 seen.append(example.read_bytes())
                 source = out / "build/release/examples"
                 source.mkdir(parents=True, exist_ok=True)
@@ -215,6 +224,10 @@ class ReportTests(unittest.TestCase):
                 after = report.build(root, out, "candidate", probe)
                 self.assertEqual(example.read_bytes(), b"preexisting")
                 self.assertEqual(seen, [probe, probe])
+                self.assertEqual(
+                    calls,
+                    [["cargo", "clean"], ["cargo", "build"], ["cargo", "clean"], ["cargo", "build"]],
+                )
                 self.assertNotEqual(before.parent, after.parent)
                 self.assertTrue((before.parent / "conpty.dll").exists())
                 self.assertTrue((after.parent / "conpty.dll").exists())

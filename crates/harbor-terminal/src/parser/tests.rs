@@ -1756,7 +1756,6 @@ fn unsupported_identity_and_extension_queries_stay_silent_without_side_effects()
         b"\x1b[=c".as_slice(), // Tertiary DA.
         b"\x1b[>q",
         b"\x1b[>0q",                   // XTVERSION: no Kitty/xterm version claim.
-        b"\x1b_Gi=194,a=q;AAAA\x1b\\", // Kitty graphics query.
         b"\x1bPtmux;\x1b\x1b[c\x1b\\", // No passthrough wrapper.
     ] {
         parser.put_bytes(&mut screen, query);
@@ -2072,6 +2071,7 @@ fn dcs_shared_rehook_cancellation_and_string_start_replace_prior_state() {
     let mut handler = ScreenHandler {
         screen: &mut screen,
         dcs: &mut parser.dcs,
+        graphics_decoder: &mut parser.graphics_decoder,
         output_events: &mut parser.output_events,
         clipboard_delivery: parser.clipboard_delivery,
     };

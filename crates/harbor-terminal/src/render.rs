@@ -10,7 +10,8 @@ pub use crate::cursor_blink;
 pub mod decoration;
 pub mod gpu;
 pub use crate::layout;
-mod highlight;
+pub mod highlight;
+pub mod image;
 pub mod pipeline;
 pub mod scrollbar;
 pub mod selection;
@@ -23,6 +24,7 @@ pub use decoration::Decoration;
 pub use gpu::{
     TerminalGpuAccess, UploadMode, UploadPlan, UploadPolicy, alpha_mode_supports_transparency,
 };
+pub use image::{ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES};
 pub use layout::{PreeditGlyph, PreeditLayout, RenderViewport, layout_preedit};
 pub use pipeline::TerminalRenderPipeline;
 pub use scrollbar::{Scrollbar, ScrollbarHit, hit_test, offset_for_thumb};

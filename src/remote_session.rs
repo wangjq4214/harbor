@@ -99,6 +99,7 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn detach_and_close(&mut self) {
+        self.panes.clear_all_images();
         self.ipc.detach_and_close();
     }
 
@@ -117,7 +118,15 @@ impl RemoteSessionCoordinator {
             surface_size,
             logical_width,
             &self.workspace_ui,
-        )
+        )?;
+        for (session_id, image_id, image_revision) in self.panes.collect_missing_image_requests() {
+            self.ipc.send(&ClientMessage::RequestImageData {
+                session_id,
+                image_id,
+                image_revision,
+            });
+        }
+        Ok(())
     }
 
     fn apply_config_dto(&mut self, config: &ConfigUpdateDto, notify: bool) {
@@ -153,9 +162,9 @@ impl RemoteSessionCoordinator {
             .update_presentation(logical_window_width(host.window()))
     }
 
-    pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) {
+    pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
         self.panes
-            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc);
+            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)
     }
 
     pub(crate) fn apply_server_message(
@@ -213,7 +222,17 @@ impl RemoteSessionCoordinator {
                     let prev = entry.remote.latest_snapshot();
                     match TerminalProjectionDto::into_projection(projection, prev.as_deref(), now) {
                         Ok((proj, blink)) => {
+                            let missing = entry
+                                .remote
+                                .take_missing_image_requests(&proj.image_placements);
                             entry.remote.apply_projection(update_id, proj, blink);
+                            for (image_id, image_revision) in missing {
+                                self.ipc.send(&ClientMessage::RequestImageData {
+                                    session_id,
+                                    image_id,
+                                    image_revision,
+                                });
+                            }
                             merge_wait(
                                 &mut wait,
                                 host.invalidate_external(
@@ -307,6 +326,47 @@ impl RemoteSessionCoordinator {
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::Pong { .. } => {}
+            ServerMessage::TerminalImageData {
+                session_id,
+                image_id,
+                image_revision,
+                width,
+                height,
+                rgba,
+            } => {
+                if self.panes.apply_image_data(
+                    session_id,
+                    image_id,
+                    image_revision,
+                    width,
+                    height,
+                    rgba,
+                ) {
+                    merge_wait(
+                        &mut wait,
+                        host.invalidate_external(
+                            harbor_widget::effects::ExternalInvalidation::new(),
+                        )
+                        .wait,
+                    );
+                    merge_wait(&mut wait, host.request_frame().wait);
+                }
+            }
+            ServerMessage::TerminalImageEvict {
+                session_id,
+                image_ids,
+            } => {
+                if self.panes.evict_images(session_id, &image_ids) {
+                    merge_wait(
+                        &mut wait,
+                        host.invalidate_external(
+                            harbor_widget::effects::ExternalInvalidation::new(),
+                        )
+                        .wait,
+                    );
+                    merge_wait(&mut wait, host.request_frame().wait);
+                }
+            }
         }
         wait
     }

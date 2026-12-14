@@ -27,6 +27,7 @@ mod osc_benchmark;
 mod tests;
 
 use crate::TerminalOutputEvent;
+use crate::graphics::KittyGraphicsDecoder;
 use crate::model::AltScreenAction;
 use crate::screen::Screen;
 use dcs::DcsCollector;
@@ -41,6 +42,7 @@ use harbor_parser::Parser;
 pub struct TerminalParser {
     inner: Parser,
     dcs: DcsCollector,
+    graphics_decoder: KittyGraphicsDecoder,
     output_events: Vec<TerminalOutputEvent>,
     clipboard_delivery: crate::ClipboardDelivery,
 }
@@ -65,6 +67,7 @@ impl TerminalParser {
                 &mut ScreenHandler {
                     screen,
                     dcs: &mut self.dcs,
+                    graphics_decoder: &mut self.graphics_decoder,
                     output_events: &mut self.output_events,
                     clipboard_delivery: self.clipboard_delivery,
                 },
@@ -101,6 +104,7 @@ impl TerminalParser {
         // A closed tab may stay visible; release partial wire data and its capacity too.
         self.inner = Parser::default();
         self.dcs.cancel();
+        self.graphics_decoder.reset();
     }
 
     pub(crate) fn clipboard_delivery(&self) -> crate::ClipboardDelivery {

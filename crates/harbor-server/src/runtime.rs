@@ -347,9 +347,15 @@ impl ServerState {
                     reader_thread,
                     write_broken: false,
                 };
+                self.workspace.reset_client_image_sync();
                 let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
                 if client.send(&snapshot) {
                     self.attached = Some(client);
+                    for msg in self.workspace.collect_all_image_sync_messages() {
+                        if !self.send(&msg) {
+                            return;
+                        }
+                    }
                     let title = self.workspace.active_window_title();
                     self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
                         title,
@@ -367,6 +373,7 @@ impl ServerState {
         }
         match message {
             ClientMessage::Detach => {
+                self.workspace.reset_client_image_sync();
                 if let Some(client) = self.attached.take() {
                     client.close();
                 }
@@ -412,6 +419,14 @@ impl ServerState {
                 self.workspace.acknowledge_update(session_id, update_id);
             }
             ClientMessage::RequestFullSync { session_id } => {
+                for msg in self
+                    .workspace
+                    .collect_session_image_sync_messages(session_id)
+                {
+                    if !self.send(&msg) {
+                        return;
+                    }
+                }
                 if let Some(msg) = self.workspace.request_full_sync(session_id, now) {
                     self.send(&msg);
                 }
@@ -492,6 +507,18 @@ impl ServerState {
             ClientMessage::SetPaneGeometry(geometries) => {
                 self.workspace.set_pane_geometries(geometries);
             }
+            ClientMessage::RequestImageData {
+                session_id,
+                image_id,
+                image_revision,
+            } => {
+                if let Some(msg) =
+                    self.workspace
+                        .handle_request_image_data(session_id, image_id, image_revision)
+                {
+                    self.send(&msg);
+                }
+            }
         }
     }
 
@@ -503,7 +530,13 @@ impl ServerState {
             let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
         }
         let mut send_ok = true;
-        if let Some(msg) = outcome.terminal_update {
+        for img_msg in outcome.image_messages {
+            if !self.send(&img_msg) {
+                send_ok = false;
+                break;
+            }
+        }
+        if send_ok && let Some(msg) = outcome.terminal_update {
             send_ok = self.send(&msg);
         }
         if send_ok {
@@ -529,7 +562,15 @@ impl ServerState {
         let outcome =
             self.workspace
                 .drain_session_output(session_id, self.has_writable_client(), now);
-        if let Some(msg) = outcome.terminal_update
+        let mut send_ok = true;
+        for img_msg in outcome.image_messages {
+            if !self.send(&img_msg) {
+                send_ok = false;
+                break;
+            }
+        }
+        if send_ok
+            && let Some(msg) = outcome.terminal_update
             && self.send(&msg)
         {
             for eff in outcome.host_effects {
@@ -721,10 +762,11 @@ fn run_server_loop(
                 state.handle_client_message(client_id, message, now);
             }
             ServerControl::ClientDisconnected { client_id } => {
-                if state.attached.as_ref().is_some_and(|c| c.id == client_id)
-                    && let Some(client) = state.attached.take()
-                {
-                    client.close();
+                if state.attached.as_ref().is_some_and(|c| c.id == client_id) {
+                    state.workspace.reset_client_image_sync();
+                    if let Some(client) = state.attached.take() {
+                        client.close();
+                    }
                 }
             }
             ServerControl::PtyOutput(session_id) => state.handle_pty_output(session_id, now),

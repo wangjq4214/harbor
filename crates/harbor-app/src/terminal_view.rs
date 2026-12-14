@@ -1,8 +1,12 @@
 //! Root-level Component adapting widget paint and input to terminal boundaries.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use harbor_terminal::graphics::{
+    DecodedImage, ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION,
+};
 use harbor_terminal::{
     Preedit, RenderTarget, RenderViewport, Terminal, TerminalEvent, TerminalFocusEvent,
     TerminalGpuAccess, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
@@ -377,6 +381,8 @@ struct RemoteTerminalState {
     last_viewport: Option<(RenderViewport, f32)>,
     dirty: bool,
     highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
+    images: HashMap<u32, (u64, Arc<DecodedImage>)>,
+    requested_images: HashSet<(u32, u64)>,
 }
 
 impl RemoteTerminalHandle {
@@ -388,6 +394,8 @@ impl RemoteTerminalHandle {
                 last_viewport: None,
                 dirty: false,
                 highlight_spans: Vec::new(),
+                images: HashMap::new(),
+                requested_images: HashSet::new(),
             })),
         }
     }
@@ -435,6 +443,121 @@ impl RemoteTerminalHandle {
             state.highlight_spans = spans;
             state.dirty = true;
         }
+    }
+
+    /// Inserts or updates a validated decoded RGBA image for this remote session.
+    pub fn upsert_image(
+        &self,
+        image_id: u32,
+        image_revision: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> bool {
+        if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION
+        {
+            return false;
+        }
+        let Some(expected) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return false;
+        };
+        if rgba.len() != expected || rgba.len() > MAX_DECODED_RGBA_BYTES {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state
+            .images
+            .get(&image_id)
+            .is_some_and(|(existing_rev, _)| *existing_rev > image_revision)
+        {
+            return false;
+        }
+        state.images.insert(
+            image_id,
+            (
+                image_revision,
+                Arc::new(DecodedImage {
+                    width,
+                    height,
+                    rgba,
+                }),
+            ),
+        );
+        state.requested_images.remove(&(image_id, image_revision));
+        state.dirty = true;
+        true
+    }
+
+    /// Evicts cached images removed by the server `ImageStore`.
+    pub fn evict_images(&self, image_ids: &[u32]) -> bool {
+        if image_ids.is_empty() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let mut changed = false;
+        for id in image_ids {
+            changed |= state.images.remove(id).is_some();
+            state.requested_images.retain(|(req_id, _)| req_id != id);
+        }
+        if changed {
+            state.dirty = true;
+        }
+        changed
+    }
+
+    /// Releases all cached remote images (e.g. on detach or pane close).
+    pub fn clear_images(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.images.clear();
+            state.requested_images.clear();
+            state.dirty = true;
+        }
+    }
+
+    /// Returns a cached decoded image if its revision matches `image_revision`.
+    pub fn image_data(&self, image_id: u32, image_revision: u64) -> Option<Arc<DecodedImage>> {
+        self.state.lock().ok().and_then(|state| {
+            state
+                .images
+                .get(&image_id)
+                .filter(|(rev, _)| *rev == image_revision)
+                .map(|(_, img)| Arc::clone(img))
+        })
+    }
+
+    /// Returns deduplicated `(image_id, image_revision)` pairs needed for `descriptors`.
+    pub fn take_missing_image_requests(
+        &self,
+        descriptors: &[ImagePlacementDescriptor],
+    ) -> Vec<(u32, u64)> {
+        if descriptors.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let mut missing = Vec::new();
+        for desc in descriptors {
+            let have_fresh = state
+                .images
+                .get(&desc.image_id)
+                .is_some_and(|(rev, _)| *rev >= desc.image_revision);
+            if !have_fresh
+                && state
+                    .requested_images
+                    .insert((desc.image_id, desc.image_revision))
+            {
+                missing.push((desc.image_id, desc.image_revision));
+            }
+        }
+        missing
     }
 
     pub fn has_selection(&self) -> bool {
@@ -838,6 +961,14 @@ impl TerminalWidgetBridge {
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         self.set_decorations(Vec::new());
+        if let BridgeBackend::Remote { handle, .. } = &self.backend {
+            handle.clear_images();
+        }
+        if let Some(renderer) = &self.renderer
+            && let Ok(mut renderer) = renderer.lock()
+        {
+            renderer.clear_images();
+        }
     }
 
     /// Advance one Host-admitted resize for an unpublished allocation.
@@ -935,12 +1066,16 @@ fn draw_local_projection<'pass>(
         let now = std::time::Instant::now();
         let (viewport, grid_changed) = term.prepare_render_frame(target, &metrics, now);
         let update = term.read_update(now);
-        if !renderer.sync_viewport(viewport, grid_changed)
+        if !renderer.sync_viewport(viewport, grid_changed || projection_grid_changed)
             || !renderer.prepare(gpu, &update, term.blink_visible_at(now))
         {
             tracing::warn!("terminal projection preparation rejected; update retained");
             return;
         }
+        renderer.retain_images(|id, _rev| term.image_data(id).is_some());
+        renderer.prepare_images(gpu, &update.image_placements, |id, _rev| {
+            term.image_data(id)
+        });
         Some(update)
     } else {
         None
@@ -1001,6 +1136,19 @@ fn draw_remote_projection<'pass>(
             tracing::warn!("remote terminal projection preparation rejected");
             return;
         }
+        renderer.retain_images(|id, rev| {
+            state
+                .images
+                .get(&id)
+                .is_some_and(|(cached_rev, _)| *cached_rev == rev)
+        });
+        renderer.prepare_images(gpu, &projection.image_placements, |id, rev| {
+            state
+                .images
+                .get(&id)
+                .filter(|(cached_rev, _)| *cached_rev == rev)
+                .map(|(_, img)| Arc::clone(img))
+        });
         state.last_prepared_update_id = Some(update_id);
         state.last_viewport = Some((viewport, target.scale_factor));
         state.dirty = false;

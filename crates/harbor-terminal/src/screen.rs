@@ -23,11 +23,17 @@ mod tests;
 mod text_admission_tests;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use self::default_colors::DefaultColors;
 #[cfg(test)]
 use crate::content_anchor::Affinity;
 use crate::content_anchor::{AnchorMutation, AnchorMutationBatch, ContentAnchor};
+use crate::graphics::placement::{PlacementAnchor, PlacementEntry, PlacementModel};
+use crate::graphics::{
+    CursorMovement, DecodedImage, DeleteSelector, GraphicsAction, ImagePlacementDescriptor,
+    ImageStore, MAX_ACTIVE_PLACEMENTS, QuietMode, format_kitty_reply,
+};
 use crate::logical_content::LogicalAtomOffset;
 #[cfg(test)]
 use crate::primary_reflow::{PreparationError, PreparedPrimaryResize, ReflowViewport};
@@ -113,6 +119,12 @@ pub struct Screen {
     synchronized_output: Revisioned<SynchronizedOutput>,
     /// Startup and active OSC default and indexed colors, owned by the terminal session.
     default_colors: Revisioned<DefaultColors>,
+    /// Session-owned bounded pool of decoded Kitty graphics images.
+    image_store: Revisioned<ImageStore>,
+    /// Monotonic revision bumped whenever buffer-local placements mutate.
+    graphics_placements: Revisioned<u64>,
+    /// Monotonic sequence number for deterministic placement ordering.
+    next_placement_order: u64,
 }
 
 impl Screen {
@@ -143,6 +155,9 @@ impl Screen {
             focus_reporting: FocusReporting::default(),
             synchronized_output: SynchronizedOutput::default().into(),
             default_colors: DefaultColors::new(palette).into(),
+            image_store: ImageStore::default().into(),
+            graphics_placements: 0u64.into(),
+            next_placement_order: 0,
         }
     }
 
@@ -471,6 +486,359 @@ impl Screen {
         ]
     }
 
+    /// Graphics store and placement provenance revisions.
+    pub(crate) fn graphics_revisions(&self) -> [Revision; 2] {
+        [self.image_store.stamp(), self.graphics_placements.stamp()]
+    }
+
+    /// Returns lightweight, viewport-clipped placement descriptors for the active buffer.
+    pub fn image_placement_descriptors(&self) -> Vec<ImagePlacementDescriptor> {
+        self.active
+            .placements
+            .descriptors(&self.active.normal, &self.image_store)
+    }
+
+    pub fn image_inventory_revision(&self) -> u64 {
+        self.image_store.inventory_revision()
+    }
+
+    pub fn image_revisions(&self) -> Vec<(u32, u64)> {
+        self.image_store.image_revisions()
+    }
+
+    pub fn image_data(&self, image_id: u32) -> Option<Arc<DecodedImage>> {
+        self.image_store.get_arc(image_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_placement_count(&self) -> usize {
+        self.active.placements.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn saved_primary_placement_count(&self) -> usize {
+        self.saved_primary
+            .as_deref()
+            .map_or(0, |b| b.placements.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn image_store_stats(&self) -> (usize, usize) {
+        (self.image_store.len(), self.image_store.total_bytes())
+    }
+
+    /// Releases all session-owned images and buffer-local placements (e.g., on `RIS` or close).
+    pub fn clear_graphics(&mut self) {
+        let had_images = !self.image_store.is_empty();
+        if had_images {
+            let _ = self.image_store.clear();
+        }
+        let mut had_placements = self.active.placements.clear();
+        if let Some(primary) = self.saved_primary.as_deref_mut() {
+            had_placements |= primary.placements.clear();
+        }
+        if let Some(alt) = self.parked_alt.as_deref_mut() {
+            had_placements |= alt.placements.clear();
+        }
+        if had_placements {
+            self.bump_placements_revision();
+        }
+    }
+
+    /// Executes a validated Kitty graphics decoder action against `ImageStore` and `PlacementModel`.
+    pub fn apply_graphics_action(&mut self, action: GraphicsAction) {
+        self.prune_evicted_placements();
+        match action {
+            GraphicsAction::Reply(bytes) => {
+                self.push_reply(&bytes);
+            }
+            GraphicsAction::Query {
+                id,
+                image_number,
+                quiet,
+            } => {
+                if quiet == QuietMode::Normal {
+                    let reply = format_kitty_reply(id, image_number, None, "OK");
+                    self.push_reply(&reply);
+                }
+            }
+            GraphicsAction::Transmit {
+                image,
+                id,
+                image_number,
+                quiet,
+                display,
+            } => {
+                let outcome = match self.image_store.insert(id, image_number, image) {
+                    Ok(outcome) => outcome,
+                    Err(msg) => {
+                        if quiet != QuietMode::SuppressAll {
+                            let reply = format_kitty_reply(
+                                id,
+                                image_number,
+                                display.and_then(|s| s.placement_id),
+                                &format!("EINVAL:{msg}"),
+                            );
+                            self.push_reply(&reply);
+                        }
+                        return;
+                    }
+                };
+                self.cascade_remove_evicted_images(&outcome.evicted_ids);
+                let mut pid = None;
+                if let Some(spec) = display {
+                    pid = spec.placement_id;
+                    if let Some((img_w, img_h)) = self
+                        .image_store
+                        .get(outcome.id)
+                        .map(|s| (s.image.width, s.image.height))
+                    {
+                        self.insert_placement_at_cursor(
+                            outcome.id,
+                            image_number,
+                            spec,
+                            img_w,
+                            img_h,
+                        );
+                    }
+                }
+                if quiet == QuietMode::Normal && (id.is_some() || image_number.is_some()) {
+                    let reply = format_kitty_reply(Some(outcome.id), image_number, pid, "OK");
+                    self.push_reply(&reply);
+                }
+            }
+            GraphicsAction::Place {
+                id,
+                image_number,
+                placement,
+                quiet,
+            } => {
+                let Some(resolved_id) = self.image_store.resolve_id(id, image_number) else {
+                    if quiet != QuietMode::SuppressAll {
+                        let reply = format_kitty_reply(
+                            id,
+                            image_number,
+                            placement.placement_id,
+                            "ENOENT:image not found",
+                        );
+                        self.push_reply(&reply);
+                    }
+                    return;
+                };
+                let (img_w, img_h) = {
+                    let stored = self
+                        .image_store
+                        .touch(resolved_id)
+                        .expect("resolved id exists");
+                    (stored.image.width, stored.image.height)
+                };
+                self.insert_placement_at_cursor(resolved_id, image_number, placement, img_w, img_h);
+                if quiet == QuietMode::Normal {
+                    let reply = format_kitty_reply(
+                        Some(resolved_id),
+                        image_number,
+                        placement.placement_id,
+                        "OK",
+                    );
+                    self.push_reply(&reply);
+                }
+            }
+            GraphicsAction::Delete {
+                selector,
+                free_data,
+                quiet: _,
+            } => {
+                let cursor_row = self.cursor_y();
+                let cursor_col = self.cursor_x();
+                let (changed, mut candidates) = self.active.placements.delete(
+                    selector,
+                    &self.active.normal,
+                    cursor_row,
+                    cursor_col,
+                );
+                if changed {
+                    self.bump_placements_revision();
+                }
+                if free_data {
+                    match selector {
+                        DeleteSelector::ById {
+                            id,
+                            placement_id: None,
+                        } => candidates.push(id),
+                        DeleteSelector::ByNumber {
+                            image_number,
+                            placement_id: None,
+                        } => {
+                            for (img_id, _) in self.image_store.image_revisions() {
+                                if self
+                                    .image_store
+                                    .get(img_id)
+                                    .is_some_and(|s| s.image_number == Some(image_number))
+                                {
+                                    candidates.push(img_id);
+                                }
+                            }
+                        }
+                        DeleteSelector::ByIdRange { min_id, max_id } => {
+                            for (img_id, _) in self.image_store.image_revisions() {
+                                if (min_id..=max_id).contains(&img_id) {
+                                    candidates.push(img_id);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mut referenced = HashSet::new();
+                    self.active
+                        .placements
+                        .collect_referenced_images(&mut referenced);
+                    if let Some(primary) = &self.saved_primary {
+                        primary
+                            .placements
+                            .collect_referenced_images(&mut referenced);
+                    }
+                    if let Some(alt) = &self.parked_alt {
+                        alt.placements.collect_referenced_images(&mut referenced);
+                    }
+                    let _ = self
+                        .image_store
+                        .remove_unreferenced(&referenced, &candidates);
+                }
+            }
+        }
+    }
+
+    fn insert_placement_at_cursor(
+        &mut self,
+        image_id: u32,
+        image_number: Option<u32>,
+        spec: crate::graphics::PlacementSpec,
+        image_width: u32,
+        image_height: u32,
+    ) {
+        self.enforce_placement_budget();
+        self.next_placement_order = self.next_placement_order.wrapping_add(1).max(1);
+        let cursor_row = self.cursor_y();
+        let cursor_col = self.cursor_x();
+        let anchor = if self.active.is_alternate {
+            PlacementAnchor::Alternate {
+                row: cursor_row,
+                col: cursor_col,
+            }
+        } else {
+            let meta = self.active.normal.display_row_metadata(cursor_row);
+            PlacementAnchor::Primary {
+                line_id: meta.logical_line_id,
+                logical_col: meta.logical_start.saturating_add(cursor_col),
+            }
+        };
+        let entry = PlacementEntry::new(
+            image_id,
+            image_number,
+            self.next_placement_order,
+            anchor,
+            spec,
+            image_width,
+            image_height,
+        );
+        let cols = entry.cols;
+        let rows = entry.rows;
+        self.active.placements.insert(entry);
+        self.bump_placements_revision();
+
+        if spec.cursor_movement == CursorMovement::Move {
+            self.advance_cursor_for_placement(cols, rows);
+        }
+    }
+
+    fn advance_cursor_for_placement(&mut self, cols: u32, rows: u32) {
+        let total_cols = self.cols();
+        let start_col = self.cursor_x();
+        for _ in 1..rows {
+            self.index();
+        }
+        let next_col = start_col.saturating_add(cols as usize);
+        if next_col < total_cols {
+            self.active.cursor.cursor.x = next_col;
+        } else {
+            self.newline();
+        }
+        self.active.cursor.clear_pending_wrap();
+    }
+
+    fn enforce_placement_budget(&mut self) {
+        loop {
+            let total = self.active.placements.len()
+                + self
+                    .saved_primary
+                    .as_deref()
+                    .map_or(0, |b| b.placements.len())
+                + self.parked_alt.as_deref().map_or(0, |b| b.placements.len());
+            if total < MAX_ACTIVE_PLACEMENTS {
+                break;
+            }
+            let active_min = self.active.placements.oldest_order();
+            let primary_min = self
+                .saved_primary
+                .as_deref()
+                .and_then(|b| b.placements.oldest_order());
+            let parked_min = self
+                .parked_alt
+                .as_deref()
+                .and_then(|b| b.placements.oldest_order());
+
+            let evicted = match (active_min, primary_min, parked_min) {
+                (Some(a), p, k) if p.is_none_or(|pv| a <= pv) && k.is_none_or(|kv| a <= kv) => {
+                    self.active.placements.evict_oldest()
+                }
+                (_, Some(p), k) if k.is_none_or(|kv| p <= kv) => self
+                    .saved_primary
+                    .as_deref_mut()
+                    .is_some_and(|b| b.placements.evict_oldest()),
+                (_, _, Some(_)) => self
+                    .parked_alt
+                    .as_deref_mut()
+                    .is_some_and(|b| b.placements.evict_oldest()),
+                _ => false,
+            };
+            if !evicted {
+                break;
+            }
+            self.bump_placements_revision();
+        }
+    }
+
+    fn cascade_remove_evicted_images(&mut self, evicted_ids: &[u32]) {
+        if evicted_ids.is_empty() {
+            return;
+        }
+        let mut changed = self.active.placements.remove_for_images(evicted_ids);
+        if let Some(primary) = self.saved_primary.as_deref_mut() {
+            changed |= primary.placements.remove_for_images(evicted_ids);
+        }
+        if let Some(alt) = self.parked_alt.as_deref_mut() {
+            changed |= alt.placements.remove_for_images(evicted_ids);
+        }
+        if changed {
+            self.bump_placements_revision();
+        }
+    }
+
+    pub(in crate::screen) fn prune_evicted_placements(&mut self) {
+        if !self.active.is_alternate
+            && self
+                .active
+                .placements
+                .prune_evicted_primary(&self.active.normal)
+        {
+            self.bump_placements_revision();
+        }
+    }
+
+    pub(in crate::screen) fn bump_placements_revision(&mut self) {
+        *self.graphics_placements = self.graphics_placements.wrapping_add(1);
+    }
+
     pub fn selected_text(&self, bounds: SelectionBounds) -> String {
         match crate::logical_content::selected_text(&self.active.normal, bounds) {
             Ok(text) => text,
@@ -594,7 +962,7 @@ impl Screen {
                 let parked = if clear { None } else { self.parked_alt.take() };
                 let restored_parked = parked.is_some();
                 let alternate = parked.map(|buffer| *buffer).unwrap_or_else(|| {
-                    BufferState::new(
+                    BufferState::new_alternate(
                         self.rows(),
                         self.cols(),
                         harbor_config::HistoryLimits {
@@ -609,6 +977,7 @@ impl Screen {
                 if restored_parked {
                     self.mark_all_dirty();
                 }
+                self.bump_placements_revision();
                 Some(BufferTransition::Entered { restored_parked })
             }
             AltScreenAction::Exit if self.is_alt() => {
@@ -616,15 +985,18 @@ impl Screen {
                 if let Some(prepared) = self.deferred_primary_resize.pop()
                     && let Some(primary) = self.saved_primary.as_deref_mut()
                 {
-                    primary.commit_resize(prepared);
+                    let _ = primary.commit_resize(prepared);
                 }
                 let primary = self
                     .saved_primary
                     .take()
                     .expect("active alternate has primary");
-                let alternate = std::mem::replace(&mut self.active, *primary);
+                let mut alternate = std::mem::replace(&mut self.active, *primary);
+                // Alternate-screen placements never survive alternate-screen exit (ADR 0102).
+                let _ = alternate.placements.clear();
                 self.parked_alt = Some(Box::new(alternate));
                 self.mark_all_dirty();
+                self.bump_placements_revision();
                 Some(BufferTransition::Exited)
             }
             _ => None,
@@ -847,13 +1219,75 @@ impl Screen {
             self.active.cursor.clear_pending_wrap();
             self.active.normal.clear_scrollback();
             self.active.review_anchor = None;
+            self.prune_evicted_placements();
             return;
         }
+        let cursor_y = self.cursor_y();
+        let cursor_x = self.cursor_x();
+        let rows = self.rows();
+        let cols = self.cols();
         self.edit_cells(|p, n, c| CellOps::erase_display(p, n, c, mode));
+        let pruned = match mode {
+            0 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                cursor_y,
+                cursor_x,
+                rows.saturating_sub(1),
+                cols.saturating_sub(1),
+            ),
+            1 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                0,
+                0,
+                cursor_y,
+                cursor_x,
+            ),
+            2 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                0,
+                0,
+                rows.saturating_sub(1),
+                cols.saturating_sub(1),
+            ),
+            _ => false,
+        };
+        if pruned {
+            self.bump_placements_revision();
+        }
     }
 
     pub fn erase_line(&mut self, mode: usize) {
+        let cursor_y = self.cursor_y();
+        let cursor_x = self.cursor_x();
+        let cols = self.cols();
         self.edit_cells(|p, n, c| CellOps::erase_line(p, n, c, mode));
+        let pruned = match mode {
+            0 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                cursor_y,
+                cursor_x,
+                cursor_y,
+                cols.saturating_sub(1),
+            ),
+            1 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                cursor_y,
+                0,
+                cursor_y,
+                cursor_x,
+            ),
+            2 => self.active.placements.prune_erased_region(
+                &self.active.normal,
+                cursor_y,
+                0,
+                cursor_y,
+                cols.saturating_sub(1),
+            ),
+            _ => false,
+        };
+        if pruned {
+            self.bump_placements_revision();
+        }
     }
 
     pub fn erase_chars(&mut self, n: usize) {
@@ -916,6 +1350,7 @@ impl Screen {
             ..
         } = &mut self.active;
         CellOps::scroll_up_region(pen_state, normal, cursor, n);
+        self.prune_evicted_placements();
     }
 
     pub fn scroll_down_region(&mut self, n: usize) {
@@ -1045,6 +1480,7 @@ impl Screen {
         }
         let cursor_y = self.active.cursor.cursor.y;
         self.active.normal.repair_following_soft_chain(cursor_y);
+        self.prune_evicted_placements();
         let Some((promoted_before, cursor_before, before_generation, before)) = anchor_capture
         else {
             return;
@@ -1222,6 +1658,7 @@ impl Screen {
                 .normal
                 .begin_hard_line(self.active.cursor.cursor.y);
         }
+        self.prune_evicted_placements();
     }
 
     // ── reverse_index (coordinator) ────────────────────────────────────
@@ -1309,6 +1746,7 @@ impl Screen {
         self.active.cursor.reset(rows, cols);
         self.active.pen_state.reset(cols);
         self.active.hyperlinks.clear();
+        self.clear_graphics();
         self.mark_all_dirty();
     }
 
@@ -1357,6 +1795,8 @@ pub(in crate::screen) struct BufferState {
     pub(in crate::screen) cursor: Revisioned<CursorEngine>,
     pub(in crate::screen) pen_state: PenState,
     pub(in crate::screen) hyperlinks: HyperlinkRegistry,
+    pub(in crate::screen) is_alternate: bool,
+    pub(in crate::screen) placements: PlacementModel,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1371,6 +1811,23 @@ impl BufferState {
         cols: usize,
         limits: harbor_config::HistoryLimits,
     ) -> Self {
+        Self::with_role(rows, cols, limits, false)
+    }
+
+    pub(in crate::screen) fn new_alternate(
+        rows: usize,
+        cols: usize,
+        limits: harbor_config::HistoryLimits,
+    ) -> Self {
+        Self::with_role(rows, cols, limits, true)
+    }
+
+    fn with_role(
+        rows: usize,
+        cols: usize,
+        limits: harbor_config::HistoryLimits,
+        is_alternate: bool,
+    ) -> Self {
         Self {
             normal: NormalBuf::with_history_limits(rows, cols, limits).into(),
             anchor_mutations: AnchorMutationBatch::default(),
@@ -1379,6 +1836,8 @@ impl BufferState {
             cursor: CursorEngine::new(rows, cols).into(),
             pen_state: PenState::new(cols),
             hyperlinks: HyperlinkRegistry::default(),
+            is_alternate,
+            placements: PlacementModel::default(),
         }
     }
 
@@ -1390,13 +1849,19 @@ impl BufferState {
         self.normal.cols()
     }
 
-    pub(in crate::screen) fn commit_resize(&mut self, prepared: PreparedBufferResize) {
+    pub(in crate::screen) fn commit_resize(&mut self, prepared: PreparedBufferResize) -> bool {
         self.normal = prepared.normal.into();
         self.cursor = prepared.cursor.into();
         self.pen_state = prepared.pen_state;
         self.hyperlinks = prepared.hyperlinks;
         self.review_anchor = prepared.review_anchor;
         self.anchor_mutations = AnchorMutationBatch::default();
+        if self.is_alternate {
+            self.placements
+                .clip_alternate_to_bounds(self.normal.rows(), self.normal.cols())
+        } else {
+            self.placements.prune_evicted_primary(&self.normal)
+        }
     }
 
     pub(in crate::screen) fn live_cursor_position(&self) -> GenPos {
