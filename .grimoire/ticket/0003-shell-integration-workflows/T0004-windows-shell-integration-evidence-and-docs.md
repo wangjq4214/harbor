@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0059](../../spec/0059-shell-integration-workflows.md), GitHub Issue #160, [ADR 0119](../../adr/0119-shell-integration-command-anchors-and-workflows.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -30,9 +30,9 @@ Validate all delivered `#160` shell-integration workflows on Windows against bot
 
 ## Acceptance
 
-- [ ] `docs/verification/0160-shell-integration-workflows.md` records reproducible Windows runtime evidence for both OSC 7/133 and `cmd.exe` fallback scenarios with honest `PASS / FAIL / NOT RUN / BLOCKED` reporting.
-- [ ] `docs/terminal/vt.md`, `docs/app/commands.md`, `docs/app/panes.md`, `docs/developer/roadmap.md`, and `docs/developer/progress.md` reflect only implemented and evidenced `#160` behavior.
-- [ ] All workspace quality gates pass after final edits:
+- [x] `docs/verification/0160-shell-integration-workflows.md` records reproducible Windows runtime evidence for both OSC 7/133 and `cmd.exe` fallback scenarios with honest `PASS / FAIL / NOT RUN / BLOCKED` reporting.
+- [x] `docs/terminal/vt.md`, `docs/app/commands.md`, `docs/app/panes.md`, `docs/developer/roadmap.md`, and `docs/developer/progress.md` reflect only implemented and evidenced `#160` behavior.
+- [x] All workspace quality gates pass after final edits:
   - `cargo fmt --all -- --check`
   - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
   - `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace`

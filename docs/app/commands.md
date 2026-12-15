@@ -49,12 +49,15 @@ other layouts.
 | `terminal.search-next` | F3 | Next match, initially oldest, wrapping |
 | `terminal.search-previous` | Shift+F3 | Previous match, initially newest, wrapping |
 | `terminal.search-close` | None globally | Close/cancel search, restore terminal focus |
+| `shell.previous-prompt` | Ctrl+Shift+Up | Scroll primary buffer to previous tracked OSC 133 prompt; alternate screen passes through |
+| `shell.next-prompt` | Ctrl+Shift+Down | Scroll primary buffer to next tracked OSC 133 prompt; alternate screen passes through |
+| `shell.copy-command-output` | Ctrl+Shift+O | Select and copy unwrapped output of the navigated or latest OSC 133 command; alternate screen passes through |
 
 Search commands consume their shortcuts even if no search or match is available; unbind them to allow those keys through. Escape in the query field closes search (or first cancels IME composition); Enter/Shift+Enter navigate. There is **no global Escape binding**.
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); terminal copy/paste and primary-buffer scrolling; and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Application appearance switching is not delivered. See [pane behavior and verification limits](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Application appearance switching is not delivered. See [pane behavior and verification limits](panes.md).
 
 Type a **case-insensitive substring** of a display label or stable command ID (not fuzzy matching). An empty query exposes the catalog; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 
@@ -76,7 +79,7 @@ Mounted/adapter tests and a Windows ConPTY chooser-to-child test pass; productio
 
 ## Where shortcuts apply
 
-Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End review the primary buffer but pass through in alternate-screen applications.
+Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End and the shell workflow shortcuts (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`) operate on the primary buffer and pass through in alternate-screen applications.
 
 The focused search or palette field handles its own editing shortcuts, including Ctrl+A/C/X/V/Z/Y. These modify the query, not terminal selection or input. While a confirmation window is open, terminal input is blocked.
 

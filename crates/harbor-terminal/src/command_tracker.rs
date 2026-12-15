@@ -42,10 +42,10 @@ impl TrackedAnchor {
             if matches!(mutation, AnchorMutation::InvalidateAll) {
                 return None;
             }
-            if let Some(s) = start {
-                if index < s || matches!(mutation, AnchorMutation::Replace { .. }) {
-                    continue;
-                }
+            if let Some(s) = start
+                && (index < s || matches!(mutation, AnchorMutation::Replace { .. }))
+            {
+                continue;
             }
             // Appending at a command boundary (old_count == 0, anchor.offset == start)
             // happens when a later prompt/output is written after C/D on the same line;

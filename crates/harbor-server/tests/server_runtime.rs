@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::protocol::{
     ClientMessage, CommandStatusDto, ConnectMode, HandshakeOutcome, HostEffectDto, PaneActionDto,
-    PaneNodeDto, ServerMessage, ServerStatusDto, SessionIdDto, TabActionDto, TerminalProjectionDto,
-    WorkspaceTopologyDto,
+    PaneNodeDto, PaneResizeDto, ServerMessage, ServerStatusDto, SessionIdDto, TabActionDto,
+    TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 use harbor_server::{ServerOptions, spawn_server_in_process};
@@ -720,5 +720,327 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
     rwriter.close();
     drop(rwriter);
     drop(rrx);
+    server.join().expect("server clean shutdown");
+}
+
+#[test]
+fn cmd_exe_conpty_fallback_keeps_command_status_none_and_degrades_cleanly() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "[shell]\nprogram = \"cmd.exe\"\n").expect("write cmd config");
+
+    let pipe = unique_pipe("cmd_fallback");
+    let server = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        config_path_override: Some(config_path),
+        enable_tray: false,
+    })
+    .expect("spawn server");
+
+    let (rx, mut writer, session_id, mut proj) = connect_attach(&pipe);
+    send_line(&mut writer, session_id, "echo CMD_FALLBACK_OK");
+
+    let mut saw_ok = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() || saw_ok {
+            break;
+        }
+        if let Ok(msg) = rx.recv_timeout(rem) {
+            match msg {
+                ServerMessage::TerminalUpdate {
+                    session_id: sid,
+                    update_id,
+                    projection,
+                } if sid == session_id => {
+                    let (next, _) = TerminalProjectionDto::into_projection(
+                        projection,
+                        Some(&proj.snapshot),
+                        Instant::now(),
+                    )
+                    .expect("apply update");
+                    proj = next;
+                    let _ = write_message(
+                        &mut writer,
+                        &ClientMessage::AcknowledgeUpdate {
+                            session_id,
+                            update_id,
+                        },
+                    );
+                    if snapshot_text(&proj).contains("CMD_FALLBACK_OK") {
+                        saw_ok = true;
+                    }
+                }
+                ServerMessage::WorkspaceTopologyChanged(topo) => {
+                    assert_eq!(topo.tabs[0].command_status, None);
+                }
+                ServerMessage::HostEffect(HostEffectDto::SetClipboard(text)) => {
+                    panic!("unexpected clipboard write on cmd.exe fallback: {text:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        saw_ok,
+        "expected CMD_FALLBACK_OK from cmd.exe ConPTY session"
+    );
+
+    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev prompt");
+    write_message(&mut writer, &ClientMessage::NextPrompt { session_id }).expect("next prompt");
+    write_message(
+        &mut writer,
+        &ClientMessage::CopyCommandOutput { session_id },
+    )
+    .expect("copy output");
+    send_line(&mut writer, session_id, "echo CMD_AFTER_WORKFLOWS");
+
+    let mut saw_after = false;
+    let after_deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(rem) = after_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() || saw_after {
+            break;
+        }
+        if let Ok(msg) = rx.recv_timeout(rem) {
+            match msg {
+                ServerMessage::TerminalUpdate {
+                    session_id: sid,
+                    update_id,
+                    projection,
+                } if sid == session_id => {
+                    let (next, _) = TerminalProjectionDto::into_projection(
+                        projection,
+                        Some(&proj.snapshot),
+                        Instant::now(),
+                    )
+                    .expect("apply update");
+                    proj = next;
+                    let _ = write_message(
+                        &mut writer,
+                        &ClientMessage::AcknowledgeUpdate {
+                            session_id,
+                            update_id,
+                        },
+                    );
+                    if snapshot_text(&proj).contains("CMD_AFTER_WORKFLOWS") {
+                        saw_after = true;
+                    }
+                }
+                ServerMessage::WorkspaceTopologyChanged(topo) => {
+                    assert_eq!(
+                        topo.tabs[0].command_status, None,
+                        "cmd.exe fallback must keep command_status None"
+                    );
+                }
+                ServerMessage::HostEffect(HostEffectDto::SetClipboard(text)) => {
+                    panic!("unexpected clipboard write without OSC 133: {text:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        saw_after,
+        "cmd.exe session must stay responsive after shell workflow commands"
+    );
+
+    write_message(&mut writer, &ClientMessage::QuitServer).expect("send quit");
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().expect("server clean shutdown");
+}
+
+#[test]
+fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let configured_dir = temp.path().join("configured_root");
+    let osc7_dir = temp.path().join("osc7_ignored");
+    std::fs::create_dir_all(&configured_dir).expect("create configured_root");
+    std::fs::create_dir_all(&osc7_dir).expect("create osc7_ignored");
+
+    let config_path = temp.path().join("config.toml");
+    let configured_toml = configured_dir.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &config_path,
+        format!("[shell]\ndirectory = \"{configured_toml}\"\n"),
+    )
+    .expect("write configured directory");
+
+    let pipe = unique_pipe("override_resize_nav");
+    let server = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        config_path_override: Some(config_path),
+        enable_tray: false,
+    })
+    .expect("spawn server");
+
+    let (rx, mut writer, session_id, mut proj) = connect_attach(&pipe);
+    write_message(
+        &mut writer,
+        &ClientMessage::ResizePanes(vec![PaneResizeDto {
+            session_id,
+            rows: 10,
+            cols: 36,
+        }]),
+    )
+    .expect("resize to 10x36");
+
+    let osc7_uri = format!(
+        "file://localhost/{}",
+        osc7_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let wrap_payload = "WRAP_START_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_WRAP_END";
+    let setup_cmd = format!(
+        "[Console]::Write(\"$([char]27)]7;{osc7_uri}$([char]7)$([char]27)]133;A$([char]7)$([char]27)]133;B$([char]7)$([char]27)]133;C$([char]7)`n{wrap_payload}`n$([char]27)]133;D;0$([char]7)\"); 1..15 | ForEach-Object {{ Write-Output \"PAD_LINE_$_\" }}; [Console]::Write(\"$([char]27)]133;A$([char]7)$([char]27)]133;B$([char]7)$([char]27)]133;C$([char]7)`nSECOND_OUT`n$([char]27)]133;D;1$([char]7)\")"
+    );
+    send_line(&mut writer, session_id, &setup_cmd);
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "SECOND_OUT",
+            Duration::from_secs(12),
+        ),
+        "expected wrapped + second OSC 133 command output, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    // Resize width narrower (reflow) before navigating prompts.
+    write_message(
+        &mut writer,
+        &ClientMessage::ResizePanes(vec![PaneResizeDto {
+            session_id,
+            rows: 10,
+            cols: 24,
+        }]),
+    )
+    .expect("resize to 10x24");
+
+    // Verify PreviousPrompt scrolls viewport back up toward the earlier prompt/wrapped command,
+    // and NextPrompt advances back toward the second prompt.
+    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev 1");
+    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev 2");
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "WRAP_START_",
+            Duration::from_secs(5),
+        ),
+        "PreviousPrompt across ConPTY scrollback + width resize must reveal earlier command, got:\n{}",
+        snapshot_text(&proj)
+    );
+    write_message(&mut writer, &ClientMessage::NextPrompt { session_id }).expect("next");
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "SECOND_OUT",
+            Duration::from_secs(5),
+        ),
+        "NextPrompt must navigate back to second prompt/output, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    // Alt-screen entry + exit must leave latest primary OSC 133 output/status intact
+    // and unwrapped CopyCommandOutput extraction must return the primary command output.
+    send_line(
+        &mut writer,
+        session_id,
+        "[Console]::Write(\"$([char]27)[?1049hALT_BODY$([char]27)[?1049lALT_DONE\")",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "ALT_DONE",
+            Duration::from_secs(10),
+        ),
+        "expected alt-screen exit marker"
+    );
+    write_message(
+        &mut writer,
+        &ClientMessage::CopyCommandOutput { session_id },
+    )
+    .expect("copy primary output after alt screen");
+    let mut copied_after_alt = None;
+    let alt_copy_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = alt_copy_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() || copied_after_alt.is_some() {
+            break;
+        }
+        if let Ok(ServerMessage::HostEffect(HostEffectDto::SetClipboard(text))) =
+            rx.recv_timeout(rem)
+        {
+            copied_after_alt = Some(text);
+        }
+    }
+    assert_eq!(
+        copied_after_alt.as_deref(),
+        Some("SECOND_OUT"),
+        "alt-screen enter/exit must preserve primary OSC 133 command output extraction"
+    );
+
+    // [shell].directory overrides OSC 7 when splitting.
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::SplitVertical),
+    )
+    .expect("split vertical");
+    let mut split_session = None;
+    let split_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = split_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && let Some(sid) = find_focused_session(&topo)
+            && sid != session_id
+        {
+            split_session = Some(sid);
+            break;
+        }
+    }
+    let split_session = split_session.expect("split session created");
+    let mut split_proj = proj.clone();
+    send_line(
+        &mut writer,
+        split_session,
+        "Write-Output \"SPLIT_CFG:$((Get-Location).Path)\"",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            split_session,
+            &mut split_proj,
+            "SPLIT_CFG:",
+            Duration::from_secs(10),
+        ),
+        "expected configured cwd output"
+    );
+    let split_text = snapshot_text(&split_proj).replace('\n', "");
+    assert!(
+        split_text.contains("configured_root") && !split_text.contains("osc7_ignored"),
+        "configured [shell].directory must win over OSC 7 on split, got:\n{}",
+        snapshot_text(&split_proj)
+    );
+
+    write_message(&mut writer, &ClientMessage::QuitServer).expect("send quit");
+    writer.close();
+    drop(writer);
+    drop(rx);
     server.join().expect("server clean shutdown");
 }
