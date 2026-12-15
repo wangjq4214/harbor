@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::protocol::{
-    ClientMessage, ConnectMode, HandshakeOutcome, ServerMessage, ServerStatusDto, SessionIdDto,
-    TabActionDto, TerminalProjectionDto,
+    ClientMessage, CommandStatusDto, ConnectMode, HandshakeOutcome, HostEffectDto, PaneActionDto,
+    PaneNodeDto, ServerMessage, ServerStatusDto, SessionIdDto, TabActionDto, TerminalProjectionDto,
+    WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 use harbor_server::{ServerOptions, spawn_server_in_process};
@@ -441,5 +442,283 @@ fn detach_after_input_burst_drains_buffered_client_messages() {
     drop(writer);
     drop(rx);
 
+    server.join().expect("server clean shutdown");
+}
+
+fn find_focused_session(topology: &WorkspaceTopologyDto) -> Option<SessionIdDto> {
+    let active_tab = topology.active_tab?;
+    let tab = topology.tabs.iter().find(|t| t.id == active_tab)?;
+    fn find_in_tree(
+        node: &PaneNodeDto,
+        pane: harbor_ipc::protocol::PaneIdDto,
+    ) -> Option<SessionIdDto> {
+        match node {
+            PaneNodeDto::Leaf {
+                pane_id,
+                session_id,
+            } => (*pane_id == pane).then_some(*session_id),
+            PaneNodeDto::Split { first, second, .. } => {
+                find_in_tree(first, pane).or_else(|| find_in_tree(second, pane))
+            }
+        }
+    }
+    find_in_tree(&tab.tree, tab.focused_pane)
+}
+
+#[test]
+fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let default_dir = temp.path().join("default_root");
+    let split_dir = temp.path().join("split_child");
+    std::fs::create_dir_all(&default_dir).expect("create default_root");
+    std::fs::create_dir_all(&split_dir).expect("create split_child");
+
+    let config_path = temp.path().join("config.toml");
+    // Leave [shell].directory unset so SplitPane inherits OSC 7 while NewTab uses process cwd.
+    std::fs::write(&config_path, "").expect("write empty config");
+    let _ = default_dir;
+
+    let pipe = unique_pipe("shell_workflows_v4");
+    let server = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        config_path_override: Some(config_path),
+        enable_tray: false,
+    })
+    .expect("spawn server");
+
+    let (rx, mut writer, session_id, mut proj) = connect_attach(&pipe);
+
+    let split_uri = format!(
+        "file://localhost/{}",
+        split_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    // Emit OSC 7 for split_dir + OSC 133 A/B/C/D;2 with output "HARBOR_CMD_OUT_V4".
+    let cmd = format!(
+        "[Console]::Write(\"$([char]27)]7;{split_uri}$([char]7)$([char]27)]133;A$([char]7)$([char]27)]133;B$([char]7)$([char]27)]133;C$([char]7)`nHARBOR_CMD_OUT_V4`n$([char]27)]133;D;2$([char]7)\")"
+    );
+    send_line(&mut writer, session_id, &cmd);
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "HARBOR_CMD_OUT_V4",
+            Duration::from_secs(10),
+        ),
+        "expected OSC 133 command output, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    // Wait for topology change carrying CommandStatusDto::Finished(Some(2)).
+    let mut saw_status = false;
+    let status_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = status_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(msg) = rx.recv_timeout(rem)
+            && let ServerMessage::WorkspaceTopologyChanged(topo) = msg
+            && topo.tabs[0].command_status == Some(CommandStatusDto::Finished(Some(2)))
+        {
+            saw_status = true;
+            break;
+        }
+    }
+    assert!(
+        saw_status,
+        "expected WorkspaceTopologyChanged with Finished(Some(2))"
+    );
+
+    // Stale SessionIdDto CopyCommandOutput must produce no clipboard effect.
+    write_message(
+        &mut writer,
+        &ClientMessage::CopyCommandOutput {
+            session_id: SessionIdDto(999_999),
+        },
+    )
+    .expect("send stale copy");
+
+    // Live SessionIdDto CopyCommandOutput highlights selection and sends SetClipboard.
+    write_message(
+        &mut writer,
+        &ClientMessage::CopyCommandOutput { session_id },
+    )
+    .expect("send live copy");
+    let mut copied_text = None;
+    let mut saw_selection = false;
+    let copy_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = copy_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() || (copied_text.is_some() && saw_selection) {
+            break;
+        }
+        if let Ok(msg) = rx.recv_timeout(rem) {
+            match msg {
+                ServerMessage::HostEffect(HostEffectDto::SetClipboard(text)) => {
+                    copied_text = Some(text);
+                }
+                ServerMessage::TerminalUpdate {
+                    session_id: sid,
+                    projection,
+                    ..
+                } if sid == session_id && projection.selection.is_some() => {
+                    saw_selection = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        saw_selection,
+        "expected TerminalUpdate with selection highlight"
+    );
+    assert_eq!(copied_text.as_deref(), Some("HARBOR_CMD_OUT_V4"));
+
+    // SplitVertical inherits split_dir from OSC 7.
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::SplitVertical),
+    )
+    .expect("send split vertical");
+    let mut split_session = None;
+    let split_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = split_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && let Some(sid) = find_focused_session(&topo)
+            && sid != session_id
+        {
+            split_session = Some(sid);
+            break;
+        }
+    }
+    let split_session = split_session.expect("split pane created new session");
+    let mut split_proj = proj.clone();
+    send_line(
+        &mut writer,
+        split_session,
+        "Write-Output \"SPLIT_CWD:$((Get-Location).Path)\"",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            split_session,
+            &mut split_proj,
+            "SPLIT_CWD:",
+            Duration::from_secs(10),
+        ),
+        "expected split pane cwd output"
+    );
+    let split_screen_text = snapshot_text(&split_proj);
+    assert!(
+        split_screen_text.contains("split_child"),
+        "expected split pane to inherit split_child CWD, got:\n{split_screen_text}"
+    );
+
+    // NewTab does NOT inherit split_child OSC 7.
+    write_message(&mut writer, &ClientMessage::TabAction(TabActionDto::New)).expect("send new tab");
+    let mut new_tab_session = None;
+    let tab_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = tab_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && topo.tabs.len() == 2
+            && let Some(sid) = find_focused_session(&topo)
+        {
+            new_tab_session = Some(sid);
+            break;
+        }
+    }
+    let new_tab_session = new_tab_session.expect("new tab session");
+    let mut new_tab_proj = proj.clone();
+    send_line(
+        &mut writer,
+        new_tab_session,
+        "Write-Output \"NEWTAB_CWD:$((Get-Location).Path)\"",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            new_tab_session,
+            &mut new_tab_proj,
+            "NEWTAB_CWD:",
+            Duration::from_secs(10),
+        ),
+        "expected new tab cwd output"
+    );
+    let new_tab_text = snapshot_text(&new_tab_proj);
+    assert!(
+        !new_tab_text.contains("split_child"),
+        "NewTab must not inherit source pane OSC 7 directory, got:\n{new_tab_text}"
+    );
+
+    // Switch back to the original pane in tab 0 and verify its OSC 133 status
+    // is restored across detach/reattach.
+    write_message(
+        &mut writer,
+        &ClientMessage::TabAction(TabActionDto::Activate(harbor_ipc::protocol::TabIdDto(1))),
+    )
+    .expect("activate tab 1");
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::Previous),
+    )
+    .expect("focus previous pane in tab 1");
+
+    let mut saw_restored_focus_status = false;
+    let focus_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = focus_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && topo.tabs[0].command_status == Some(CommandStatusDto::Finished(Some(2)))
+        {
+            saw_restored_focus_status = true;
+            break;
+        }
+    }
+    assert!(
+        saw_restored_focus_status,
+        "focusing original pane in tab 1 must expose Finished(Some(2))"
+    );
+
+    // Detach and reattach: verify CommandStatusDto::Finished(Some(2)) is preserved on tab 0.
+    write_message(&mut writer, &ClientMessage::Detach).expect("send detach");
+    writer.close();
+    drop(writer);
+    drop(rx);
+    let _ = wait_for_status(&pipe, Duration::from_secs(2), |s| !s.attached);
+
+    let mut reattach_stream = PipeStream::connect(&pipe, Duration::from_secs(3)).expect("reattach");
+    let hello =
+        client_handshake(&mut reattach_stream, ConnectMode::Attach).expect("reattach hello");
+    assert_eq!(hello.outcome, HandshakeOutcome::Accepted);
+    let (rreader, mut rwriter) = reattach_stream.try_split().expect("split");
+    let rrx = spawn_reader(rreader);
+    let ServerMessage::WorkspaceSnapshot { topology, .. } = rrx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("reattach snapshot")
+    else {
+        panic!("expected WorkspaceSnapshot on reattach");
+    };
+    assert_eq!(
+        topology.tabs[0].command_status,
+        Some(CommandStatusDto::Finished(Some(2)))
+    );
+
+    write_message(&mut rwriter, &ClientMessage::QuitServer).expect("send quit");
+    rwriter.close();
+    drop(rwriter);
+    drop(rrx);
     server.join().expect("server clean shutdown");
 }

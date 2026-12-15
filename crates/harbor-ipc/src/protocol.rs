@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybindings};
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
-    Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
-    SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
+    Cell, CellAttrs, CommandStatus, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes,
+    Preedit, SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
     TerminalSnapshot, TextUnitOverflow, UpdateDamage,
 };
 
@@ -92,6 +92,31 @@ pub enum PaneNodeDto {
     },
 }
 
+/// Latest primary-buffer OSC 133 command status for a tab's focused session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandStatusDto {
+    Running,
+    Finished(Option<i32>),
+}
+
+impl From<CommandStatus> for CommandStatusDto {
+    fn from(status: CommandStatus) -> Self {
+        match status {
+            CommandStatus::Running => Self::Running,
+            CommandStatus::Finished(code) => Self::Finished(code),
+        }
+    }
+}
+
+impl From<CommandStatusDto> for CommandStatus {
+    fn from(status: CommandStatusDto) -> Self {
+        match status {
+            CommandStatusDto::Running => Self::Running,
+            CommandStatusDto::Finished(code) => Self::Finished(code),
+        }
+    }
+}
+
 /// Wire summary of a single workspace tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabSummaryDto {
@@ -101,6 +126,7 @@ pub struct TabSummaryDto {
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,
     pub working_directory: Option<String>,
+    pub command_status: Option<CommandStatusDto>,
     pub tree: PaneNodeDto,
 }
 
@@ -615,6 +641,15 @@ pub enum ClientMessage {
         session_id: SessionIdDto,
         image_id: u32,
         image_revision: u64,
+    },
+    PreviousPrompt {
+        session_id: SessionIdDto,
+    },
+    NextPrompt {
+        session_id: SessionIdDto,
+    },
+    CopyCommandOutput {
+        session_id: SessionIdDto,
     },
 }
 

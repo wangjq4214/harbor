@@ -122,6 +122,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             maximized_pane: None,
             unread: true,
             working_directory: Some("D:\\Code\\harbor".to_owned()),
+            command_status: Some(CommandStatusDto::Finished(Some(0))),
             tree: PaneNodeDto::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
@@ -209,6 +210,15 @@ fn client_and_server_messages_round_trip_all_variants() {
             session_id: SessionIdDto(1),
             image_id: 7,
             image_revision: 3,
+        },
+        ClientMessage::PreviousPrompt {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::NextPrompt {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::CopyCommandOutput {
+            session_id: SessionIdDto(1),
         },
     ];
 
@@ -312,10 +322,22 @@ fn client_and_server_messages_round_trip_all_variants() {
 }
 
 #[test]
-fn protocol_v3_round_trips_rich_keyboard_and_kitty_image_sync() {
+fn protocol_v4_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 3);
+    assert_eq!(crate::PROTOCOL_VERSION, 4);
+
+    for status in [
+        CommandStatusDto::Running,
+        CommandStatusDto::Finished(None),
+        CommandStatusDto::Finished(Some(0)),
+        CommandStatusDto::Finished(Some(2)),
+    ] {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &status).unwrap();
+        let decoded: CommandStatusDto = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, status);
+    }
 
     let all_new_keys = [
         TerminalKey::CapsLock,

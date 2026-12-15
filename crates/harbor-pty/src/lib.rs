@@ -3,10 +3,15 @@
 //! Manages the shell child process and provides transferable endpoints
 //! (`PtyEndpoints`) for the terminal engine.
 
+pub mod local_directory;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
+
+pub use local_directory::{
+    LocalDirectory, inspect_local_directory, local_directory, native_local_path,
+};
 
 use std::{
     io::{self, Read, Write},

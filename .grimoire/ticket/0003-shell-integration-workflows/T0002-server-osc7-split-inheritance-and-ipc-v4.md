@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0059](../../spec/0059-shell-integration-workflows.md), GitHub Issue #160, [ADR 0119](../../adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0106](../../adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -32,11 +32,11 @@ Wire strict host-owned OSC 7 local working-directory inheritance exclusively int
 
 ## Acceptance
 
-- [ ] `SplitPane` inherits validated local OSC 7 directory when `[shell].directory` is unset, prefers `[shell].directory` when set, and falls back cleanly on missing/remote/invalid URIs.
-- [ ] `NewTab` (`TabActionDto::New`) does not inherit OSC 7 and retains default configured directory behavior.
-- [ ] Remote-host, UNC/device, backslash, control-char, traversal, and non-existent OSC 7 URIs are rejected safely before spawning without arbitrary file access or command execution.
-- [ ] `harbor-ipc` uses `PROTOCOL_VERSION` `4`, codec roundtrip tests pass, stale `SessionIdDto` requests are rejected, and detach/reattach restores latest `CommandStatusDto`.
-- [ ] Tests pass for `harbor-ipc` and `harbor-server`.
+- [x] `SplitPane` inherits validated local OSC 7 directory when `[shell].directory` is unset, prefers `[shell].directory` when set, and falls back cleanly on missing/remote/invalid URIs.
+- [x] `NewTab` (`TabActionDto::New`) does not inherit OSC 7 and retains default configured directory behavior.
+- [x] Remote-host, UNC/device, backslash, control-char, traversal, and non-existent OSC 7 URIs are rejected safely before spawning without arbitrary file access or command execution.
+- [x] `harbor-ipc` uses `PROTOCOL_VERSION` `4`, codec roundtrip tests pass, stale `SessionIdDto` requests are rejected, and detach/reattach restores latest `CommandStatusDto`.
+- [x] Tests pass for `harbor-ipc` and `harbor-server`.
 
 ## Out of Scope
 

@@ -519,6 +519,29 @@ impl ServerState {
                     self.send(&msg);
                 }
             }
+            ClientMessage::PreviousPrompt { session_id } => {
+                if let Some(msg) = self.workspace.previous_prompt(session_id, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::NextPrompt { session_id } => {
+                if let Some(msg) = self.workspace.next_prompt(session_id, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::CopyCommandOutput { session_id } => {
+                let (msg, effects) = self.workspace.copy_command_output(session_id, now);
+                if let Some(m) = msg
+                    && !self.send(&m)
+                {
+                    return;
+                }
+                for eff in effects {
+                    if !self.send(&ServerMessage::HostEffect(eff)) {
+                        break;
+                    }
+                }
+            }
         }
     }
 

@@ -8,15 +8,16 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, anyhow};
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, HostEffectDto, PaneActionDto, PaneGeometryDto, PaneIdDto, PaneNodeDto,
-    PaneResizeDto, ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
+    CommandStatusDto, ConfigUpdateDto, HostEffectDto, PaneActionDto, PaneGeometryDto, PaneIdDto,
+    PaneNodeDto, PaneResizeDto, ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
     WorkspaceTopologyDto,
 };
-use harbor_pty::{ExecutablePolicy, PtyEndpoints, ShellCommand};
+use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
     ClipboardDelivery, RenderTarget, Terminal, TerminalAppearance, TerminalEvent,
     TerminalOutputEvent, TerminalSize, TerminalUpdate, TextMetrics, UpdateDamage,
+    WorkingDirectoryMetadata,
     literal_search::{LiteralSearch, SearchStatus},
     read_model::{ReadBudget, ReadScope},
 };
@@ -46,7 +47,8 @@ struct ServerSession {
     terminal: Terminal,
     title: String,
     shell_fallback: String,
-    working_directory: Option<String>,
+    working_directory: Option<WorkingDirectoryMetadata>,
+    command_status: Option<CommandStatusDto>,
     unread: bool,
     size: TerminalSize,
     next_update_id: u64,
@@ -306,6 +308,7 @@ impl ServerWorkspace {
                 title: shell_name.clone(),
                 shell_fallback: shell_name,
                 working_directory: None,
+                command_status: None,
                 unread: false,
                 size,
                 next_update_id: 1,
@@ -496,7 +499,7 @@ impl ServerWorkspace {
                     PaneActionDto::SplitVertical => SplitAxisDto::Vertical,
                     _ => unreachable!(),
                 };
-                let (source_pane, size) = {
+                let (source_pane, source_session_id, size) = {
                     let tab = self
                         .tabs
                         .iter()
@@ -515,9 +518,9 @@ impl ServerWorkspace {
                             rows: DEFAULT_ROWS,
                             cols: DEFAULT_COLS,
                         });
-                    (tab.focused_pane, size)
+                    (tab.focused_pane, pane.session_id, size)
                 };
-                let cmd = self.default_shell_command();
+                let (cmd, _pinned_dir) = self.resolve_split_command(source_session_id);
                 let new_session = self.spawn_session(size, &cmd, wake_tx)?;
                 let new_pane = self.alloc_pane_id();
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
@@ -692,7 +695,14 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let working_directory = focused_session.and_then(|s| s.working_directory.clone());
+                let working_directory = focused_session
+                    .and_then(|s| s.working_directory.as_ref().map(|m| m.path().to_owned()));
+                let command_status = focused_session.and_then(|s| {
+                    s.terminal
+                        .latest_command_status()
+                        .map(CommandStatusDto::from)
+                        .or(s.command_status)
+                });
                 let unread = tab
                     .panes
                     .iter()
@@ -704,6 +714,7 @@ impl ServerWorkspace {
                     maximized_pane: tab.maximized_pane,
                     unread,
                     working_directory,
+                    command_status,
                     tree: tab.tree.clone(),
                 }
             })
@@ -870,7 +881,7 @@ impl ServerWorkspace {
                     }
                 }
                 TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
-                    let next = Some(meta.path().to_owned());
+                    let next = Some(meta);
                     if session.working_directory != next {
                         session.working_directory = next;
                         topology_changed = true;
@@ -890,6 +901,15 @@ impl ServerWorkspace {
                 | TerminalOutputEvent::ShellIntegrationReset
                 | TerminalOutputEvent::Project(_) => {}
             }
+        }
+
+        let next_command_status = session
+            .terminal
+            .latest_command_status()
+            .map(CommandStatusDto::from);
+        if session.command_status != next_command_status {
+            session.command_status = next_command_status;
+            topology_changed = true;
         }
 
         if parsed_any && !is_active_tab && !session.unread {
@@ -1060,6 +1080,60 @@ impl ServerWorkspace {
         outcome
             .redraw
             .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn previous_prompt(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .previous_prompt()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn next_prompt(&mut self, session_id: SessionIdDto, now: Instant) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .next_prompt()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn copy_command_output(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> (Option<ServerMessage>, Vec<HostEffectDto>) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return (None, Vec::new());
+        };
+        let Some(text) = session.terminal.select_and_extract_command_output() else {
+            return (None, Vec::new());
+        };
+        let update = session.capture_terminal_update(now, false);
+        (Some(update), vec![HostEffectDto::SetClipboard(text)])
+    }
+
+    fn resolve_split_command(
+        &self,
+        source_session_id: SessionIdDto,
+    ) -> (ShellCommand, Option<LocalDirectory>) {
+        let mut cmd = self.default_shell_command();
+        let mut pinned = None;
+        if cmd.directory.is_none()
+            && let Some(meta) = self
+                .sessions
+                .get(&source_session_id)
+                .and_then(|s| s.working_directory.as_ref())
+            && let Some(local) = harbor_pty::local_directory(meta.host(), meta.path())
+        {
+            cmd.directory = Some(local.path().to_path_buf());
+            pinned = Some(local);
+        }
+        (cmd, pinned)
     }
 
     pub fn search_query(
@@ -1332,6 +1406,7 @@ mod tests {
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
+                command_status: None,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
                 next_update_id: 1,
@@ -1473,5 +1548,125 @@ mod tests {
             ws.acknowledge_update(sid, update_id);
             current_proj = next_proj;
         }
+    }
+
+    #[test]
+    fn split_command_inherits_validated_osc7_respects_shell_directory_and_rejects_untrusted_uris() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let valid_dir = temp.path().join("split_target");
+        let configured_dir = temp.path().join("configured_dir");
+        std::fs::create_dir_all(&valid_dir).expect("create valid dir");
+        std::fs::create_dir_all(&configured_dir).expect("create configured dir");
+
+        let valid_uri = format!(
+            "file://localhost/{}",
+            valid_dir
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+
+        let (mut ws, sid) = test_workspace_with_headless_session();
+
+        // Feed valid local OSC 7 metadata into the source session.
+        {
+            let session = ws.sessions.get_mut(&sid).unwrap();
+            session.terminal.put_str(&format!("\x1b]7;{valid_uri}\x07"));
+            for event in session.terminal.drain_output_events() {
+                if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                    session.working_directory = Some(meta);
+                }
+            }
+        }
+
+        // With [shell].directory unset, SplitPane inherits validated local OSC 7 directory,
+        // while NewTab (default_shell_command) stays on None.
+        let (split_cmd, pinned) = ws.resolve_split_command(sid);
+        assert_eq!(split_cmd.directory.as_deref(), Some(valid_dir.as_path()));
+        assert!(pinned.is_some());
+        assert_eq!(ws.default_shell_command().directory, None);
+
+        // When [shell].directory is configured, SplitPane prefers [shell].directory over OSC 7.
+        ws.settings.shell.directory = Some(configured_dir.clone());
+        let (override_cmd, override_pinned) = ws.resolve_split_command(sid);
+        assert_eq!(
+            override_cmd.directory.as_deref(),
+            Some(configured_dir.as_path())
+        );
+        assert!(override_pinned.is_none());
+        ws.settings.shell.directory = None;
+
+        // Untrusted, remote, UNC, traversal, backslash, and missing paths must be rejected safely.
+        for bad_uri in [
+            "file://remote-host/C:/Windows",
+            "file://127.0.0.1/C:/Windows",
+            "file:////remote-host/share",
+            "file:///C:/../Windows",
+            "file:///C:/%5C%5Cremote/share",
+            "file:///C:/harbor-nonexistent-osc7-dir-99999",
+        ] {
+            let session = ws.sessions.get_mut(&sid).unwrap();
+            session.working_directory = None;
+            session.terminal.put_str(&format!("\x1b]7;{bad_uri}\x07"));
+            for event in session.terminal.drain_output_events() {
+                if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                    session.working_directory = Some(meta);
+                }
+            }
+            let (fallback_cmd, fallback_pinned) = ws.resolve_split_command(sid);
+            assert_eq!(
+                fallback_cmd.directory, None,
+                "uri must not inherit: {bad_uri}"
+            );
+            assert!(fallback_pinned.is_none(), "uri must not pin: {bad_uri}");
+        }
+    }
+
+    #[test]
+    fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
+        let (mut ws, sid) = test_workspace_with_headless_session();
+        let now = Instant::now();
+
+        {
+            let session = ws.sessions.get_mut(&sid).unwrap();
+            session.terminal.put_str(
+                "\x1b]133;A\x07$ \x1b]133;B\x07echo first\x1b]133;C\x07\r\nfirst-out\r\n\x1b]133;D;0\x07",
+            );
+            session.terminal.put_str(
+                "\x1b]133;A\x07$ \x1b]133;B\x07fail\x1b]133;C\x07\r\nsecond-out\r\n\x1b]133;D;2\x07",
+            );
+            session.command_status = session
+                .terminal
+                .latest_command_status()
+                .map(CommandStatusDto::from);
+        }
+
+        // Detach/reattach snapshot preserves latest CommandStatusDto.
+        let ServerMessage::WorkspaceSnapshot { topology, .. } = ws.build_workspace_snapshot(now)
+        else {
+            panic!("expected WorkspaceSnapshot");
+        };
+        assert_eq!(
+            topology.tabs[0].command_status,
+            Some(CommandStatusDto::Finished(Some(2)))
+        );
+
+        // Prompt navigation + CopyCommandOutput target navigated command.
+        assert!(ws.previous_prompt(sid, now).is_some());
+        assert!(ws.previous_prompt(sid, now).is_some());
+        let (update, effects) = ws.copy_command_output(sid, now);
+        assert!(update.is_some());
+        assert_eq!(
+            effects,
+            vec![HostEffectDto::SetClipboard("first-out".to_owned())]
+        );
+
+        // Stale / unknown session IDs are rejected cleanly without side effects.
+        let stale = SessionIdDto(999);
+        assert!(ws.previous_prompt(stale, now).is_none());
+        assert!(ws.next_prompt(stale, now).is_none());
+        let (stale_update, stale_effects) = ws.copy_command_output(stale, now);
+        assert!(stale_update.is_none());
+        assert!(stale_effects.is_empty());
     }
 }

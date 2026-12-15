@@ -13,11 +13,11 @@ use harbor_terminal::{
 };
 
 use crate::protocol::{
-    CellDto, ClientHello, ClientMessage, ConfigUpdateDto, ConnectMode, DirtyCellRunDto,
-    HandshakeOutcome, HostEffectDto, ImagePlacementDescriptorDto, PaneActionDto, PaneGeometryDto,
-    PaneIdDto, PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, ScrollActionDto,
-    SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
+    CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
+    DirtyCellRunDto, HandshakeOutcome, HostEffectDto, ImagePlacementDescriptorDto, PaneActionDto,
+    PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto,
+    ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
     WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
@@ -512,6 +512,11 @@ impl_enum_codec!(PaneNodeDto, "PaneNodeDto" {
     1 => Split { axis: SplitAxisDto, ratio: f32, first: Box<PaneNodeDto>, second: Box<PaneNodeDto> },
 });
 
+impl_enum_codec!(CommandStatusDto, "CommandStatusDto" {
+    0 => Running,
+    1 => Finished(Option<i32>),
+});
+
 impl_struct_codec!(TabSummaryDto {
     id: TabIdDto,
     title: String,
@@ -519,6 +524,7 @@ impl_struct_codec!(TabSummaryDto {
     maximized_pane: Option<PaneIdDto>,
     unread: bool,
     working_directory: Option<String>,
+    command_status: Option<CommandStatusDto>,
     tree: PaneNodeDto,
 });
 
@@ -922,6 +928,9 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     16 => Ping { seq: u64 },
     17 => SetPaneGeometry(Vec<PaneGeometryDto>),
     18 => RequestImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64 },
+    19 => PreviousPrompt { session_id: SessionIdDto },
+    20 => NextPrompt { session_id: SessionIdDto },
+    21 => CopyCommandOutput { session_id: SessionIdDto },
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {
