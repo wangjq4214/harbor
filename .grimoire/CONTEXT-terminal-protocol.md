@@ -56,3 +56,11 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Terminal
   - references Content Anchor
   - references Local IPC Transport
+
+### Shell Integration Workflows
+- **Definition:** Primary-buffer bounded OSC 133 command-anchor tracking (`A`/`B`/`C`/`D`, 256-record cap via `ContentAnchor`), prompt navigation, focus/selection-first command-output highlight & copy, tab-rail/corner exit-status badge (no terminal-row rendering changes, hidden when OSC 133 absent), and split-only OSC 7 local directory inheritance for default shells (`[shell].directory` > validated local OSC 7 > fallback; `NewTab` keeps default directory) coordinated across `harbor-ipc` `PROTOCOL_VERSION` 4 ([ADR 0119](./adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md)).
+- **Relationships:**
+  - references Content Anchor
+  - references Alternate-Screen Buffer Isolation
+  - references Local IPC Transport
+  - references Application Keybindings
