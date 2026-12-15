@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0059](../../spec/0059-shell-integration-workflows.md), GitHub Issue #160, [ADR 0119](../../adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0042](../../adr/0042-content-anchors-and-buffer-specific-resize.md), [ADR 0045](../../adr/0045-gpu-independent-terminal-core-boundary.md), [ADR 0102](../../adr/0102-buffer-local-alternate-screen-ownership.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -31,12 +31,12 @@ Build a GPU-free, bounded primary-buffer command-anchor model in `harbor-termina
 
 ## Acceptance
 
-- [ ] Primary buffer records up to `256` OSC 133 command entries (`A`/`B`/`C`/`D;exit`) with oldest-first eviction and clean reset on `RIS`.
-- [ ] Alternate-screen sequences do not create, mutate, or clear primary command history.
-- [ ] Width resize/reflow preserves command prompt and output `ContentAnchor` projections; scrollback eviction invalidates evicted entries without panics or corrupt ranges.
-- [ ] `previous_prompt()` / `next_prompt()` scroll deterministically across retained commands and no-op safely when no OSC 133 markers exist.
-- [ ] `select_and_extract_command_output()` prefers navigated/selected command over latest command, sets selection over the output range, reconstructs soft-wrapped lines cleanly, and returns `None` safely on evicted/empty/unsupported sessions.
-- [ ] All tests pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal --no-default-features`.
+- [x] Primary buffer records up to `256` OSC 133 command entries (`A`/`B`/`C`/`D;exit`) with oldest-first eviction and clean reset on `RIS`.
+- [x] Alternate-screen sequences do not create, mutate, or clear primary command history.
+- [x] Width resize/reflow preserves command prompt and output `ContentAnchor` projections; scrollback eviction invalidates evicted entries without panics or corrupt ranges.
+- [x] `previous_prompt()` / `next_prompt()` scroll deterministically across retained commands and no-op safely when no OSC 133 markers exist.
+- [x] `select_and_extract_command_output()` prefers navigated/selected command over latest command, sets selection over the output range, reconstructs soft-wrapped lines cleanly, and returns `None` safely on evicted/empty/unsupported sessions.
+- [x] All tests pass under `pwsh -NoLogo -NoProfile -File scripts/dev/test_cargo.ps1 --locked -p harbor-terminal --no-default-features`.
 
 ## Out of Scope
 

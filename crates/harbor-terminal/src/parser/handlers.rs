@@ -409,12 +409,16 @@ impl VtHandler for ScreenHandler<'_> {
                     }
                 }
             },
-            Action::ShellIntegration(osc133::Action::Marker(marker)) => self
-                .output_events
-                .push(TerminalOutputEvent::ShellIntegration(marker)),
-            Action::ShellIntegration(osc133::Action::Reset) => self
-                .output_events
-                .push(TerminalOutputEvent::ShellIntegrationReset),
+            Action::ShellIntegration(osc133::Action::Marker(marker)) => {
+                self.screen.record_shell_integration_marker(marker);
+                self.output_events
+                    .push(TerminalOutputEvent::ShellIntegration(marker));
+            }
+            Action::ShellIntegration(osc133::Action::Reset) => {
+                self.screen.reset_shell_integration();
+                self.output_events
+                    .push(TerminalOutputEvent::ShellIntegrationReset);
+            }
             Action::Project(project) => self
                 .output_events
                 .push(TerminalOutputEvent::Project(project)),

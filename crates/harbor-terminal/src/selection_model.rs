@@ -162,6 +162,10 @@ pub struct SelectionModel {
     click_count: u32,
     /// Auto-scroll direction while dragging at viewport edge (None = idle).
     auto_scroll: Option<AutoScroll>,
+    /// True when a programmatic range selection intentionally covers a single cell (`anchor == cursor`).
+    allow_single_cell: bool,
+    /// True when the active selection was created programmatically by `CopyCommandOutput`.
+    command_output_selection: bool,
     /// Deadline for the next auto-scroll tick (rate-limited to AUTO_SCROLL_INTERVAL_MS).
     next_auto_scroll_at: Option<Instant>,
 }
@@ -183,6 +187,8 @@ impl SelectionModel {
             last_click_cell: None,
             click_count: 0,
             auto_scroll: None,
+            allow_single_cell: false,
+            command_output_selection: false,
             next_auto_scroll_at: None,
         }
     }
@@ -258,6 +264,8 @@ impl SelectionModel {
         }
 
         self.anchored_range = None;
+        self.allow_single_cell = false;
+        self.command_output_selection = false;
         self.dragging = true;
         SelectionOutcome::DragActive
     }
@@ -283,6 +291,8 @@ impl SelectionModel {
         let changed = sel.cursor != new_cursor;
         sel.cursor = new_cursor;
         self.anchored_range = None;
+        self.allow_single_cell = false;
+        self.command_output_selection = false;
 
         // ── Auto-scroll direction detection ────────────────
         let rows = screen.rows;
@@ -337,6 +347,8 @@ impl SelectionModel {
     pub fn clear(&mut self) {
         self.range = None;
         self.anchored_range = None;
+        self.allow_single_cell = false;
+        self.command_output_selection = false;
         self.dragging = false;
         self.stop_auto_scroll();
         self.click_count = 0;
@@ -350,12 +362,37 @@ impl SelectionModel {
         let had_selection = self.range.is_some() || self.dragging;
         self.range = None;
         self.anchored_range = None;
+        self.allow_single_cell = false;
+        self.command_output_selection = false;
         self.dragging = false;
         self.stop_auto_scroll();
         self.click_count = 0;
         self.last_click_at = None;
         self.last_click_cell = None;
         had_selection
+    }
+
+    /// Sets a programmatic inclusive selection range and commits content anchors.
+    pub(crate) fn set_anchored_range(
+        &mut self,
+        anchor: GenPos,
+        cursor: GenPos,
+        projection: &ContentProjection,
+    ) -> bool {
+        self.dragging = false;
+        self.stop_auto_scroll();
+        self.click_count = 0;
+        self.last_click_at = None;
+        self.last_click_cell = None;
+        self.granularity = SelectionGranularity::Character;
+        self.allow_single_cell = true;
+        self.command_output_selection = true;
+        self.range = Some(SelectionRange::new(anchor, cursor));
+        self.commit_anchors(projection)
+    }
+
+    pub(crate) fn is_command_output_selection(&self) -> bool {
+        self.command_output_selection && self.range.is_some()
     }
 
     /// Returns normalized [`SelectionBounds`] for the active selection, or `None`.
@@ -492,7 +529,8 @@ impl SelectionModel {
 
     /// Whether the current selection range is zero-width (anchor == cursor).
     pub fn is_range_empty(&self) -> bool {
-        self.range.is_some_and(|sel| sel.anchor == sel.cursor)
+        self.range
+            .is_some_and(|sel| sel.anchor == sel.cursor && !self.allow_single_cell)
     }
 
     /// Whether a selection is active.

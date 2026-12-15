@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::NormalBuf;
+use crate::command_tracker::CommandTracker;
 use crate::content_anchor::{Affinity, ContentAnchor, ContentProjection};
 use crate::primary_reflow::{
     CursorRetention, PreparationError, PreparedPrimaryResize, PreparedProjection, ReflowViewport,
@@ -37,6 +38,7 @@ struct RoleBuffers {
     projection: ContentProjection,
     cursor: CursorEngine,
     review_anchor: Option<ContentAnchor>,
+    command_tracker: Option<CommandTracker>,
     rectangular_selection: Option<RectangularSelectionProjection>,
 }
 
@@ -44,6 +46,7 @@ struct RoleBuffers {
 pub(super) struct PreparedBufferResize {
     pub(super) normal: NormalBuf,
     pub(super) review_anchor: Option<ContentAnchor>,
+    pub(super) command_tracker: Option<CommandTracker>,
     pub(super) cursor: CursorEngine,
     pub(super) pen_state: PenState,
     pub(super) hyperlinks: HyperlinkRegistry,
@@ -450,6 +453,7 @@ impl BufferState {
             projection,
             cursor,
             review_anchor,
+            command_tracker,
             rectangular_selection,
         } = self.prepare_role_buffers(role, rows, cols, viewport, limits, normal_source)?;
         normal.mark_all_dirty();
@@ -479,6 +483,7 @@ impl BufferState {
         Ok(PreparedBufferResize {
             normal,
             review_anchor,
+            command_tracker,
             cursor,
             pen_state,
             hyperlinks,
@@ -526,11 +531,17 @@ impl BufferState {
                     .filter(|anchor| projection.resolve_selection(*anchor).is_some())
                     .or_else(|| projection.oldest_anchor())
             };
+            let command_tracker =
+                (!self.is_alternate && !self.command_tracker.is_empty()).then(|| {
+                    self.command_tracker
+                        .reprojected(&self.anchor_mutations, &projection)
+                });
             return Ok(RoleBuffers {
                 normal,
                 projection,
                 cursor: (*self.cursor).clone(),
                 review_anchor,
+                command_tracker,
                 rectangular_selection: None,
             });
         }
@@ -574,11 +585,16 @@ impl BufferState {
             }
             PreparedProjection::Absent | PreparedProjection::Invalid => None,
         };
+        let command_tracker = (!self.is_alternate && !self.command_tracker.is_empty()).then(|| {
+            self.command_tracker
+                .reprojected(&self.anchor_mutations, &projection)
+        });
         Ok(RoleBuffers {
             normal,
             projection,
             cursor,
             review_anchor,
+            command_tracker,
             rectangular_selection: None,
         })
     }
@@ -645,6 +661,7 @@ impl BufferState {
             projection,
             cursor,
             review_anchor: None,
+            command_tracker: None,
             rectangular_selection,
         })
     }

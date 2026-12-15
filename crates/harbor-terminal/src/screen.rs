@@ -26,9 +26,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use self::default_colors::DefaultColors;
+use crate::command_tracker::CommandTracker;
 #[cfg(test)]
 use crate::content_anchor::Affinity;
-use crate::content_anchor::{AnchorMutation, AnchorMutationBatch, ContentAnchor};
+use crate::content_anchor::{
+    AnchorMutation, AnchorMutationBatch, ContentAnchor, ContentProjection,
+};
 use crate::graphics::placement::{PlacementAnchor, PlacementEntry, PlacementModel};
 use crate::graphics::{
     CursorMovement, DecodedImage, DeleteSelector, GraphicsAction, ImagePlacementDescriptor,
@@ -39,7 +42,7 @@ use crate::logical_content::LogicalAtomOffset;
 use crate::primary_reflow::{PreparationError, PreparedPrimaryResize, ReflowViewport};
 use crate::revision::{Revision, Revisioned};
 use crate::selection_model::GenPos;
-use crate::{DirtyRange, InputModes, NormalBuf};
+use crate::{CommandStatus, DirtyRange, InputModes, NormalBuf, ShellIntegrationMarker};
 use harbor_parser::Params;
 
 use self::cursor::CursorEngine;
@@ -849,6 +852,109 @@ impl Screen {
         }
     }
 
+    // ── shell integration command anchors ──────────────────────────────
+
+    fn primary_buffer(&self) -> &BufferState {
+        self.saved_primary.as_deref().unwrap_or(&self.active)
+    }
+
+    /// Returns the latest primary-buffer command status observed via OSC 133 (`C` / `D`).
+    pub fn latest_command_status(&self) -> Option<CommandStatus> {
+        self.primary_buffer().command_tracker.latest_status()
+    }
+
+    pub(crate) fn record_shell_integration_marker(&mut self, marker: ShellIntegrationMarker) {
+        if self.active.is_alternate {
+            return;
+        }
+        let cursor_pos = self.active.live_cursor_position();
+        let pending_wrap = self.active.cursor.modes.pending_wrap;
+        let cursor_anchor = self
+            .content_projection()
+            .ok()
+            .and_then(|projection| projection.cursor_anchor(cursor_pos, pending_wrap));
+        let mutation_len = self.active.anchor_mutations.len();
+        self.active
+            .command_tracker
+            .record_marker(marker, cursor_anchor, mutation_len);
+    }
+
+    pub(crate) fn reset_shell_integration(&mut self) {
+        if self.active.is_alternate {
+            return;
+        }
+        self.active.command_tracker.reset();
+    }
+
+    fn scroll_to_command_anchor(
+        &mut self,
+        projection: &ContentProjection,
+        anchor: ContentAnchor,
+    ) -> bool {
+        let Some(projected) = projection.resolve_cursor(anchor) else {
+            return false;
+        };
+        let live_top = self.active.normal.live_top_generation();
+        let target_offset = usize::try_from(live_top.saturating_sub(projected.pos.generation))
+            .ok()
+            .map_or(0, |offset| offset.min(self.active.normal.scroll_count()));
+        let before_offset = self.active.normal.view_offset();
+        self.active.normal.set_view_offset(target_offset);
+        self.sync_review_anchor();
+        self.active.normal.view_offset() != before_offset
+    }
+
+    pub(crate) fn previous_prompt(&mut self) -> bool {
+        if self.active.is_alternate {
+            return false;
+        }
+        let Ok(projection) = self.content_projection() else {
+            return false;
+        };
+        let live_cursor = self.active.live_cursor_position();
+        let Some((anchor, focus_changed)) = self
+            .active
+            .command_tracker
+            .navigate_previous(&projection, live_cursor)
+        else {
+            return false;
+        };
+        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
+        focus_changed || scrolled
+    }
+
+    pub(crate) fn next_prompt(&mut self) -> bool {
+        if self.active.is_alternate {
+            return false;
+        }
+        let Ok(projection) = self.content_projection() else {
+            return false;
+        };
+        let Some((anchor, focus_changed)) = self.active.command_tracker.navigate_next() else {
+            return false;
+        };
+        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
+        focus_changed || scrolled
+    }
+
+    pub(crate) fn resolve_command_output_range(
+        &self,
+        selection: Option<SelectionBounds>,
+    ) -> Option<(GenPos, GenPos)> {
+        if self.active.is_alternate {
+            return None;
+        }
+        let projection = self.content_projection().ok()?;
+        let live_cursor = self.active.live_cursor_position();
+        let live_pending_wrap = self.active.cursor.modes.pending_wrap;
+        self.active.command_tracker.resolve_output_range(
+            &projection,
+            selection,
+            live_cursor,
+            live_pending_wrap,
+        )
+    }
+
     // ── dirty tracking ─────────────────────────────────────────────────
 
     pub fn dirty_rows(&self) -> Vec<usize> {
@@ -1219,6 +1325,15 @@ impl Screen {
             self.active.cursor.clear_pending_wrap();
             self.active.normal.clear_scrollback();
             self.active.review_anchor = None;
+            if !self.active.is_alternate && !self.active.command_tracker.is_empty() {
+                if let Ok(projection) = self.content_projection() {
+                    self.active.command_tracker.prune_to_projection(&projection);
+                } else {
+                    self.active
+                        .command_tracker
+                        .clear_records_preserving_status();
+                }
+            }
             self.prune_evicted_placements();
             return;
         }
@@ -1746,6 +1861,7 @@ impl Screen {
         self.active.cursor.reset(rows, cols);
         self.active.pen_state.reset(cols);
         self.active.hyperlinks.clear();
+        self.active.command_tracker.reset();
         self.clear_graphics();
         self.mark_all_dirty();
     }
@@ -1791,6 +1907,7 @@ pub(in crate::screen) struct BufferState {
     pub(in crate::screen) normal: Revisioned<NormalBuf>,
     pub(in crate::screen) anchor_mutations: AnchorMutationBatch,
     pub(in crate::screen) review_anchor: Option<ContentAnchor>,
+    pub(in crate::screen) command_tracker: CommandTracker,
     pub(in crate::screen) external_anchor_interest: bool,
     pub(in crate::screen) cursor: Revisioned<CursorEngine>,
     pub(in crate::screen) pen_state: PenState,
@@ -1832,6 +1949,7 @@ impl BufferState {
             normal: NormalBuf::with_history_limits(rows, cols, limits).into(),
             anchor_mutations: AnchorMutationBatch::default(),
             review_anchor: None,
+            command_tracker: CommandTracker::default(),
             external_anchor_interest: false,
             cursor: CursorEngine::new(rows, cols).into(),
             pen_state: PenState::new(cols),
@@ -1855,6 +1973,9 @@ impl BufferState {
         self.pen_state = prepared.pen_state;
         self.hyperlinks = prepared.hyperlinks;
         self.review_anchor = prepared.review_anchor;
+        if let Some(command_tracker) = prepared.command_tracker {
+            self.command_tracker = command_tracker;
+        }
         self.anchor_mutations = AnchorMutationBatch::default();
         if self.is_alternate {
             self.placements

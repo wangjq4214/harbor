@@ -2,6 +2,7 @@
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;
 
+mod command_tracker;
 mod configuration;
 mod content_anchor;
 #[cfg(all(test, not(feature = "renderer")))]
@@ -77,8 +78,8 @@ use std::io::{Read, Write};
 use std::time::Instant;
 pub use types::{ClipboardDelivery, ClipboardWrite};
 pub use types::{
-    FrameDemand, Preedit, RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent,
-    TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
+    CommandStatus, FrameDemand, Preedit, RenderTarget, ShellIntegrationMarker, TerminalAppearance,
+    TerminalEvent, TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
     TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalOutputEvent,
     TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
 };
@@ -822,6 +823,61 @@ impl Terminal {
         self.clear_scroll_snap_on_release(&outcome);
         outcome.clipboard_text = Some(text);
         outcome
+    }
+
+    // ── shell integration workflows ───────────────────────────────────
+
+    /// Returns the latest primary-buffer command execution/exit status observed via OSC 133.
+    pub fn latest_command_status(&self) -> Option<CommandStatus> {
+        self.screen.latest_command_status()
+    }
+
+    /// Navigates focus to the previous retained primary-buffer prompt and scrolls to reveal it.
+    pub fn previous_prompt(&mut self) -> bool {
+        let changed = self.screen.previous_prompt();
+        if changed {
+            self.io
+                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        }
+        changed
+    }
+
+    /// Navigates focus to the next retained primary-buffer prompt and scrolls to reveal it.
+    pub fn next_prompt(&mut self) -> bool {
+        let changed = self.screen.next_prompt();
+        if changed {
+            self.io
+                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        }
+        changed
+    }
+
+    /// Resolves the target command's output (navigated/selected first, else latest),
+    /// selects/highlights it in the viewport, and returns its reflow-normalized text.
+    pub fn select_and_extract_command_output(&mut self) -> Option<String> {
+        let user_selection = (!self.pointer.is_command_output_selection())
+            .then(|| self.pointer.bounds())
+            .flatten();
+        let (start, end) = self.screen.resolve_command_output_range(user_selection)?;
+        let (start_pos, end_pos) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let bounds = SelectionBounds {
+            start_row: start_pos.generation,
+            start_col: start_pos.col,
+            end_row: end_pos.generation,
+            end_col: end_pos.col,
+        };
+        let text = self.screen.selected_text(bounds);
+        if text.is_empty() {
+            return None;
+        }
+        if !self.pointer.select_range(&self.screen, start_pos, end_pos) {
+            return None;
+        }
+        Some(text)
     }
 
     // ── viewport scroll ───────────────────────────────────────────────

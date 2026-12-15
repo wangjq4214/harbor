@@ -712,6 +712,20 @@ impl PointerInteraction {
         changed
     }
 
+    pub(crate) fn select_range(&mut self, screen: &Screen, anchor: GenPos, cursor: GenPos) -> bool {
+        let Ok(projection) = screen.content_projection() else {
+            return false;
+        };
+        self.capture.queue_local_release();
+        self.capture.mouse_buttons = 0;
+        self.selection
+            .set_anchored_range(anchor, cursor, &projection)
+    }
+
+    pub(crate) fn is_command_output_selection(&self) -> bool {
+        self.selection.is_command_output_selection()
+    }
+
     pub fn tick(&mut self, screen: &mut Screen, now: Instant) -> bool {
         let Some((direction, cursor)) = self.selection.compute_auto_scroll_cursor_for_scroll(
             now,
