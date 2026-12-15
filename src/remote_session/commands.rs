@@ -274,6 +274,27 @@ impl RemoteSessionCoordinator {
                         });
                     }
                 }
+                AppCommand::PreviousPrompt
+                | AppCommand::NextPrompt
+                | AppCommand::CopyCommandOutput => {
+                    if let Some(sid) = self.panes.active_session_id() {
+                        let msg = match request.command {
+                            AppCommand::PreviousPrompt => {
+                                ClientMessage::PreviousPrompt { session_id: sid }
+                            }
+                            AppCommand::NextPrompt => ClientMessage::NextPrompt { session_id: sid },
+                            AppCommand::CopyCommandOutput => {
+                                ClientMessage::CopyCommandOutput { session_id: sid }
+                            }
+                            _ => unreachable!(),
+                        };
+                        self.ipc.send(&msg);
+                        if from_palette {
+                            self.workspace_ui
+                                .report_palette_result(request.command, Ok(()));
+                        }
+                    }
+                }
                 AppCommand::SearchOpen => {
                     if let Some(sid) = self.panes.active_session_id() {
                         self.workspace_ui.open_search(SessionId(sid.0));

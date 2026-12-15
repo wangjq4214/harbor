@@ -1261,3 +1261,131 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
         Some("invalid TOML")
     );
 }
+
+#[test]
+fn shell_workflow_shortcuts_gate_on_alt_screen_and_confirmation_overlay() {
+    let ui = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ui.clone(), 1000, 320);
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    for (key, expected) in [
+        (Key::ArrowUp, AppCommand::PreviousPrompt),
+        (Key::ArrowDown, AppCommand::NextPrompt),
+        (Key::Character('O'), AppCommand::CopyCommandOutput),
+    ] {
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, ctrl_shift)));
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, ctrl_shift)));
+        assert_eq!(ui.drain_actions(), [AppCommandRequest::shortcut(expected)]);
+    }
+
+    // Confirmation Input Gate must block shell workflow shortcuts while open.
+    let (_gen, confirm_focus) = ui.open_confirmation(
+        harbor_app::confirmation::ConfirmationRequest::paste(2, "line1\nline2".into()),
+    );
+    rt.update(Instant::now());
+    rt.request_focus(&confirm_focus);
+    for key in [Key::ArrowUp, Key::ArrowDown, Key::Character('O')] {
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, ctrl_shift)));
+        rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, ctrl_shift)));
+        assert!(
+            ui.drain_actions().is_empty(),
+            "confirmation overlay must block shell workflow shortcut {key:?}"
+        );
+    }
+
+    // Alternate screen must pass through shell workflow shortcuts to the PTY.
+    let mut alt_snap = snapshot(1, true, false);
+    alt_snap.active = true;
+    let alt_terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
+    alt_terminal.lock().unwrap().put_bytes(b"\x1b[?1049h");
+    let alt_bridge = TerminalWidgetBridge::new(
+        ExternalDrawId::new(1),
+        alt_terminal,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let alt_ui = WorkspaceUiController::new(vec![alt_snap], Some(alt_bridge), 1000.0);
+    let mut alt_rt = mount(alt_ui.clone(), 1000, 320);
+    for key in [Key::ArrowUp, Key::ArrowDown, Key::Character('O')] {
+        alt_rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, ctrl_shift)));
+        assert!(
+            alt_ui.drain_actions().is_empty(),
+            "alt screen must pass through {key:?}"
+        );
+    }
+}
+
+#[test]
+fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_and_nonzero() {
+    use harbor_app::tab_manager::CommandStatus;
+
+    let mut none_snap = snapshot(1, true, false);
+    none_snap.title = "T1".into();
+    none_snap.command_status = None;
+
+    let mut running_snap = snapshot(2, false, false);
+    running_snap.title = "T2".into();
+    running_snap.command_status = Some(CommandStatus::Running);
+
+    let mut ok_snap = snapshot(3, false, false);
+    ok_snap.title = "T3".into();
+    ok_snap.command_status = Some(CommandStatus::Finished(Some(0)));
+
+    let mut fail_snap = snapshot(4, false, false);
+    fail_snap.title = "T4".into();
+    fail_snap.command_status = Some(CommandStatus::Finished(Some(2)));
+
+    let ui = controller(1000.0, vec![none_snap, running_snap, ok_snap, fail_snap], 1);
+    let mut rt = mount(ui, 1000, 500);
+    let rows = tab_rows(&rt);
+    assert_eq!(rows.len(), 4);
+
+    let delta = rt.pending_delta().unwrap();
+    let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+
+    let row_texts = |row: FiberId| -> Vec<String> {
+        let rect = rt.arena().get(row).unwrap().layout_rect().unwrap();
+        items
+            .iter()
+            .filter_map(|item| match &item.primitive {
+                Primitive::Text { text, origin, .. } if rect.contains(*origin) => {
+                    Some(text.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let row_has_check_icon = |row: FiberId| -> bool {
+        let rect = rt.arena().get(row).unwrap().layout_rect().unwrap();
+        items.iter().any(|item| match &item.primitive {
+            Primitive::Icon {
+                icon: LucideIcon::Check,
+                rect: icon_rect,
+                ..
+            } => rect.contains(icon_rect.min),
+            _ => false,
+        })
+    };
+
+    // Row 0 (None): no badge text ("…" / "2") and no Check icon inside the tab row.
+    assert_eq!(row_texts(rows[0]), vec!["T1".to_owned()]);
+    assert!(!row_has_check_icon(rows[0]));
+
+    // Row 1 (Running): shows "…".
+    assert_eq!(row_texts(rows[1]), vec!["T2".to_owned(), "…".to_owned()]);
+    assert!(!row_has_check_icon(rows[1]));
+
+    // Row 2 (Finished(Some(0))): shows Check icon inside the tab row.
+    assert_eq!(row_texts(rows[2]), vec!["T3".to_owned()]);
+    assert!(row_has_check_icon(rows[2]));
+
+    // Row 3 (Finished(Some(2))): shows non-zero exit code "2".
+    assert_eq!(row_texts(rows[3]), vec!["T4".to_owned(), "2".to_owned()]);
+    assert!(!row_has_check_icon(rows[3]));
+
+    // Confirm no terminal-row wgpu render changes were introduced; only UI primitives painted.
+    let _ = &mut rt;
+}

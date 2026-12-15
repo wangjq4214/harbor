@@ -297,6 +297,7 @@ mod tests {
             draw_id: ExternalDrawId::new(1),
             working_directory: None,
             shell_integration: None,
+            command_status: None,
             active: true,
         }];
         let bridge = TerminalWidgetBridge::new(

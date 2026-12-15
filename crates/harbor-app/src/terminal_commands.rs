@@ -16,6 +16,22 @@ impl TabManager {
             AppCommand::PageDown => Ok(terminal.command_page_down()),
             AppCommand::ScrollToTop => Ok(terminal.command_scroll_to_top()),
             AppCommand::ScrollToBottom => Ok(terminal.command_scroll_to_bottom()),
+            AppCommand::PreviousPrompt => Ok(TerminalEventOutcome {
+                redraw: terminal.previous_prompt(),
+                ..TerminalEventOutcome::default()
+            }),
+            AppCommand::NextPrompt => Ok(TerminalEventOutcome {
+                redraw: terminal.next_prompt(),
+                ..TerminalEventOutcome::default()
+            }),
+            AppCommand::CopyCommandOutput => {
+                let text = terminal.select_and_extract_command_output();
+                Ok(TerminalEventOutcome {
+                    redraw: text.is_some(),
+                    clipboard_text: text,
+                    ..TerminalEventOutcome::default()
+                })
+            }
             _ => Err("Not a terminal operation"),
         }
     }

@@ -229,6 +229,7 @@ impl TabManager {
             shell_fallback: resources.shell_fallback.clone(),
             working_directory: None,
             shell_integration: None,
+            command_status: None,
             unread: false,
             terminal: Arc::clone(&resources.terminal),
             bridge: resources.bridge.clone(),

@@ -357,6 +357,9 @@ fn command_outcome(command: AppCommand, bridge: &TerminalWidgetBridge) -> Action
         | AppCommand::PageDown
         | AppCommand::ScrollToTop
         | AppCommand::ScrollToBottom
+        | AppCommand::PreviousPrompt
+        | AppCommand::NextPrompt
+        | AppCommand::CopyCommandOutput
             if bridge.is_alt_screen() =>
         {
             ActionOutcome::PassThrough

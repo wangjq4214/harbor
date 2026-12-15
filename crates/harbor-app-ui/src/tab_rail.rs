@@ -2,11 +2,11 @@
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
-    tab_manager::TabSnapshot,
+    tab_manager::{CommandStatus, TabSnapshot},
     tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
+    Align, Alignment2D, Axis, BorderRadius, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
     ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher,
     Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
     LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
@@ -89,6 +89,7 @@ fn tab_row(
     let title = snapshot.title.clone();
     let compact = presentation == RailPresentation::Compact;
     let unread = snapshot.unread;
+    let command_status = snapshot.command_status;
     let icon = if unread {
         LucideIcon::Dot
     } else {
@@ -115,6 +116,11 @@ fn tab_row(
                                         Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(color).expect("valid color");
                                     }
                                 }
+                                if let Some(status) = command_status {
+                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
+                                        Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color)).expect("valid color");
+                                    }
+                                }
                             }
                         }
                     }
@@ -126,8 +132,15 @@ fn tab_row(
                         Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
                     }
                     Expanded::new() => {
-                        DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
-                            TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
+                        Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                            Expanded::new() => {
+                                DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
+                                    TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
+                                }
+                            }
+                            if let Some(status) = command_status {
+                                command_status_badge(status, color);
+                            }
                         }
                     }
                     close_tab_button(cx, id, state, dispatcher.clone());
@@ -217,4 +230,56 @@ fn close_tab_button(
                 })
                 .on_click(move |_| dispatcher.dispatch(AppCommandRequest::close_rail(id))),
         )
+}
+
+fn command_status_color(status: CommandStatus, base_foreground: Color) -> Color {
+    match status {
+        CommandStatus::Running => Color {
+            r: 0.45,
+            g: 0.78,
+            b: 1.0,
+            a: 1.0,
+        },
+        CommandStatus::Finished(Some(0)) => Color {
+            r: 0.46,
+            g: 0.86,
+            b: 0.62,
+            a: 1.0,
+        },
+        CommandStatus::Finished(Some(_)) => Color {
+            r: 1.0,
+            g: 0.52,
+            b: 0.48,
+            a: 1.0,
+        },
+        CommandStatus::Finished(None) => Color {
+            a: 0.72,
+            ..base_foreground
+        },
+    }
+}
+
+fn command_status_badge(status: CommandStatus, base_foreground: Color) -> View {
+    let fg = command_status_color(status, base_foreground);
+    let decoration = BoxDecoration::new()
+        .try_color(Color { a: 0.14, ..fg })
+        .expect("valid status badge color")
+        .border_radius(BorderRadius::all(4.0).expect("valid status badge radius"));
+    let label = match status {
+        CommandStatus::Running => Some("…".to_owned()),
+        CommandStatus::Finished(Some(0)) => None,
+        CommandStatus::Finished(Some(code)) => Some(code.to_string()),
+        CommandStatus::Finished(None) => Some("•".to_owned()),
+    };
+    harbor_widget::view! {
+        DecoratedBox::new(decoration) => {
+            Padding::new(Insets { top: 1.0, right: 4.0, bottom: 1.0, left: 4.0 }) => {
+                if let Some(text) = label {
+                    TextLabel::new(text).foreground(fg).expect("valid status badge color");
+                } else {
+                    Icon::new(LucideIcon::Check).size(12.0).expect("valid status icon size").foreground(fg).expect("valid status badge color");
+                }
+            }
+        }
+    }
 }

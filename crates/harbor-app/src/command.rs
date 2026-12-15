@@ -40,6 +40,9 @@ pub enum AppCommand {
     PageDown,
     ScrollToTop,
     ScrollToBottom,
+    PreviousPrompt,
+    NextPrompt,
+    CopyCommandOutput,
     SearchOpen,
     SearchClose,
     SearchNext,
@@ -360,6 +363,27 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             chord(Key::End, false, false),
             true,
         ),
+        descriptor(
+            "shell.previous-prompt",
+            "Previous prompt",
+            AppCommand::PreviousPrompt,
+            chord(Key::ArrowUp, true, true),
+            true,
+        ),
+        descriptor(
+            "shell.next-prompt",
+            "Next prompt",
+            AppCommand::NextPrompt,
+            chord(Key::ArrowDown, true, true),
+            true,
+        ),
+        descriptor(
+            "shell.copy-command-output",
+            "Copy command output",
+            AppCommand::CopyCommandOutput,
+            chord(Key::Character('o'), true, true),
+            true,
+        ),
     ]);
     entries.extend([
         descriptor(
@@ -636,6 +660,14 @@ pub fn command_availability(
                 Ok(())
             }
         }
+        AppCommand::PreviousPrompt | AppCommand::NextPrompt | AppCommand::CopyCommandOutput => {
+            active.ok_or("No active terminal")?;
+            if context.alternate_screen {
+                Err("Shell integration workflows are unavailable in the alternate screen")
+            } else {
+                Ok(())
+            }
+        }
         AppCommand::SearchClose | AppCommand::SearchNext | AppCommand::SearchPrevious => {
             active.ok_or("No active terminal")?;
             context.search_open.then_some(()).ok_or("Search is closed")
@@ -748,7 +780,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 35);
+        assert_eq!(registry.len(), 38);
         assert_eq!(
             registry
                 .iter()
@@ -983,5 +1015,69 @@ mod tests {
         assert!(validated.bindings().any(|(key, cmd)| {
             key == chord(Key::F5, true, true) && cmd == AppCommand::ReloadConfiguration
         }));
+    }
+
+    #[test]
+    fn shell_workflow_commands_are_registered_configurable_and_gated_by_alt_screen() {
+        let defaults = validate_keybindings(&RawKeybindings::default()).unwrap();
+        let expected = [
+            (
+                "shell.previous-prompt",
+                "Previous prompt",
+                AppCommand::PreviousPrompt,
+                chord(Key::ArrowUp, true, true),
+            ),
+            (
+                "shell.next-prompt",
+                "Next prompt",
+                AppCommand::NextPrompt,
+                chord(Key::ArrowDown, true, true),
+            ),
+            (
+                "shell.copy-command-output",
+                "Copy command output",
+                AppCommand::CopyCommandOutput,
+                chord(Key::Character('o'), true, true),
+            ),
+        ];
+
+        for (id, label, command, default_chord) in expected {
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == command)
+                .expect("shell workflow command must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(palette_command_supported(command));
+            assert!(defaults.bindings().any(|b| b == (default_chord, command)));
+
+            let overridden =
+                validate_keybindings(&raw(vec![(id, vec![binding(&["alt"], "k")])])).unwrap();
+            assert!(overridden.bindings().any(|b| b
+                == (
+                    KeyChord::new(
+                        Key::Character('k'),
+                        Modifiers {
+                            alt: true,
+                            ..Modifiers::default()
+                        },
+                    ),
+                    command
+                )));
+            assert!(!overridden.bindings().any(|b| b == (default_chord, command)));
+
+            assert!(
+                command_availability(
+                    command,
+                    &[],
+                    CommandContext {
+                        alternate_screen: false,
+                        search_open: false,
+                    },
+                )
+                .is_err()
+            );
+        }
     }
 }

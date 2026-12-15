@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
+pub use harbor_terminal::CommandStatus;
 use harbor_terminal::{
     ClipboardDelivery, ClipboardWrite, ShellIntegrationMarker, Terminal, TerminalOutputEvent,
     TerminalSize, WorkingDirectoryMetadata,
@@ -152,6 +153,7 @@ struct TerminalSession {
     shell_fallback: String,
     working_directory: Option<WorkingDirectoryMetadata>,
     shell_integration: Option<ShellIntegrationMarker>,
+    command_status: Option<CommandStatus>,
     unread: bool,
     terminal: Arc<Mutex<Terminal>>,
     // One projection per session (mirrored sessions are out of scope).
@@ -196,6 +198,7 @@ pub struct TabSnapshot {
     pub title: String,
     pub working_directory: Option<WorkingDirectoryMetadata>,
     pub shell_integration: Option<ShellIntegrationMarker>,
+    pub command_status: Option<CommandStatus>,
     pub unread: bool,
     pub draw_id: ExternalDrawId,
     pub active: bool,
@@ -210,6 +213,11 @@ impl TabSnapshot {
     /// Returns the latest validated OSC 133 marker retained for this tab.
     pub const fn shell_integration(&self) -> Option<ShellIntegrationMarker> {
         self.shell_integration
+    }
+
+    /// Returns the latest primary-buffer OSC 133 command status retained for this tab.
+    pub const fn command_status(&self) -> Option<CommandStatus> {
+        self.command_status
     }
 }
 
@@ -357,6 +365,7 @@ impl TabManager {
             shell_fallback: resources.shell_fallback.clone(),
             working_directory: None,
             shell_integration: None,
+            command_status: None,
             unread: false,
             terminal: Arc::clone(&resources.terminal),
             bridge: resources.bridge.clone(),
@@ -570,6 +579,7 @@ impl TabManager {
                     title: tab.title.clone(),
                     working_directory: tab.working_directory.clone(),
                     shell_integration: tab.shell_integration,
+                    command_status: tab.command_status,
                     unread: workspace.panes.iter().any(|pane| {
                         self.sessions
                             .iter()
@@ -751,11 +761,13 @@ impl TabManager {
         };
         let ingested_output = terminal.drain_pty();
         let output_events = terminal.drain_output_events();
+        let latest_command_status = terminal.latest_command_status();
         drop(terminal);
 
         let previous_title = tab.title.clone();
         let previous_working_directory = tab.working_directory.clone();
         let previous_shell_integration = tab.shell_integration;
+        let previous_command_status = tab.command_status;
         let mut clipboard_write = None;
         for event in output_events {
             match event {
@@ -768,8 +780,10 @@ impl TabManager {
                 other => tab.apply_metadata_event(other),
             }
         }
+        tab.command_status = latest_command_status;
         let metadata_changed = tab.working_directory != previous_working_directory
-            || tab.shell_integration != previous_shell_integration;
+            || tab.shell_integration != previous_shell_integration
+            || tab.command_status != previous_command_status;
         let title_changed = tab.title != previous_title;
         let unread_changed =
             !visible && ingested_output && !std::mem::replace(&mut tab.unread, true);

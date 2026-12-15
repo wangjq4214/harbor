@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0059](../../spec/0059-shell-integration-workflows.md), GitHub Issue #160, [ADR 0119](../../adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0040](../../adr/0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0111](../../adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0116](../../adr/0116-prefer-view-macro-for-application-ui-composition.md)
-**Status:** Open
+**Status:** Done
 
 ## Goal
 
@@ -30,11 +30,11 @@ Expose `PreviousPrompt`, `NextPrompt`, and `CopyCommandOutput` as configurable `
 
 ## Acceptance
 
-- [ ] `PreviousPrompt`, `NextPrompt`, and `CopyCommandOutput` are registered in `AppCommand`, executable via Command Palette and configurable `[keybindings.*]` overrides, and blocked while `Confirmation Input Gate` is active.
-- [ ] Invoking `CopyCommandOutput` highlights the resolved command output in the viewport and copies unwrapped text to the clipboard; unsupported/empty sessions degrade gracefully without error popups or corrupt clipboard writes.
-- [ ] Latest command status renders in the tab rail or subtle corner badge via `harbor_widget::view!`, distinguishes running / `0` / non-zero exit codes, and is completely hidden when OSC 133 metadata is absent.
-- [ ] Terminal-row `wgpu` cell rendering remains untouched.
-- [ ] Unit, mounted-UI, and client-server integration tests pass across `harbor-app`, `harbor-app-ui`, and root crate.
+- [x] `PreviousPrompt`, `NextPrompt`, and `CopyCommandOutput` are registered in `AppCommand`, executable via Command Palette and configurable `[keybindings.*]` overrides, and blocked while `Confirmation Input Gate` is active.
+- [x] Invoking `CopyCommandOutput` highlights the resolved command output in the viewport and copies unwrapped text to the clipboard; unsupported/empty sessions degrade gracefully without error popups or corrupt clipboard writes.
+- [x] Latest command status renders in the tab rail or subtle corner badge via `harbor_widget::view!`, distinguishes running / `0` / non-zero exit codes, and is completely hidden when OSC 133 metadata is absent.
+- [x] Terminal-row `wgpu` cell rendering remains untouched.
+- [x] Unit, mounted-UI, and client-server integration tests pass across `harbor-app`, `harbor-app-ui`, and root crate.
 
 ## Out of Scope
 
