@@ -640,7 +640,7 @@ pub(crate) fn materialize_for_fiber(
     cx: &mut BuildCx,
 ) -> (Arc<dyn AnyView>, Vec<View>, Option<Key>) {
     let mut pending = view;
-    for _ in 0..MAX_MATERIALIZATION_DEPTH {
+    for _ in 0..=MAX_MATERIALIZATION_DEPTH {
         match pending.contents {
             ViewContents::Concrete(inner) => {
                 return (inner, pending.children, pending.explicit_key);
@@ -650,13 +650,10 @@ pub(crate) fn materialize_for_fiber(
             }
         }
     }
-    match pending.contents {
-        ViewContents::Concrete(inner) => (inner, pending.children, pending.explicit_key),
-        ViewContents::Deferred { .. } => panic!(
-            "view construction exceeds {} materialization levels; a component build likely returns its own deferred description",
-            MAX_MATERIALIZATION_DEPTH
-        ),
-    }
+    panic!(
+        "view construction exceeds {} materialization levels; a component build likely returns its own deferred description",
+        MAX_MATERIALIZATION_DEPTH
+    );
 }
 
 // Re-export SizedBox from widgets module

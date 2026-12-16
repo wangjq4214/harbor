@@ -59,6 +59,23 @@ pub enum AppCommand {
     ExitHarbor,
 }
 
+impl AppCommand {
+    /// Returns true for commands that only operate on the primary buffer and
+    /// must pass through when the alternate screen is active.
+    pub fn requires_primary_screen(&self) -> bool {
+        matches!(
+            self,
+            Self::PageUp
+                | Self::PageDown
+                | Self::ScrollToTop
+                | Self::ScrollToBottom
+                | Self::PreviousPrompt
+                | Self::NextPrompt
+                | Self::CopyCommandOutput
+        )
+    }
+}
+
 /// Workspace operations; explicit focus carries the complete original binding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PaneCommand {
@@ -649,21 +666,19 @@ pub fn command_availability(
             Err("No other tab")
         }
         AppCommand::Tab(_) => active.map(|_| ()).ok_or("No active terminal"),
-        AppCommand::PageUp
-        | AppCommand::PageDown
-        | AppCommand::ScrollToTop
-        | AppCommand::ScrollToBottom => {
+        cmd if cmd.requires_primary_screen() => {
             active.ok_or("No active terminal")?;
             if context.alternate_screen {
-                Err("Scrolling is unavailable in the alternate screen")
-            } else {
-                Ok(())
-            }
-        }
-        AppCommand::PreviousPrompt | AppCommand::NextPrompt | AppCommand::CopyCommandOutput => {
-            active.ok_or("No active terminal")?;
-            if context.alternate_screen {
-                Err("Shell integration workflows are unavailable in the alternate screen")
+                if matches!(
+                    cmd,
+                    AppCommand::PreviousPrompt
+                        | AppCommand::NextPrompt
+                        | AppCommand::CopyCommandOutput
+                ) {
+                    Err("Shell integration workflows are unavailable in the alternate screen")
+                } else {
+                    Err("Scrolling is unavailable in the alternate screen")
+                }
             } else {
                 Ok(())
             }

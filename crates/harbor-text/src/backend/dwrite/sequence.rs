@@ -130,18 +130,12 @@ impl SequencePresenter {
                 outcome: SequenceOutcome::Unsupported(UnsupportedReason::InvalidRequest),
             });
         }
-        if let Some(i) = self.rasters.iter().position(|(r, _)| r == request) {
-            let entry = self.rasters.remove(i).expect("cache position");
-            let result = Arc::clone(&entry.1);
-            self.rasters.push_back(entry);
-            return result;
+        if let Some(hit) = lru_get_cloned(&mut self.rasters, request) {
+            return hit;
         }
         let key = ShapeKey::from(request);
-        let shaped = if let Some(i) = self.shapes.iter().position(|(k, _)| k == &key) {
-            let entry = self.shapes.remove(i).expect("cache position");
-            let result = entry.1.clone();
-            self.shapes.push_back(entry);
-            result
+        let shaped = if let Some(hit) = lru_get_cloned(&mut self.shapes, &key) {
+            hit
         } else {
             self.stats.shape_calls += 1;
             let result = shape(session, request, &mut self.next_face).map(Rc::new);
@@ -188,6 +182,14 @@ impl SequencePresenter {
             .push_back((request.clone(), Arc::clone(&result)));
         result
     }
+}
+
+fn lru_get_cloned<K: PartialEq, V: Clone>(deque: &mut VecDeque<(K, V)>, key: &K) -> Option<V> {
+    let i = deque.iter().position(|(k, _)| k == key)?;
+    let entry = deque.remove(i).expect("cache position");
+    let value = entry.1.clone();
+    deque.push_back(entry);
+    Some(value)
 }
 fn pixel_bytes(p: &SequencePresentation) -> usize {
     match &p.outcome {
@@ -434,14 +436,9 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
         let family = face
             .cast::<IDWriteFontFace3>()
             .and_then(|f| unsafe { f.GetFamilyNames() })
-            .and_then(|s| {
-                let len = unsafe { s.GetStringLength(0)? };
-                let mut text = vec![0; len as usize + 1];
-                unsafe {
-                    s.GetString(0, &mut text)?;
-                }
-                Ok(String::from_utf16_lossy(&text[..len as usize]))
-            })
+            .ok()
+            .and_then(|s| super::localized_string(&s).ok())
+            .map(|wide| super::string_from_wide(&wide))
             .unwrap_or_default();
         let mut image_formats = 0;
         if let Ok(f) = face.cast::<IDWriteFontFace4>() {
@@ -656,6 +653,46 @@ impl Offscreen {
         request: &SequenceRequest,
         color: bool,
     ) -> Result<(CompleteKind, PresentationTile), UnsupportedReason> {
+        let (commands, any_color, formats) = self.record_command_list(shaped, request, color)?;
+        // D2D computes bounds for the actual translated color operations,
+        // including paint trees and negative bearings. Do not infer color
+        // bounds from the base glyph's monochrome outline or cell width.
+        let bounds = unsafe { self.context.GetImageLocalBounds(&commands) }
+            .map_err(|_| UnsupportedReason::NativeFailure)?;
+        let left = bounds.left.floor() - 1.0;
+        let top = bounds.top.floor() - 1.0;
+        let width = bounds.right.ceil() + 1.0 - left;
+        let height = bounds.bottom.ceil() + 1.0 - top;
+        if ![left, top, width, height].iter().all(|v| v.is_finite())
+            || width <= 0.0
+            || height <= 0.0
+            || width > SEQUENCE_TILE_SIDE as f32
+            || height > SEQUENCE_TILE_SIDE as f32
+        {
+            return Err(UnsupportedReason::RasterLimit);
+        }
+        self.render_to_target(&commands, left, top)?;
+        let tile = self.readback_and_crop(
+            formats,
+            [left as i32, top as i32],
+            request.foreground[3] == 0,
+        )?;
+        Ok((
+            if any_color {
+                CompleteKind::Color
+            } else {
+                CompleteKind::Monochrome
+            },
+            tile,
+        ))
+    }
+
+    fn record_command_list(
+        &self,
+        shaped: &ShapedUnit,
+        request: &SequenceRequest,
+        color: bool,
+    ) -> Result<(ID2D1CommandList, bool, u32), UnsupportedReason> {
         unsafe {
             let brush = self
                 .context
@@ -710,25 +747,17 @@ impl Offscreen {
             commands
                 .Close()
                 .map_err(|_| UnsupportedReason::NativeFailure)?;
-            // D2D computes bounds for the actual translated color operations,
-            // including paint trees and negative bearings. Do not infer color
-            // bounds from the base glyph's monochrome outline or cell width.
-            let bounds = self
-                .context
-                .GetImageLocalBounds(&commands)
-                .map_err(|_| UnsupportedReason::NativeFailure)?;
-            let left = bounds.left.floor() - 1.0;
-            let top = bounds.top.floor() - 1.0;
-            let width = bounds.right.ceil() + 1.0 - left;
-            let height = bounds.bottom.ceil() + 1.0 - top;
-            if ![left, top, width, height].iter().all(|v| v.is_finite())
-                || width <= 0.0
-                || height <= 0.0
-                || width > SEQUENCE_TILE_SIDE as f32
-                || height > SEQUENCE_TILE_SIDE as f32
-            {
-                return Err(UnsupportedReason::RasterLimit);
-            }
+            Ok((commands, any_color, formats))
+        }
+    }
+
+    fn render_to_target(
+        &self,
+        commands: &ID2D1CommandList,
+        left: f32,
+        top: f32,
+    ) -> Result<(), UnsupportedReason> {
+        unsafe {
             self.context.BeginDraw();
             self.context.Clear(Some(&D2D1_COLOR_F::default()));
             self.context.SetTransform(&windows_numerics::Matrix3x2 {
@@ -739,7 +768,7 @@ impl Offscreen {
                 ..Default::default()
             });
             self.context.DrawImage(
-                &commands,
+                commands,
                 None,
                 None,
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
@@ -754,7 +783,17 @@ impl Offscreen {
                 M22: 1.0,
                 ..Default::default()
             });
-            end?;
+            end
+        }
+    }
+
+    fn readback_and_crop(
+        &self,
+        formats: u32,
+        origin: [i32; 2],
+        transparent_fg: bool,
+    ) -> Result<PresentationTile, UnsupportedReason> {
+        unsafe {
             self.readback
                 .CopyFromBitmap(None, &self.target, None)
                 .map_err(|_| UnsupportedReason::NativeFailure)?;
@@ -762,25 +801,11 @@ impl Offscreen {
                 .readback
                 .Map(D2D1_MAP_OPTIONS_READ)
                 .map_err(|_| UnsupportedReason::NativeFailure)?;
-            let tile = crop(
-                mapped,
-                formats,
-                [left as i32, top as i32],
-                request.foreground[3] == 0,
-            );
+            let tile = crop(mapped, formats, origin, transparent_fg);
             self.readback
                 .Unmap()
                 .map_err(|_| UnsupportedReason::NativeFailure)?;
-            tile.map(|tile| {
-                (
-                    if any_color {
-                        CompleteKind::Color
-                    } else {
-                        CompleteKind::Monochrome
-                    },
-                    tile,
-                )
-            })
+            tile
         }
     }
     unsafe fn draw_color(

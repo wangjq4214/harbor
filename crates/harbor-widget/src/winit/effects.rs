@@ -160,13 +160,6 @@ fn apply_clipboard_effect_with<E>(
             })
         }
         ClipboardEffect::Editor(_) => Err(ClipboardEffectError::ReadUnsupported),
-        ClipboardEffect::Read => {
-            tracing::warn!(
-                operation = "read",
-                "clipboard effect deferred: host result channel is not implemented"
-            );
-            Err(ClipboardEffectError::ReadUnsupported)
-        }
     }
 }
 
@@ -296,12 +289,6 @@ mod tests {
             assert_eq!(result, Err(ClipboardEffectError::WriteFailed));
             assert_eq!(result.unwrap_err().to_string(), "clipboard write failed");
         }
-        assert_eq!(
-            apply_clipboard_effect_with(ClipboardEffect::Read, |_| -> Result<(), ()> {
-                panic!("unsupported reads must not invoke the write backend")
-            }),
-            Err(ClipboardEffectError::ReadUnsupported)
-        );
     }
 
     #[test]

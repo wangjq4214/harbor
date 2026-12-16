@@ -288,60 +288,17 @@ impl DwriteState {
         }
     }
 
-    /// Opens a configured family when usable, otherwise warns and falls back to
-    /// the existing system monospace selection policy.
-    pub(crate) fn open_primary_with_sink(
-        family: Option<&str>,
+    fn from_primary(
+        (factory, fallback, locale): (IDWriteFactory2, IDWriteFontFallback, Vec<u16>),
+        (primary_face, descriptor): (IDWriteFontFace, PrimaryDescriptor),
         size: f32,
         lifecycle: Rc<dyn FontLifecycleSink>,
+        context_label: &str,
     ) -> Result<Self> {
-        let (factory, fallback, locale) = open_factory_fallback_locale()?;
-        let mut warning = None;
-        let selected = family
-            .map(|family| select_family_primary(&factory, family))
-            .transpose();
-        let (primary_face, descriptor) = match selected {
-            Ok(Some(primary)) => primary,
-            Ok(None) => select_system_primary(&factory)?,
-            Err(error) => {
-                tracing::warn!(family, %error, "configured font family unavailable; using system primary");
-                warning = Some(format!(
-                    "configured font family {} unavailable; using system primary: {error}",
-                    family.unwrap_or_default()
-                ));
-                select_system_primary(&factory)?
-            }
-        };
         let primary_metrics = font_metrics_from_face(&primary_face, size)
-            .context("measure DirectWrite primary face")?;
+            .with_context(|| format!("measure {context_label}"))?;
         let faces = NativeFaceRegistry::with_primary(primary_face)
-            .context("register DirectWrite primary face")?;
-        let mut state = Self::from_session(
-            DirectWriteSession {
-                factory,
-                fallback,
-                descriptor,
-                faces: Rc::new(RefCell::new(faces)),
-                locale,
-                lifecycle,
-            },
-            primary_metrics,
-        );
-        state.primary_warning = warning;
-        Ok(state)
-    }
-
-    /// Open the system default UI primary face (e.g. Segoe UI) at the requested size.
-    pub(crate) fn open_system_ui_primary_with_sink(
-        size: f32,
-        lifecycle: Rc<dyn FontLifecycleSink>,
-    ) -> Result<Self> {
-        let (factory, fallback, locale) = open_factory_fallback_locale()?;
-        let (primary_face, descriptor) = select_system_ui_primary(&factory)?;
-        let primary_metrics = font_metrics_from_face(&primary_face, size)
-            .context("measure DirectWrite system UI primary face")?;
-        let faces = NativeFaceRegistry::with_primary(primary_face)
-            .context("register DirectWrite system UI primary face")?;
+            .with_context(|| format!("register {context_label}"))?;
         Ok(Self::from_session(
             DirectWriteSession {
                 factory,
@@ -353,6 +310,52 @@ impl DwriteState {
             },
             primary_metrics,
         ))
+    }
+
+    /// Opens a configured family when usable, otherwise warns and falls back to
+    /// the existing system monospace selection policy.
+    pub(crate) fn open_primary_with_sink(
+        family: Option<&str>,
+        size: f32,
+        lifecycle: Rc<dyn FontLifecycleSink>,
+    ) -> Result<Self> {
+        let env = open_factory_fallback_locale()?;
+        let mut warning = None;
+        let selected = family
+            .map(|family| select_family_primary(&env.0, family))
+            .transpose();
+        let primary = match selected {
+            Ok(Some(primary)) => primary,
+            Ok(None) => select_system_primary(&env.0)?,
+            Err(error) => {
+                tracing::warn!(family, %error, "configured font family unavailable; using system primary");
+                warning = Some(format!(
+                    "configured font family {} unavailable; using system primary: {error}",
+                    family.unwrap_or_default()
+                ));
+                select_system_primary(&env.0)?
+            }
+        };
+        let mut state =
+            Self::from_primary(env, primary, size, lifecycle, "DirectWrite primary face")?;
+        state.primary_warning = warning;
+        Ok(state)
+    }
+
+    /// Open the system default UI primary face (e.g. Segoe UI) at the requested size.
+    pub(crate) fn open_system_ui_primary_with_sink(
+        size: f32,
+        lifecycle: Rc<dyn FontLifecycleSink>,
+    ) -> Result<Self> {
+        let env = open_factory_fallback_locale()?;
+        let primary = select_system_ui_primary(&env.0)?;
+        Self::from_primary(
+            env,
+            primary,
+            size,
+            lifecycle,
+            "DirectWrite system UI primary face",
+        )
     }
 
     /// Select a system monospace/fixed-pitch primary face and retain it.
@@ -365,23 +368,15 @@ impl DwriteState {
     pub(crate) fn open_system_primary_with_sink(
         lifecycle: Rc<dyn FontLifecycleSink>,
     ) -> Result<Self> {
-        let (factory, fallback, locale) = open_factory_fallback_locale()?;
-        let (primary_face, descriptor) = select_system_primary(&factory)?;
-        let primary_metrics = font_metrics_from_face(&primary_face, harbor_config::FONT_SIZE)
-            .context("measure DirectWrite system primary face")?;
-        let faces = NativeFaceRegistry::with_primary(primary_face)
-            .context("register DirectWrite system primary face")?;
-        Ok(Self::from_session(
-            DirectWriteSession {
-                factory,
-                fallback,
-                descriptor,
-                faces: Rc::new(RefCell::new(faces)),
-                locale,
-                lifecycle,
-            },
-            primary_metrics,
-        ))
+        let env = open_factory_fallback_locale()?;
+        let primary = select_system_primary(&env.0)?;
+        Self::from_primary(
+            env,
+            primary,
+            harbor_config::FONT_SIZE,
+            lifecycle,
+            "DirectWrite system primary face",
+        )
     }
 
     /// Open a process-private primary face from a filesystem font path.
@@ -398,32 +393,24 @@ impl DwriteState {
         path: &Path,
         lifecycle: Rc<dyn FontLifecycleSink>,
     ) -> Result<Self> {
-        let (factory, fallback, locale) = open_factory_fallback_locale().with_context(|| {
+        let env = open_factory_fallback_locale().with_context(|| {
             format!(
                 "create DirectWrite factory for configured font {}",
                 path.display()
             )
         })?;
-        let base: IDWriteFactory = factory.cast().context("cast factory for configured face")?;
+        let base: IDWriteFactory = env.0.cast().context("cast factory for configured face")?;
         let primary_face = create_face_from_path(&base, path)
             .with_context(|| format!("load configured font from {}", path.display()))?;
         let descriptor = describe_face(&primary_face)
             .with_context(|| format!("describe configured font {}", path.display()))?;
-        let primary_metrics = font_metrics_from_face(&primary_face, harbor_config::FONT_SIZE)
-            .with_context(|| format!("measure configured font {}", path.display()))?;
-        let faces = NativeFaceRegistry::with_primary(primary_face)
-            .with_context(|| format!("register configured font {}", path.display()))?;
-        Ok(Self::from_session(
-            DirectWriteSession {
-                factory,
-                fallback,
-                descriptor,
-                faces: Rc::new(RefCell::new(faces)),
-                locale,
-                lifecycle,
-            },
-            primary_metrics,
-        ))
+        Self::from_primary(
+            env,
+            (primary_face, descriptor),
+            harbor_config::FONT_SIZE,
+            lifecycle,
+            &format!("configured font {}", path.display()),
+        )
     }
 
     pub fn font_metrics(&self, size: f32) -> FontMetrics {
@@ -437,9 +424,33 @@ impl DwriteState {
     pub fn resolve<S: Into<FontStyle>>(&self, ch: char, size: f32, style: S) -> GlyphResolution {
         self.resolver.resolve(ch, size, style.into())
     }
+
+    pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.rasterizer.rasterize(key)
+    }
+
+    #[cfg(test)]
+    pub fn map_call_count(&self) -> u32 {
+        self.resolver.map_call_count()
+    }
+
+    #[cfg(test)]
+    pub fn face_count(&self) -> usize {
+        self.session.faces.borrow().len()
+    }
+
+    #[cfg(test)]
+    pub fn primary_family_name(&self) -> String {
+        string_from_wide(&self.session.descriptor.family_name)
+    }
 }
 
 impl GlyphResolver {
+    #[cfg(test)]
+    fn map_call_count(&self) -> u32 {
+        self.map_calls.get()
+    }
+
     fn resolve(&self, ch: char, size: f32, style: FontStyle) -> GlyphResolution {
         let Some(size) = FontSize::new(size) else {
             return GlyphResolution::Unavailable;
@@ -669,34 +680,6 @@ impl GlyphRasterizer {
     }
 }
 
-impl DwriteState {
-    pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        self.rasterizer.rasterize(key)
-    }
-
-    #[cfg(test)]
-    pub fn map_call_count(&self) -> u32 {
-        self.resolver.map_call_count()
-    }
-
-    #[cfg(test)]
-    pub fn face_count(&self) -> usize {
-        self.session.faces.borrow().len()
-    }
-
-    #[cfg(test)]
-    pub fn primary_family_name(&self) -> String {
-        string_from_wide(&self.session.descriptor.family_name)
-    }
-}
-
-impl GlyphResolver {
-    #[cfg(test)]
-    fn map_call_count(&self) -> u32 {
-        self.map_calls.get()
-    }
-}
-
 fn open_factory_fallback_locale() -> Result<(IDWriteFactory2, IDWriteFontFallback, Vec<u16>)> {
     let factory: IDWriteFactory = unsafe {
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).context("create DirectWrite factory")?
@@ -792,17 +775,27 @@ fn font_metrics_from_face(face: &IDWriteFontFace, size: f32) -> Result<FontMetri
         .ok_or_else(|| anyhow!("DirectWrite primary metrics contained invalid dimensions"))
 }
 
-fn select_system_primary(
-    factory: &IDWriteFactory2,
-) -> Result<(IDWriteFontFace, PrimaryDescriptor)> {
+fn system_font_collection(factory: &IDWriteFactory2) -> Result<IDWriteFontCollection> {
     let base: IDWriteFactory = factory.cast()?;
     let mut collection: Option<IDWriteFontCollection> = None;
     unsafe {
         base.GetSystemFontCollection(&mut collection, false)
             .context("GetSystemFontCollection")?;
     }
-    let collection = collection.ok_or_else(|| anyhow!("system font collection was null"))?;
+    collection.ok_or_else(|| anyhow!("system font collection was null"))
+}
 
+fn select_system_primary(
+    factory: &IDWriteFactory2,
+) -> Result<(IDWriteFontFace, PrimaryDescriptor)> {
+    select_first_usable_system_primary(factory, true)
+}
+
+fn select_first_usable_system_primary(
+    factory: &IDWriteFactory2,
+    require_monospaced: bool,
+) -> Result<(IDWriteFontFace, PrimaryDescriptor)> {
+    let collection = system_font_collection(factory)?;
     let family_count = unsafe { collection.GetFontFamilyCount() };
     let mut selected: Option<(IDWriteFontFace, PrimaryDescriptor)> = None;
 
@@ -826,12 +819,14 @@ fn select_system_primary(
             Ok(face) => face,
             Err(_) => continue,
         };
-        let face1: IDWriteFontFace1 = match face.cast() {
-            Ok(face1) => face1,
-            Err(_) => continue,
-        };
-        if !unsafe { face1.IsMonospacedFont() }.as_bool() {
-            continue;
+        if require_monospaced {
+            let face1: IDWriteFontFace1 = match face.cast() {
+                Ok(face1) => face1,
+                Err(_) => continue,
+            };
+            if !unsafe { face1.IsMonospacedFont() }.as_bool() {
+                continue;
+            }
         }
         if !matches!(glyph_index_on_face(&face, 'M'), Ok(glyph) if glyph != 0) {
             continue;
@@ -851,7 +846,13 @@ fn select_system_primary(
     }
 
     drop(collection);
-    selected.ok_or_else(|| anyhow!("no usable system monospace face"))
+    selected.ok_or_else(|| {
+        if require_monospaced {
+            anyhow!("no usable system monospace face")
+        } else {
+            anyhow!("no usable system UI face")
+        }
+    })
 }
 
 fn select_family_primary(
@@ -866,13 +867,7 @@ fn select_family_primary_inner(
     requested: &str,
     require_monospaced: bool,
 ) -> Result<(IDWriteFontFace, PrimaryDescriptor)> {
-    let base: IDWriteFactory = factory.cast()?;
-    let mut collection: Option<IDWriteFontCollection> = None;
-    unsafe {
-        base.GetSystemFontCollection(&mut collection, false)
-            .context("GetSystemFontCollection")?;
-    }
-    let collection = collection.ok_or_else(|| anyhow!("system font collection was null"))?;
+    let collection = system_font_collection(factory)?;
     let wide = requested
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -911,10 +906,7 @@ fn select_family_primary_inner(
             bail!("font family `{requested}` is not monospaced");
         }
     }
-    let mut glyphs = [0u16; 1];
-    let codepoints = [u32::from('M')];
-    unsafe { face.GetGlyphIndices(codepoints.as_ptr(), 1, glyphs.as_mut_ptr()) }?;
-    if glyphs[0] == 0 {
+    if glyph_index_on_face(&face, 'M')? == 0 {
         bail!("font family `{requested}` has no Latin primary glyph");
     }
     let descriptor = PrimaryDescriptor {
@@ -935,62 +927,7 @@ fn select_system_ui_primary(
             return Ok(primary);
         }
     }
-    select_system_fallback_ui_primary(factory)
-}
-
-fn select_system_fallback_ui_primary(
-    factory: &IDWriteFactory2,
-) -> Result<(IDWriteFontFace, PrimaryDescriptor)> {
-    let base: IDWriteFactory = factory.cast()?;
-    let mut collection: Option<IDWriteFontCollection> = None;
-    unsafe {
-        base.GetSystemFontCollection(&mut collection, false)
-            .context("GetSystemFontCollection")?;
-    }
-    let collection = collection.ok_or_else(|| anyhow!("system font collection was null"))?;
-
-    let family_count = unsafe { collection.GetFontFamilyCount() };
-    let mut selected: Option<(IDWriteFontFace, PrimaryDescriptor)> = None;
-
-    for family_index in 0..family_count {
-        let family = unsafe { collection.GetFontFamily(family_index) }
-            .with_context(|| format!("GetFontFamily({family_index})"))?;
-        let font = match unsafe {
-            family.GetFirstMatchingFont(
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-            )
-        } {
-            Ok(font) => font,
-            Err(_) => continue,
-        };
-        if unsafe { font.IsSymbolFont() }.as_bool() {
-            continue;
-        }
-        let face = match unsafe { font.CreateFontFace() } {
-            Ok(face) => face,
-            Err(_) => continue,
-        };
-        if !matches!(glyph_index_on_face(&face, 'M'), Ok(glyph) if glyph != 0) {
-            continue;
-        }
-        let family_name = match localized_family_name_from_family(&family) {
-            Ok(name) => name,
-            Err(_) => continue,
-        };
-        let descriptor = PrimaryDescriptor {
-            family_name,
-            weight: unsafe { font.GetWeight() },
-            style: unsafe { font.GetStyle() },
-            stretch: unsafe { font.GetStretch() },
-        };
-        selected = Some((face, descriptor));
-        break;
-    }
-
-    drop(collection);
-    selected.ok_or_else(|| anyhow!("no usable system UI face"))
+    select_first_usable_system_primary(factory, false)
 }
 
 #[cfg(test)]
@@ -1090,7 +1027,6 @@ fn face_fingerprint(face: &IDWriteFontFace) -> Result<FaceFingerprint> {
     })
 }
 
-#[cfg(test)]
 fn string_from_wide(wide: &[u16]) -> String {
     let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
     String::from_utf16_lossy(&wide[..end])

@@ -328,12 +328,21 @@ fn kitty_modifier_bits(modifiers: TerminalModifiers) -> u8 {
     bits
 }
 
-fn format_kitty_csi_u_key_field(code: u32, alternates: KittyAlternates) -> String {
+fn write_kitty_csi_u_key_field(out: &mut Vec<u8>, code: u32, alternates: KittyAlternates) {
+    use std::io::Write as _;
     match (alternates.shifted, alternates.base_layout) {
-        (None, None) => format!("{code}"),
-        (Some(shifted), None) => format!("{code}:{shifted}"),
-        (None, Some(base)) => format!("{code}::{base}"),
-        (Some(shifted), Some(base)) => format!("{code}:{shifted}:{base}"),
+        (None, None) => {
+            let _ = write!(out, "{code}");
+        }
+        (Some(shifted), None) => {
+            let _ = write!(out, "{code}:{shifted}");
+        }
+        (None, Some(base)) => {
+            let _ = write!(out, "{code}::{base}");
+        }
+        (Some(shifted), Some(base)) => {
+            let _ = write!(out, "{code}:{shifted}:{base}");
+        }
     }
 }
 
@@ -344,40 +353,53 @@ fn format_kitty_sequence(
     event_type_param: Option<u8>,
     text_codepoints: &[u32],
 ) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut out = Vec::with_capacity(24);
+    out.extend_from_slice(b"\x1b[");
+
     if mod_bits == 0 && event_type_param.is_none() && text_codepoints.is_empty() {
-        return match form {
+        match form {
             KittyKeyForm::CsiU(code) => {
-                format!("\x1b[{}u", format_kitty_csi_u_key_field(code, alternates)).into_bytes()
+                write_kitty_csi_u_key_field(&mut out, code, alternates);
+                out.push(b'u');
             }
-            KittyKeyForm::CsiLetter(final_byte) => vec![0x1b, b'[', final_byte],
-            KittyKeyForm::CsiTilde(num) => format!("\x1b[{num}~").into_bytes(),
-        };
+            KittyKeyForm::CsiLetter(final_byte) => out.push(final_byte),
+            KittyKeyForm::CsiTilde(num) => {
+                let _ = write!(out, "{num}~");
+            }
+        }
+        return out;
+    }
+
+    match form {
+        KittyKeyForm::CsiU(code) => write_kitty_csi_u_key_field(&mut out, code, alternates),
+        KittyKeyForm::CsiLetter(_) => out.push(b'1'),
+        KittyKeyForm::CsiTilde(num) => {
+            let _ = write!(out, "{num}");
+        }
     }
 
     let mod_val = 1 + u16::from(mod_bits);
-    let mod_ev = match event_type_param {
-        Some(ev) => format!("{mod_val}:{ev}"),
-        None => mod_val.to_string(),
-    };
-    match form {
-        KittyKeyForm::CsiU(code) => {
-            let key_field = format_kitty_csi_u_key_field(code, alternates);
-            if text_codepoints.is_empty() {
-                format!("\x1b[{key_field};{mod_ev}u").into_bytes()
-            } else {
-                let text_field = text_codepoints
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(":");
-                format!("\x1b[{key_field};{mod_ev};{text_field}u").into_bytes()
-            }
-        }
-        KittyKeyForm::CsiLetter(final_byte) => {
-            format!("\x1b[1;{mod_ev}{}", char::from(final_byte)).into_bytes()
-        }
-        KittyKeyForm::CsiTilde(num) => format!("\x1b[{num};{mod_ev}~").into_bytes(),
+    let _ = write!(out, ";{mod_val}");
+    if let Some(ev) = event_type_param {
+        let _ = write!(out, ":{ev}");
     }
+
+    match form {
+        KittyKeyForm::CsiU(_) => {
+            if let Some((&first, rest)) = text_codepoints.split_first() {
+                let _ = write!(out, ";{first}");
+                for &cp in rest {
+                    let _ = write!(out, ":{cp}");
+                }
+            }
+            out.push(b'u');
+        }
+        KittyKeyForm::CsiLetter(final_byte) => out.push(final_byte),
+        KittyKeyForm::CsiTilde(_) => out.push(b'~'),
+    }
+    out
 }
 
 fn kitty_legacy_csi_form(key: TerminalKey) -> Option<KittyKeyForm> {
@@ -439,6 +461,10 @@ fn kitty_standalone_modifier_codepoint(key: TerminalKey) -> Option<u32> {
     })
 }
 
+fn is_kitty_text_codepoint(cp: u32) -> bool {
+    cp >= 32 && cp != 127
+}
+
 fn kitty_associated_text(
     key: TerminalKey,
     modifiers: TerminalModifiers,
@@ -459,7 +485,7 @@ fn kitty_associated_text(
         return text
             .chars()
             .map(u32::from)
-            .filter(|&cp| cp >= 32 && cp != 127)
+            .filter(|&cp| is_kitty_text_codepoint(cp))
             .collect();
     }
     if modifiers.ctrl || modifiers.alt || modifiers.meta {
@@ -472,20 +498,18 @@ fn kitty_associated_text(
                 .filter(|_| modifiers.shift)
                 .unwrap_or(ch);
             let cp = u32::from(emitted);
-            if cp >= 32 && cp != 127 {
-                vec![cp]
-            } else {
-                Vec::new()
-            }
+            is_kitty_text_codepoint(cp)
+                .then_some(cp)
+                .into_iter()
+                .collect()
         }
         TerminalKey::Space => vec![32],
         TerminalKey::NumpadCharacter(ch) => {
             let cp = u32::from(ch);
-            if cp >= 32 && cp != 127 {
-                vec![cp]
-            } else {
-                Vec::new()
-            }
+            is_kitty_text_codepoint(cp)
+                .then_some(cp)
+                .into_iter()
+                .collect()
         }
         _ => Vec::new(),
     }
@@ -542,23 +566,11 @@ fn encode_kitty_key(
         };
     }
 
-    if !disambiguate && !report_all_keys {
-        if let Some(form) = kitty_legacy_csi_form(key) {
-            if event_type == KittyEventType::Press && mod_bits == 0 {
-                return encode_key(key, modifiers, modes);
-            }
-            return Some(format_kitty_sequence(
-                form,
-                KittyAlternates::default(),
-                mod_bits,
-                event_type_param,
-                &[],
-            ));
-        }
-        return kitty_plain_fallback(event_type, || encode_key(key, modifiers, modes));
-    }
-
     if let Some(form) = kitty_legacy_csi_form(key) {
+        if !disambiguate && !report_all_keys && event_type == KittyEventType::Press && mod_bits == 0
+        {
+            return encode_key(key, modifiers, modes);
+        }
         return Some(format_kitty_sequence(
             form,
             KittyAlternates::default(),
@@ -566,6 +578,10 @@ fn encode_kitty_key(
             event_type_param,
             &[],
         ));
+    }
+
+    if !disambiguate && !report_all_keys {
+        return kitty_plain_fallback(event_type, || encode_key(key, modifiers, modes));
     }
 
     let mut alternates = KittyAlternates::default();

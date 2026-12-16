@@ -96,15 +96,16 @@ fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
+    let style = rail_style(cx, compact);
     let region = InteractiveRegion::new()
-        .style(rail_style(cx, compact)).expect("valid control style")
+        .style(style.clone()).expect("valid control style")
         .selected(snapshot.active)
         .focus_handle(controller.tab_focus(id).expect("live tab has a focus handle"))
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
         })
         .child_with(move |cx, state| {
-            let color = rail_style(cx, compact).resolve_state(&state).foreground;
+            let color = style.resolve_state(&state).foreground;
             if compact {
                 return harbor_widget::view! {
                     Align::new(Alignment2D::CENTER) => {

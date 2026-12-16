@@ -166,7 +166,7 @@ impl WindowPlatformHooks for NoopWindowPlatformHooks {
 
 /// Selects first-window GPU bootstrap or reuse for a subsequent window.
 #[derive(Clone)]
-pub enum HostGpuSource {
+enum HostGpuSource {
     Bootstrap,
     Reuse(Arc<SharedGpu>),
 }

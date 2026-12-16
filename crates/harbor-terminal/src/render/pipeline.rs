@@ -11,6 +11,14 @@ use harbor_config::Palette;
 use harbor_text::{FontBook, TextMetrics};
 use std::sync::Arc;
 
+fn validate_raster_scale(scale: f32) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        scale.is_finite() && scale > 0.0 && (96.0 * scale).is_finite(),
+        "invalid terminal raster scale"
+    );
+    Ok(())
+}
+
 /// Encapsulates the GPU rendering pipeline components for the terminal.
 pub struct TerminalRenderPipeline {
     viewport: RenderViewport,
@@ -68,10 +76,7 @@ impl TerminalRenderPipeline {
             super::decoration::valid_metrics(&metrics),
             "invalid terminal text metrics"
         );
-        anyhow::ensure!(
-            raster_scale.is_finite() && raster_scale > 0.0 && (96.0 * raster_scale).is_finite(),
-            "invalid terminal raster scale"
-        );
+        validate_raster_scale(raster_scale)?;
         anyhow::ensure!(
             supports_snapshot_slots(gpu.device(), &update.snapshot),
             "terminal grid exceeds resource capacity"
@@ -197,10 +202,7 @@ impl TerminalRenderPipeline {
         scale: f32,
         update: &TerminalProjection,
     ) -> anyhow::Result<bool> {
-        anyhow::ensure!(
-            scale.is_finite() && scale > 0.0 && (96.0 * scale).is_finite(),
-            "invalid terminal raster scale"
-        );
+        validate_raster_scale(scale)?;
         if self.raster_scale == scale {
             return Ok(false);
         }

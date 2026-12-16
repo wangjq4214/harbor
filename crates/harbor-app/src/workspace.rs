@@ -28,9 +28,9 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
 pub struct WorkspaceUiState {
-    pub keybindings: Option<ResolvedKeybindings>,
+    pub keybindings: Option<Arc<ResolvedKeybindings>>,
     pub(crate) profiles:
-        std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>,
+        Arc<std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>>,
     pub(crate) profiles_revision: u64,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
@@ -178,22 +178,6 @@ impl WorkspaceUiController {
 
     pub fn allocation_observer(&self) -> LayoutObserver {
         self.allocation.observer()
-    }
-
-    pub fn open_custom_popup<T: crate::popups::Popup>(
-        &self,
-        make: impl FnOnce(u64) -> T,
-    ) -> FocusHandle {
-        let mut focus = None;
-        self.update_state(|state| {
-            focus = Some(state.popups.open(make));
-            true
-        });
-        focus.expect("custom popup opened")
-    }
-
-    pub fn close_popup_generation(&self, generation: u64) -> bool {
-        self.update_state(|state| state.popups.close(generation))
     }
 
     pub fn open_confirmation(
@@ -369,10 +353,10 @@ impl WorkspaceUiController {
     }
     pub fn publish_keybindings(&self, keybindings: crate::command::ResolvedKeybindings) {
         self.update_state(|state| {
-            if state.keybindings.as_ref() == Some(&keybindings) {
+            if state.keybindings.as_deref() == Some(&keybindings) {
                 return false;
             }
-            state.keybindings = Some(keybindings);
+            state.keybindings = Some(Arc::new(keybindings));
             true
         });
     }

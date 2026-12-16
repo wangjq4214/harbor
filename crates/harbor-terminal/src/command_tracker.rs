@@ -61,9 +61,7 @@ impl TrackedAnchor {
             {
                 continue;
             }
-            let mut single = AnchorMutationBatch::default();
-            single.push(mutation);
-            current = single.apply(current)?;
+            current = mutation.apply(current)?;
         }
         Some(current)
     }
@@ -133,29 +131,30 @@ impl CommandRecord {
             .map(|tracked| tracked.anchor)
     }
 
+    fn transform_anchors(&mut self, mut f: impl FnMut(TrackedAnchor) -> Option<TrackedAnchor>) {
+        let had_output_start = self.output_start.is_some();
+        self.prompt_start = self.prompt_start.take().and_then(&mut f);
+        self.prompt_end = self.prompt_end.take().and_then(&mut f);
+        self.output_start = self.output_start.take().and_then(&mut f);
+        self.output_end = self.output_end.take().and_then(&mut f);
+        if had_output_start && self.output_start.is_none() {
+            self.output_evicted = true;
+        }
+    }
+
     fn reconcile_with(
         &mut self,
         mutations: &AnchorMutationBatch,
         projection: &ContentProjection,
         for_resize: bool,
     ) {
-        let map_anchor = |slot: &mut Option<TrackedAnchor>| {
-            *slot = slot.take().and_then(|tracked| {
-                if for_resize {
-                    tracked.reproject_for_resize(mutations, projection)
-                } else {
-                    tracked.reconcile(mutations, projection)
-                }
-            });
-        };
-        let had_output_start = self.output_start.is_some();
-        map_anchor(&mut self.prompt_start);
-        map_anchor(&mut self.prompt_end);
-        map_anchor(&mut self.output_start);
-        map_anchor(&mut self.output_end);
-        if had_output_start && self.output_start.is_none() {
-            self.output_evicted = true;
-        }
+        self.transform_anchors(|tracked| {
+            if for_resize {
+                tracked.reproject_for_resize(mutations, projection)
+            } else {
+                tracked.reconcile(mutations, projection)
+            }
+        });
     }
 
     fn earliest_pos(&self, projection: &ContentProjection) -> Option<GenPos> {
@@ -306,21 +305,9 @@ impl CommandTracker {
             return;
         }
         for record in &mut self.records {
-            let prune_slot = |slot: &mut Option<TrackedAnchor>| {
-                if let Some(tracked) = *slot
-                    && projection.resolve_cursor(tracked.anchor).is_none()
-                {
-                    *slot = None;
-                }
-            };
-            let had_output_start = record.output_start.is_some();
-            prune_slot(&mut record.prompt_start);
-            prune_slot(&mut record.prompt_end);
-            prune_slot(&mut record.output_start);
-            prune_slot(&mut record.output_end);
-            if had_output_start && record.output_start.is_none() {
-                record.output_evicted = true;
-            }
+            record.transform_anchors(|tracked| {
+                projection.resolve_cursor(tracked.anchor).map(|_| tracked)
+            });
         }
         self.prune_empty_records();
     }

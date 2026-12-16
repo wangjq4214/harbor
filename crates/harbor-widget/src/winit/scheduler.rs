@@ -44,7 +44,6 @@ impl FrameScheduler {
         if !self.has_deferred_externals {
             self.recovery_deadline = None;
         }
-        effects.ordinary_present_eligible = true;
         self.fold_control_flow(effects.control_flow);
 
         let ordinary = effects.request_redraw;
@@ -70,7 +69,6 @@ impl FrameScheduler {
         mut effects: RuntimeEffects,
     ) -> RuntimeEffects {
         effects.has_deferred_externals |= self.has_deferred_externals;
-        effects.ordinary_present_eligible = true;
         self.schedule(effects)
     }
 
@@ -84,7 +82,6 @@ impl FrameScheduler {
         if !self.has_deferred_externals {
             self.recovery_deadline = None;
         }
-        effects.ordinary_present_eligible = true;
         if consumed_redraw {
             effects.force_present |= self.force_present_pending;
             self.force_present_pending = false;
@@ -117,7 +114,6 @@ impl FrameScheduler {
             return RuntimeEffects {
                 request_redraw,
                 control_flow: Some(ControlFlowEffect::Poll),
-                ordinary_present_eligible: true,
                 has_deferred_externals: self.has_deferred_externals,
                 ..RuntimeEffects::default()
             };
@@ -125,7 +121,6 @@ impl FrameScheduler {
 
         RuntimeEffects {
             control_flow: Some(ControlFlowEffect::Wait),
-            ordinary_present_eligible: true,
             has_deferred_externals: self.has_deferred_externals,
             ..RuntimeEffects::default()
         }
@@ -159,7 +154,6 @@ impl FrameScheduler {
                         .map(ControlFlowEffect::WaitUntil)
                         .unwrap_or(ControlFlowEffect::Wait),
                 ),
-                ordinary_present_eligible: true,
                 has_deferred_externals: self.has_deferred_externals,
                 ..RuntimeEffects::default()
             };
@@ -199,7 +193,6 @@ impl FrameScheduler {
         RuntimeEffects {
             request_redraw,
             control_flow: Some(control_flow),
-            ordinary_present_eligible: true,
             force_present: self.force_present_pending,
             has_deferred_externals: self.has_deferred_externals,
             ..RuntimeEffects::default()
@@ -228,7 +221,6 @@ impl FrameScheduler {
     /// Requests a generic host retry frame (surface recovery / suboptimal).
     pub(crate) fn request_frame(&mut self) -> RuntimeEffects {
         let mut effects = RuntimeEffects::request_redraw();
-        effects.ordinary_present_eligible = true;
         effects.force_present = self.force_present_pending;
         effects.has_deferred_externals = self.has_deferred_externals;
         self.schedule(effects)

@@ -1478,7 +1478,6 @@ fn should_request_redraw_when_schedule_reports_redraw_now() {
 
     // Assert
     assert!(idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.force_present);
     assert!(idle.control_flow.is_none());
 }
@@ -1520,7 +1519,6 @@ fn should_not_emit_poll_when_external_schedule_is_empty() {
 
     // Assert
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.force_present);
     assert!(idle.control_flow.is_none());
     assert_ne!(idle.control_flow, Some(ControlFlowEffect::Poll));
@@ -1571,7 +1569,6 @@ fn should_clear_external_schedules_when_root_no_longer_registers_them() {
     // Assert
     assert!(idle.control_flow.is_none());
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1590,7 +1587,6 @@ fn should_not_request_redraw_when_schedule_defers_ordinary_present() {
     let idle = rt.update(Instant::now());
 
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1610,7 +1606,6 @@ fn should_keep_wait_until_when_schedule_defers_ordinary_present() {
     let idle = rt.update(Instant::now());
 
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert_eq!(
         idle.control_flow,
@@ -1640,7 +1635,6 @@ fn should_keep_window_eligible_when_any_schedule_reports_ineligible() {
     let idle = rt.update(Instant::now());
 
     assert!(idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1656,7 +1650,6 @@ fn should_remain_eligible_when_no_external_schedule_is_registered() {
     let idle = rt.update(Instant::now());
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
     assert!(!idle.request_redraw);
@@ -1677,7 +1670,6 @@ fn should_keep_dirty_redraw_deferred_when_schedule_is_ineligible() {
 
     // Assert
     assert!(first.request_redraw);
-    assert!(first.ordinary_present_eligible);
     assert!(first.has_deferred_externals);
     assert!(!first.force_present);
 }
@@ -1704,7 +1696,6 @@ fn should_ignore_deferred_redraw_when_eligible_sibling_reports_none() {
 
     // Assert
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1728,6 +1719,5 @@ fn should_clear_deferred_externals_when_ineligible_schedule_is_removed() {
 
     // Assert
     assert!(!idle.has_deferred_externals);
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.request_redraw);
 }

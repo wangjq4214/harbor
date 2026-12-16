@@ -178,7 +178,7 @@ impl AnchorMutationBatch {
 }
 
 impl AnchorMutation {
-    fn apply(self, mut anchor: ContentAnchor) -> Option<ContentAnchor> {
+    pub(crate) fn apply(self, mut anchor: ContentAnchor) -> Option<ContentAnchor> {
         match self {
             Self::InvalidateAll => return None,
             Self::InvalidateLine(line_id) if anchor.line_id == line_id => return None,

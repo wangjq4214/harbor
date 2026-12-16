@@ -1228,7 +1228,6 @@ fn should_skip_ordinary_redraw_when_about_to_wait_while_2026_is_enabled() {
 
     // Assert
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1286,7 +1285,6 @@ fn should_report_eligible_effects_when_about_to_wait_after_matching_disable() {
     let idle = presenter.about_to_wait(&mut rt, std::time::Instant::now(), None);
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.force_present);
 }
 
@@ -1337,7 +1335,6 @@ fn should_cancel_deferred_externals_when_ris_clears_nested_2026() {
     let idle = presenter.about_to_wait(&mut rt, now, None);
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
     assert!(idle.request_redraw);
@@ -1451,7 +1448,6 @@ fn should_cancel_deferred_externals_when_pty_eof_clears_nested_2026() {
         .expect("reader must drop before drain can observe disconnect");
     let idle = presenter.about_to_wait(&mut rt, now, None);
 
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
     assert!(idle.request_redraw);

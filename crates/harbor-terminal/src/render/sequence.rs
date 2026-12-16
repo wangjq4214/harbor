@@ -636,12 +636,13 @@ impl ColorGpu {
                 },
             ],
         });
-        let pipeline = super::text::textured_pipeline(
+        let pipeline = gpu::textured_pipeline(
             device,
             gpu.format(),
             &layout,
             COLOR_SHADER,
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            "terminal textured pipeline",
         );
         Self {
             texture,
