@@ -2,7 +2,7 @@
 use super::*;
 use crate::IntoChildView;
 use crate::input::event::{PointerButton, PointerEvent};
-use crate::layout::{BoxConstraints, Size};
+use crate::layout::{BoxConstraints, Rect, Size};
 use crate::renderer::Viewport;
 use crate::runtime::Runtime;
 use crate::text::TextMetrics;

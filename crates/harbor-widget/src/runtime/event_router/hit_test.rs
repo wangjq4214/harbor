@@ -1,0 +1,150 @@
+//! Hit testing, modal blocking, ancestor path checks, and event handler invocation.
+
+use super::EventRouter;
+use crate::decoration::ClipBehavior;
+use crate::fiber::{FiberArena, FiberId};
+use crate::input::event::UiEvent;
+use crate::input::event_ctx::{EventCtx, EventHandled};
+use crate::layout::{Point, Rect};
+
+impl EventRouter {
+    pub(crate) fn tree_has_modal(arena: &FiberArena, fiber: FiberId) -> bool {
+        let Some(fiber) = arena.get(fiber) else {
+            return false;
+        };
+        if fiber
+            .view
+            .as_ref()
+            .is_some_and(|view| view.is_modal_scope())
+        {
+            return true;
+        }
+        fiber
+            .children
+            .iter()
+            .any(|child| Self::tree_has_modal(arena, *child))
+    }
+
+    pub(crate) fn hit_test_walk(
+        arena: &FiberArena,
+        fiber: FiberId,
+        point: Point,
+    ) -> Option<FiberId> {
+        for portal in crate::fiber::portal_roots(arena, fiber).into_iter().rev() {
+            if arena
+                .get(portal)
+                .and_then(|f| f.layout_rect)
+                .is_some_and(|rect| rect.contains(point))
+                && let Some(hit) = Self::hit_test_ordinary(arena, portal, point)
+            {
+                return Some(hit);
+            }
+        }
+        Self::hit_test_ordinary(arena, fiber, point)
+    }
+
+    fn hit_test_ordinary(arena: &FiberArena, fiber: FiberId, point: Point) -> Option<FiberId> {
+        let entry = arena.get(fiber)?;
+        let rect = entry.layout_rect?;
+        if entry
+            .view
+            .as_ref()
+            .and_then(|view| view.descendant_clip(rect))
+            .is_some_and(|clip| clip.behavior() != ClipBehavior::None && !clip.contains(point))
+        {
+            return None;
+        }
+        for child in entry.children.iter().rev() {
+            if arena
+                .get(*child)
+                .and_then(|f| f.view.as_ref())
+                .is_some_and(|v| v.is_portal())
+            {
+                continue;
+            }
+            if let Some(hit) = Self::hit_test_ordinary(arena, *child, point) {
+                return Some(hit);
+            }
+        }
+        if !rect.contains(point) {
+            return None;
+        }
+        let local_point = Point::new(point.x - rect.min.x, point.y - rect.min.y);
+        let local_rect = Rect::from_min_size(Point::ZERO, rect.size());
+        entry
+            .view
+            .as_ref()
+            .filter(|view| view.hit_test(local_point, local_rect))
+            .map(|_| fiber)
+    }
+
+    pub(crate) fn build_ancestor_path(arena: &FiberArena, target: Option<FiberId>) -> Vec<FiberId> {
+        let mut path = Vec::new();
+        let mut current = target;
+        while let Some(fiber) = current {
+            path.push(fiber);
+            current = arena.get(fiber).and_then(|fiber| fiber.parent);
+        }
+        path.reverse();
+        path
+    }
+
+    pub(super) fn is_modal_block(
+        arena: &FiberArena,
+        ancestor: FiberId,
+        target: Option<FiberId>,
+    ) -> bool {
+        let is_modal = arena
+            .get(ancestor)
+            .and_then(|fiber| fiber.view.as_ref())
+            .is_some_and(|view| view.is_modal_scope());
+        is_modal && !Self::is_descendant_of(arena, target, ancestor)
+    }
+
+    pub(crate) fn is_descendant_of(
+        arena: &FiberArena,
+        descendant: Option<FiberId>,
+        ancestor: FiberId,
+    ) -> bool {
+        let mut current = descendant;
+        while let Some(fiber) = current {
+            if fiber == ancestor {
+                return true;
+            }
+            current = arena.get(fiber).and_then(|fiber| fiber.parent);
+        }
+        false
+    }
+
+    pub(super) fn accepts_pointer_boundaries(arena: &FiberArena, fiber: FiberId) -> bool {
+        arena
+            .get(fiber)
+            .and_then(|fiber| fiber.view.as_ref())
+            .is_some_and(|view| view.accepts_pointer_boundaries())
+    }
+
+    pub(super) fn invoke_handler(
+        arena: &FiberArena,
+        fiber: FiberId,
+        event: &UiEvent,
+        ctx: &mut EventCtx,
+    ) -> EventHandled {
+        let rect = arena.get(fiber).and_then(|fiber| fiber.layout_rect);
+        let view = arena.get(fiber).and_then(|fiber| fiber.view.clone());
+        if let (Some(view), Some(rect)) = (view, rect) {
+            ctx.set_current_fiber(fiber);
+            view.handle_event(event, ctx, rect)
+        } else {
+            EventHandled::Ignored
+        }
+    }
+}
+
+pub(super) fn valid_non_empty_rect(rect: Rect) -> bool {
+    rect.min.x.is_finite()
+        && rect.min.y.is_finite()
+        && rect.max.x.is_finite()
+        && rect.max.y.is_finite()
+        && rect.max.x > rect.min.x
+        && rect.max.y > rect.min.y
+}
