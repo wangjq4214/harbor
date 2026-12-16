@@ -1,0 +1,512 @@
+//! Server session lifecycle, projection capture, image sync, and PTY draining.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc;
+use std::time::Instant;
+
+use anyhow::{Result, anyhow};
+use harbor_config::Osc52WritePolicy;
+use harbor_ipc::protocol::{
+    CommandStatusDto, HostEffectDto, ServerMessage, SessionIdDto, SessionSnapshotDto, SplitAxisDto,
+    TerminalProjectionDto,
+};
+use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
+use harbor_terminal::{
+    Terminal, TerminalAppearance, TerminalOutputEvent, TerminalSize, TerminalUpdate, UpdateDamage,
+};
+
+use super::topology::split_tree;
+use super::{
+    DEFAULT_COLS, DEFAULT_ROWS, DrainOutcome, MAX_PENDING_UPDATES, ServerPane, ServerSession,
+    ServerWorkspace,
+};
+use crate::runtime::ServerControl;
+
+impl ServerSession {
+    pub(super) fn committed_size(&self) -> TerminalSize {
+        TerminalSize {
+            rows: self.terminal.screen().rows(),
+            cols: self.terminal.screen().cols(),
+        }
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.pending_updates.clear();
+        self.synced_images.clear();
+        self.terminal.retire_session();
+    }
+
+    pub(super) fn collect_image_sync_messages(&mut self) -> Vec<ServerMessage> {
+        let current = self.terminal.image_revisions();
+        let current_ids: std::collections::HashSet<u32> =
+            current.iter().map(|&(id, _)| id).collect();
+        let mut evicted_ids: Vec<u32> = self
+            .synced_images
+            .keys()
+            .copied()
+            .filter(|id| !current_ids.contains(id))
+            .collect();
+        evicted_ids.sort_unstable();
+        for &id in &evicted_ids {
+            self.synced_images.remove(&id);
+        }
+
+        let mut msgs = Vec::new();
+        if !evicted_ids.is_empty() {
+            msgs.push(ServerMessage::TerminalImageEvict {
+                session_id: self.id,
+                image_ids: evicted_ids,
+            });
+        }
+
+        for (image_id, rev) in current {
+            if self.synced_images.get(&image_id) == Some(&rev) {
+                continue;
+            }
+            if let Some(decoded) = self.terminal.image_data(image_id) {
+                self.synced_images.insert(image_id, rev);
+                msgs.push(ServerMessage::TerminalImageData {
+                    session_id: self.id,
+                    image_id,
+                    image_revision: rev,
+                    width: decoded.width,
+                    height: decoded.height,
+                    rgba: decoded.rgba.clone(),
+                });
+            }
+        }
+        msgs
+    }
+
+    fn record_update(&mut self, update: TerminalUpdate) -> u64 {
+        let id = self.next_update_id;
+        self.next_update_id = self.next_update_id.wrapping_add(1).max(1);
+        self.pending_updates.insert(id, update);
+        while self.pending_updates.len() > MAX_PENDING_UPDATES {
+            if let Some(oldest) = self.pending_updates.keys().next().copied() {
+                self.pending_updates.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        id
+    }
+
+    pub(super) fn capture_update_msg(
+        &mut self,
+        update: TerminalUpdate,
+        now: Instant,
+    ) -> ServerMessage {
+        let blink = self.terminal.blink_visible_at(now);
+        let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
+        let update_id = self.record_update(update);
+        ServerMessage::TerminalUpdate {
+            session_id: self.id,
+            update_id,
+            projection: dto,
+        }
+    }
+
+    pub(super) fn capture_terminal_update(
+        &mut self,
+        now: Instant,
+        invalidate: bool,
+    ) -> ServerMessage {
+        if invalidate {
+            self.terminal.invalidate_update();
+        }
+        let update = self.terminal.read_update(now);
+        self.capture_update_msg(update, now)
+    }
+
+    fn capture_snapshot_dto(&mut self, now: Instant) -> SessionSnapshotDto {
+        self.terminal.invalidate_update();
+        let update = self.terminal.read_update(now);
+        let blink = self.terminal.blink_visible_at(now);
+        let dto = TerminalProjectionDto::from_projection(update.projection(), blink, now);
+        let update_id = self.record_update(update);
+        SessionSnapshotDto {
+            session_id: self.id,
+            title: self.title.clone(),
+            update_id,
+            projection: dto,
+        }
+    }
+}
+
+impl ServerWorkspace {
+    pub(super) fn spawn_session(
+        &mut self,
+        size: TerminalSize,
+        command: &ShellCommand,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<SessionIdDto> {
+        let session_id = self.alloc_session_id();
+        let size = size.normalized();
+        let endpoints = PtyEndpoints::spawn_shell(
+            harbor_pty::TerminalSize {
+                rows: size.rows,
+                cols: size.cols,
+            },
+            command,
+        )?;
+        let shell_name = endpoints.shell_name().to_owned();
+        let exit_tx = wake_tx.clone();
+        endpoints.observe_exit(move || {
+            let _ = exit_tx.send(ServerControl::PtyExited(session_id));
+        })?;
+
+        let mut terminal = Terminal::new_headless_with_history(
+            size.rows,
+            size.cols,
+            TerminalAppearance::from_palette(self.settings.colors),
+            self.settings.history,
+        );
+        terminal.set_backdrop_available(self.backdrop_available);
+        terminal.set_clipboard_delivery(self.clipboard_delivery());
+
+        let output_tx = wake_tx.clone();
+        let terminal = terminal.start_session_from_endpoints(endpoints, move || {
+            output_tx.send(ServerControl::PtyOutput(session_id)).is_ok()
+        })?;
+
+        self.sessions.insert(
+            session_id,
+            ServerSession {
+                id: session_id,
+                terminal,
+                title: shell_name.clone(),
+                shell_fallback: shell_name,
+                working_directory: None,
+                command_status: None,
+                unread: false,
+                size,
+                next_update_id: 1,
+                pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
+            },
+        );
+        Ok(session_id)
+    }
+
+    pub fn launch_profile(
+        &mut self,
+        profile_id: &str,
+        in_new_tab: bool,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<()> {
+        let profile = self
+            .settings
+            .profiles
+            .get(profile_id)
+            .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
+        let mut command = ShellCommand {
+            executable_policy: ExecutablePolicy::Strict,
+            program: profile.launch.program.clone(),
+            args: profile.launch.args.clone(),
+            environment: profile.launch.environment.clone(),
+            directory: profile.launch.directory.clone(),
+        };
+        if command.directory.is_none() {
+            command.directory = Some(std::env::current_dir()?);
+        }
+        if in_new_tab || self.tabs.is_empty() {
+            let _ = self.create_tab(Some(&command), wake_tx)?;
+        } else if let Some(active_id) = self.active_tab {
+            let size = self.active_tab_session_size().unwrap_or(TerminalSize {
+                rows: DEFAULT_ROWS,
+                cols: DEFAULT_COLS,
+            });
+            let new_session = self.spawn_session(size, &command, wake_tx)?;
+            let new_pane = self.alloc_pane_id();
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
+                let source = tab.focused_pane;
+                if !split_tree(
+                    &mut tab.tree,
+                    source,
+                    new_pane,
+                    new_session,
+                    SplitAxisDto::Vertical,
+                ) {
+                    if let Some(mut session) = self.sessions.remove(&new_session) {
+                        session.retire();
+                    }
+                    return Err(anyhow!("failed to split focused pane for profile"));
+                }
+                tab.panes.push(ServerPane {
+                    id: new_pane,
+                    session_id: new_session,
+                });
+                tab.focused_pane = new_pane;
+                tab.maximized_pane = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_split_command(
+        &self,
+        source_session_id: SessionIdDto,
+    ) -> (ShellCommand, Option<LocalDirectory>) {
+        let mut cmd = self.default_shell_command();
+        let mut pinned = None;
+        if cmd.directory.is_none()
+            && let Some(meta) = self
+                .sessions
+                .get(&source_session_id)
+                .and_then(|s| s.working_directory.as_ref())
+            && let Some(local) = harbor_pty::local_directory(meta.host(), meta.path())
+        {
+            cmd.directory = Some(local.path().to_path_buf());
+            pinned = Some(local);
+        }
+        (cmd, pinned)
+    }
+
+    pub fn build_workspace_snapshot(&mut self, now: Instant) -> ServerMessage {
+        let topology = self.topology();
+        let config = self.config_dto();
+        let sessions = self
+            .sessions
+            .values_mut()
+            .map(|session| session.capture_snapshot_dto(now))
+            .collect();
+        ServerMessage::WorkspaceSnapshot {
+            topology,
+            sessions,
+            config,
+        }
+    }
+
+    pub fn request_full_sync(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        Some(session.capture_terminal_update(now, true))
+    }
+
+    pub fn reset_client_image_sync(&mut self) {
+        for session in self.sessions.values_mut() {
+            session.synced_images.clear();
+        }
+    }
+
+    pub fn collect_all_image_sync_messages(&mut self) -> Vec<ServerMessage> {
+        let mut msgs = Vec::new();
+        for session in self.sessions.values_mut() {
+            msgs.extend(session.collect_image_sync_messages());
+        }
+        msgs
+    }
+
+    pub fn collect_session_image_sync_messages(
+        &mut self,
+        session_id: SessionIdDto,
+    ) -> Vec<ServerMessage> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Vec::new();
+        };
+        session.collect_image_sync_messages()
+    }
+
+    pub fn handle_request_image_data(
+        &mut self,
+        session_id: SessionIdDto,
+        image_id: u32,
+        _requested_revision: u64,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        if session.terminal.is_session_closed() {
+            return None;
+        }
+        let rev = session
+            .terminal
+            .image_revisions()
+            .into_iter()
+            .find_map(|(id, rev)| (id == image_id).then_some(rev))?;
+        let decoded = session.terminal.image_data(image_id)?;
+        session.synced_images.insert(image_id, rev);
+        Some(ServerMessage::TerminalImageData {
+            session_id,
+            image_id,
+            image_revision: rev,
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.rgba.clone(),
+        })
+    }
+
+    pub fn drain_session_output(
+        &mut self,
+        session_id: SessionIdDto,
+        client_attached: bool,
+        now: Instant,
+    ) -> DrainOutcome {
+        let is_active_tab = self
+            .active_tab
+            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
+            .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
+        let is_focused_pane = self
+            .active_tab
+            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
+            .and_then(|tab| tab.panes.iter().find(|p| p.id == tab.focused_pane))
+            .is_some_and(|pane| pane.session_id == session_id);
+        let osc52_policy = self.settings.clipboard.osc52_write;
+
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return DrainOutcome {
+                terminal_update: None,
+                image_messages: Vec::new(),
+                host_effects: Vec::new(),
+                topology_changed: false,
+                more_pending: false,
+            };
+        };
+
+        let mut parsed_any = false;
+        let mut more_pending = false;
+        for step in 0..8 {
+            if session.terminal.drain_pty() {
+                parsed_any = true;
+                if step == 7 {
+                    more_pending = true;
+                }
+            } else {
+                break;
+            }
+        }
+        session.size = session.committed_size();
+
+        let mut topology_changed = false;
+        let mut host_effects = Vec::new();
+        for event in session.terminal.drain_output_events() {
+            match event {
+                TerminalOutputEvent::TitleChanged(title) => {
+                    let normalized = normalize_shell_title(title, &session.shell_fallback);
+                    if session.title != normalized {
+                        session.title = normalized;
+                        topology_changed = true;
+                        if is_focused_pane {
+                            host_effects.push(HostEffectDto::SetWindowTitle(format!(
+                                "{} — Harbor",
+                                session.title
+                            )));
+                        }
+                    }
+                }
+                TerminalOutputEvent::TitleReset => {
+                    if session.title != session.shell_fallback {
+                        session.title.clone_from(&session.shell_fallback);
+                        topology_changed = true;
+                        if is_focused_pane {
+                            host_effects.push(HostEffectDto::SetWindowTitle(format!(
+                                "{} — Harbor",
+                                session.title
+                            )));
+                        }
+                    }
+                }
+                TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
+                    let next = Some(meta);
+                    if session.working_directory != next {
+                        session.working_directory = next;
+                        topology_changed = true;
+                    }
+                }
+                TerminalOutputEvent::WorkingDirectoryReset => {
+                    if session.working_directory.take().is_some() {
+                        topology_changed = true;
+                    }
+                }
+                TerminalOutputEvent::ClipboardWrite(write) => {
+                    if osc52_policy == Osc52WritePolicy::Allow {
+                        host_effects.push(HostEffectDto::SetClipboard(write.into_text()));
+                    }
+                }
+                TerminalOutputEvent::ShellIntegration(_)
+                | TerminalOutputEvent::ShellIntegrationReset
+                | TerminalOutputEvent::Project(_) => {}
+            }
+        }
+
+        let next_command_status = session
+            .terminal
+            .latest_command_status()
+            .map(CommandStatusDto::from);
+        if session.command_status != next_command_status {
+            session.command_status = next_command_status;
+            topology_changed = true;
+        }
+
+        if parsed_any && !is_active_tab && !session.unread {
+            session.unread = true;
+            topology_changed = true;
+        }
+
+        let image_messages = if client_attached {
+            session.collect_image_sync_messages()
+        } else {
+            Vec::new()
+        };
+
+        let terminal_update = if client_attached {
+            let update = session.terminal.read_update(now);
+            let has_damage = match &update.damage {
+                UpdateDamage::FullUpload => true,
+                UpdateDamage::Ranges(ranges) => !ranges.is_empty(),
+            };
+            (parsed_any || has_damage || update.frame_demand.redraw_now)
+                .then(|| session.capture_update_msg(update, now))
+        } else {
+            None
+        };
+
+        DrainOutcome {
+            terminal_update,
+            image_messages,
+            host_effects,
+            topology_changed,
+            more_pending,
+        }
+    }
+
+    pub fn is_session_closed(&self, session_id: SessionIdDto) -> bool {
+        self.sessions
+            .get(&session_id)
+            .is_some_and(|s| s.terminal.is_session_closed() || s.terminal.shell_process_exited())
+    }
+
+    pub fn acknowledge_update(&mut self, session_id: SessionIdDto, update_id: u64) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        if let Some(update) = session.pending_updates.remove(&update_id) {
+            session.terminal.acknowledge_update(&update);
+        }
+        session.pending_updates.retain(|&id, _| id > update_id);
+    }
+}
+
+fn normalize_shell_title(title: String, shell_fallback: &str) -> String {
+    let basename = title
+        .rsplit(['\\', '/'])
+        .find(|component| !component.is_empty())
+        .unwrap_or(&title);
+    let suffix_start = basename.len().saturating_sub(4);
+    let shell_name = basename
+        .get(..suffix_start)
+        .filter(|_| {
+            basename
+                .get(suffix_start..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"))
+        })
+        .unwrap_or(basename);
+
+    if shell_name.eq_ignore_ascii_case(shell_fallback) {
+        shell_fallback.to_owned()
+    } else {
+        title
+    }
+}

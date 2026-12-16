@@ -1,0 +1,347 @@
+//! Server workspace input, resize, search, configuration, and timer commands.
+
+use std::time::Instant;
+
+use anyhow::{Context as _, Result, anyhow};
+use harbor_config::SettingsLoad;
+use harbor_ipc::protocol::{
+    ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, ScrollActionDto, SearchStepDto,
+    ServerMessage, SessionIdDto,
+};
+use harbor_terminal::{
+    RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage,
+    literal_search::SearchStatus,
+    read_model::{ReadBudget, ReadScope},
+};
+
+use super::ServerWorkspace;
+use crate::config_watch::config_dto_from_load;
+
+impl ServerWorkspace {
+    pub fn handle_terminal_input(
+        &mut self,
+        session_id: SessionIdDto,
+        event: TerminalEvent,
+        now: Instant,
+    ) -> Result<(Option<ServerMessage>, Vec<HostEffectDto>)> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Ok((None, Vec::new()));
+        };
+        let outcome = session
+            .terminal
+            .handle_event_with_outcome(event)
+            .context("terminal handle_event")?;
+        let mut effects = Vec::new();
+        if let Some(text) = outcome.clipboard_text {
+            effects.push(HostEffectDto::SetClipboard(text));
+        }
+        if let Some(uri) = outcome.hyperlink_activation {
+            effects.push(HostEffectDto::OpenHyperlink(uri));
+        }
+        let update = session.terminal.read_update(now);
+        let has_damage = match &update.damage {
+            UpdateDamage::FullUpload => true,
+            UpdateDamage::Ranges(r) => !r.is_empty(),
+        };
+        let msg = (outcome.redraw || has_damage || update.frame_demand.redraw_now)
+            .then(|| session.capture_update_msg(update, now));
+        Ok((msg, effects))
+    }
+
+    pub fn handle_paste(&mut self, session_id: SessionIdDto, text: &str) -> Result<()> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Ok(());
+        };
+        let modes = session.terminal.snapshot().input_modes;
+        let bytes = modes.paste(text.as_bytes());
+        session.terminal.write_pty(&bytes)?;
+        Ok(())
+    }
+
+    pub fn set_pane_geometries(&mut self, geometries: Vec<PaneGeometryDto>) {
+        for geom in geometries {
+            if let Some(session) = self.sessions.get_mut(&geom.session_id) {
+                let target = RenderTarget::new_with_scale(
+                    geom.allocation_origin,
+                    geom.allocation_size,
+                    geom.surface_size,
+                    geom.scale_factor,
+                );
+                let metrics = TextMetrics {
+                    cell_width: geom.cell_width,
+                    line_height: geom.line_height,
+                    ascent: geom.ascent,
+                    underline_position: geom.underline_position,
+                    underline_thickness: geom.underline_thickness,
+                    strikethrough_position: geom.strikethrough_position,
+                    strikethrough_thickness: geom.strikethrough_thickness,
+                };
+                session.terminal.set_input_geometry(target, &metrics);
+            }
+        }
+    }
+
+    pub fn resize_panes(
+        &mut self,
+        resizes: Vec<PaneResizeDto>,
+        now: Instant,
+    ) -> Vec<ServerMessage> {
+        let mut updates = Vec::new();
+        for resize in resizes {
+            if let Some(session) = self.sessions.get_mut(&resize.session_id) {
+                let target = TerminalSize {
+                    rows: resize.rows,
+                    cols: resize.cols,
+                }
+                .normalized();
+                if session.terminal.resize_if_changed(target) {
+                    session.size = session.committed_size();
+                    updates.push(session.capture_terminal_update(now, false));
+                }
+            }
+        }
+        updates
+    }
+
+    pub fn copy_selection(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> (Option<ServerMessage>, Vec<HostEffectDto>) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return (None, Vec::new());
+        };
+        let outcome = session.terminal.command_copy_selection();
+        let mut effects = Vec::new();
+        if let Some(text) = outcome.clipboard_text {
+            effects.push(HostEffectDto::SetClipboard(text));
+        }
+        let msg = outcome
+            .redraw
+            .then(|| session.capture_terminal_update(now, false));
+        (msg, effects)
+    }
+
+    pub fn scroll_action(
+        &mut self,
+        session_id: SessionIdDto,
+        action: ScrollActionDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        let outcome = match action {
+            ScrollActionDto::PageUp => session.terminal.command_page_up(),
+            ScrollActionDto::PageDown => session.terminal.command_page_down(),
+            ScrollActionDto::Top => session.terminal.command_scroll_to_top(),
+            ScrollActionDto::Bottom => session.terminal.command_scroll_to_bottom(),
+        };
+        outcome
+            .redraw
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn previous_prompt(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .previous_prompt()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn next_prompt(&mut self, session_id: SessionIdDto, now: Instant) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .next_prompt()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn copy_command_output(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> (Option<ServerMessage>, Vec<HostEffectDto>) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return (None, Vec::new());
+        };
+        let Some(text) = session.terminal.select_and_extract_command_output() else {
+            return (None, Vec::new());
+        };
+        let update = session.capture_terminal_update(now, false);
+        (Some(update), vec![HostEffectDto::SetClipboard(text)])
+    }
+
+    pub fn search_query(
+        &mut self,
+        session_id: SessionIdDto,
+        query: Option<&str>,
+        _step: Option<SearchStepDto>,
+    ) -> ServerMessage {
+        let Some(session) = self.sessions.get(&session_id) else {
+            return ServerMessage::SearchMatches {
+                session_id,
+                active_index: None,
+                total: 0,
+                spans: Vec::new(),
+            };
+        };
+        let Some(query) = query.filter(|q| !q.is_empty()) else {
+            self.search_gate.cancel();
+            return ServerMessage::SearchMatches {
+                session_id,
+                active_index: None,
+                total: 0,
+                spans: Vec::new(),
+            };
+        };
+        self.search_gate.cancel();
+        let Ok(mut job) = self.search_gate.start(
+            &session.terminal,
+            query,
+            ReadScope::Retained {
+                start_row: 0,
+                row_count: usize::MAX,
+            },
+            ReadBudget::default(),
+        ) else {
+            return ServerMessage::SearchMatches {
+                session_id,
+                active_index: None,
+                total: 0,
+                spans: Vec::new(),
+            };
+        };
+        while job.step(&session.terminal) == SearchStatus::Running {}
+        if let Ok(accepted) = self
+            .search_gate
+            .accept(&session.terminal, job.into_results())
+        {
+            let total = accepted.ranges().len();
+            let spans = session
+                .terminal
+                .project_content_ranges(accepted.ranges())
+                .into_iter()
+                .map(|span| (span.row as u64, span.start_col, span.end_col))
+                .collect();
+            ServerMessage::SearchMatches {
+                session_id,
+                active_index: (total > 0).then_some(0),
+                total,
+                spans,
+            }
+        } else {
+            ServerMessage::SearchMatches {
+                session_id,
+                active_index: None,
+                total: 0,
+                spans: Vec::new(),
+            }
+        }
+    }
+
+    pub fn set_backdrop_available(&mut self, available: bool, now: Instant) -> Vec<ServerMessage> {
+        if self.backdrop_available == available {
+            return Vec::new();
+        }
+        self.backdrop_available = available;
+        let mut updates = Vec::new();
+        for session in self.sessions.values_mut() {
+            session.terminal.set_backdrop_available(available);
+            updates.push(session.capture_terminal_update(now, false));
+        }
+        updates
+    }
+
+    pub fn apply_settings(
+        &mut self,
+        loaded: SettingsLoad,
+        now: Instant,
+    ) -> (ConfigUpdateDto, Vec<ServerMessage>) {
+        let dto = config_dto_from_load(&loaded);
+        self.settings = loaded.settings;
+        self.config_diagnostics = dto.diagnostics.clone();
+
+        let mut updates = Vec::new();
+        let delivery = self.clipboard_delivery();
+        for session in self.sessions.values_mut() {
+            session.terminal.set_clipboard_delivery(delivery);
+            let size = session.committed_size();
+            if let Ok(tx) = session
+                .terminal
+                .prepare_configuration_with_history(size, self.settings.history)
+            {
+                tx.commit(self.settings.colors, None, 1.0);
+            }
+            updates.push(session.capture_terminal_update(now, true));
+        }
+
+        (dto, updates)
+    }
+
+    pub fn reload_config_from_disk(
+        &mut self,
+        now: Instant,
+    ) -> Result<(ConfigUpdateDto, Vec<ServerMessage>)> {
+        let loaded = if let Some(path) = &self.config_path {
+            harbor_config::load_candidate_from_path(path).map_err(|err| {
+                let msg = err
+                    .diagnostics
+                    .into_iter()
+                    .map(|d| d.message)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                anyhow!("{msg}")
+            })?
+        } else {
+            let (path, loaded) = harbor_config::load_with_path();
+            self.config_path = path;
+            loaded
+        };
+        Ok(self.apply_settings(loaded, now))
+    }
+
+    pub fn earliest_deadline(&self) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        for session in self.sessions.values() {
+            if let Some(d) = session.terminal.resize_deadline() {
+                earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
+            }
+        }
+        earliest
+    }
+
+    pub fn poll_pending_resizes(
+        &mut self,
+        client_attached: bool,
+        now: Instant,
+    ) -> Vec<ServerMessage> {
+        let mut updates = Vec::new();
+        for session in self.sessions.values_mut() {
+            if session.terminal.resize_pending() {
+                let before = session.committed_size();
+                let parsed = session.terminal.drain_pty();
+                let after = session.committed_size();
+                let resized = after != before;
+                if resized {
+                    session.size = after;
+                }
+                if (parsed || resized) && client_attached {
+                    updates.push(session.capture_terminal_update(now, false));
+                }
+            }
+        }
+        updates
+    }
+
+    pub fn retire_all(&mut self) {
+        self.tabs.clear();
+        self.active_tab = None;
+        for (_, mut session) in self.sessions.drain() {
+            session.retire();
+        }
+    }
+}

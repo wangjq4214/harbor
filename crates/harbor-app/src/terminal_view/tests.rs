@@ -26,12 +26,17 @@ fn unmount_keeps_session_but_retirement_revokes_retained_callbacks() {
 }
 
 use super::*;
+use harbor_terminal::{
+    Preedit, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
+    TerminalPointerEvent, TerminalPointerPhase,
+};
 use harbor_widget::input::event::{
-    Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase, UiEvent,
+    Key, Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
+    UiEvent,
 };
 use harbor_widget::layout::{Point, Rect, Size};
 use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::ExternalDrawContext;
+use harbor_widget::scene::primitive::{ExternalDrawContext, ExternalDrawMode};
 use harbor_widget::winit::WindowPresenter;
 use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
