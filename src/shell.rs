@@ -13,8 +13,6 @@ use winit::{
 use crate::backdrop::{
     MainWindowPlatformHooks, MainWindowPlatformState, os_build, select_backend, wasdk_available,
 };
-#[cfg(test)]
-use crate::dialog::ConfirmationCoordinator;
 use crate::effects::{apply_control_flow, merge_wait};
 use crate::event::AppEvent;
 use crate::ipc_client::PendingIpcConnection;
@@ -29,15 +27,6 @@ use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::view::{BuildCx, Component, View};
 use harbor_widget::winit::{
     HostFrameOutcome, HostInitContext, HostStartupError, WinitWindowHost, WinitWindowHostBuilder,
-};
-
-#[cfg(test)]
-#[allow(dead_code)]
-mod configuration;
-
-#[cfg(test)]
-pub(crate) use configuration::{
-    ConfigurationOperationFailure, accept_configuration, reload_configuration_from_path,
 };
 
 /// Active session resources that exist while the window and renderer are alive.
@@ -161,17 +150,6 @@ impl ApplicationHandler<AppEvent> for Shell {
     }
 }
 
-#[cfg(test)]
-fn apply_gpu_fatal_policy(
-    fault: &harbor_widget::winit::GpuFault,
-    confirmations: &mut ConfirmationCoordinator,
-    exit: impl FnOnce(),
-) {
-    confirmations.cancel_for_shutdown();
-    tracing::error!(%fault, "fatal shared GPU error");
-    exit();
-}
-
 impl ActiveSession {
     fn exit_gpu_fault(
         &mut self,
@@ -227,9 +205,6 @@ impl ActiveSession {
                     self.remote.handle_disconnect(reason, &mut self.main_host),
                 );
             }
-            AppEvent::TerminalOutputReady(_)
-            | AppEvent::OpenHyperlink(_, _)
-            | AppEvent::ConfigurationWatch => {}
             #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
             AppEvent::WidgetHostWork(work) => {
                 merge_wait(&mut wait, self.main_host.handle_hmr_work(work).wait);
@@ -512,20 +487,6 @@ impl Shell {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[allow(unused_imports)]
-use harbor_app::{
-    command::{AppCommand, AppCommandRequest},
-    tab_manager::TabManager,
-    workspace::WorkspaceUiController,
-};
-#[cfg(test)]
-#[allow(unused_imports)]
-use harbor_terminal::Terminal;
-#[cfg(test)]
-#[allow(unused_imports)]
-use std::sync::{Arc, atomic::AtomicBool};
 
 #[cfg(test)]
 mod tests;
