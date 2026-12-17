@@ -261,6 +261,7 @@ pub struct GlyphAtlas {
     resolution: HashMap<ResolutionKey, GlyphResolution>,
     store: AtlasStore,
     font_size: FontSize,
+    ascii_cache: [Option<AtlasGlyph>; 95],
 }
 
 impl Default for GlyphAtlas {
@@ -275,6 +276,25 @@ impl GlyphAtlas {
             resolution: HashMap::new(),
             store: AtlasStore::new(),
             font_size: FontSize::new(FONT_SIZE).expect("default font size must be valid"),
+            ascii_cache: [None; 95],
+        }
+    }
+
+    fn set_font_size(&mut self, size: FontSize) {
+        if self.font_size != size {
+            self.font_size = size;
+            self.refresh_ascii_cache();
+        }
+    }
+
+    fn refresh_ascii_cache(&mut self) {
+        for byte in 0x20_u8..=0x7e_u8 {
+            let ch = byte as char;
+            let request = ResolutionKey::new(ch, self.font_size, FontStyle::REGULAR);
+            self.ascii_cache[usize::from(byte - 0x20)] = match self.resolution.get(&request) {
+                Some(GlyphResolution::Available(key)) => self.store.glyph(*key).copied(),
+                _ => None,
+            };
         }
     }
 
@@ -288,7 +308,7 @@ impl GlyphAtlas {
     /// all GPU vertices.
     pub fn rasterize_new(&mut self, fonts: &FontBook, chars: &[char]) -> RasterizeResult {
         let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
-        self.font_size = size;
+        self.set_font_size(size);
         self.rasterize_new_at_size(fonts, chars, size)
     }
 
@@ -302,7 +322,7 @@ impl GlyphAtlas {
         active: impl FnOnce() -> Vec<char>,
     ) -> RasterizeResult {
         let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
-        self.font_size = size;
+        self.set_font_size(size);
         self.rasterize_new_at_size_with_retention(fonts, chars, size, |atlas| {
             active()
                 .into_iter()
@@ -354,6 +374,12 @@ impl GlyphAtlas {
         size: FontSize,
         retained_keys: impl FnOnce(&mut Self) -> Vec<GlyphKey>,
     ) -> RasterizeResult {
+        if chars.is_empty() {
+            return RasterizeResult {
+                new_keys: Vec::new(),
+                evicted: false,
+            };
+        }
         let mut chars: Vec<char> = chars.to_vec();
         chars.sort_unstable();
         chars.dedup();
@@ -406,6 +432,10 @@ impl GlyphAtlas {
             };
         }
 
+        if size == self.font_size {
+            self.refresh_ascii_cache();
+        }
+
         RasterizeResult {
             new_keys,
             evicted: false,
@@ -448,6 +478,7 @@ impl GlyphAtlas {
             .map(|key| RasterizedGlyph::rasterize(fonts, key))
             .collect();
         self.store.rebuild(glyphs);
+        self.refresh_ascii_cache();
 
         tracing::debug!(
             glyphs = self.store.len(),
@@ -465,6 +496,9 @@ impl GlyphAtlas {
     /// Looks up a cached glyph by character. Returns `None` if not cached
     /// or if the character resolved as unavailable.
     pub fn glyph_by_char(&self, ch: char) -> Option<&AtlasGlyph> {
+        if (0x20..=0x7e).contains(&(ch as u32)) {
+            return self.ascii_cache[ch as usize - 0x20].as_ref();
+        }
         self.glyph_by_char_at_size(ch, self.font_size)
     }
 
