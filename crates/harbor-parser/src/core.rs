@@ -82,6 +82,13 @@ impl Default for Parser {
 }
 
 impl Parser {
+    /// Whether the parser is in `State::Ground` with no partial UTF-8 bytes,
+    /// so contiguous printable ASCII bytes (`0x20..=0x7e`) can be dispatched directly.
+    #[inline]
+    pub fn is_ground_ascii_ready(&self) -> bool {
+        self.state == State::Ground && self.utf8.len == 0
+    }
+
     /// Advances the state machine by one byte, emitting actions into `handler`.
     pub fn advance<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
         match self.state {
