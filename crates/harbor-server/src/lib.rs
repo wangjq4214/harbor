@@ -2,6 +2,7 @@
 
 pub mod config_watch;
 pub mod diagnostics;
+mod profile_save;
 pub mod runtime;
 #[cfg(windows)]
 pub mod tray;

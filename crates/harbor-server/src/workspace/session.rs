@@ -1,6 +1,7 @@
 //! Server session lifecycle, projection capture, image sync, and PTY draining.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -189,27 +190,68 @@ impl ServerWorkspace {
         Ok(session_id)
     }
 
-    pub fn launch_profile(
-        &mut self,
+    pub(super) fn resolve_profile_launch(
+        &self,
         profile_id: &str,
-        in_new_tab: bool,
-        wake_tx: &mpsc::Sender<ServerControl>,
-    ) -> Result<()> {
+        source_session: Option<SessionIdDto>,
+        explicit_directory: Option<&Path>,
+    ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
         let profile = self
             .settings
             .profiles
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
+        if let Some(recipe) = &profile.project {
+            anyhow::ensure!(
+                explicit_directory.is_none(),
+                "project presets use their reviewed project directory"
+            );
+            return Ok((super::project_launch::resolve(profile, recipe)?, None));
+        }
         let mut command = ShellCommand {
             executable_policy: ExecutablePolicy::Strict,
             program: profile.launch.program.clone(),
             args: profile.launch.args.clone(),
             environment: profile.launch.environment.clone(),
-            directory: profile.launch.directory.clone(),
+            directory: None,
         };
-        if command.directory.is_none() {
-            command.directory = Some(std::env::current_dir()?);
-        }
+        let mut pinned = None;
+        let directory =
+            if let Some(dir) = explicit_directory.or(profile.launch.directory.as_deref()) {
+                anyhow::ensure!(dir.is_absolute(), "launch directory must be absolute");
+                anyhow::ensure!(
+                    !dir.as_os_str().to_string_lossy().contains('\0'),
+                    "launch directory contains NUL"
+                );
+                anyhow::ensure!(
+                    dir.is_dir(),
+                    "selected launch directory is unavailable or not a directory"
+                );
+                dir.to_path_buf()
+            } else if let Some(meta) = source_session
+                .or_else(|| self.active_session_id())
+                .and_then(|sid| self.sessions.get(&sid))
+                .and_then(|s| s.working_directory.as_ref())
+                && let Some(local) = harbor_pty::local_directory(meta.host(), meta.path())
+            {
+                let path = local.path().to_path_buf();
+                pinned = Some(local);
+                path
+            } else {
+                std::env::current_dir()?
+            };
+        command.directory = Some(directory);
+        Ok((command, pinned))
+    }
+
+    pub fn launch_profile(
+        &mut self,
+        profile_id: &str,
+        in_new_tab: bool,
+        source_session: Option<SessionIdDto>,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<()> {
+        let (command, _pinned) = self.resolve_profile_launch(profile_id, source_session, None)?;
         if in_new_tab || self.tabs.is_empty() {
             let _ = self.create_tab(Some(&command), wake_tx)?;
         } else if let Some(active_id) = self.active_tab {

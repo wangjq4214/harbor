@@ -49,10 +49,15 @@ impl ServerWorkspace {
     }
 
     pub(super) fn active_tab_session_size(&self) -> Option<TerminalSize> {
+        let sid = self.active_session_id()?;
+        self.sessions.get(&sid).map(|s| s.size)
+    }
+
+    pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
         let tab_id = self.active_tab?;
         let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
         let pane = tab.panes.iter().find(|p| p.id == tab.focused_pane)?;
-        self.sessions.get(&pane.session_id).map(|s| s.size)
+        Some(pane.session_id)
     }
 
     /// Ensures at least one tab exists; used when attaching to a 0-session server.

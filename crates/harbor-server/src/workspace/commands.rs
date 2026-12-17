@@ -3,10 +3,10 @@
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow};
-use harbor_config::SettingsLoad;
+use harbor_config::{SessionProfile, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, ScrollActionDto, SearchStepDto,
-    ServerMessage, SessionIdDto,
+    ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
+    ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto,
 };
 use harbor_terminal::{
     RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage,
@@ -312,6 +312,66 @@ impl ServerWorkspace {
             }
         }
         earliest
+    }
+
+    pub fn capture_quick_save(
+        &mut self,
+        session_id: SessionIdDto,
+    ) -> Result<QuickSaveDraftDto, String> {
+        let Some(session) = self.sessions.get(&session_id) else {
+            return Err("No current session".to_owned());
+        };
+        if session.terminal.is_session_closed() || session.terminal.shell_process_exited() {
+            return Err("The current session is not live".to_owned());
+        }
+        let provenance = session
+            .terminal
+            .launch_provenance()
+            .ok_or_else(|| "Source launch unavailable".to_owned())?
+            .clone();
+        let project = session.terminal.project_snapshot();
+        let draft = crate::profile_save::capture_recipe(session_id, &provenance, project)
+            .map_err(str::to_owned)?;
+        let config_path = self
+            .config_path
+            .clone()
+            .or_else(|| {
+                let (resolved, _) = harbor_config::load_with_path();
+                if let Some(path) = &resolved {
+                    self.config_path = Some(path.clone());
+                }
+                resolved
+            })
+            .ok_or_else(|| "Selected configuration path unavailable".to_owned())?;
+        let tx = crate::profile_save::SaveTransaction::begin(config_path)?;
+        self.pending_quick_save = Some(tx);
+        Ok(draft)
+    }
+
+    pub fn refresh_quick_save_baseline(&mut self) {
+        if let Some(tx) = self.pending_quick_save.as_mut() {
+            let _ = tx.refresh();
+        }
+    }
+
+    pub fn commit_quick_save(
+        &mut self,
+        profile: &SessionProfile,
+        now: Instant,
+    ) -> Result<(ConfigUpdateDto, Vec<ServerMessage>), String> {
+        let loaded = {
+            let tx = self
+                .pending_quick_save
+                .as_mut()
+                .ok_or_else(|| "Quick Save session expired; reopen Quick Save".to_owned())?;
+            tx.commit(profile)?
+        };
+        self.pending_quick_save = None;
+        Ok(self.apply_settings(loaded, now))
+    }
+
+    pub fn cancel_quick_save(&mut self) {
+        self.pending_quick_save = None;
     }
 
     pub fn poll_pending_resizes(

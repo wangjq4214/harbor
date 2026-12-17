@@ -105,6 +105,7 @@ pub fn config_dto_from_load(loaded: &SettingsLoad) -> ConfigUpdateDto {
         palette: loaded.settings.colors,
         osc52_write: loaded.settings.clipboard.osc52_write,
         raw_keybindings: loaded.settings.keybindings.clone(),
+        profiles: loaded.settings.profiles.clone(),
         diagnostics: loaded
             .diagnostics
             .iter()

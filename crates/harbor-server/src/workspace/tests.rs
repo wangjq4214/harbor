@@ -286,3 +286,196 @@ fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
     assert!(stale_update.is_none());
     assert!(stale_effects.is_empty());
 }
+
+#[test]
+fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let explicit_dir = temp.path().join("explicit");
+    let configured_dir = temp.path().join("configured");
+    let osc7_dir = temp.path().join("osc7");
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&explicit_dir).unwrap();
+    std::fs::create_dir_all(&configured_dir).unwrap();
+    std::fs::create_dir_all(&osc7_dir).unwrap();
+    std::fs::create_dir_all(&project_dir).unwrap();
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let osc7_uri = format!(
+        "file://localhost/{}",
+        osc7_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.terminal.put_str(&format!("\x1b]7;{osc7_uri}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    // Legacy [shell] overrides must never leak into named profiles (ADR 0106).
+    ws.settings.shell.directory = Some(configured_dir.clone());
+    ws.settings
+        .shell
+        .environment
+        .insert("SHELL_ONLY".into(), "1".into());
+
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("plain").unwrap(),
+        harbor_config::SessionProfile {
+            name: "Plain".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: vec!["-NoLogo".into()],
+                environment: BTreeMap::from([("PROF".into(), "yes".into())]),
+                directory: None,
+            },
+            project: None,
+        },
+    );
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("configured").unwrap(),
+        harbor_config::SessionProfile {
+            name: "Configured".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: Some(configured_dir.clone()),
+            },
+            project: None,
+        },
+    );
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("invalid_dir").unwrap(),
+        harbor_config::SessionProfile {
+            name: "InvalidDir".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: Some(temp.path().join("missing-profile-dir")),
+            },
+            project: None,
+        },
+    );
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("proj").unwrap(),
+        harbor_config::SessionProfile {
+            name: "Project".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: None,
+            },
+            project: Some(harbor_config::ProjectRecipe {
+                environment: harbor_config::ProjectEnvironment::LocalPwsh,
+                directory: project_dir.to_string_lossy().into_owned(),
+                agent: None,
+            }),
+        },
+    );
+
+    // 1. Explicit directory wins over configured profile dir and OSC 7.
+    let (cmd, pinned) = ws
+        .resolve_profile_launch("configured", Some(sid), Some(&explicit_dir))
+        .unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(explicit_dir.as_path()));
+    assert!(pinned.is_none());
+
+    // 2. Configured profile directory wins over OSC 7.
+    let (cmd, pinned) = ws
+        .resolve_profile_launch("configured", Some(sid), None)
+        .unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(configured_dir.as_path()));
+    assert!(pinned.is_none());
+
+    // 3. Invalid configured directory fails visibly without falling back to OSC 7 or cwd.
+    assert!(
+        ws.resolve_profile_launch("invalid_dir", Some(sid), None)
+            .is_err()
+    );
+
+    // 4. Plain profile inherits validated local OSC 7 directory and isolates [shell] env.
+    let (cmd, pinned) = ws.resolve_profile_launch("plain", Some(sid), None).unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(osc7_dir.as_path()));
+    assert!(pinned.is_some());
+    assert!(!cmd.environment.contains_key("SHELL_ONLY"));
+    assert_eq!(cmd.environment.get("PROF").map(String::as_str), Some("yes"));
+
+    // 5. Remote/unusable OSC 7 falls back to current_dir().
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.working_directory = None;
+        session
+            .terminal
+            .put_str("\x1b]7;file://remote-host/C:/Windows\x07");
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+    let (cmd, pinned) = ws.resolve_profile_launch("plain", Some(sid), None).unwrap();
+    assert_eq!(cmd.directory, Some(std::env::current_dir().unwrap()));
+    assert!(pinned.is_none());
+
+    // 6. Project preset uses its saved project directory (never OSC 7 or explicit dir).
+    let (cmd, _) = ws.resolve_profile_launch("proj", Some(sid), None).unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(project_dir.as_path()));
+    assert!(
+        ws.resolve_profile_launch("proj", Some(sid), Some(&explicit_dir))
+            .is_err()
+    );
+}
+
+#[test]
+fn quick_save_transaction_preserves_comments_and_rejects_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    let initial = "# User header comment\n[font]\nsize = 15\n";
+    std::fs::write(&config_path, initial).unwrap();
+
+    let mut tx = crate::profile_save::SaveTransaction::begin(config_path.clone()).unwrap();
+    let profile = harbor_config::SessionProfile {
+        name: "My Shell".into(),
+        launch: harbor_config::ShellSettings {
+            program: Some("pwsh".into()),
+            args: vec!["-NoLogo".into()],
+            environment: BTreeMap::new(),
+            directory: None,
+        },
+        project: None,
+    };
+
+    // External modification blocks commit without clobbering disk content.
+    let external = "# User header comment\n# Edited externally\n[font]\nsize = 16\n";
+    std::fs::write(&config_path, external).unwrap();
+    let err = tx.commit(&profile).unwrap_err();
+    assert!(err.contains("changed externally"));
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), external);
+
+    // Refreshing baseline allows conflict-free commit while preserving comments.
+    tx.refresh().unwrap();
+    let loaded = tx.commit(&profile).unwrap();
+    assert!(
+        loaded
+            .settings
+            .profiles
+            .values()
+            .any(|p| p.name == "My Shell")
+    );
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(saved_text.contains("# User header comment"));
+    assert!(saved_text.contains("# Edited externally"));
+    assert!(saved_text.contains("size = 16"));
+
+    // Duplicate preset names are rejected cleanly on a fresh transaction.
+    let mut dup_tx = crate::profile_save::SaveTransaction::begin(config_path).unwrap();
+    assert!(dup_tx.commit(&profile).is_err());
+}

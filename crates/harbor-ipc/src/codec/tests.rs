@@ -103,6 +103,30 @@ fn client_and_server_messages_round_trip_all_variants() {
             key: "t".to_owned(),
         }],
     );
+    let mut profiles = std::collections::BTreeMap::new();
+    profiles.insert(
+        harbor_config::ProfileId::new("dev").unwrap(),
+        harbor_config::SessionProfile {
+            name: "Dev".to_owned(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".to_owned()),
+                args: vec!["-NoLogo".to_owned()],
+                environment: std::collections::BTreeMap::from([(
+                    "FOO".to_owned(),
+                    "bar".to_owned(),
+                )]),
+                directory: Some(std::path::PathBuf::from(r"D:\Code\harbor")),
+            },
+            project: Some(harbor_config::ProjectRecipe {
+                environment: harbor_config::ProjectEnvironment::LocalPwsh,
+                directory: r"D:\Code\harbor".to_owned(),
+                agent: Some(harbor_config::AgentInvocation {
+                    program: "codex".to_owned(),
+                    args: vec!["--resume".to_owned()],
+                }),
+            }),
+        },
+    );
     let config = ConfigUpdateDto {
         font_family: Some("Cascadia Mono".to_owned()),
         font_size: 16.0,
@@ -112,6 +136,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             entries,
             valid: true,
         },
+        profiles,
         diagnostics: vec![(false, "minor notice".to_owned())],
     };
     let topology = WorkspaceTopologyDto {
@@ -186,6 +211,7 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::LaunchProfile {
             profile_id: "dev".to_owned(),
             in_new_tab: true,
+            source_session: Some(SessionIdDto(1)),
         },
         ClientMessage::CopySelection {
             session_id: SessionIdDto(1),
@@ -220,6 +246,19 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::CopyCommandOutput {
             session_id: SessionIdDto(1),
         },
+        ClientMessage::CaptureQuickSave {
+            session_id: SessionIdDto(2),
+        },
+        ClientMessage::RefreshQuickSaveBaseline,
+        ClientMessage::CommitQuickSave {
+            generation: 7,
+            profile: harbor_config::SessionProfile {
+                name: "Quick".to_owned(),
+                launch: harbor_config::ShellSettings::default(),
+                project: None,
+            },
+        },
+        ClientMessage::CancelQuickSave,
     ];
 
     for msg in client_msgs {
@@ -293,6 +332,29 @@ fn client_and_server_messages_round_trip_all_variants() {
             session_id: SessionIdDto(1),
             image_ids: vec![7, 8],
         },
+        ServerMessage::QuickSaveCaptured {
+            result: Ok(QuickSaveDraftDto {
+                session_id: SessionIdDto(1),
+                launch: harbor_config::ShellSettings {
+                    program: Some("pwsh".to_owned()),
+                    args: Vec::new(),
+                    environment: std::collections::BTreeMap::new(),
+                    directory: None,
+                },
+                project: None,
+            }),
+        },
+        ServerMessage::QuickSaveCaptured {
+            result: Err("No current session".to_owned()),
+        },
+        ServerMessage::QuickSaveFinished {
+            generation: 7,
+            result: Ok(()),
+        },
+        ServerMessage::QuickSaveFinished {
+            generation: 8,
+            result: Err("conflict".to_owned()),
+        },
     ];
 
     for msg in server_msgs {
@@ -322,10 +384,10 @@ fn client_and_server_messages_round_trip_all_variants() {
 }
 
 #[test]
-fn protocol_v4_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
+fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 4);
+    assert_eq!(crate::PROTOCOL_VERSION, 5);
 
     for status in [
         CommandStatusDto::Running,

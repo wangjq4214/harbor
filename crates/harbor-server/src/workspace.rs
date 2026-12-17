@@ -15,6 +15,7 @@ use harbor_terminal::{
 };
 
 mod commands;
+mod project_launch;
 mod session;
 mod topology;
 
@@ -71,6 +72,7 @@ pub struct ServerWorkspace {
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
     search_gate: LiteralSearch,
+    pending_quick_save: Option<crate::profile_save::SaveTransaction>,
 }
 
 impl ServerWorkspace {
@@ -97,6 +99,7 @@ impl ServerWorkspace {
             config_diagnostics,
             backdrop_available: false,
             search_gate: LiteralSearch::default(),
+            pending_quick_save: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl ServerWorkspace {
             palette: self.settings.colors,
             osc52_write: self.settings.clipboard.osc52_write,
             raw_keybindings: self.settings.keybindings.clone(),
+            profiles: self.settings.profiles.clone(),
             diagnostics: self.config_diagnostics.clone(),
         }
     }

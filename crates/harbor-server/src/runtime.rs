@@ -48,7 +48,7 @@ pub enum ServerControl {
     },
     ClientMessage {
         client_id: u64,
-        message: ClientMessage,
+        message: Box<ClientMessage>,
     },
     ClientDisconnected {
         client_id: u64,
@@ -322,7 +322,10 @@ impl ServerState {
                                 Ok(message) => {
                                     let is_detach = matches!(message, ClientMessage::Detach);
                                     if reader_tx
-                                        .send(ServerControl::ClientMessage { client_id, message })
+                                        .send(ServerControl::ClientMessage {
+                                            client_id,
+                                            message: Box::new(message),
+                                        })
                                         .is_err()
                                     {
                                         break;
@@ -348,6 +351,7 @@ impl ServerState {
                     write_broken: false,
                 };
                 self.workspace.reset_client_image_sync();
+                self.workspace.cancel_quick_save();
                 let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
                 if client.send(&snapshot) {
                     self.attached = Some(client);
@@ -374,6 +378,7 @@ impl ServerState {
         match message {
             ClientMessage::Detach => {
                 self.workspace.reset_client_image_sync();
+                self.workspace.cancel_quick_save();
                 if let Some(client) = self.attached.take() {
                     client.close();
                 }
@@ -454,11 +459,14 @@ impl ServerState {
             ClientMessage::LaunchProfile {
                 profile_id,
                 in_new_tab,
+                source_session,
             } => {
-                if let Err(err) =
-                    self.workspace
-                        .launch_profile(&profile_id, in_new_tab, &self.control_tx)
-                {
+                if let Err(err) = self.workspace.launch_profile(
+                    &profile_id,
+                    in_new_tab,
+                    source_session,
+                    &self.control_tx,
+                ) {
                     self.send_error_notice(format!("Profile launch failed: {err:#}"));
                 } else {
                     self.broadcast_topology_or_close(true, false);
@@ -541,6 +549,40 @@ impl ServerState {
                         break;
                     }
                 }
+            }
+            ClientMessage::CaptureQuickSave { session_id } => {
+                let result = self.workspace.capture_quick_save(session_id);
+                self.send(&ServerMessage::QuickSaveCaptured { result });
+            }
+            ClientMessage::RefreshQuickSaveBaseline => {
+                self.workspace.refresh_quick_save_baseline();
+            }
+            ClientMessage::CommitQuickSave {
+                generation,
+                profile,
+            } => match self.workspace.commit_quick_save(&profile, now) {
+                Ok((cfg, updates)) => {
+                    if self.send(&ServerMessage::ConfigReloaded(cfg)) {
+                        for msg in updates {
+                            if !self.send(&msg) {
+                                break;
+                            }
+                        }
+                    }
+                    self.send(&ServerMessage::QuickSaveFinished {
+                        generation,
+                        result: Ok(()),
+                    });
+                }
+                Err(err) => {
+                    self.send(&ServerMessage::QuickSaveFinished {
+                        generation,
+                        result: Err(err),
+                    });
+                }
+            },
+            ClientMessage::CancelQuickSave => {
+                self.workspace.cancel_quick_save();
             }
         }
     }
@@ -782,11 +824,12 @@ fn run_server_loop(
                 reply,
             } => state.handle_incoming_client(stream, mode, reply),
             ServerControl::ClientMessage { client_id, message } => {
-                state.handle_client_message(client_id, message, now);
+                state.handle_client_message(client_id, *message, now);
             }
             ServerControl::ClientDisconnected { client_id } => {
                 if state.attached.as_ref().is_some_and(|c| c.id == client_id) {
                     state.workspace.reset_client_image_sync();
+                    state.workspace.cancel_quick_save();
                     if let Some(client) = state.attached.take() {
                         client.close();
                     }

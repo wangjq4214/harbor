@@ -1,9 +1,13 @@
 //! Serializable IPC protocol messages bridging `harbor-server` and `harbor`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_config::{
+    Color, Osc52WritePolicy, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
+    ShellSettings,
+};
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
     Cell, CellAttrs, CommandStatus, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes,
@@ -614,6 +618,7 @@ pub enum ClientMessage {
     LaunchProfile {
         profile_id: String,
         in_new_tab: bool,
+        source_session: Option<SessionIdDto>,
     },
     CopySelection {
         session_id: SessionIdDto,
@@ -651,6 +656,23 @@ pub enum ClientMessage {
     CopyCommandOutput {
         session_id: SessionIdDto,
     },
+    CaptureQuickSave {
+        session_id: SessionIdDto,
+    },
+    RefreshQuickSaveBaseline,
+    CommitQuickSave {
+        generation: u64,
+        profile: SessionProfile,
+    },
+    CancelQuickSave,
+}
+
+/// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuickSaveDraftDto {
+    pub session_id: SessionIdDto,
+    pub launch: ShellSettings,
+    pub project: Option<ProjectRecipe>,
 }
 
 /// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
@@ -671,6 +693,7 @@ pub struct ConfigUpdateDto {
     pub palette: Palette,
     pub osc52_write: Osc52WritePolicy,
     pub raw_keybindings: RawKeybindings,
+    pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub diagnostics: Vec<(bool, String)>,
 }
 
@@ -713,5 +736,12 @@ pub enum ServerMessage {
     TerminalImageEvict {
         session_id: SessionIdDto,
         image_ids: Vec<u32>,
+    },
+    QuickSaveCaptured {
+        result: Result<QuickSaveDraftDto, String>,
+    },
+    QuickSaveFinished {
+        generation: u64,
+        result: Result<(), String>,
     },
 }

@@ -141,6 +141,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                     palette: Palette::default(),
                     osc52_write: Osc52WritePolicy::Allow,
                     raw_keybindings: RawKeybindings::default(),
+                    profiles: std::collections::BTreeMap::new(),
                     diagnostics: Vec::new(),
                 },
             },

@@ -8,7 +8,8 @@ use harbor_app::command::{
 use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_ipc::protocol::{
-    ClientMessage, PaneActionDto, ScrollActionDto, SearchStepDto, TabActionDto, TabIdDto,
+    ClientMessage, PaneActionDto, ScrollActionDto, SearchStepDto, SessionIdDto, TabActionDto,
+    TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -177,6 +178,10 @@ impl RemoteSessionCoordinator {
                         self.ipc.send(&ClientMessage::LaunchProfile {
                             profile_id: intent.profile.as_str().to_owned(),
                             in_new_tab: true,
+                            source_session: intent
+                                .source
+                                .map(|s| SessionIdDto(s.0))
+                                .or_else(|| self.panes.active_session_id()),
                         });
                         self.workspace_ui
                             .report_palette_result(request.command, Ok(()));
@@ -357,14 +362,57 @@ impl RemoteSessionCoordinator {
                     self.workspace_ui.dismiss_notification(revision);
                     merge_wait(&mut result.wait, host.request_frame().wait);
                 }
-                AppCommand::SaveCurrentSession
-                | AppCommand::AdvanceQuickSave
-                | AppCommand::CommitQuickSave
-                | AppCommand::EditQuickSave
-                | AppCommand::CancelQuickSave
-                | AppCommand::CancelSplit(_)
-                | AppCommand::RestartServer
-                | AppCommand::ExitHarbor => {}
+                AppCommand::SaveCurrentSession => {
+                    if let Some(sid) = self.panes.active_session_id() {
+                        self.ipc
+                            .send(&ClientMessage::CaptureQuickSave { session_id: sid });
+                        if from_palette {
+                            self.workspace_ui.report_palette_completion(
+                                request.command,
+                                Ok(CommandCompletion::Applied),
+                            );
+                        }
+                    } else {
+                        self.workspace_ui.publish_configuration_notice(
+                            harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
+                            Some("No current session".into()),
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                }
+                AppCommand::AdvanceQuickSave => {
+                    if let Some(focus) = self.workspace_ui.navigate_quick_save(request) {
+                        merge_wait(&mut result.wait, host.request_focus(&focus).wait);
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                }
+                AppCommand::EditQuickSave => {
+                    if let Some(focus) = self.workspace_ui.navigate_quick_save(request) {
+                        self.ipc.send(&ClientMessage::RefreshQuickSaveBaseline);
+                        merge_wait(&mut result.wait, host.request_focus(&focus).wait);
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                }
+                AppCommand::CommitQuickSave => {
+                    if let Some(sub) = self.workspace_ui.take_quick_save_submission(request) {
+                        self.ipc.send(&ClientMessage::CommitQuickSave {
+                            generation: sub.generation,
+                            profile: sub.profile,
+                        });
+                    }
+                }
+                AppCommand::CancelQuickSave => {
+                    if self.workspace_ui.cancel_quick_save(request) {
+                        self.ipc.send(&ClientMessage::CancelQuickSave);
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                }
+                AppCommand::CancelSplit(_) | AppCommand::RestartServer | AppCommand::ExitHarbor => {
+                }
             }
 
             if event_loop.exiting() {
@@ -489,6 +537,17 @@ impl RemoteSessionCoordinator {
             });
         }
         if blocked && !palette {
+            return None;
+        }
+        if self.workspace_ui.quick_save_is_open()
+            && !matches!(
+                request.command,
+                AppCommand::AdvanceQuickSave
+                    | AppCommand::EditQuickSave
+                    | AppCommand::CancelQuickSave
+                    | AppCommand::CommitQuickSave
+            )
+        {
             return None;
         }
         if palette {

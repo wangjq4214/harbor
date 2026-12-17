@@ -10,6 +10,7 @@ harbor-diagnostics = { workspace = true }
 harbor-ipc = { workspace = true }
 harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true, default-features = false }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -24,4 +25,3 @@ image = { workspace = true }
 winresource = "0.1"
 
 [dev-dependencies]
-tempfile = { workspace = true }

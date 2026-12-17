@@ -295,7 +295,8 @@ impl ActiveSession {
             return;
         }
         if matches!(&event, WindowEvent::Focused(false))
-            && self.remote.workspace_ui.cancel_palette()
+            && (self.remote.workspace_ui.cancel_palette()
+                || self.remote.cancel_quick_save_on_focus_loss())
         {
             merge_wait(
                 &mut wait,

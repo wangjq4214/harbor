@@ -1044,3 +1044,174 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
     drop(rx);
     server.join().expect("server clean shutdown");
 }
+
+#[test]
+fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "# Keep this comment\n").expect("write initial config");
+
+    let osc7_dir = temp.path().join("profile_osc7_dir");
+    std::fs::create_dir_all(&osc7_dir).expect("create osc7 dir");
+    let osc7_uri = format!(
+        "file://localhost/{}",
+        osc7_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+
+    let pipe = unique_pipe("quicksave-profile-osc7");
+    let opts = ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    };
+    let server = spawn_server_in_process(opts).expect("spawn server");
+
+    let (rx, mut writer, session_id, mut proj) = connect_attach(&pipe);
+
+    // 1. Capture Quick Save draft from live server session.
+    write_message(&mut writer, &ClientMessage::CaptureQuickSave { session_id })
+        .expect("send CaptureQuickSave");
+    let draft = loop {
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("wait QuickSaveCaptured")
+        {
+            ServerMessage::QuickSaveCaptured { result } => break result.expect("capture ok"),
+            _ => continue,
+        }
+    };
+    assert_eq!(draft.session_id, session_id);
+    assert!(draft.launch.program.is_some());
+
+    // 2. Commit Quick Save profile and wait for ConfigReloaded + QuickSaveFinished.
+    let profile = harbor_config::SessionProfile {
+        name: "Saved Shell".to_owned(),
+        launch: harbor_config::ShellSettings {
+            program: draft.launch.program.clone(),
+            args: draft.launch.args.clone(),
+            environment: std::collections::BTreeMap::new(),
+            directory: None,
+        },
+        project: None,
+    };
+    write_message(
+        &mut writer,
+        &ClientMessage::CommitQuickSave {
+            generation: 42,
+            profile,
+        },
+    )
+    .expect("send CommitQuickSave");
+
+    let mut saved_profile_id = None;
+    let mut finished = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while (!finished || saved_profile_id.is_none())
+        && let Some(rem) = deadline.checked_duration_since(Instant::now())
+    {
+        if rem.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(rem) {
+            Ok(ServerMessage::ConfigReloaded(cfg)) => {
+                if let Some((id, _)) = cfg.profiles.iter().find(|(_, p)| p.name == "Saved Shell") {
+                    saved_profile_id = Some(id.as_str().to_owned());
+                }
+            }
+            Ok(ServerMessage::QuickSaveFinished {
+                generation: 42,
+                result,
+            }) => {
+                result.expect("quick save commit ok");
+                finished = true;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let profile_id = saved_profile_id.expect("ConfigReloaded must include saved profile");
+    assert!(finished, "expected QuickSaveFinished");
+    let persisted = std::fs::read_to_string(&config_path).expect("read saved config");
+    assert!(persisted.contains("# Keep this comment"));
+    assert!(persisted.contains("Saved Shell"));
+
+    // 3. Emit local OSC 7 in the source session, then launch the saved profile with source_session.
+    send_line(
+        &mut writer,
+        session_id,
+        &format!(
+            "[Console]::Write(\"$([char]27)]7;{osc7_uri}$([char]7)\" + \"OSC7_\" + \"READY\")"
+        ),
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            session_id,
+            &mut proj,
+            "OSC7_READY",
+            Duration::from_secs(10),
+        ),
+        "expected OSC7_READY marker, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    write_message(
+        &mut writer,
+        &ClientMessage::LaunchProfile {
+            profile_id,
+            in_new_tab: true,
+            source_session: Some(session_id),
+        },
+    )
+    .expect("send LaunchProfile");
+
+    let mut launched_session = None;
+    let launch_deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = launch_deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && let Some(sid) = find_focused_session(&topo)
+            && sid != session_id
+        {
+            launched_session = Some(sid);
+            break;
+        }
+    }
+    let launched_session = launched_session.expect("profile launch created new tab session");
+    let mut launched_proj = proj.clone();
+    send_line(
+        &mut writer,
+        launched_session,
+        "Write-Output (\"PROF_\" + \"CWD:\" + (Get-Location).Path)",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            launched_session,
+            &mut launched_proj,
+            "PROF_CWD:",
+            Duration::from_secs(10),
+        ),
+        "expected profile launch cwd output, got:\n{}",
+        snapshot_text(&launched_proj)
+    );
+    let launched_text = snapshot_text(&launched_proj).replace('\n', "");
+    assert!(
+        launched_text.contains("profile_osc7_dir"),
+        "named profile without explicit/configured dir must inherit source OSC 7 dir, got:\n{}",
+        snapshot_text(&launched_proj)
+    );
+
+    write_message(&mut writer, &ClientMessage::QuitServer).expect("send quit");
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().expect("server clean shutdown");
+}
