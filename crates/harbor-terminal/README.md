@@ -117,7 +117,7 @@ fn update_schedule(terminal: &mut Terminal) {
 
 During a live wgpu frame, the host calls `terminal.prepare_render_frame(target, renderer.metrics(), now)`, then reads `terminal.read_update(now)`, synchronizes the renderer viewport, and calls `renderer.prepare(gpu, &update, terminal.blink_visible_at(now))` and `renderer.draw(&mut pass)`. It acknowledges the update only after a successful projection. A retained draw may replay the last committed GPU buffers while geometry is unchanged; a changed viewport or scale needs live preparation. See [`harbor-app`'s bridge](../harbor-app/src/terminal_view.rs) for the full draw and IME integration.
 
-Harbor's reference integration is in [`../harbor-app/src/terminal_view.rs`](../harbor-app/src/terminal_view.rs) and [`../../src/tab_coordinator.rs`](../../src/tab_coordinator.rs).
+Harbor's reference integration is in [`../harbor-app/src/terminal_view.rs`](../harbor-app/src/terminal_view.rs), [`../../src/remote_session.rs`](../../src/remote_session.rs), and [`../harbor-server/src/workspace/session.rs`](../harbor-server/src/workspace/session.rs).
 
 ## PTY lifecycle and threading
 

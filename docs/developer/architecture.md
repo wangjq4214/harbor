@@ -66,7 +66,7 @@ Reading a terminal render update does not clear damage. The bridge acknowledges 
 
 Quiet hosts wait for dirty work or deadlines. Synchronized output defers a terminal projection, not ingestion or neighboring widgets. Surface recovery is host-owned; EOF does not delete retained content. Terminal metadata grants no filesystem or command authority; see [security](../terminal/security.md).
 
-Source entry points: [`shell.rs`](../../src/shell.rs), [`tab_coordinator.rs`](../../src/tab_coordinator.rs), [`harbor-app`](../../crates/harbor-app/src/), [`terminal_view.rs`](../../crates/harbor-app/src/terminal_view.rs). Follow [widget runtime](widget-runtime.md), [terminal session](terminal-session.md) and [profiling](profiling.md) for deeper ownership and measurement procedures.
+Source entry points: [`shell.rs`](../../src/shell.rs), [`remote_session.rs`](../../src/remote_session.rs), [`harbor-server`](../../crates/harbor-server/src/), [`harbor-app`](../../crates/harbor-app/src/), [`terminal_view.rs`](../../crates/harbor-app/src/terminal_view.rs). Follow [widget runtime](widget-runtime.md), [terminal session](terminal-session.md) and [profiling](profiling.md) for deeper ownership and measurement procedures.
 
 ## Repository layout
 
