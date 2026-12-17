@@ -468,6 +468,10 @@ impl PenState {
         }
     }
 
+    pub(crate) fn reset_tab_stops(&mut self, cols: usize) {
+        self.tab_stops = TabStops::new(cols);
+    }
+
     pub(crate) fn clear_tab_stops(&mut self, cursor_x: usize, mode: usize) {
         match mode {
             0 if cursor_x < self.tab_stops.0.len() => {

@@ -99,6 +99,12 @@ impl VtHandler for ScreenHandler<'_> {
                             self.screen.push_reply(reply.as_bytes());
                         }
                     }
+                    b'W' if intermediates.is_empty()
+                        && has_plain_params(params, 1)
+                        && params.get(0) == Some(5) =>
+                    {
+                        self.screen.reset_tab_stops();
+                    }
                     _ => {
                         tracing::warn!(
                             "unsupported private CSI sequence: params={:?} final=0x{action:02x}",
