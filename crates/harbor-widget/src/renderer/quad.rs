@@ -392,6 +392,7 @@ struct QuadInstance {
 
 const MODE_SOLID: u32 = 0;
 const MODE_SHADOW: u32 = 1;
+const MODE_CLIP_MASK: u32 = 2;
 const MODE_LINEAR_GRADIENT: u32 = 1 << 16;
 const CLIP_META_PAINT_SLOT_INDEX: usize = 3;
 const INITIAL_INSTANCE_CAPACITY: u32 = 256;
@@ -620,77 +621,79 @@ impl QuadRenderer {
             attributes: &[
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 0,
+                    offset: std::mem::offset_of!(QuadInstance, rect) as wgpu::BufferAddress,
                     shader_location: 1,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 16,
+                    offset: std::mem::offset_of!(QuadInstance, color) as wgpu::BufferAddress,
                     shader_location: 2,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 32,
+                    offset: std::mem::offset_of!(QuadInstance, radii) as wgpu::BufferAddress,
                     shader_location: 3,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32,
-                    offset: 48,
+                    offset: std::mem::offset_of!(QuadInstance, border_width) as wgpu::BufferAddress,
                     shader_location: 4,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x2,
-                    offset: 52,
+                    offset: std::mem::offset_of!(QuadInstance, logical_size) as wgpu::BufferAddress,
                     shader_location: 5,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 60,
+                    offset: std::mem::offset_of!(QuadInstance, shape_rect) as wgpu::BufferAddress,
                     shader_location: 6,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32,
-                    offset: 76,
+                    offset: std::mem::offset_of!(QuadInstance, blur_radius) as wgpu::BufferAddress,
                     shader_location: 7,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Uint32,
-                    offset: 80,
+                    offset: std::mem::offset_of!(QuadInstance, mode) as wgpu::BufferAddress,
                     shader_location: 8,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 84,
+                    offset: std::mem::offset_of!(QuadInstance, clip_rect0) as wgpu::BufferAddress,
                     shader_location: 9,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 100,
+                    offset: std::mem::offset_of!(QuadInstance, clip_radii0) as wgpu::BufferAddress,
                     shader_location: 10,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 116,
+                    offset: std::mem::offset_of!(QuadInstance, clip_rect1) as wgpu::BufferAddress,
                     shader_location: 11,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 132,
+                    offset: std::mem::offset_of!(QuadInstance, clip_radii1) as wgpu::BufferAddress,
                     shader_location: 12,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Uint32x4,
-                    offset: 148,
+                    offset: std::mem::offset_of!(QuadInstance, clip_meta) as wgpu::BufferAddress,
                     shader_location: 13,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 164,
+                    offset: std::mem::offset_of!(QuadInstance, occluder_rect)
+                        as wgpu::BufferAddress,
                     shader_location: 14,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 180,
+                    offset: std::mem::offset_of!(QuadInstance, occluder_radii)
+                        as wgpu::BufferAddress,
                     shader_location: 15,
                 },
             ],
@@ -889,27 +892,57 @@ impl QuadRenderer {
         pass.draw_indexed(0..6, 0, slot..slot + 1);
     }
 
-    fn clip_mask_instance(clips: &[RoundedClip], rect: Rect, viewport: &Viewport) -> QuadInstance {
+    #[allow(clippy::too_many_arguments)]
+    fn build_instance(
+        rect: Rect,
+        viewport: &Viewport,
+        clips: &[RoundedClip],
+        color: [f32; 4],
+        radii: [f32; 4],
+        border_width: f32,
+        shape_rect: [f32; 4],
+        blur_radius: f32,
+        mode: u32,
+        occluder_rect: [f32; 4],
+        occluder_radii: [f32; 4],
+    ) -> QuadInstance {
         let size = rect.size();
         let packed = pack_active_clips(clips, rect.min);
         QuadInstance {
             rect: viewport.dp_rect_to_ndc(&rect),
-            color: [1.0, 1.0, 1.0, 1.0],
-            radii: [0.0; 4],
-            border_width: 0.0,
+            color,
+            radii,
+            border_width,
             logical_size: [size.width, size.height],
-            shape_rect: [0.0, 0.0, size.width, size.height],
-            blur_radius: 0.0,
-            mode: 2,
+            shape_rect,
+            blur_radius,
+            mode,
             clip_rect0: packed.clip_rect0,
             clip_radii0: packed.clip_radii0,
             clip_rect1: packed.clip_rect1,
             clip_radii1: packed.clip_radii1,
             clip_meta: packed.clip_meta,
-            occluder_rect: [0.0; 4],
-            occluder_radii: [0.0; 4],
+            occluder_rect,
+            occluder_radii,
             _pad: [0; 3],
         }
+    }
+
+    fn clip_mask_instance(clips: &[RoundedClip], rect: Rect, viewport: &Viewport) -> QuadInstance {
+        let size = rect.size();
+        Self::build_instance(
+            rect,
+            viewport,
+            clips,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0; 4],
+            0.0,
+            [0.0, 0.0, size.width, size.height],
+            0.0,
+            MODE_CLIP_MASK,
+            [0.0; 4],
+            [0.0; 4],
+        )
     }
 
     fn ensure_clip_mask_capacity(&mut self, required: u32) {
@@ -1008,38 +1041,31 @@ impl QuadRenderer {
             },
             _ => return None,
         };
-        let size = spec.rect.size();
         let shape_size = spec.shape_rect.size();
-        let packed = pack_active_clips(&item.clips, spec.rect.min);
         Some((
-            QuadInstance {
-                rect: viewport.dp_rect_to_ndc(&spec.rect),
-                color: spec.color.to_array(),
-                radii: spec.radii,
-                border_width: spec.border_width,
-                logical_size: [size.width, size.height],
-                shape_rect: [
+            Self::build_instance(
+                spec.rect,
+                viewport,
+                &item.clips,
+                spec.color.to_array(),
+                spec.radii,
+                spec.border_width,
+                [
                     finite_difference(spec.shape_rect.min.x, spec.rect.min.x),
                     finite_difference(spec.shape_rect.min.y, spec.rect.min.y),
                     shape_size.width,
                     shape_size.height,
                 ],
-                blur_radius: spec.blur_radius,
-                mode: spec.mode,
-                clip_rect0: packed.clip_rect0,
-                clip_radii0: packed.clip_radii0,
-                clip_rect1: packed.clip_rect1,
-                clip_radii1: packed.clip_radii1,
-                clip_meta: packed.clip_meta,
-                occluder_rect: [
+                spec.blur_radius,
+                spec.mode,
+                [
                     finite_difference(spec.occluder_rect.min.x, spec.rect.min.x),
                     finite_difference(spec.occluder_rect.min.y, spec.rect.min.y),
                     finite_difference(spec.occluder_rect.max.x, spec.occluder_rect.min.x),
                     finite_difference(spec.occluder_rect.max.y, spec.occluder_rect.min.y),
                 ],
-                occluder_radii: spec.occluder_radii,
-                _pad: [0; 3],
-            },
+                spec.occluder_radii,
+            ),
             GradientPaint::for_primitive(&item.primitive),
         ))
     }
@@ -1051,11 +1077,13 @@ impl QuadRenderer {
         (mut instance, paint): (QuadInstance, GradientPaint),
     ) {
         instance.clip_meta[CLIP_META_PAINT_SLOT_INDEX] = slot;
-        queue.write_buffer(
-            &self.paint_buffer,
-            slot as u64 * std::mem::size_of::<GradientPaint>() as u64,
-            bytemuck::bytes_of(&paint),
-        );
+        if instance.mode == MODE_LINEAR_GRADIENT {
+            queue.write_buffer(
+                &self.paint_buffer,
+                slot as u64 * std::mem::size_of::<GradientPaint>() as u64,
+                bytemuck::bytes_of(&paint),
+            );
+        }
         queue.write_buffer(
             &self.instance_buffer,
             slot as u64 * std::mem::size_of::<QuadInstance>() as u64,
@@ -1070,10 +1098,10 @@ impl QuadRenderer {
     fn free_slot(&mut self, queue: &wgpu::Queue, id: u64) {
         if let Some(slot) = self.id_to_slot.remove(&id) {
             self.free_slots.push(slot);
-            self.write_instance(
-                queue,
-                slot,
-                (QuadInstance::zeroed(), GradientPaint::zeroed()),
+            queue.write_buffer(
+                &self.instance_buffer,
+                slot as u64 * std::mem::size_of::<QuadInstance>() as u64,
+                bytemuck::bytes_of(&QuadInstance::zeroed()),
             );
         }
     }

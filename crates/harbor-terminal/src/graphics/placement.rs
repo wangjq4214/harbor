@@ -97,6 +97,30 @@ pub(crate) struct PlacementEntry {
     pub(crate) rows: u32,
 }
 
+impl PlacementSpec {
+    pub(crate) fn clamped_source_rect(
+        self,
+        image_width: u32,
+        image_height: u32,
+    ) -> (u32, u32, u32, u32) {
+        let src_x = self.src_x.min(image_width);
+        let src_y = self.src_y.min(image_height);
+        let max_w = image_width.saturating_sub(src_x);
+        let max_h = image_height.saturating_sub(src_y);
+        let src_width = if self.src_width == 0 {
+            max_w
+        } else {
+            self.src_width.min(max_w)
+        };
+        let src_height = if self.src_height == 0 {
+            max_h
+        } else {
+            self.src_height.min(max_h)
+        };
+        (src_x, src_y, src_width, src_height)
+    }
+}
+
 impl PlacementEntry {
     pub(crate) fn new(
         image_id: u32,
@@ -107,18 +131,7 @@ impl PlacementEntry {
         image_width: u32,
         image_height: u32,
     ) -> Self {
-        let src_x = spec.src_x.min(image_width);
-        let src_y = spec.src_y.min(image_height);
-        let eff_w = if spec.src_width == 0 {
-            image_width.saturating_sub(src_x)
-        } else {
-            spec.src_width.min(image_width.saturating_sub(src_x))
-        };
-        let eff_h = if spec.src_height == 0 {
-            image_height.saturating_sub(src_y)
-        } else {
-            spec.src_height.min(image_height.saturating_sub(src_y))
-        };
+        let (_, _, eff_w, eff_h) = spec.clamped_source_rect(image_width, image_height);
         let cols = spec
             .cols
             .unwrap_or_else(|| eff_w.div_ceil(DEFAULT_CELL_WIDTH_PX).max(1));
@@ -401,20 +414,9 @@ impl PlacementModel {
                 continue;
             }
 
-            let src_x = entry.spec.src_x.min(stored.image.width);
-            let src_y = entry.spec.src_y.min(stored.image.height);
-            let max_w = stored.image.width.saturating_sub(src_x);
-            let max_h = stored.image.height.saturating_sub(src_y);
-            let src_width = if entry.spec.src_width == 0 {
-                max_w
-            } else {
-                entry.spec.src_width.min(max_w)
-            };
-            let src_height = if entry.spec.src_height == 0 {
-                max_h
-            } else {
-                entry.spec.src_height.min(max_h)
-            };
+            let (src_x, src_y, src_width, src_height) = entry
+                .spec
+                .clamped_source_rect(stored.image.width, stored.image.height);
 
             out.push(ImagePlacementDescriptor {
                 image_id: entry.image_id,

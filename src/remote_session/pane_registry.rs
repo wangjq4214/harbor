@@ -376,6 +376,7 @@ impl RemotePaneRegistry {
                 title: tab.title.clone(),
                 working_directory: None,
                 shell_integration: None,
+                command_status: tab.command_status.map(Into::into),
                 unread: tab.unread,
                 draw_id,
                 active,

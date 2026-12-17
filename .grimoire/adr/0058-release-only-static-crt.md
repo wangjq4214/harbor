@@ -14,12 +14,12 @@ The user chose static CRT for release builds over app-local CRT redistribution o
 
 - The Windows packaging release build uses Rust's `-C target-feature=+crt-static` for the x64 MSVC target, including its target dependencies. Normal development builds retain their existing linkage.
 - Scope compiler environment changes to the packaging build and restore the caller's environment afterward. Preserve active environment rustflags, respecting Cargo's encoded rustflags precedence and ASCII `0x1f` separator.
-- Inspect the actual release executable's PE import directory before packaging. Reject direct external versioned VC runtime imports, including when consuming an existing build through `-SkipBuild`; success must not depend solely on a compiler flag having been requested.
+- Inspect the actual release executables' (`harbor.exe` and `harbor-server.exe`, per [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md)) PE import directories before packaging. Reject direct external versioned VC runtime imports, including when consuming an existing build through `-SkipBuild`; success must not depend solely on a compiler flag having been requested.
 - Preserve the existing pinned ConPTY bundle unchanged. Do not add app-local CRT DLLs or an external VC++ runtime prerequisite to the selected distribution.
 
 ## Consequences
 
-- Runtime linkage changes require rebuilding the release binary and both package formats, then refreshing affected startup/package evidence. Earlier dynamic-CRT artifacts are not the final selected release output.
+- Runtime linkage changes require rebuilding the release binaries (`harbor.exe` and `harbor-server.exe`) and both package formats, then refreshing affected startup/package evidence.
 - Static linkage can change binary size and requires rebuilding for CRT/compiler updates. It does not remove normal Windows system-library dependencies or expand the approved OS-support matrix.
 - This decision does not waive signing limitations, unrelated workspace failures, normal-user/manual interaction evidence, or live publication acceptance.
 

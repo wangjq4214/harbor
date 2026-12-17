@@ -8,10 +8,9 @@ use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::confirmation::ConfirmationOverlayState;
 use harbor_app::workspace::WorkspaceUiController;
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Button, ClipBehavior, Column,
-    ComponentExt as _, ConstrainedBox, CrossAxisAlignment, DecoratedBox, Expanded, Flexible,
-    FocusScope, Icon, Insets, KeyChord, LucideIcon, MainAxisAlignment, Padding, Portal, Row,
-    ScrollView, Separator, ShortcutMap, Stack, ThemeProvider,
+    ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _,
+    CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, Insets, KeyChord, LucideIcon,
+    MainAxisAlignment, Padding, Row, ScrollView, Separator, ShortcutMap, ThemeProvider,
     input::event::{Key, Modifiers},
     scene::primitive::Color,
     view::{BuildCx, View},
@@ -148,112 +147,99 @@ fn panel(
             OverlayShortcut::ScrollPage(1.0),
         );
 
-    harbor_widget::view! {
-        Portal::new().keyed(format!("confirmation-{generation}")) => {
-            Stack::new() => {
-                View::leaf(crate::appearance::ModalPointerBarrier);
-                Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
-                    ConstrainedBox::new().max_width(600.0).max_height(520.0) => {
-                        FocusScope::new().modal(true) => {
-                            actions => {
-                                shortcuts => {
-                                    GlassAppearance::command_palette().glass_panel() => {
-                                        Padding::new(Insets {
-                                            left: design::PANEL_PADDING,
-                                            right: design::PANEL_PADDING,
-                                            top: 12.0,
-                                            bottom: 12.0,
-                                        }) => {
-                                            Column::new()
-                                                .shrink_wrap(true)
-                                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                .gap(10.0) => {
-                                                Row::new()
-                                                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                                                    .gap(10.0)
-                                                    .unwrap()
-                                                    .keyed("confirmation-header") => {
-                                                    Icon::new(LucideIcon::TriangleAlert)
-                                                        .size(20.0)
-                                                        .expect("valid warning icon size")
-                                                        .foreground(design::WARNING)
-                                                        .expect("valid warning color")
-                                                        .keyed("confirmation-warning-icon");
-                                                    Expanded::new() => {
-                                                        design::text(
-                                                            overlay.title().to_owned(),
-                                                            TextRole::Title,
-                                                        )
-                                                        .keyed("confirmation-title");
-                                                    }
-                                                }
-                                                Flexible::new() => {
-                                                    // Keep `ClipBehavior::None` on the outer border box so the glass panel
-                                                    // (clip 0) and `ScrollView` (clip 1) stay within the 2-clip exact GPU budget.
-                                                    DecoratedBox::new(GlassAppearance::command_palette().input())
-                                                        .clip_behavior(ClipBehavior::None)
-                                                        .keyed("confirmation-preview-frame") => {
-                                                        Padding::new(Insets {
-                                                            top: 4.0,
-                                                            right: 1.0,
-                                                            bottom: 4.0,
-                                                            left: 1.0,
-                                                        }) => {
-                                                            ScrollView::new()
-                                                                .controller(overlay.scroll_controller())
-                                                                .line_step(row_height)
-                                                                .shrink_wrap(true)
-                                                                .keyed("confirmation-preview-scroll") => {
-                                                                preview_content;
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                Column::new()
-                                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                    .gap(10.0)
-                                                    .unwrap()
-                                                    .keyed("confirmation-footer") => {
-                                                    Separator::horizontal().color(design::DIVIDER);
-                                                    Row::new()
-                                                        .wrap(true)
-                                                        .main_axis_alignment(MainAxisAlignment::End)
-                                                        .gap(10.0) => {
-                                                        Button::text(overlay.cancel_label())
-                                                            .style(cancel_style)
-                                                            .unwrap()
-                                                            .focus_handle(overlay.cancel_focus())
-                                                            .on_click(move |_| {
-                                                                cancel_dispatch.dispatch(AppCommandRequest::popup(
-                                                                    AppCommand::CancelConfirmation,
-                                                                    generation,
-                                                                ));
-                                                            })
-                                                            .keyed("confirmation-cancel");
-                                                        Button::text(overlay.confirm_label())
-                                                            .style(confirm_style)
-                                                            .unwrap()
-                                                            .focus_handle(overlay.confirm_focus())
-                                                            .on_click(move |_| {
-                                                                confirm_dispatch.dispatch(AppCommandRequest::popup(
-                                                                    AppCommand::ConfirmConfirmation,
-                                                                    generation,
-                                                                ));
-                                                            })
-                                                            .keyed("confirmation-confirm");
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+    let content = harbor_widget::view! {
+        actions => {
+            shortcuts => {
+                Column::new()
+                    .shrink_wrap(true)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .gap(10.0) => {
+                    Row::new()
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .gap(10.0)
+                        .unwrap()
+                        .keyed("confirmation-header") => {
+                        Icon::new(LucideIcon::TriangleAlert)
+                            .size(20.0)
+                            .expect("valid warning icon size")
+                            .foreground(design::WARNING)
+                            .expect("valid warning color")
+                            .keyed("confirmation-warning-icon");
+                        Expanded::new() => {
+                            design::text(
+                                overlay.title().to_owned(),
+                                TextRole::Title,
+                            )
+                            .keyed("confirmation-title");
+                        }
+                    }
+                    Flexible::new() => {
+                        // Keep `ClipBehavior::None` on the outer border box so the glass panel
+                        // (clip 0) and `ScrollView` (clip 1) stay within the 2-clip exact GPU budget.
+                        DecoratedBox::new(GlassAppearance::command_palette().input())
+                            .clip_behavior(ClipBehavior::None)
+                            .keyed("confirmation-preview-frame") => {
+                            Padding::new(Insets {
+                                top: 4.0,
+                                right: 1.0,
+                                bottom: 4.0,
+                                left: 1.0,
+                            }) => {
+                                ScrollView::new()
+                                    .controller(overlay.scroll_controller())
+                                    .line_step(row_height)
+                                    .shrink_wrap(true)
+                                    .keyed("confirmation-preview-scroll") => {
+                                    preview_content;
                                 }
                             }
+                        }
+                    }
+                    Column::new()
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .gap(10.0)
+                        .unwrap()
+                        .keyed("confirmation-footer") => {
+                        Separator::horizontal().color(design::DIVIDER);
+                        Row::new()
+                            .wrap(true)
+                            .main_axis_alignment(MainAxisAlignment::End)
+                            .gap(10.0) => {
+                            Button::text(overlay.cancel_label())
+                                .style(cancel_style)
+                                .unwrap()
+                                .focus_handle(overlay.cancel_focus())
+                                .on_click(move |_| {
+                                    cancel_dispatch.dispatch(AppCommandRequest::popup(
+                                        AppCommand::CancelConfirmation,
+                                        generation,
+                                    ));
+                                })
+                                .keyed("confirmation-cancel");
+                            Button::text(overlay.confirm_label())
+                                .style(confirm_style)
+                                .unwrap()
+                                .focus_handle(overlay.confirm_focus())
+                                .on_click(move |_| {
+                                    confirm_dispatch.dispatch(AppCommandRequest::popup(
+                                        AppCommand::ConfirmConfirmation,
+                                        generation,
+                                    ));
+                                })
+                                .keyed("confirmation-confirm");
                         }
                     }
                 }
             }
         }
-    }
+    };
+    crate::appearance::modal_glass_dialog(
+        format!("confirmation-{generation}"),
+        600.0,
+        Some(520.0),
+        12.0,
+        content,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +283,7 @@ mod tests {
             draw_id: ExternalDrawId::new(1),
             working_directory: None,
             shell_integration: None,
+            command_status: None,
             active: true,
         }];
         let bridge = TerminalWidgetBridge::new(

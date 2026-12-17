@@ -226,7 +226,7 @@ impl WorkspaceUiController {
     /// Called only after complete configuration acceptance (including live resource effects).
     pub fn publish_profiles(&self, profiles: BTreeMap<ProfileId, SessionProfile>) {
         self.update_state(|state| {
-            if state.profiles == profiles {
+            if *state.profiles == profiles {
                 return false;
             }
             let selected = state.popups.get::<PaletteState>().and_then(|palette| {
@@ -234,19 +234,19 @@ impl WorkspaceUiController {
                     .get(palette.selected)
                     .cloned()
             });
-            state.profiles = profiles;
+            state.profiles = Arc::new(profiles);
             state.profiles_revision = state
                 .profiles_revision
                 .checked_add(1)
                 .expect("profile catalog revision exhausted");
-            let current = &state.profiles;
+            let current = Arc::clone(&state.profiles);
             state.popups.update::<PaletteState>(|palette| {
                 if palette.level == PaletteLevel::Profiles && palette.invocation.is_none() {
                     // Preserve identity, never reinterpret an old index as a different profile.
                     palette.selected = selected
                         .as_ref()
                         .and_then(|old| {
-                            entries(palette, current)
+                            entries(palette, &current)
                                 .iter()
                                 .position(|new| new.id == old.id)
                         })

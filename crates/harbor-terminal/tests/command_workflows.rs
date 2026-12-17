@@ -1,0 +1,300 @@
+//! Integration tests for primary-buffer OSC 133 command anchors, prompt
+//! navigation, and single-command output extraction under `--no-default-features`.
+
+use std::time::Instant;
+
+use harbor_config::HistoryLimits;
+use harbor_terminal::{
+    CommandStatus, RenderTarget, Terminal, TerminalAppearance, TerminalEvent,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, TerminalSize, TextMetrics,
+};
+
+fn emit_command(term: &mut Terminal, prompt: &str, cmd: &str, out: &str, exit: Option<i32>) {
+    term.put_str("\x1b]133;A\x07");
+    term.put_str(prompt);
+    term.put_str("\x1b]133;B\x07");
+    term.put_str(cmd);
+    term.put_str("\x1b]133;C\x07\r\n");
+    term.put_str(out);
+    match exit {
+        Some(code) => term.put_str(&format!("\x1b]133;D;{code}\x07")),
+        None => term.put_str("\x1b]133;D\x07"),
+    }
+}
+
+#[test]
+fn state_transitions_consecutive_prompts_and_ris_reset() {
+    let mut term = Terminal::new_headless(6, 40);
+    assert_eq!(term.latest_command_status(), None);
+
+    // Unsupported/empty session degrades to safe no-ops.
+    assert!(!term.previous_prompt());
+    assert!(!term.next_prompt());
+    assert_eq!(term.select_and_extract_command_output(), None);
+
+    // Prompt A -> B -> C (running) -> D;0 -> D;2 -> D (none).
+    term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07sleep 1\x1b]133;C\x07\r\n");
+    assert_eq!(term.latest_command_status(), Some(CommandStatus::Running));
+    term.put_str("running output\r\n");
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("running output")
+    );
+
+    term.put_str("\x1b]133;D;0\x07");
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+
+    // Consecutive prompts without output keep previous exit code visible.
+    term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+
+    // Non-zero exit and D without exit code.
+    emit_command(&mut term, "$ ", "false", "", Some(2));
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(2)))
+    );
+    // Empty output command must not copy an earlier command's output.
+    assert_eq!(term.select_and_extract_command_output(), None);
+
+    emit_command(&mut term, "$ ", "ok", "done\r\n", None);
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(None))
+    );
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("done")
+    );
+
+    // OSC 133 empty reset clears status and history.
+    term.put_str("\x1b]133;\x07");
+    assert_eq!(term.latest_command_status(), None);
+    assert!(!term.previous_prompt());
+    assert_eq!(term.select_and_extract_command_output(), None);
+
+    // RIS (ESC c) clears status and history too.
+    emit_command(&mut term, "$ ", "echo hi", "hi\r\n", Some(0));
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    term.put_bytes(b"\x1bc");
+    assert_eq!(term.latest_command_status(), None);
+    assert!(!term.previous_prompt());
+    assert_eq!(term.select_and_extract_command_output(), None);
+}
+
+#[test]
+fn alternate_screen_isolates_primary_command_history_and_status() {
+    let mut term = Terminal::new_headless(6, 40);
+    emit_command(&mut term, "$ ", "echo one", "one\r\n", Some(0));
+    emit_command(&mut term, "$ ", "echo two", "two\r\n", Some(3));
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(3)))
+    );
+
+    // Enter alternate screen and emit misleading OSC 133 sequences + reset.
+    term.put_str("\x1b[?1049h");
+    term.put_str(
+        "\x1b]133;A\x07ALT\x1b]133;B\x07vim\x1b]133;C\x07\r\nalt text\r\n\x1b]133;D;99\x07",
+    );
+    term.put_str("\x1b]133;\x07");
+
+    // Primary status remains intact; alt-screen navigation/copy are safe no-ops.
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(3)))
+    );
+    assert!(!term.previous_prompt());
+    assert!(!term.next_prompt());
+    assert_eq!(term.select_and_extract_command_output(), None);
+
+    // Exit alternate screen: primary history and output are untouched.
+    term.put_str("\x1b[?1049l");
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(3)))
+    );
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("two")
+    );
+    assert!(term.previous_prompt());
+    assert!(term.previous_prompt());
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("one")
+    );
+}
+
+#[test]
+fn prompt_navigation_and_output_extraction_survive_reflow_and_soft_wraps() {
+    let mut term = Terminal::new_headless(4, 20);
+    emit_command(
+        &mut term,
+        "$ ",
+        "seq",
+        "1234567890abcdefghij\r\nline-two\r\n",
+        Some(0),
+    );
+    emit_command(&mut term, "$ ", "echo tail", "tail-line\r\n", Some(0));
+    term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(term.snapshot().view_offset, 0);
+
+    // Shrink width from 20 -> 10 so the 20-char line soft-wraps into 2 physical rows.
+    assert!(term.resize_if_changed(TerminalSize { rows: 4, cols: 10 }));
+
+    // Navigate from current idle prompt -> `echo tail` -> `seq`.
+    assert!(term.previous_prompt());
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("tail-line")
+    );
+
+    assert!(term.previous_prompt());
+    assert!(term.snapshot().view_offset > 0);
+    let copied = term
+        .select_and_extract_command_output()
+        .expect("navigated command output after reflow");
+    assert_eq!(copied, "1234567890abcdefghij\nline-two");
+    let update = term.read_update(Instant::now());
+    assert!(update.projection().selection.is_some());
+    assert_eq!(term.selection_text(), "1234567890abcdefghij\nline-two");
+
+    // Step forward cleanly and clamp at last prompt.
+    assert!(term.next_prompt());
+    assert!(term.next_prompt());
+    assert_eq!(term.snapshot().view_offset, 0);
+    assert!(!term.next_prompt());
+}
+
+#[test]
+fn copy_output_prefers_navigated_or_selected_command_and_handles_single_cell_and_inline_c() {
+    let mut term = Terminal::new_headless(10, 40);
+    let metrics = TextMetrics {
+        cell_width: 10.0,
+        line_height: 20.0,
+        ascent: 15.0,
+        underline_position: 17.0,
+        underline_thickness: 1.0,
+        strikethrough_position: 10.0,
+        strikethrough_thickness: 1.0,
+    };
+    term.set_input_geometry(
+        RenderTarget::new((0.0, 0.0), (400, 200), (400, 200)),
+        &metrics,
+    );
+
+    // Command 0: single-cell output without trailing newline.
+    term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07printf x\x1b]133;C\x07\r\nx\x1b]133;D;0\x07\r\n");
+    // Command 1: C emitted after newline.
+    term.put_str(
+        "\x1b]133;A\x07$ \x1b]133;B\x07echo mid\r\n\x1b]133;C\x07alpha\r\nbeta\x1b]133;D;0\x07\r\n",
+    );
+    // Command 2: latest command.
+    emit_command(&mut term, "$ ", "echo last", "gamma\r\n", Some(0));
+
+    // Without focus or selection, copies latest command (Command 2).
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("gamma")
+    );
+
+    // Drag a selection inside Command 1's output (row 3: "alpha").
+    let now = Instant::now();
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (5.0, 65.0),
+        TerminalPointerPhase::Down,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (35.0, 65.0),
+        TerminalPointerPhase::Move,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (35.0, 65.0),
+        TerminalPointerPhase::Up,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    let _ = now;
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("alpha\nbeta")
+    );
+
+    // Navigate to Command 0 and extract its single-cell output without newline.
+    assert!(term.previous_prompt());
+    assert!(term.previous_prompt());
+    assert!(term.previous_prompt());
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("x")
+    );
+    assert!(
+        term.read_update(Instant::now())
+            .projection()
+            .selection
+            .is_some()
+    );
+}
+
+#[test]
+fn scrollback_eviction_and_csi_3j_invalidate_evicted_records_safely() {
+    let mut term = Terminal::new_headless_with_history(
+        4,
+        20,
+        TerminalAppearance::default(),
+        HistoryLimits {
+            max_rows: 4,
+            max_bytes: 4096,
+        },
+    );
+
+    emit_command(&mut term, "$ ", "cmd0", "a0\r\na1\r\n", Some(0));
+    emit_command(&mut term, "$ ", "cmd1", "b0\r\nb1\r\nb2\r\nb3\r\n", Some(0));
+    emit_command(&mut term, "$ ", "cmd2", "c0\r\n", Some(0));
+
+    // cmd0 scrolled past 4-row history limit; cmd2 is still live.
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("c0")
+    );
+
+    // CSI 3 J clears saved scrollback while preserving live viewport and latest status.
+    term.put_str("\x1b[3J");
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    assert_eq!(
+        term.select_and_extract_command_output().as_deref(),
+        Some("c0")
+    );
+
+    // Large output evicts output_start of a running command: copy must return None, not partial tail.
+    term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07big\x1b]133;C\x07\r\n");
+    for i in 0..20 {
+        term.put_str(&format!("line-{i}\r\n"));
+    }
+    term.put_str("\x1b]133;D;0\x07");
+    assert_eq!(
+        term.latest_command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    assert_eq!(term.select_and_extract_command_output(), None);
+}

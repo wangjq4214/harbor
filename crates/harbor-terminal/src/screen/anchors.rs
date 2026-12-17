@@ -311,6 +311,16 @@ impl Screen {
             }
         }
 
+        if !self.active.is_alternate && !self.active.command_tracker.is_empty() {
+            if globally_invalidated {
+                self.active.command_tracker.reset();
+            } else {
+                self.active
+                    .command_tracker
+                    .reconcile(&mutations, &projection);
+            }
+        }
+
         Ok((mutations, projection))
     }
 
@@ -318,12 +328,14 @@ impl Screen {
         if self.finish_anchor_mutations(None).is_err() {
             self.active.cursor.cursor.saved = None;
             self.active.review_anchor = None;
+            self.active.command_tracker.reset();
             self.active.anchor_mutations = AnchorMutationBatch::default();
         }
     }
 
     pub(crate) fn requires_anchor_baseline(&self) -> bool {
         self.active.review_anchor.is_some()
+            || (!self.active.is_alternate && !self.active.command_tracker.is_empty())
             || self
                 .active
                 .cursor

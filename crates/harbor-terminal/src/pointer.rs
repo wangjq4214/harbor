@@ -521,9 +521,9 @@ impl PointerInteraction {
             };
         }
 
-        let snapshot = screen.terminal_snapshot();
         match event.phase {
             TerminalPointerPhase::Down if event.button == TerminalPointerButton::Left => {
+                let snapshot = screen.terminal_snapshot();
                 match hit_test(&snapshot, &viewport, physical_position) {
                     ScrollbarHit::Thumb { grab_offset } => {
                         self.capture.active = Some(ActivePointer::Scrollbar {
@@ -589,6 +589,7 @@ impl PointerInteraction {
                     ActivePointer::Selection { pointer_id, .. }
                         if *pointer_id == event.pointer_id =>
                     {
+                        let snapshot = screen.terminal_snapshot();
                         let cell = self.pixel_to_cell(event.position, &snapshot, &viewport);
                         let changed = self.selection.drag_to(cell, &snapshot);
                         let _ = self.commit_selection(screen);
@@ -609,6 +610,7 @@ impl PointerInteraction {
                         pointer_id,
                         grab_offset,
                     } if *pointer_id == event.pointer_id => {
+                        let snapshot = screen.terminal_snapshot();
                         let Some(offset) = offset_for_thumb(
                             &snapshot,
                             &viewport,
@@ -646,8 +648,10 @@ impl PointerInteraction {
                         {
                             None
                         } else {
-                            let release = self.pixel_to_cell(event.position, &snapshot, &viewport);
                             hyperlink.and_then(|press| {
+                                let snapshot = screen.terminal_snapshot();
+                                let release =
+                                    self.pixel_to_cell(event.position, &snapshot, &viewport);
                                 let original_cell = screen
                                     .cell_at_generation(press.cell.generation, press.cell.col);
                                 let original = screen
@@ -710,6 +714,20 @@ impl PointerInteraction {
             self.capture.queue_selection_release();
         }
         changed
+    }
+
+    pub(crate) fn select_range(&mut self, screen: &Screen, anchor: GenPos, cursor: GenPos) -> bool {
+        let Ok(projection) = screen.content_projection() else {
+            return false;
+        };
+        self.capture.queue_local_release();
+        self.capture.mouse_buttons = 0;
+        self.selection
+            .set_anchored_range(anchor, cursor, &projection)
+    }
+
+    pub(crate) fn is_command_output_selection(&self) -> bool {
+        self.selection.is_command_output_selection()
     }
 
     pub fn tick(&mut self, screen: &mut Screen, now: Instant) -> bool {

@@ -1149,7 +1149,6 @@ fn should_not_request_redraw_from_ineligible_schedule_redraw_now() {
     let idle = presenter.about_to_wait(&mut runtime, now, None);
 
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }

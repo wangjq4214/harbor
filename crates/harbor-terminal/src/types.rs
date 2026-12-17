@@ -47,6 +47,15 @@ impl ShellIntegrationMarker {
     }
 }
 
+/// Latest primary-buffer shell command execution status derived from OSC 133 (`C` / `D`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandStatus {
+    /// A command has started (`OSC 133 ; C`) and has not yet finished (`OSC 133 ; D`).
+    Running,
+    /// The latest command completed (`OSC 133 ; D [; exit-code]`).
+    Finished(Option<i32>),
+}
+
 /// Validated UTF-8 clipboard text. Construction enforces the fixed byte bound and no NUL.
 /// Debug intentionally exposes size only, never clipboard contents.
 #[derive(Clone, Eq, PartialEq)]

@@ -151,6 +151,10 @@ impl AnchorMutationBatch {
         self.mutations.iter().copied()
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.mutations.len()
+    }
+
     pub(crate) fn affects_line(&self, line_id: LogicalLineId) -> bool {
         self.mutations.iter().any(|mutation| {
             matches!(
@@ -174,7 +178,7 @@ impl AnchorMutationBatch {
 }
 
 impl AnchorMutation {
-    fn apply(self, mut anchor: ContentAnchor) -> Option<ContentAnchor> {
+    pub(crate) fn apply(self, mut anchor: ContentAnchor) -> Option<ContentAnchor> {
         match self {
             Self::InvalidateAll => return None,
             Self::InvalidateLine(line_id) if anchor.line_id == line_id => return None,
@@ -499,6 +503,17 @@ impl ContentProjection {
 
     pub(crate) fn first_generation(&self, line_id: LogicalLineId) -> Option<u64> {
         self.line(line_id)?.generations.first().copied()
+    }
+
+    pub(crate) fn is_at_or_after_line_end(&self, anchor: ContentAnchor) -> Option<(bool, u64)> {
+        let line = self.line(anchor.line_id)?;
+        let last_gen = *line.generations.last()?;
+        let end_offset = line.atom_start.0.checked_add(line.atoms.len())?;
+        Some((anchor.offset.0 >= end_offset, last_gen))
+    }
+
+    pub(crate) fn cols(&self) -> usize {
+        self.cols
     }
 
     pub(crate) fn atom_start(&self, line_id: LogicalLineId) -> Option<LogicalAtomOffset> {

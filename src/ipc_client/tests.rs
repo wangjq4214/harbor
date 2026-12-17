@@ -38,6 +38,7 @@ fn sample_snapshot() -> ServerMessage {
                 maximized_pane: None,
                 unread: false,
                 working_directory: None,
+                command_status: None,
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),
@@ -57,6 +58,7 @@ fn sample_snapshot() -> ServerMessage {
             palette: Palette::default(),
             osc52_write: Osc52WritePolicy::Allow,
             raw_keybindings: RawKeybindings::default(),
+            profiles: std::collections::BTreeMap::new(),
             diagnostics: Vec::new(),
         },
     }

@@ -16,12 +16,11 @@ The engine has no renderer field. Core-only construction requires neither GPU re
 
 ## Construction and failure
 
-The product factory in [`tab_coordinator.rs`](../../src/tab_coordinator.rs) follows this order:
+Server-side session construction in [`crates/harbor-server/src/workspace/session.rs`](../../crates/harbor-server/src/workspace/session.rs) and frontend projection ownership in [`src/remote_session.rs`](../../src/remote_session.rs) follow this boundary:
 
-1. Spawn an unstarted `PtyEndpoints` bundle and create a headless logical engine with accepted appearance/policy.
-2. Initialize the concrete renderer from a read-only engine update **before** transferring endpoints. GPU initialization failure drops the intact endpoint bundle.
-3. Transfer endpoints into the session and start its reader with a tab-qualified wake callback. There is no second PTY owner in the bridge.
-4. Retain engine and bridge in `TerminalTabResources`; mount only the active bridge.
+1. Spawn an unstarted `PtyEndpoints` bundle, register exit observation, and create a headless logical `Terminal` engine with accepted appearance/policy.
+2. Transfer endpoints into the session via `start_session_from_endpoints` and start its reader with a session-qualified wake callback. There is no second PTY owner in the frontend bridge.
+3. Retain the logical engine in `ServerWorkspace`; the frontend `RemoteSessionCoordinator` owns `TerminalRenderPipeline` projections and mounts only visible pane bridges.
 
 If reader thread creation fails after transfer, the captured reader is dropped and control uses `shutdown_unstarted`. Dropping detached ConPTY control without that shutdown path is not equivalent cleanup.
 

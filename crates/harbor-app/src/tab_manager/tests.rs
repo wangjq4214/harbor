@@ -1052,3 +1052,59 @@ fn exhausted_id_space_returns_error_instead_of_wrapping() {
     );
     assert!(manager.tabs.is_empty());
 }
+
+#[test]
+fn tab_snapshot_tracks_command_status_and_dispatches_shell_workflow_commands() {
+    use crate::command::AppCommand;
+    let mut manager = TabManager::new();
+    let (id, _) = create(&mut manager);
+    let session = manager.active_session_id().unwrap();
+    assert_eq!(manager.snapshots()[0].command_status(), None);
+
+    {
+        let term = terminal(&manager, id);
+        let mut guard = term.lock().unwrap();
+        guard.put_str(
+            "\x1b]133;A\x07$ \x1b]133;B\x07first\x1b]133;C\x07\r\nout-1\r\n\x1b]133;D;0\x07",
+        );
+    }
+    assert!(manager.process_output(session).metadata_changed);
+    assert_eq!(
+        manager.snapshots()[0].command_status(),
+        Some(CommandStatus::Finished(Some(0)))
+    );
+
+    {
+        let term = terminal(&manager, id);
+        let mut guard = term.lock().unwrap();
+        guard.put_str(
+            "\x1b]133;A\x07$ \x1b]133;B\x07second\x1b]133;C\x07\r\nout-2\r\n\x1b]133;D;2\x07",
+        );
+    }
+    assert!(manager.process_output(session).metadata_changed);
+    assert_eq!(
+        manager.snapshots()[0].command_status(),
+        Some(CommandStatus::Finished(Some(2)))
+    );
+
+    assert!(
+        manager
+            .dispatch_terminal_command(AppCommand::PreviousPrompt)
+            .is_ok()
+    );
+    assert!(
+        manager
+            .dispatch_terminal_command(AppCommand::PreviousPrompt)
+            .is_ok()
+    );
+    let outcome = manager
+        .dispatch_terminal_command(AppCommand::CopyCommandOutput)
+        .expect("copy command output");
+    assert!(outcome.redraw);
+    assert_eq!(outcome.clipboard_text.as_deref(), Some("out-1"));
+    assert!(
+        manager
+            .dispatch_terminal_command(AppCommand::NextPrompt)
+            .is_ok()
+    );
+}

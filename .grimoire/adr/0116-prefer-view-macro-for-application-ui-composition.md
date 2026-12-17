@@ -22,5 +22,5 @@ Previously, application UI composition was split across `view!` and manual `.chi
 ## Consequences
 
 - Application UI trees stay readable, uniform, and aligned with deferred construction (`IntoChildView`) and `Keyed<C>: WithChildren`, eliminating manual `.build(cx)` and `View::deferred(...)` noise.
-- Because `WithChildren::with_children` replaces rather than appends children ([ADR 0080](./0080-unify-child-cardinality-and-replacement-semantics.md)), helpers that pre-populate a container with a child (such as `quick_save::review_block`) must not be used directly as `view!` parent expressions expecting pre-populated children to survive; they should instead compose their heading inside the child block or accept children explicitly.
+- Because `WithChildren::with_children` replaces rather than appends children ([ADR 0080](./0080-unify-child-cardinality-and-replacement-semantics.md)), helpers that pre-populate a container with a child must not be used directly as `view!` parent expressions expecting pre-populated children to survive; they should instead compose their heading inside the child block or accept children explicitly.
 - Without an automated lint gate, adherence depends on ADR/CONTEXT/AGENTS guidance and review.

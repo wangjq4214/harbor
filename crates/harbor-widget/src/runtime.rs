@@ -90,7 +90,6 @@ impl ExternalRegistry {
         }
 
         RuntimeEffects {
-            ordinary_present_eligible: true,
             has_deferred_externals,
             request_redraw: redraw_now,
             control_flow: earliest.map(ControlFlowEffect::WaitUntil),

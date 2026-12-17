@@ -91,7 +91,7 @@ impl WindowPresenter {
         if let Some(outcome) = self.handle_surface_event(adapter, runtime, event, physical_size) {
             return outcome;
         }
-        let mut outcome = adapter.handle_event_with_size(runtime, event, physical_size);
+        let mut outcome = adapter.handle_event(runtime, event);
         outcome.effects = self.fold_effects(outcome.effects);
         outcome
     }
@@ -205,7 +205,6 @@ impl WindowPresenter {
     ///
     /// Mirrors production recovery/retry policy from [`Self::render`], omitting
     /// only Host-owned surface reconfiguration.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finish_acquisition<T>(
         &mut self,
         effects: RuntimeEffects,

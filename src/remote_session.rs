@@ -137,6 +137,7 @@ impl RemoteSessionCoordinator {
         self.panes.apply_config(config.palette, next_fonts);
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui.publish_keybindings(resolved.keybindings);
+        self.workspace_ui.publish_profiles(config.profiles.clone());
         self.config_diagnostics = map_config_diagnostics(&config.diagnostics);
         if notify && !config.diagnostics.is_empty() {
             let text = config
@@ -367,8 +368,49 @@ impl RemoteSessionCoordinator {
                     merge_wait(&mut wait, host.request_frame().wait);
                 }
             }
+            ServerMessage::QuickSaveCaptured { result } => match result {
+                Ok(draft) => {
+                    if self.input_gate.load(std::sync::atomic::Ordering::Acquire)
+                        || self.workspace_ui.confirmation_is_open()
+                    {
+                        self.ipc.send(&ClientMessage::CancelQuickSave);
+                    } else {
+                        let focus = self
+                            .workspace_ui
+                            .open_quick_save(harbor_app::QuickSaveDraft {
+                                source: harbor_app::tab_manager::SessionId(draft.session_id.0),
+                                launch: draft.launch,
+                                project: draft.project,
+                            });
+                        merge_wait(&mut wait, host.request_focus(&focus).wait);
+                        merge_wait(&mut wait, host.request_frame().wait);
+                    }
+                }
+                Err(err) => {
+                    self.workspace_ui.publish_configuration_notice(
+                        harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
+                        Some(err),
+                    );
+                    merge_wait(&mut wait, host.request_frame().wait);
+                }
+            },
+            ServerMessage::QuickSaveFinished { generation, result } => {
+                if let Some(focus) = self.workspace_ui.finish_quick_save(generation, result) {
+                    merge_wait(&mut wait, host.request_focus(&focus).wait);
+                    merge_wait(&mut wait, host.request_frame().wait);
+                }
+            }
         }
         wait
+    }
+
+    pub(crate) fn cancel_quick_save_on_focus_loss(&mut self) -> bool {
+        if self.workspace_ui.cancel_quick_save_on_focus_loss() {
+            self.ipc.send(&ClientMessage::CancelQuickSave);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn handle_disconnect(

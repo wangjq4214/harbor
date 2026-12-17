@@ -52,6 +52,7 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
         draw_id: ExternalDrawId::new(id),
         working_directory: None,
         shell_integration: None,
+        command_status: None,
         active,
     }
 }

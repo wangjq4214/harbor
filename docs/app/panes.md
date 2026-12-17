@@ -42,6 +42,8 @@ an explicit WSL distribution or direct-SSH target. That declaration does not
 verify the target, discover nested environments, or guarantee zero-configuration
 recognition. Integration is not installed automatically in the new shell.
 
+When an explicit `[shell].directory` is unset and no `OSC 777;harbor;1` project context is active, **SplitPane** inherits a validated local **OSC 7** directory from the focused source pane (`[shell].directory` > validated local OSC 7 > default shell directory fallback). **NewTab (`Ctrl+T`) does not inherit OSC 7 directories.** Harbor validates OSC 7 hostnames locally and rejects remote authorities, UNC paths, traversal forms, and non-existent directories, and does not perform zero-configuration shell profile or script injection (`pwsh` / `cmd.exe` must emit OSC 7/133 explicitly or via opt-in `scripts/shell/` setup).
+
 Only requesting a split authorizes the inherited connection/directory entry;
 receiving/rendering metadata alone never connects or changes directory. Normal
 WSL/SSH authentication still applies. A pending inherited launch has a dedicated

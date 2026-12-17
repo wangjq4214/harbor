@@ -10,6 +10,7 @@ use crate::graphics::{DecodedImage, ImagePlacementDescriptor, PlacementZBand};
 
 use super::gpu::{
     TerminalGpuAccess, TexturedVertex, VertexBuffer, create_texture_bind_group_layout,
+    textured_pipeline,
 };
 
 /// Maximum GPU texture memory retained per pane `ImageLayer` (`128 MiB`).
@@ -176,7 +177,14 @@ impl ImageLayer {
         vram_budget: usize,
     ) -> Self {
         let bind_group_layout = create_texture_bind_group_layout(device);
-        let pipeline = create_image_pipeline(device, format, &bind_group_layout);
+        let pipeline = textured_pipeline(
+            device,
+            format,
+            &bind_group_layout,
+            IMAGE_SHADER,
+            wgpu::BlendState::ALPHA_BLENDING,
+            "kitty image pipeline",
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("kitty image sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -426,47 +434,6 @@ impl ImageLayer {
         );
         true
     }
-}
-
-fn create_image_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    bind_group_layout: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("kitty image shader"),
-        source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("kitty image pipeline layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("kitty image pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(TexturedVertex::layout())],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
 }
 
 #[cfg(test)]

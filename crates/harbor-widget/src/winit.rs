@@ -42,9 +42,9 @@ pub use gpu_fault::{GpuFault, GpuFaultKind, GpuWake, GpuWakeEvent};
 #[cfg(feature = "hmr")]
 pub use hmr::{WidgetHmrConfig, WidgetHmrWork};
 pub use host::{
-    HostEventOutcome, HostFrameOutcome, HostGpuSource, HostIdleOutcome, HostInitContext,
-    HostStartupError, HostStartupStage, NoopWindowPlatformHooks, WindowPlatformHooks,
-    WindowSurfaceInfo, WinitWindowHost, WinitWindowHostBuilder,
+    HostEventOutcome, HostFrameOutcome, HostIdleOutcome, HostInitContext, HostStartupError,
+    HostStartupStage, NoopWindowPlatformHooks, WindowPlatformHooks, WindowSurfaceInfo,
+    WinitWindowHost, WinitWindowHostBuilder,
 };
 pub(crate) use presenter::WinitFrameTarget;
 pub use presenter::{FrameError, FrameOutcome, WindowPresenter};
@@ -166,11 +166,6 @@ impl WinitAdapter {
         }
     }
 
-    /// Creates an adapter initialized with a surface scale factor.
-    pub fn with_surface(_width: u32, _height: u32, scale: f32) -> Self {
-        Self::with_scale(scale)
-    }
-
     /// Creates an adapter initialized from the window's current scale.
     pub fn from_window(window: &Window) -> Self {
         Self::with_scale(window.scale_factor() as f32)
@@ -203,19 +198,6 @@ impl WinitAdapter {
         runtime: &mut Runtime,
         event: &WindowEvent,
     ) -> WinitEventOutcome {
-        self.handle_event_with_size(runtime, event, None)
-    }
-
-    /// Equivalent to [`Self::handle_event`]; `physical_size` is retained for
-    /// signature compatibility while surface transitions live on
-    /// [`WindowPresenter::handle_event_with_size`].
-    pub fn handle_event_with_size(
-        &mut self,
-        runtime: &mut Runtime,
-        event: &WindowEvent,
-        physical_size: Option<(u32, u32)>,
-    ) -> WinitEventOutcome {
-        let _ = physical_size;
         if matches!(event, WindowEvent::CloseRequested) {
             self.quarantine_active_pointers();
             let effects = runtime.cancel_active_input_ownership(self.logical_pointer_position());

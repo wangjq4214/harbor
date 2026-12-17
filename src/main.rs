@@ -7,35 +7,17 @@
 #[path = "../tests/support/gpu.rs"]
 mod test_gpu;
 
-#[cfg(all(test, windows))]
-#[path = "../tests/support/launch_probe.rs"]
-mod test_launch_probe;
-
 mod backdrop;
 mod chrome;
-#[allow(dead_code)]
-mod clipboard;
-#[allow(dead_code)]
-mod configuration_watch;
 mod diagnostics;
-#[allow(dead_code)]
-mod dialog;
 mod effects;
 mod event;
 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
 mod hot_reload;
 mod hyperlink;
 mod ipc_client;
-#[allow(dead_code)]
-mod profile_launch;
-#[allow(dead_code)]
-mod profile_save;
 mod remote_session;
 mod shell;
-#[allow(dead_code)]
-mod split_launch;
-#[allow(dead_code)]
-mod tab_coordinator;
 mod telemetry;
 mod window_helpers;
 

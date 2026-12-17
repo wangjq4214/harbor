@@ -1,0 +1,313 @@
+//! Remote IPC-backed terminal projection handle without a local PTY.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use harbor_terminal::graphics::{
+    DecodedImage, ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION,
+};
+use harbor_terminal::{
+    CursorBlinkState, RenderViewport, TerminalEvent, TerminalFocusEvent, TerminalKeyboardEvent,
+};
+use harbor_widget::scene::primitive::ExternalScheduleDemand;
+
+/// Shared remote projection handle updated by the frontend IPC client without local PTYs.
+#[derive(Clone)]
+pub struct RemoteTerminalHandle {
+    pub(super) state: Arc<Mutex<RemoteTerminalState>>,
+}
+
+pub(super) struct RemoteTerminalState {
+    pub(super) projection: Option<(u64, harbor_terminal::TerminalProjection, bool)>,
+    pub(super) last_prepared_update_id: Option<u64>,
+    pub(super) last_viewport: Option<(RenderViewport, f32)>,
+    pub(super) dirty: bool,
+    pub(super) focused: bool,
+    pub(super) blink: CursorBlinkState,
+    pub(super) last_blink_visible: Option<bool>,
+    pub(super) highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
+    pub(super) images: HashMap<u32, (u64, Arc<DecodedImage>)>,
+    requested_images: HashSet<(u32, u64)>,
+}
+
+impl RemoteTerminalState {
+    pub(super) fn blink_visible_at(&self, now: Instant) -> bool {
+        !self.focused || self.blink.phase_visible(now)
+    }
+
+    pub(super) fn schedule_demand(&self, now: Instant) -> ExternalScheduleDemand {
+        let Some((_, ref proj, _)) = self.projection else {
+            return ExternalScheduleDemand::empty();
+        };
+        let ordinary_present_eligible = proj.frame_demand.ordinary_present_eligible;
+        let blinking = self.focused && proj.snapshot.cursor_visible && proj.snapshot.cursor_blink;
+        let blink_visible = self.blink_visible_at(now);
+        let blink_phase_changed = blinking
+            && self
+                .last_blink_visible
+                .is_some_and(|prev| prev != blink_visible);
+        let redraw_now = ordinary_present_eligible
+            && (self.dirty || self.blink.pending_redraw() || blink_phase_changed);
+        ExternalScheduleDemand {
+            redraw_now,
+            deadline: blinking.then(|| self.blink.next_deadline(now)),
+            ordinary_present_eligible,
+        }
+    }
+}
+
+impl RemoteTerminalHandle {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(RemoteTerminalState {
+                projection: None,
+                last_prepared_update_id: None,
+                last_viewport: None,
+                dirty: false,
+                focused: false,
+                blink: CursorBlinkState::new(Instant::now()),
+                last_blink_visible: None,
+                highlight_spans: Vec::new(),
+                images: HashMap::new(),
+                requested_images: HashSet::new(),
+            })),
+        }
+    }
+
+    /// Stores the latest server-issued projection and marks the bridge dirty for redraw.
+    pub fn apply_projection(
+        &self,
+        update_id: u64,
+        projection: harbor_terminal::TerminalProjection,
+        blink_visible: bool,
+    ) {
+        if let Ok(mut state) = self.state.lock() {
+            let cursor_moved = state.projection.as_ref().is_some_and(|(_, prev, _)| {
+                (prev.snapshot.cursor_x, prev.snapshot.cursor_y)
+                    != (projection.snapshot.cursor_x, projection.snapshot.cursor_y)
+            });
+            if cursor_moved {
+                state.blink.reset(Instant::now());
+            }
+            state.projection = Some((update_id, projection, blink_visible));
+            state.dirty = true;
+        }
+    }
+
+    pub(super) fn on_local_event(&self, event: &TerminalEvent, now: Instant) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        match event {
+            TerminalEvent::Focus(focus) => {
+                let focused = *focus == TerminalFocusEvent::Gained;
+                if state.focused != focused {
+                    state.focused = focused;
+                    state.blink.reset(now);
+                    return true;
+                }
+                false
+            }
+            TerminalEvent::Keyboard(
+                TerminalKeyboardEvent::KeyDown { .. } | TerminalKeyboardEvent::Ime(_),
+            ) => {
+                state.blink.reset(now);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn blink_visible_at(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.blink_visible_at(now))
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_presented_for_test(&self, update_id: u64, now: Instant) {
+        if let Ok(mut state) = self.state.lock() {
+            state.last_prepared_update_id = Some(update_id);
+            state.last_blink_visible = Some(state.blink_visible_at(now));
+            state.blink.take_pending_redraw();
+            state.dirty = false;
+        }
+    }
+
+    /// Returns the latest client-cached snapshot for incremental delta reconstruction.
+    pub fn latest_snapshot(&self) -> Option<Arc<harbor_terminal::TerminalSnapshot>> {
+        self.state.lock().ok().and_then(|s| {
+            s.projection
+                .as_ref()
+                .map(|(_, p, _)| Arc::clone(&p.snapshot))
+        })
+    }
+
+    /// Returns a cloned copy of the latest projection, if any.
+    pub fn latest_projection(&self) -> Option<harbor_terminal::TerminalProjection> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.projection.as_ref().map(|(_, p, _)| p.clone()))
+    }
+
+    /// Marks the bridge dirty so the next draw re-prepares against current renderer state.
+    pub fn mark_dirty(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.dirty = true;
+        }
+    }
+
+    /// Updates search highlight spans projected by the server.
+    pub fn set_highlight_spans(&self, spans: Vec<harbor_terminal::read_model::CellSpan>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.highlight_spans = spans;
+            state.dirty = true;
+        }
+    }
+
+    /// Inserts or updates a validated decoded RGBA image for this remote session.
+    pub fn upsert_image(
+        &self,
+        image_id: u32,
+        image_revision: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> bool {
+        if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION
+        {
+            return false;
+        }
+        let Some(expected) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return false;
+        };
+        if rgba.len() != expected || rgba.len() > MAX_DECODED_RGBA_BYTES {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state
+            .images
+            .get(&image_id)
+            .is_some_and(|(existing_rev, _)| *existing_rev > image_revision)
+        {
+            return false;
+        }
+        state.images.insert(
+            image_id,
+            (
+                image_revision,
+                Arc::new(DecodedImage {
+                    width,
+                    height,
+                    rgba,
+                }),
+            ),
+        );
+        state.requested_images.remove(&(image_id, image_revision));
+        state.dirty = true;
+        true
+    }
+
+    /// Evicts cached images removed by the server `ImageStore`.
+    pub fn evict_images(&self, image_ids: &[u32]) -> bool {
+        if image_ids.is_empty() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let mut changed = false;
+        for id in image_ids {
+            changed |= state.images.remove(id).is_some();
+            state.requested_images.retain(|(req_id, _)| req_id != id);
+        }
+        if changed {
+            state.dirty = true;
+        }
+        changed
+    }
+
+    /// Releases all cached remote images (e.g. on detach or pane close).
+    pub fn clear_images(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.images.clear();
+            state.requested_images.clear();
+            state.dirty = true;
+        }
+    }
+
+    /// Returns a cached decoded image if its revision matches `image_revision`.
+    pub fn image_data(&self, image_id: u32, image_revision: u64) -> Option<Arc<DecodedImage>> {
+        self.state.lock().ok().and_then(|state| {
+            state
+                .images
+                .get(&image_id)
+                .filter(|(rev, _)| *rev == image_revision)
+                .map(|(_, img)| Arc::clone(img))
+        })
+    }
+
+    /// Returns deduplicated `(image_id, image_revision)` pairs needed for `descriptors`.
+    pub fn take_missing_image_requests(
+        &self,
+        descriptors: &[ImagePlacementDescriptor],
+    ) -> Vec<(u32, u64)> {
+        if descriptors.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let mut missing = Vec::new();
+        for desc in descriptors {
+            let have_fresh = state
+                .images
+                .get(&desc.image_id)
+                .is_some_and(|(rev, _)| *rev >= desc.image_revision);
+            if !have_fresh
+                && state
+                    .requested_images
+                    .insert((desc.image_id, desc.image_revision))
+            {
+                missing.push((desc.image_id, desc.image_revision));
+            }
+        }
+        missing
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.state.lock().ok().is_some_and(|s| {
+            s.projection
+                .as_ref()
+                .is_some_and(|(_, p, _)| p.selection.is_some())
+        })
+    }
+
+    pub fn is_alt_screen(&self) -> bool {
+        self.state.lock().ok().is_some_and(|s| {
+            s.projection
+                .as_ref()
+                .is_some_and(|(_, p, _)| p.snapshot.is_alt)
+        })
+    }
+
+    pub fn input_modes(&self) -> harbor_terminal::InputModes {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| {
+                s.projection
+                    .as_ref()
+                    .map(|(_, p, _)| p.snapshot.input_modes)
+            })
+            .unwrap_or_default()
+    }
+}

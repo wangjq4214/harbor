@@ -9,7 +9,7 @@ use harbor_app::{
     tab_manager::TabSnapshot,
     workspace::{
         PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, WorkspaceUiController,
-        palette_availability, palette_candidates,
+        palette_availability,
     },
 };
 use harbor_widget::{
@@ -170,14 +170,17 @@ pub(crate) fn render(
     let (entries, profiles_revision, snapshots, context) =
         controller.palette_view_snapshot(palette);
     let foreground = cx.theme().button.normal.foreground;
-    let shortcut_rows = palette_candidates("")
-        .iter()
-        .map(|entry| {
-            bindings
-                .bindings()
-                .filter(|(_, command)| *command == entry.command)
-                .count()
-        })
+    let mut counts: Vec<(AppCommand, usize)> = Vec::new();
+    for (_, command) in bindings.bindings() {
+        if let Some((_, count)) = counts.iter_mut().find(|(cmd, _)| *cmd == command) {
+            *count += 1;
+        } else {
+            counts.push((command, 1));
+        }
+    }
+    let shortcut_rows = counts
+        .into_iter()
+        .map(|(_, count)| count)
         .max()
         .unwrap_or(1)
         .max(1);

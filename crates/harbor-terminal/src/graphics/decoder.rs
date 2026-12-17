@@ -153,25 +153,19 @@ pub fn format_kitty_reply(
     placement_id: Option<u32>,
     message: &str,
 ) -> Vec<u8> {
+    use std::io::Write as _;
+
     let mut out = Vec::with_capacity(32 + message.len());
     out.extend_from_slice(b"\x1b_G");
     let mut has_meta = false;
-    if let Some(id) = id {
-        out.extend_from_slice(format!("i={id}").as_bytes());
-        has_meta = true;
-    }
-    if let Some(number) = image_number {
-        if has_meta {
-            out.push(b',');
+    for (prefix, value) in [("i=", id), ("I=", image_number), ("p=", placement_id)] {
+        if let Some(value) = value {
+            if has_meta {
+                out.push(b',');
+            }
+            let _ = write!(out, "{prefix}{value}");
+            has_meta = true;
         }
-        out.extend_from_slice(format!("I={number}").as_bytes());
-        has_meta = true;
-    }
-    if let Some(pid) = placement_id {
-        if has_meta {
-            out.push(b',');
-        }
-        out.extend_from_slice(format!("p={pid}").as_bytes());
     }
     out.push(b';');
     out.extend_from_slice(message.as_bytes());
@@ -187,6 +181,35 @@ enum ActionKind {
     TransmitAndDisplay,
     Place,
     Delete,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ReplyMeta {
+    id: Option<u32>,
+    image_number: Option<u32>,
+    placement_id: Option<u32>,
+    quiet: QuietMode,
+}
+
+impl ReplyMeta {
+    fn or(self, fallback: Self) -> Self {
+        Self {
+            id: self.id.or(fallback.id),
+            image_number: self.image_number.or(fallback.image_number),
+            placement_id: self.placement_id.or(fallback.placement_id),
+            quiet: self.quiet,
+        }
+    }
+
+    fn error_reply(self, err: DecodeError) -> Option<GraphicsAction> {
+        error_reply(
+            self.id,
+            self.image_number,
+            self.placement_id,
+            self.quiet,
+            err,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -206,11 +229,29 @@ struct ParsedHeader {
     delete_target: Option<u8>,
 }
 
+impl ParsedHeader {
+    fn reply_meta(&self) -> ReplyMeta {
+        ReplyMeta {
+            id: self.id,
+            image_number: self.image_number,
+            placement_id: self.placement.placement_id,
+            quiet: self.quiet,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ChunkedTransfer {
     header: ParsedHeader,
     encoded_payload: Vec<u8>,
     aborted: bool,
+}
+
+impl ChunkedTransfer {
+    fn abort(&mut self) {
+        self.aborted = true;
+        self.encoded_payload.clear();
+    }
 }
 
 #[derive(Debug)]
@@ -299,67 +340,26 @@ impl KittyGraphicsDecoder {
         self.clear_frame();
 
         if header_overflow {
-            let quiet = self
+            let meta = self
                 .chunked
-                .as_ref()
-                .map_or(QuietMode::Normal, |c| c.header.quiet);
-            let id = self.chunked.as_ref().and_then(|c| c.header.id);
-            let num = self.chunked.as_ref().and_then(|c| c.header.image_number);
-            let pid = self
-                .chunked
-                .as_ref()
-                .and_then(|c| c.header.placement.placement_id);
-            self.chunked = None;
-            return error_reply(
-                id,
-                num,
-                pid,
-                quiet,
-                DecodeError::TooLarge("control header exceeds 4096 bytes"),
-            );
+                .take()
+                .map_or_else(ReplyMeta::default, |c| c.header.reply_meta());
+            return meta.error_reply(DecodeError::TooLarge("control header exceeds 4096 bytes"));
         }
 
         let parsed = match parse_header(&header_buf) {
             Ok(parsed) => parsed,
             Err((partial, err)) => {
-                let quiet = self
-                    .chunked
-                    .as_ref()
-                    .map_or(partial.quiet, |c| c.header.quiet);
-                let id = self
-                    .chunked
-                    .as_ref()
-                    .and_then(|c| c.header.id)
-                    .or(partial.id);
-                let num = self
-                    .chunked
-                    .as_ref()
-                    .and_then(|c| c.header.image_number)
-                    .or(partial.image_number);
-                let pid = self
-                    .chunked
-                    .as_ref()
-                    .and_then(|c| c.header.placement.placement_id)
-                    .or(partial.placement.placement_id);
+                let meta = self.chunked.as_ref().map_or_else(
+                    || partial.reply_meta(),
+                    |c| c.header.reply_meta().or(partial.reply_meta()),
+                );
                 let already_aborted = self.chunked.as_ref().is_some_and(|c| c.aborted);
-                if partial.more {
-                    if let Some(chunked) = self.chunked.as_mut() {
-                        chunked.aborted = true;
-                        chunked.encoded_payload.clear();
-                    } else {
-                        self.chunked = Some(ChunkedTransfer {
-                            header: partial,
-                            encoded_payload: Vec::new(),
-                            aborted: true,
-                        });
-                    }
-                } else {
-                    self.chunked = None;
-                }
+                self.abort_chunked(partial);
                 if already_aborted {
                     return None;
                 }
-                return error_reply(id, num, pid, quiet, err);
+                return meta.error_reply(err);
             }
         };
 
@@ -383,16 +383,12 @@ impl KittyGraphicsDecoder {
                 if payload_overflow
                     || chunked.encoded_payload.len() + payload_buf.len() > MAX_ENCODED_PAYLOAD_BYTES
                 {
-                    let reply = error_reply(
-                        chunked.header.id,
-                        chunked.header.image_number,
-                        chunked.header.placement.placement_id,
-                        chunked.header.quiet,
-                        DecodeError::TooLarge("encoded payload exceeds 16 MiB"),
-                    );
+                    let reply = chunked
+                        .header
+                        .reply_meta()
+                        .error_reply(DecodeError::TooLarge("encoded payload exceeds 16 MiB"));
                     if parsed.more {
-                        chunked.aborted = true;
-                        chunked.encoded_payload.clear();
+                        chunked.abort();
                         self.chunked = Some(chunked);
                     }
                     return reply;
@@ -409,20 +405,10 @@ impl KittyGraphicsDecoder {
         }
 
         if payload_overflow || payload_buf.len() > MAX_ENCODED_PAYLOAD_BYTES {
-            let reply = error_reply(
-                parsed.id,
-                parsed.image_number,
-                parsed.placement.placement_id,
-                parsed.quiet,
-                DecodeError::TooLarge("encoded payload exceeds 16 MiB"),
-            );
-            if parsed.more {
-                self.chunked = Some(ChunkedTransfer {
-                    header: parsed,
-                    encoded_payload: Vec::new(),
-                    aborted: true,
-                });
-            }
+            let reply = parsed
+                .reply_meta()
+                .error_reply(DecodeError::TooLarge("encoded payload exceeds 16 MiB"));
+            self.abort_chunked(parsed);
             return reply;
         }
 
@@ -431,18 +417,10 @@ impl KittyGraphicsDecoder {
                 parsed.action,
                 ActionKind::Transmit | ActionKind::TransmitAndDisplay | ActionKind::Query
             ) {
-                let reply = error_reply(
-                    parsed.id,
-                    parsed.image_number,
-                    parsed.placement.placement_id,
-                    parsed.quiet,
-                    DecodeError::Invalid("chunking is only valid for transmit/query actions"),
-                );
-                self.chunked = Some(ChunkedTransfer {
-                    header: parsed,
-                    encoded_payload: Vec::new(),
-                    aborted: true,
-                });
+                let reply = parsed.reply_meta().error_reply(DecodeError::Invalid(
+                    "chunking is only valid for transmit/query actions",
+                ));
+                self.abort_chunked(parsed);
                 return reply;
             }
 
@@ -455,6 +433,22 @@ impl KittyGraphicsDecoder {
         }
 
         decode_complete(parsed, &payload_buf)
+    }
+
+    fn abort_chunked(&mut self, header: ParsedHeader) {
+        if !header.more {
+            self.chunked = None;
+            return;
+        }
+        if let Some(chunked) = self.chunked.as_mut() {
+            chunked.abort();
+        } else {
+            self.chunked = Some(ChunkedTransfer {
+                header,
+                encoded_payload: Vec::new(),
+                aborted: true,
+            });
+        }
     }
 
     fn clear_frame(&mut self) {

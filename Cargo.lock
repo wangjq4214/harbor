@@ -834,13 +834,12 @@ dependencies = [
  "anyhow",
  "arboard",
  "dhat",
- "dirs",
  "harbor-app",
  "harbor-app-ui",
  "harbor-config",
  "harbor-dev-dylib",
+ "harbor-diagnostics",
  "harbor-ipc",
- "harbor-pty",
  "harbor-terminal",
  "harbor-widget",
  "hot-lib-reloader",
@@ -916,6 +915,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "harbor-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "harbor-ipc"
 version = "0.1.0"
 dependencies = [
@@ -948,8 +957,8 @@ name = "harbor-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "harbor-config",
+ "harbor-diagnostics",
  "harbor-ipc",
  "harbor-pty",
  "harbor-terminal",

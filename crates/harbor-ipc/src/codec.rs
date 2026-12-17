@@ -2,8 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 
-use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybinding, RawKeybindings, Rgba};
+use harbor_config::{
+    AgentInvocation, Color, Osc52WritePolicy, Palette, ProfileId, ProjectEnvironment,
+    ProjectRecipe, RawKeybinding, RawKeybindings, Rgba, SessionProfile, ShellSettings,
+};
 use harbor_terminal::graphics::{MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION};
 use harbor_terminal::{
     CursorShape, DirtyRange, InputModes, MouseTrackingMode, Preedit, SelectionBounds,
@@ -13,12 +17,12 @@ use harbor_terminal::{
 };
 
 use crate::protocol::{
-    CellDto, ClientHello, ClientMessage, ConfigUpdateDto, ConnectMode, DirtyCellRunDto,
-    HandshakeOutcome, HostEffectDto, ImagePlacementDescriptorDto, PaneActionDto, PaneGeometryDto,
-    PaneIdDto, PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, ScrollActionDto,
-    SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
-    WorkspaceTopologyDto,
+    CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
+    DirtyCellRunDto, HandshakeOutcome, HostEffectDto, ImagePlacementDescriptorDto, PaneActionDto,
+    PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto,
+    QuickSaveDraftDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto,
+    SessionIdDto, SessionSnapshotDto, SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto,
+    TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
 
@@ -341,6 +345,83 @@ impl<T: Decode> Decode for Box<T> {
     }
 }
 
+impl<K: Encode, V: Encode> Encode for BTreeMap<K, V> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        push_len(out, self.len())?;
+        for (k, v) in self {
+            k.encode(out)?;
+            v.encode(out)?;
+        }
+        Ok(())
+    }
+}
+impl<K: Decode + Ord, V: Decode> Decode for BTreeMap<K, V> {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        let len = read_len(input)?;
+        let mut map = BTreeMap::new();
+        for _ in 0..len {
+            if input.remaining() == 0 {
+                return Err(IpcError::Codec("truncated BTreeMap entries".to_owned()));
+            }
+            let k = K::decode(input)?;
+            let v = V::decode(input)?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+}
+
+impl Encode for () {
+    fn encode(&self, _out: &mut Vec<u8>) -> Result<(), IpcError> {
+        Ok(())
+    }
+}
+impl Decode for () {
+    fn decode(_input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        Ok(())
+    }
+}
+
+impl<T: Encode, E: Encode> Encode for Result<T, E> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        match self {
+            Ok(value) => {
+                out.push(0);
+                value.encode(out)
+            }
+            Err(err) => {
+                out.push(1);
+                err.encode(out)
+            }
+        }
+    }
+}
+impl<T: Decode, E: Decode> Decode for Result<T, E> {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        match u8::decode(input)? {
+            0 => Ok(Ok(T::decode(input)?)),
+            1 => Ok(Err(E::decode(input)?)),
+            other => Err(IpcError::Codec(format!("invalid Result tag {other}"))),
+        }
+    }
+}
+
+impl Encode for PathBuf {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        let s = self
+            .to_str()
+            .ok_or_else(|| IpcError::Codec("non-UTF-8 path".to_owned()))?;
+        push_len(out, s.len())?;
+        out.extend_from_slice(s.as_bytes());
+        Ok(())
+    }
+}
+impl Decode for PathBuf {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        Ok(PathBuf::from(String::decode(input)?))
+    }
+}
+
 macro_rules! impl_newtype_codec {
     ($($ty:ty => $inner:ty),* $(,)?) => {
         $(
@@ -512,6 +593,11 @@ impl_enum_codec!(PaneNodeDto, "PaneNodeDto" {
     1 => Split { axis: SplitAxisDto, ratio: f32, first: Box<PaneNodeDto>, second: Box<PaneNodeDto> },
 });
 
+impl_enum_codec!(CommandStatusDto, "CommandStatusDto" {
+    0 => Running,
+    1 => Finished(Option<i32>),
+});
+
 impl_struct_codec!(TabSummaryDto {
     id: TabIdDto,
     title: String,
@@ -519,6 +605,7 @@ impl_struct_codec!(TabSummaryDto {
     maximized_pane: Option<PaneIdDto>,
     unread: bool,
     working_directory: Option<String>,
+    command_status: Option<CommandStatusDto>,
     tree: PaneNodeDto,
 });
 
@@ -912,7 +999,7 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     6 => RequestFullSync { session_id: SessionIdDto },
     7 => TabAction(TabActionDto),
     8 => PaneAction(PaneActionDto),
-    9 => LaunchProfile { profile_id: String, in_new_tab: bool },
+    9 => LaunchProfile { profile_id: String, in_new_tab: bool, source_session: Option<SessionIdDto> },
     10 => CopySelection { session_id: SessionIdDto },
     11 => ScrollAction { session_id: SessionIdDto, action: ScrollActionDto },
     12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, step: Option<SearchStepDto> },
@@ -922,6 +1009,13 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     16 => Ping { seq: u64 },
     17 => SetPaneGeometry(Vec<PaneGeometryDto>),
     18 => RequestImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64 },
+    19 => PreviousPrompt { session_id: SessionIdDto },
+    20 => NextPrompt { session_id: SessionIdDto },
+    21 => CopyCommandOutput { session_id: SessionIdDto },
+    22 => CaptureQuickSave { session_id: SessionIdDto },
+    23 => RefreshQuickSaveBaseline,
+    24 => CommitQuickSave { generation: u64, profile: SessionProfile },
+    25 => CancelQuickSave,
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {
@@ -967,12 +1061,63 @@ impl Decode for RawKeybindings {
     }
 }
 
+impl Encode for ProfileId {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        push_len(out, self.as_str().len())?;
+        out.extend_from_slice(self.as_str().as_bytes());
+        Ok(())
+    }
+}
+impl Decode for ProfileId {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        let raw = String::decode(input)?;
+        ProfileId::new(raw).ok_or_else(|| IpcError::Codec("invalid ProfileId".to_owned()))
+    }
+}
+
+impl_struct_codec!(ShellSettings {
+    program: Option<String>,
+    args: Vec<String>,
+    environment: BTreeMap<String, String>,
+    directory: Option<PathBuf>,
+});
+
+impl_struct_codec!(AgentInvocation {
+    program: String,
+    args: Vec<String>,
+});
+
+impl_enum_codec!(ProjectEnvironment, "ProjectEnvironment" {
+    0 => LocalPwsh,
+    1 => Wsl { distribution: String },
+    2 => Ssh { destination: String },
+});
+
+impl_struct_codec!(ProjectRecipe {
+    environment: ProjectEnvironment,
+    directory: String,
+    agent: Option<AgentInvocation>,
+});
+
+impl_struct_codec!(SessionProfile {
+    name: String,
+    launch: ShellSettings,
+    project: Option<ProjectRecipe>,
+});
+
+impl_struct_codec!(QuickSaveDraftDto {
+    session_id: SessionIdDto,
+    launch: ShellSettings,
+    project: Option<ProjectRecipe>,
+});
+
 impl_struct_codec!(ConfigUpdateDto {
     font_family: Option<String>,
     font_size: f32,
     palette: Palette,
     osc52_write: Osc52WritePolicy,
     raw_keybindings: RawKeybindings,
+    profiles: BTreeMap<ProfileId, SessionProfile>,
     diagnostics: Vec<(bool, String)>,
 });
 
@@ -1087,6 +1232,15 @@ impl Encode for ServerMessage {
                 session_id.encode(out)?;
                 image_ids.encode(out)
             }
+            Self::QuickSaveCaptured { result } => {
+                out.push(12);
+                result.encode(out)
+            }
+            Self::QuickSaveFinished { generation, result } => {
+                out.push(13);
+                generation.encode(out)?;
+                result.encode(out)
+            }
         }
     }
 }
@@ -1159,6 +1313,13 @@ impl Decode for ServerMessage {
             11 => Ok(Self::TerminalImageEvict {
                 session_id: SessionIdDto::decode(input)?,
                 image_ids: Vec::<u32>::decode(input)?,
+            }),
+            12 => Ok(Self::QuickSaveCaptured {
+                result: Result::<QuickSaveDraftDto, String>::decode(input)?,
+            }),
+            13 => Ok(Self::QuickSaveFinished {
+                generation: u64::decode(input)?,
+                result: Result::<(), String>::decode(input)?,
             }),
             other => Err(IpcError::Codec(format!("invalid ServerMessage {other}"))),
         }

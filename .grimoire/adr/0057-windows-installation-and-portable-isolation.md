@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-10-14
+**Extended by:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (`harbor.portable` also scopes the client-server Named Pipe, and distributions ship `harbor-server.exe` alongside `harbor.exe`).
 
 ## Context
 

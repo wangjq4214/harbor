@@ -12,6 +12,10 @@ use crate::TerminalOutputEvent;
 use crate::graphics::KittyGraphicsDecoder;
 use harbor_parser::{Params, VtHandler};
 
+fn has_plain_params(params: &Params, max_len: usize) -> bool {
+    params.len() <= max_len && (0..params.len()).all(|i| params.sub_params_len(i) == Some(1))
+}
+
 /// Applies recognized VT actions to a `Screen`.
 pub struct ScreenHandler<'a> {
     pub screen: &'a mut Screen,
@@ -89,9 +93,7 @@ impl VtHandler for ScreenHandler<'_> {
                     }
                     b'u' if intermediates.is_empty() => {
                         let valid_empty = params.is_empty()
-                            || (params.len() == 1
-                                && params.sub_params_len(0) == Some(1)
-                                && params.get(0).is_none());
+                            || (has_plain_params(params, 1) && params.get(0).is_none());
                         if valid_empty {
                             let reply = format!("\x1b[?{}u", self.screen.kitty_keyboard_flags());
                             self.screen.push_reply(reply.as_bytes());
@@ -112,7 +114,7 @@ impl VtHandler for ScreenHandler<'_> {
                         b'c' if accepts_default_query(params) => {
                             self.screen.push_reply(SECONDARY_REPLY);
                         }
-                        b'u' if params.len() <= 1 && params.sub_params_len(0).unwrap_or(1) == 1 => {
+                        b'u' if has_plain_params(params, 1) => {
                             self.screen.push_kitty_keyboard_flags(params.get_or(0, 0));
                         }
                         _ => {}
@@ -122,7 +124,7 @@ impl VtHandler for ScreenHandler<'_> {
             }
             Some(b'<') => {
                 if intermediates.is_empty() && action == b'u' {
-                    if params.len() <= 1 && params.sub_params_len(0).unwrap_or(1) == 1 {
+                    if has_plain_params(params, 1) {
                         self.screen.pop_kitty_keyboard_flags(params.get_or(0, 1));
                     }
                 } else {
@@ -134,11 +136,7 @@ impl VtHandler for ScreenHandler<'_> {
                 return;
             }
             Some(b'=') => {
-                if intermediates.is_empty()
-                    && action == b'u'
-                    && params.len() <= 2
-                    && (0..params.len()).all(|i| params.sub_params_len(i) == Some(1))
-                {
+                if intermediates.is_empty() && action == b'u' && has_plain_params(params, 2) {
                     self.screen
                         .set_kitty_keyboard_flags(params.get_or(0, 0), params.get_or(1, 1));
                 }
@@ -409,12 +407,16 @@ impl VtHandler for ScreenHandler<'_> {
                     }
                 }
             },
-            Action::ShellIntegration(osc133::Action::Marker(marker)) => self
-                .output_events
-                .push(TerminalOutputEvent::ShellIntegration(marker)),
-            Action::ShellIntegration(osc133::Action::Reset) => self
-                .output_events
-                .push(TerminalOutputEvent::ShellIntegrationReset),
+            Action::ShellIntegration(osc133::Action::Marker(marker)) => {
+                self.screen.record_shell_integration_marker(marker);
+                self.output_events
+                    .push(TerminalOutputEvent::ShellIntegration(marker));
+            }
+            Action::ShellIntegration(osc133::Action::Reset) => {
+                self.screen.reset_shell_integration();
+                self.output_events
+                    .push(TerminalOutputEvent::ShellIntegrationReset);
+            }
             Action::Project(project) => self
                 .output_events
                 .push(TerminalOutputEvent::Project(project)),

@@ -16,11 +16,11 @@ Apply one compositor-level backdrop tint to the whole main window through the fa
 3. On older Windows builds → AccentPolicy acrylic with the same tint values.
 4. Otherwise → opaque `#1E1E1E` fallback fill.
 
-The tint is a single `WindowBackdropStyle` (white, TintOpacity 0.06, LuminosityOpacity 1.0) shared by the WASDK and AccentPolicy tiers; the terminal panel keeps its warm-brown layer, and the client root stops painting the white veil. DWM TransientWindow is retained as an untintable availability fallback. Windows App SDK bindings are self-generated with `windows-bindgen` from a pinned WinAppSDK version and vendored into the repository.
+The tint is a single `WindowBackdropStyle` (white, TintOpacity 0.06, LuminosityOpacity 1.0) shared by the WASDK and AccentPolicy tiers; the terminal panel keeps its configured theme background ([ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md)), and the client root stops painting the white veil. DWM TransientWindow is retained as an untintable availability fallback. Windows App SDK bindings are self-generated with `windows-bindgen` from a pinned WinAppSDK version and vendored into the repository.
 
 ## Consequences
 
-- ADR 0028 restores ADR 0023's Windows 11 `DWMSBT_TRANSIENTWINDOW` path only when the tintable WASDK path is unavailable.
+- ADR 0028 restores the Windows 11 `DWMSBT_TRANSIENTWINDOW` path only when the tintable WASDK path is unavailable.
 - Windows 10 keeps AccentPolicy; Windows 11 without the App Runtime retains native Acrylic.
 - Builds need no network once bindings are vendored.
 - Requires a bootstrap-failure and `IsSupported()` check before window styling.

@@ -1,9 +1,10 @@
 //! Product appearance recipes. Generic paint/filter mechanisms live in harbor-widget.
 pub(crate) mod design_system;
 use harbor_widget::{
-    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior, DecoratedBox,
-    EdgeRefraction, GradientStop, InteractionState, LinearGradient, Paint, SingleChild,
+    Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
+    BorderRadius, BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior,
+    ComponentExt as _, ConstrainedBox, DecoratedBox, EdgeRefraction, FocusScope, GradientStop,
+    Insets, InteractionState, LinearGradient, Padding, Paint, Portal, SingleChild, Stack,
     WithChildren,
     input::{
         event::UiEvent,
@@ -257,6 +258,44 @@ impl WithChildren for GlassPanel {
     fn with_children(mut self, children: Children) -> Result<Self, ChildConstructionError> {
         children.into_single("GlassPanel", &mut self.child)?;
         Ok(self)
+    }
+}
+
+/// Shared centered modal glass dialog shell (`Portal` + `ModalPointerBarrier` +
+/// `FocusScope::modal(true)` + `GlassPanel` + `Padding`).
+pub(crate) fn modal_glass_dialog(
+    key: impl Into<String>,
+    max_width: f32,
+    max_height: Option<f32>,
+    vertical_padding: f32,
+    content: View,
+) -> View {
+    let mut constraints = ConstrainedBox::new().max_width(max_width);
+    if let Some(max_height) = max_height {
+        constraints = constraints.max_height(max_height);
+    }
+    harbor_widget::view! {
+        Portal::new().keyed(key.into()) => {
+            Stack::new() => {
+                View::leaf(ModalPointerBarrier);
+                Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
+                    constraints => {
+                        FocusScope::new().modal(true) => {
+                            GlassAppearance::command_palette().glass_panel() => {
+                                Padding::new(Insets {
+                                    left: design_system::PANEL_PADDING,
+                                    right: design_system::PANEL_PADDING,
+                                    top: vertical_padding,
+                                    bottom: vertical_padding,
+                                }) => {
+                                    content;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

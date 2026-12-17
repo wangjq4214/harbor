@@ -444,7 +444,6 @@ fn should_keep_poll_when_externals_are_deferred() {
     assert_eq!(effects.control_flow, Some(ControlFlowEffect::Poll));
     assert_eq!(idle.control_flow, Some(ControlFlowEffect::Poll));
     assert!(idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
 }
 
@@ -459,7 +458,6 @@ fn should_arm_widget_redraw_when_externals_are_deferred() {
     });
 
     assert!(effects.request_redraw);
-    assert!(effects.ordinary_present_eligible);
     assert!(scheduler.redraw_pending());
 }
 
@@ -673,7 +671,6 @@ fn should_arm_redraw_when_force_present_has_no_ordinary_request() {
 
     assert!(effects.request_redraw);
     assert!(effects.force_present);
-    assert!(effects.ordinary_present_eligible);
     assert!(scheduler.redraw_pending());
 }
 
@@ -694,7 +691,6 @@ fn should_keep_deferred_externals_when_retaining_ineligibility_without_collect()
     // Assert
     assert!(retained.request_redraw);
     assert!(retained.has_deferred_externals);
-    assert!(retained.ordinary_present_eligible);
     assert_eq!(
         scheduler.recovery_deadline(),
         Some(now + FrameScheduler::RECOVERY_INTERVAL)

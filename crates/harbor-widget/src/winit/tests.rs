@@ -1392,7 +1392,7 @@ fn pointer_leave_and_surface_suspend_cancel_button_capture() {
     let mut runtime = Runtime::new();
     runtime.set_root(Button::text("OK"));
     runtime.update(Instant::now());
-    let mut adapter = WinitAdapter::with_surface(800, 600, 1.0);
+    let mut adapter = WinitAdapter::with_scale(1.0);
     press(&mut runtime, &mut adapter);
     adapter.handle_event(
         &mut runtime,
@@ -1429,7 +1429,6 @@ fn should_keep_poll_when_deferred_effects_are_folded() {
     });
 
     assert_eq!(effects.control_flow, Some(ControlFlowEffect::Poll));
-    assert!(effects.ordinary_present_eligible);
     assert!(!effects.request_redraw);
 }
 
@@ -1453,7 +1452,6 @@ fn should_retain_forced_present_through_deferred_redraw_lifecycle() {
     let after_consumption = presenter.redraw_requested(&mut runtime, Instant::now());
 
     assert!(armed.request_redraw);
-    assert!(started.ordinary_present_eligible);
     assert!(started.has_deferred_externals);
     assert!(started.force_present);
     assert!(!after_consumption.force_present);
@@ -1522,7 +1520,6 @@ fn should_not_request_redraw_when_about_to_wait_while_ineligible() {
 
     let idle = presenter.about_to_wait(&mut runtime, now, None);
 
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.request_redraw);
     assert!(!idle.force_present);
@@ -1572,7 +1569,6 @@ fn should_request_redraw_and_present_when_about_to_wait_after_matching_disable()
     let idle = presenter.about_to_wait(&mut runtime, Instant::now(), None);
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.request_redraw);
 }
 
@@ -1607,7 +1603,6 @@ fn should_keep_poll_when_about_to_wait_while_externals_are_deferred() {
             now + Duration::from_millis(100)
         ))
     );
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1631,7 +1626,6 @@ fn should_arm_widget_redraw_when_folding_redraw_while_externals_are_deferred() {
 
     // Assert
     assert!(widget.request_redraw);
-    assert!(widget.ordinary_present_eligible);
     assert!(widget.has_deferred_externals);
 }
 
@@ -1657,7 +1651,6 @@ fn should_cancel_recovery_and_present_when_schedule_becomes_eligible() {
     let _ = runtime.update(now);
     let mut presenter = WindowPresenter::new(800, 600, 1.0);
     let armed = presenter.about_to_wait(&mut runtime, now, None);
-    assert!(armed.ordinary_present_eligible);
     assert!(armed.has_deferred_externals);
     assert!(!armed.request_redraw);
     assert_eq!(
@@ -1671,7 +1664,6 @@ fn should_cancel_recovery_and_present_when_schedule_becomes_eligible() {
     redraw.store(true, Ordering::SeqCst);
     let released = presenter.about_to_wait(&mut runtime, now, None);
 
-    assert!(released.ordinary_present_eligible);
     assert!(!released.has_deferred_externals);
     assert!(!released.force_present);
     assert!(released.request_redraw);

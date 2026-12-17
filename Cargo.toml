@@ -11,6 +11,7 @@ exclude = ["fuzz"]
 [workspace.dependencies]
 # ── workspace crates ──────────────────────────────────────────────────────────
 harbor-config = { path = "crates/harbor-config" }
+harbor-diagnostics = { path = "crates/harbor-diagnostics" }
 harbor-parser = { path = "crates/harbor-parser" }
 harbor-pty = { path = "crates/harbor-pty" }
 harbor-terminal = { path = "crates/harbor-terminal" }
@@ -64,7 +65,7 @@ hot-lib-reloader = "0.8.2"
 [dependencies]
 # workspace crates
 harbor-config = { workspace = true }
-harbor-pty = { workspace = true }
+harbor-diagnostics = { workspace = true }
 harbor-terminal = { workspace = true }
 harbor-app = { workspace = true }
 harbor-app-ui = { workspace = true }
@@ -77,9 +78,7 @@ anyhow = { workspace = true }
 arboard = { workspace = true }
 image = { workspace = true }
 dhat = { workspace = true, optional = true }
-dirs = { workspace = true }
 pollster = { workspace = true }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -92,6 +91,9 @@ hot-lib-reloader = { workspace = true, optional = true }
 
 [target."cfg(windows)".dependencies]
 windows = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [build-dependencies]
 ico = "0.5"

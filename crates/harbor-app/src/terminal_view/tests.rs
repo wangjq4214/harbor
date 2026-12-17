@@ -26,12 +26,17 @@ fn unmount_keeps_session_but_retirement_revokes_retained_callbacks() {
 }
 
 use super::*;
+use harbor_terminal::{
+    Preedit, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
+    TerminalPointerEvent, TerminalPointerPhase,
+};
 use harbor_widget::input::event::{
-    Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase, UiEvent,
+    Key, Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
+    UiEvent,
 };
 use harbor_widget::layout::{Point, Rect, Size};
 use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::ExternalDrawContext;
+use harbor_widget::scene::primitive::{ExternalDrawContext, ExternalDrawMode};
 use harbor_widget::winit::WindowPresenter;
 use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
@@ -1228,7 +1233,6 @@ fn should_skip_ordinary_redraw_when_about_to_wait_while_2026_is_enabled() {
 
     // Assert
     assert!(!idle.request_redraw);
-    assert!(idle.ordinary_present_eligible);
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
@@ -1286,7 +1290,6 @@ fn should_report_eligible_effects_when_about_to_wait_after_matching_disable() {
     let idle = presenter.about_to_wait(&mut rt, std::time::Instant::now(), None);
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.force_present);
 }
 
@@ -1337,7 +1340,6 @@ fn should_cancel_deferred_externals_when_ris_clears_nested_2026() {
     let idle = presenter.about_to_wait(&mut rt, now, None);
 
     // Assert
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
     assert!(idle.request_redraw);
@@ -1451,7 +1453,6 @@ fn should_cancel_deferred_externals_when_pty_eof_clears_nested_2026() {
         .expect("reader must drop before drain can observe disconnect");
     let idle = presenter.about_to_wait(&mut rt, now, None);
 
-    assert!(idle.ordinary_present_eligible);
     assert!(!idle.has_deferred_externals);
     assert!(!idle.force_present);
     assert!(idle.request_redraw);
@@ -1520,6 +1521,125 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
             TerminalModifiers::default(),
         ))]
     );
+}
+
+#[test]
+fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
+    use harbor_config::BLINK_INTERVAL_MS;
+    use harbor_widget::input::event::FocusEvent;
+    use std::time::Duration;
+
+    let mut source_term = Terminal::new_headless(4, 12);
+    source_term.put_str("remote");
+    let t0 = std::time::Instant::now();
+    let update = source_term.read_update(t0);
+
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        42u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    handle.apply_projection(7, update.projection().clone(), true);
+    handle.mark_presented_for_test(7, t0);
+
+    // Unfocused pane stays steady-visible with no blink deadline.
+    let unfocused = (bridge.schedule)(42.into(), t0);
+    assert!(!unfocused.redraw_now);
+    assert_eq!(unfocused.deadline, None);
+    assert!(handle.blink_visible_at(t0 + Duration::from_millis(BLINK_INTERVAL_MS)));
+
+    // Focus gained starts a local blink cycle and requests an immediate redraw.
+    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    assert_eq!(
+        (bridge.on_input)(&UiEvent::Focus(FocusEvent::Gained), &mut ctx),
+        harbor_widget::input::event_ctx::EventHandled::Handled
+    );
+    let after_focus = std::time::Instant::now();
+    let focused = (bridge.schedule)(42.into(), after_focus);
+    assert!(focused.redraw_now);
+    let d1 = focused
+        .deadline
+        .expect("focused blinking cursor schedules next deadline");
+    assert!(d1 > after_focus);
+    assert!(handle.blink_visible_at(after_focus));
+
+    // After the visible frame presents, schedule waits quietly until d1.
+    handle.mark_presented_for_test(7, after_focus);
+    let settled = (bridge.schedule)(42.into(), after_focus);
+    assert!(!settled.redraw_now);
+    assert_eq!(settled.deadline, Some(d1));
+
+    // Crossing d1 flips phase to hidden and demands a redraw, advancing to d2.
+    assert!(!handle.blink_visible_at(d1));
+    let hidden_turn = (bridge.schedule)(42.into(), d1);
+    assert!(hidden_turn.redraw_now);
+    let d2 = hidden_turn.deadline.expect("next phase deadline");
+    assert!(d2 > d1);
+
+    // After hidden frame presents, crossing d2 flips phase back to visible.
+    handle.mark_presented_for_test(7, d1);
+    assert!(handle.blink_visible_at(d2));
+    let visible_turn = (bridge.schedule)(42.into(), d2);
+    assert!(visible_turn.redraw_now);
+
+    // Typing resets the blink cycle back to visible with an immediate redraw.
+    handle.mark_presented_for_test(7, d1);
+    assert_eq!(
+        (bridge.on_input)(
+            &UiEvent::Keyboard(KeyboardEvent::key_down(
+                Key::Character('a'),
+                Modifiers::default(),
+            )),
+            &mut ctx,
+        ),
+        harbor_widget::input::event_ctx::EventHandled::Handled
+    );
+    let after_key = std::time::Instant::now();
+    assert!(handle.blink_visible_at(after_key));
+    assert!((bridge.schedule)(42.into(), after_key).redraw_now);
+
+    // Focus lost cancels the blink deadline and returns to steady visible.
+    assert_eq!(
+        (bridge.on_input)(&UiEvent::Focus(FocusEvent::Lost), &mut ctx),
+        harbor_widget::input::event_ctx::EventHandled::Handled
+    );
+    let after_blur = std::time::Instant::now();
+    let blurred = (bridge.schedule)(42.into(), after_blur);
+    assert!(blurred.redraw_now);
+    assert_eq!(blurred.deadline, None);
+    assert!(handle.blink_visible_at(after_blur + Duration::from_millis(BLINK_INTERVAL_MS)));
+}
+
+#[test]
+fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
+    use harbor_widget::input::event::FocusEvent;
+
+    let mut steady_term = Terminal::new_headless(4, 12);
+    steady_term.put_bytes(b"\x1b[2 q");
+    let now = std::time::Instant::now();
+    let steady_update = steady_term.read_update(now);
+
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        43u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    handle.apply_projection(1, steady_update.projection().clone(), true);
+    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    let _ = (bridge.on_input)(&UiEvent::Focus(FocusEvent::Gained), &mut ctx);
+    assert_eq!((bridge.schedule)(43.into(), now).deadline, None);
+
+    let mut hidden_term = Terminal::new_headless(4, 12);
+    hidden_term.put_bytes(b"\x1b[?25l");
+    let hidden_update = hidden_term.read_update(now);
+    handle.apply_projection(2, hidden_update.projection().clone(), true);
+    assert_eq!((bridge.schedule)(43.into(), now).deadline, None);
 }
 
 #[test]

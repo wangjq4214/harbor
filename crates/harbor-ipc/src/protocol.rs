@@ -1,13 +1,17 @@
 //! Serializable IPC protocol messages bridging `harbor-server` and `harbor`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_config::{
+    Color, Osc52WritePolicy, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
+    ShellSettings,
+};
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
-    Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
-    SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
+    Cell, CellAttrs, CommandStatus, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes,
+    Preedit, SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
     TerminalSnapshot, TextUnitOverflow, UpdateDamage,
 };
 
@@ -92,6 +96,31 @@ pub enum PaneNodeDto {
     },
 }
 
+/// Latest primary-buffer OSC 133 command status for a tab's focused session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandStatusDto {
+    Running,
+    Finished(Option<i32>),
+}
+
+impl From<CommandStatus> for CommandStatusDto {
+    fn from(status: CommandStatus) -> Self {
+        match status {
+            CommandStatus::Running => Self::Running,
+            CommandStatus::Finished(code) => Self::Finished(code),
+        }
+    }
+}
+
+impl From<CommandStatusDto> for CommandStatus {
+    fn from(status: CommandStatusDto) -> Self {
+        match status {
+            CommandStatusDto::Running => Self::Running,
+            CommandStatusDto::Finished(code) => Self::Finished(code),
+        }
+    }
+}
+
 /// Wire summary of a single workspace tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabSummaryDto {
@@ -101,6 +130,7 @@ pub struct TabSummaryDto {
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,
     pub working_directory: Option<String>,
+    pub command_status: Option<CommandStatusDto>,
     pub tree: PaneNodeDto,
 }
 
@@ -588,6 +618,7 @@ pub enum ClientMessage {
     LaunchProfile {
         profile_id: String,
         in_new_tab: bool,
+        source_session: Option<SessionIdDto>,
     },
     CopySelection {
         session_id: SessionIdDto,
@@ -616,6 +647,32 @@ pub enum ClientMessage {
         image_id: u32,
         image_revision: u64,
     },
+    PreviousPrompt {
+        session_id: SessionIdDto,
+    },
+    NextPrompt {
+        session_id: SessionIdDto,
+    },
+    CopyCommandOutput {
+        session_id: SessionIdDto,
+    },
+    CaptureQuickSave {
+        session_id: SessionIdDto,
+    },
+    RefreshQuickSaveBaseline,
+    CommitQuickSave {
+        generation: u64,
+        profile: SessionProfile,
+    },
+    CancelQuickSave,
+}
+
+/// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuickSaveDraftDto {
+    pub session_id: SessionIdDto,
+    pub launch: ShellSettings,
+    pub project: Option<ProjectRecipe>,
 }
 
 /// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
@@ -636,6 +693,7 @@ pub struct ConfigUpdateDto {
     pub palette: Palette,
     pub osc52_write: Osc52WritePolicy,
     pub raw_keybindings: RawKeybindings,
+    pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub diagnostics: Vec<(bool, String)>,
 }
 
@@ -678,5 +736,12 @@ pub enum ServerMessage {
     TerminalImageEvict {
         session_id: SessionIdDto,
         image_ids: Vec<u32>,
+    },
+    QuickSaveCaptured {
+        result: Result<QuickSaveDraftDto, String>,
+    },
+    QuickSaveFinished {
+        generation: u64,
+        result: Result<(), String>,
     },
 }
