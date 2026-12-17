@@ -69,14 +69,20 @@ class CheckExamplesTests(unittest.TestCase):
     def test_selects_only_requested_recursive_markdown_in_stable_order(self):
         widget = self.put("docs/widget/nested/z.md")
         terminal = self.put("docs/terminal/a.md")
+        zh_widget = self.put("docs/zh-CN/widget/nested/z.md")
+        zh_terminal = self.put("docs/zh-CN/terminal/a.md")
         self.put("docs/widget/not-markdown.txt")
         self.put("docs/app/example.md")
+        self.put("docs/zh-CN/app/example.md")
         self.put("docs/other.md")
         widget_readme = self.put("crates/harbor-widget/README.md")
         terminal_readme = self.put("crates/harbor-terminal/README.md")
-        self.assertEqual(check_examples.markdown_files(self.root), [terminal, widget])
+        self.assertEqual(check_examples.markdown_files(self.root), [terminal, widget, zh_terminal, zh_widget])
         self.assertEqual(check_examples.markdown_files(self.root, True),
-                         [terminal_readme, widget_readme, terminal, widget])
+                         [terminal_readme, widget_readme, terminal, widget, zh_terminal, zh_widget])
+        names = [check_examples.module_name(path.relative_to(self.root))
+                 for path in (widget, zh_widget, terminal, zh_terminal)]
+        self.assertEqual(len(set(names)), 4)
 
     def test_opt_in_readmes_must_exist(self):
         self.put("docs/widget/a.md")

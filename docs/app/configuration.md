@@ -1,5 +1,7 @@
 # Configuration reference
 
+English | [Chinese (zh-CN)](../zh-CN/app/configuration.md)
+
 [Application guide](README.md) · [Command IDs and binding grammar](commands.md) · [Troubleshooting](troubleshooting.md)
 
 Settings use TOML. Start with the [example file](../../config.example.toml) or the small example below; the example file includes customizations, not just built-in defaults.
@@ -34,7 +36,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | --- | --- |
 | `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
 | `shell.program`, `shell.args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
-| `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; quick save pending |
+| `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
 | Portable marker/path choice | **Restart required**; not a TOML setting |
 
@@ -81,7 +83,7 @@ Relative directories resolve against the selected **configuration file's parent*
 
 ## Named profile launch contract
 
-Named profiles are accepted future-launch policy. Choose **New from profile…** in the tab rail (down-chevron in compact mode), or **New session from profile…** in the command palette. Both open the same second-level chooser; ordinary startup/New tab/Ctrl+T still use `[shell]`. Quick save is not implemented.
+Named profiles are accepted future-launch policy. Choose **New from profile…** in the tab rail (down-chevron in compact mode), or **New session from profile…** in the command palette. Both open the same second-level chooser; ordinary startup/New tab/Ctrl+T still use `[shell]`. To save a running session as a reusable named profile, use the Quick Save command in the Command Palette (`Ctrl+Shift+P`), which opens a summary-first review before writing to `config.toml`.
 
 ```toml
 [profiles.work]

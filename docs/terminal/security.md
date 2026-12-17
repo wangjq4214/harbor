@@ -1,6 +1,8 @@
 # Security and resource boundaries
 
-[Terminal core](README.md) · [Embedding](embedding.md) · [Compatibility](compatibility.md)
+English | [Chinese (zh-CN)](../zh-CN/terminal/security.md)
+
+[Terminal core](README.md) · [Concepts](concepts.md) · [Embedding](embedding.md) · [VT reference](vt.md) · [Compatibility](compatibility.md) · **Security**
 
 Treat every output byte as untrusted, including output from local files, build tools, SSH sessions and WSL guests. Parsing safely does not make the producer trusted. The core may validate metadata or request a host effect; only the host can authorize and perform that effect. This is a terminal-processing boundary, not a sandbox for child processes or a guarantee of bounded total process memory/CPU.
 
@@ -46,7 +48,10 @@ These are current implementation constants, not user-configurable security setti
 | --- | --- | --- |
 | CSI/DCS numeric accumulation | 16 parameters, 8 subparameters per parameter, 2 intermediate bytes; numeric cap 65535. Excess/overflow is handled by the parser's ignore/recovery rules, not an invitation to execute an accepted prefix as the whole request. | [Parser parameters](../../crates/harbor-parser/src/params.rs) |
 | Ordinary OSC | 4096 retained bytes, excluding the special OSC 52 write allowance below. Overflow suppresses dispatch while framing/cancellation scanning continues. | [Parser strings](../../crates/harbor-parser/src/core.rs) |
-| DCS/APC/PM/SOS payload processing | 4096-byte string cap before overflow/discard behavior; bounded callbacks are not image decoding support. | [Parser strings](../../crates/harbor-parser/src/core.rs) |
+| Kitty graphics APC (`ESC _ G ... ST`) | Streaming APC path bypasses the 4096-byte string cap; enforces 4096-byte control header, 16 MiB encoded payload, 4096x4096 max dimensions, and 16 MiB decoded RGBA per image; 64 MiB / 128 images / 256 active placements per session (LRU); 128 MiB frontend GPU VRAM LRU; rejects `t=f`/`t=t`/`t=s` without host file access. | [Graphics decoder](../../crates/harbor-terminal/src/graphics/decoder.rs), [image layer](../../crates/harbor-terminal/src/render/image.rs) |
+| Other DCS/APC/PM/SOS payload processing | 4096-byte string cap before overflow/discard behavior; bounded callbacks are not Sixel or arbitrary passthrough support. | [Parser strings](../../crates/harbor-parser/src/core.rs) |
+| Kitty keyboard stack | Buffer-local bounded stack (capacity 64 per primary/alternate buffer; reset on `RIS` / `DECSTR`), strictly masked to implemented flags (`1 \| 2 \| 4 \| 8 \| 16`). | [Cursor/mode stack](../../crates/harbor-terminal/src/screen/cursor.rs) |
+| OSC 133 command tracker | Bounded 256-record `ContentAnchor` tracker on the primary buffer (oldest-first eviction); isolated from alternate-screen activity. | [Command tracker](../../crates/harbor-terminal/src/command_tracker.rs) |
 | OSC 52 wire data | 5,592,408 base64 data bytes only for exact `52;c;` / `52;;` prefixes, plus those prefix bytes; ordinary OSC retains its smaller cap. | [OSC-specific parser limit](../../crates/harbor-parser/src/core.rs) |
 | OSC 52 decoded candidate | 4,194,304 UTF-8 bytes, no NUL; complete rejection rather than truncation. One pending candidate per engine delivery policy. | [Decoder](../../crates/harbor-terminal/src/parser/osc52.rs), [ClipboardWrite](../../crates/harbor-terminal/src/types.rs) |
 | Title | At most 256 Unicode scalar values, control-free UTF-8; invalid/overlong requests rejected rather than truncated. | [Title parser](../../crates/harbor-terminal/src/parser/osc_title.rs) |
@@ -67,7 +72,7 @@ Important remaining limits:
 - The per-unit admission cap is not a global byte budget: grid/history dimensions, allocator overhead, simultaneous buffers and copied snapshots still consume memory. Row-limited history alone does not establish a process-memory ceiling. Direct public cell mutation can bypass ingestion invariants; embedders should feed output through the parser.
 - Ordinary title/CWD/shell-marker events use a vector. The single-pending-write rule applies to clipboard candidates, not an all-events global cap. Drain or discard other events regularly; bound your own queued copies and delayed work.
 - Visible snapshots share unchanged row payloads and copy changed rows (including their suffixes); an initial projection or reconstruction may copy the full visible grid. Retained older snapshots can keep superseded rows alive. Explicit flat materialization copies all requested cells. Repeatedly storing snapshots/pages/search jobs can defeat per-operation bounds. Release obsolete data and limit concurrent sessions, jobs, queues and result archives.
-- Unsupported image/file-transfer protocols have no supported decoder allocation contract. Their discard behavior is not proof that adding a decoder would be safe.
+- Unsupported image/file-transfer protocols (such as Sixel, iTerm2 OSC 1337, and Kitty non-direct `t=f`/`t=t`/`t=s`) have no supported decoder or file-access contract. Their discard or rejection behavior is not proof that adding a decoder would be safe.
 - GPU resource checks do not replace host device/surface recovery or an application-wide memory limit. Child processes themselves are not sandboxed by parser limits.
 
 A partial, cancelled or stale content scan must not become a complete negative result or an actionable stale target. Check `read_model` and `literal_search` API documentation when building a content consumer.

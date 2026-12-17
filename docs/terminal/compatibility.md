@@ -1,6 +1,8 @@
 # Compatibility and troubleshooting
 
-[Terminal core](README.md) · [VT reference](vt.md) · [Embedding](embedding.md)
+English | [Chinese (zh-CN)](../zh-CN/terminal/compatibility.md)
+
+[Terminal core](README.md) · [Concepts](concepts.md) · [Embedding](embedding.md) · [VT reference](vt.md) · **Compatibility** · [Security](security.md)
 
 Compatibility depends on the complete application, transport, parser, renderer and host-input path. The live backend is Windows ConPTY; a native Unix PTY backend is not implemented.
 

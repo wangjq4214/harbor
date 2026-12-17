@@ -1,6 +1,8 @@
 # Learn WIDGET
 
-[WIDGET home](README.md) · Next: [mental models](concepts.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/learn.md)
+
+[WIDGET home](README.md) · Next: [Mental models](concepts.md)
 
 Build a tree first, retain an editor second, then separate application intent from published state. Each Rust block below is independent and can be used as a small `main.rs` with a path dependency on `harbor-widget` (see the [crate setup](../../crates/harbor-widget/README.md)). These examples run headlessly: they do not open a window. For native hosting, continue to [recipes](recipes.md).
 

@@ -1,5 +1,7 @@
 # Pane workspaces
 
+English | [Chinese (zh-CN)](../zh-CN/app/panes.md)
+
 [Application guide](README.md) · [Commands](commands.md) · [Shell integration](../../scripts/shell/README.md)
 
 A tab is a workspace containing independent terminal sessions. Splitting does not
@@ -83,14 +85,8 @@ session; that is not a constant-total-work or latency promise. Configuration rel
 still coordinates applicable resources for all live sessions, including hidden
 ones, without broadcasting one pane's size to differently sized siblings.
 
-## Verification boundary
+## Current scope and notes
 
-The implementation has model, mounted-input, offscreen WARP and real local ConPTY
-coverage. A bounded dedicated native-window probe also exercises local pwsh
-horizontal/vertical inheritance, unknown-context fallback, output and lifecycle.
-It uses custom single-key bindings and HWND-targeted messages, not physical
-Ctrl chords, manual IME/candidate or clipboard observations. Real controlled
-WSL/direct-SSH inheritance/authentication/failure cases, cross-monitor DPI and
-remaining native interaction/resource acceptance are still pending. See
-[Spec 0056 delivery and E1–E12 dispositions](../../.grimoire/spec/0056-pane-workspace.md#delivery-and-outstanding-acceptance).
-No complete runtime acceptance or broad remote compatibility is claimed.
+- Workspaces are hosted in `harbor-server` for the lifetime of the server process, but are not persisted across a full daemon restart and cannot move between windows.
+- Directory inheritance for `SplitPane` relies on opt-in shell integration (`OSC 7` / `OSC 777`); `NewTab` (`Ctrl+T`) always uses `[shell].directory` or default startup policy.
+- For detailed verification coverage across local PowerShell, WSL, SSH, and DPI scenarios, see [development progress](../developer/progress.md).

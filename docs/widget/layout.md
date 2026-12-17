@@ -1,6 +1,8 @@
 # Explicit layout and fallible nodes
 
-[WIDGET home](README.md) · [Catalog](catalog.md) · [Parent-directed flex contract](flex-layout.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/layout.md)
+
+[WIDGET home](README.md) · Prev: [Widget catalog](catalog.md) · Next: [Parent-directed flex layout](flex-layout.md)
 
 Layout is an ordinary component tree, not a style bag or a set of general `ComponentExt` wrapping methods. Keep `.keyed(...)`, Button callbacks and TextField editing configuration local to their component. External `Padding` is distinct from TextField's internal field padding.
 
@@ -76,6 +78,6 @@ Scalar validity is separate from geometry: two opposing `f32::MAX` inset sides c
 - `Expanded`/`Flexible` metadata belongs to its **immediate** Flex/Row/Column parent. `Row => Expanded => Padding` works; `Row => Padding => Expanded` is misuse, not metadata tunneling.
 - `ConstrainedBox` remains for real ranges, caps and current-font-metric-dependent `max_height_with`. Fixed width plus a maximum height is not a two-axis fixed size.
 
-Keys retain identity only for stable parent-local key/type relationships. Inserting a wrapper or changing its type may remount descendants; keys do not promise preservation across arbitrary tree rewrites. Native focus/IME and actual HMR teardown still require separate host evidence.
+Keys retain identity only for stable parent-local key/type relationships. Inserting a wrapper or changing its type may remount descendants; keys do not promise preservation across arbitrary tree rewrites. Native focus/IME and hot-reload teardown behavior depend on the host lifecycle.
 
 Configuration queries use `get_insets` (Padding and Align), `get_decoration`/`get_clip_behavior` (DecoratedBox), `get_options` (Row/Column/Flex), and `get_requested_width`/`get_requested_height` (SizedBox). Requested dimensions are configuration, not measured geometry. Immutable values and controllers retain their own semantic query names.

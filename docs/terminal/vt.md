@@ -1,6 +1,8 @@
 # VT reference: implemented behavior and deliberate limits
 
-[Terminal core](README.md) · [Compatibility](compatibility.md) · [Security](security.md)
+English | [Chinese (zh-CN)](../zh-CN/terminal/vt.md)
+
+[Terminal core](README.md) · [Concepts](concepts.md) · [Embedding](embedding.md) · **VT reference** · [Compatibility](compatibility.md) · [Security](security.md)
 
 This reference describes common supported escape sequences, replies and limits. Application behavior also depends on the host, renderer and transport; see [compatibility](compatibility.md).
 

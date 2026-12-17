@@ -1,19 +1,22 @@
-# Harbor application guide
+# Harbor Application Guide
 
-Harbor is a Windows-first terminal application with tabbed pane workspaces, GPU rendering, configurable shortcuts, TOML settings, and current-session search.
+English | [Chinese (zh-CN)](../zh-CN/app/README.md)
+
+Harbor is a Windows-first, GPU-accelerated terminal application featuring a client-server daemon with a resident system tray, tabbed split-pane workspaces, configurable shortcuts, TOML live reload, shell-integration workflows, and current-session search.
 
 | I want to… | Read |
 | --- | --- |
-| Launch a shell, use tabs, copy/paste, or find output | [Getting started](getting-started.md) |
-| Change fonts, colors, shell launch settings, or reload behavior | [Configuration reference](configuration.md) |
-| Look up a command ID or default shortcut | [Commands and shortcuts](commands.md) |
-| Split, focus, maximize or close independent panes | [Pane workspaces](panes.md) |
-| Diagnose startup, input, rendering, or compatibility problems | [Troubleshooting](troubleshooting.md) |
-| Choose MSI versus ZIP, upgrade, or build a distribution | [Windows releases](releases.md) |
-| Review application visual foundations and the Quick Save design | [Design system (draft)](design-system.md) |
+| Launch Harbor, work with tabs/panes, copy/paste, or search output | [Getting started](getting-started.md) |
+| Change fonts, colors, shell launch settings, profiles, or reload rules | [Configuration reference](configuration.md) |
+| Look up a command ID, palette behavior, or default shortcut | [Commands and shortcuts](commands.md) |
+| Split, focus, maximize, or close independent panes | [Pane workspaces](panes.md) |
+| Export diagnostics, inspect logs, or solve startup/input issues | [Troubleshooting](troubleshooting.md) |
+| Choose MSI vs. Portable ZIP, upgrade, or package a Windows build | [Windows releases](releases.md) |
 
-## Current limitations
+## Scope and boundaries
 
-Pane splitting and named-profile/quick-save flows are implemented, not fully runtime-accepted. [Pane verification limits](panes.md#verification-boundary) include pending native interaction and controlled WSL/direct-SSH observations. Native Unix shell sessions remain unavailable. The command palette and named-profile chooser retain their [scoped verification limits](commands.md#named-profile-chooser).
+- **Windows-first:** Harbor provides native Windows ConPTY sessions. Native Unix PTY spawning is not implemented; running WSL or SSH inside Windows sessions is supported within [terminal compatibility boundaries](../terminal/compatibility.md).
+- **Opt-in shell integration:** Prompt navigation, command-output copying, and split-pane directory inheritance use standard OSC 133 and local OSC 7 sequences without injecting scripts into your shell profile automatically.
+- **Engineering status:** For detailed implementation and verification coverage, see [development progress](../developer/progress.md).
 
-For embedding, see the [widget guide](../widget/README.md) and [terminal guide](../terminal/README.md).
+For embedding Harbor's libraries in Rust applications, see the [Widget toolkit guide](../widget/README.md) and [Terminal core guide](../terminal/README.md).

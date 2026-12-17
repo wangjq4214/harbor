@@ -1,79 +1,97 @@
 # ⚓ Harbor
 
-Harbor is a Windows-first, GPU-accelerated terminal emulator written in Rust with winit, wgpu, a custom VT parser, DirectWrite text support, and a declarative widget runtime.
+English | [Chinese (zh-CN)](README.zh-CN.md)
 
-The priority is a correct, stable daily-use Windows terminal. Native Unix PTY support remains deferred; WSL/SSH compatibility inside the Windows application is a separate concern.
+Harbor is a Windows-first, GPU-accelerated terminal emulator written in Rust with `winit`, `wgpu`, DirectWrite text rendering, bundled ConPTY, a client-server daemon with a resident Windows system tray, and a declarative widget runtime.
 
-[Use Harbor](docs/app/README.md) · [Build widgets](docs/widget/README.md) · [Embed the terminal](docs/terminal/README.md) · [Documentation index](docs/README.md)
+[Download & Install](#download-and-install) · [User Guide](docs/app/README.md) · [Configuration](docs/app/configuration.md) · [Widget Toolkit](docs/widget/README.md) · [Terminal Core](docs/terminal/README.md) · [Documentation Index](docs/README.md)
 
-## Current Capabilities
+---
 
-- 🧠 Incremental, bounded VT parsing; screen editing, colors, margins, alternate screen and scrollback.
-- 🪟 Windows ConPTY sessions, tabbed independent [pane workspaces](docs/app/panes.md), selection/copy and scrollback controls.
-- ⌨️ Traditional keyboard modes, bracketed paste/confirmation, multi-encoding mouse reporting, focus reporting and IME integration.
-- 🔗 Terminal replies and capability queries; OSC titles, working-directory metadata, hyperlinks, default colors and shell markers.
-- 🎨 Damage-aware wgpu rendering, DirectWrite font fallback, synchronized-output scheduling and cursor/decorations.
-- ⚙️ TOML settings with manual/default-on watched reload and configurable application keybindings.
-- ✨ Acrylic/backdrop fallback, reusable text fields, Portal overlays, gradients and local blur/edge refraction.
-- 🔎 Bounded current-session literal search with highlights and previous/next navigation.
-- 🎛️ Command palette for tab/pane, configuration reload, clipboard, scrollback and search commands, with named-profile launch and quick-save flows.
+## Highlights
 
-Protocol support is scoped, not complete. See the [VT reference](docs/terminal/vt.md) and [compatibility guide](docs/terminal/compatibility.md) for supported behavior and limitations.
+- **Damage-aware GPU rendering:** Built on `wgpu` and DirectWrite with font fallback, color emoji presentation, Nerd Font icons, procedural box drawing, synchronized-output scheduling, and Windows Acrylic / liquid-glass overlay materials.
+- **Client-server & resident system tray:** A background daemon (`harbor-server`) owns ConPTY child sessions, screen state, and a resident Windows system tray icon so closing the window does not terminate running shells.
+- **Tabbed pane workspaces:** Split panes horizontally or vertically (`Ctrl+Shift+D` / `Ctrl+Shift+E`), focus, drag dividers, maximize/restore, and manage independent tabs.
+- **Shell integration workflows:** Bounded OSC 133 prompt navigation (`Ctrl+Shift+Up` / `Down`), unwrapped command-output copy (`Ctrl+Shift+O`), tab-rail exit-status badges, and split-only validated local OSC 7 working-directory inheritance.
+- **Rich input & protocol support:** Traditional VT, SGR/modern decorations, multi-encoding mouse reporting, focus reporting, bracketed paste with multiline confirmation, OSC 8 hyperlinks, host-authorized OSC 52 clipboard writes, plus transport-gated Kitty keyboard protocol and static Kitty graphics.
+- **Command Palette, profiles & search:** Searchable command palette (`Ctrl+Shift+P`), named session profiles with Quick Save, and bounded current-session literal search (`Ctrl+Shift+F`) with match highlights and wraparound navigation.
+- **Live TOML configuration:** Hot-reloaded user settings and keybindings on save (with manual retry via `Ctrl+Shift+R`) and non-mutating startup/reload recovery.
+- **Built-in diagnostics:** Headless `harbor --diagnostics`, Command Palette diagnostic bundle export, bounded rolling logs (`harbor.log`), and redacted crash reports (`crash-*.log`).
 
-Panes and named-profile flows are implemented with scoped verification, not full native/remote acceptance. [Pane limitations](docs/app/panes.md#verification-boundary), Unicode width, configuration reload and application compatibility still require care. Kitty protocols and native Unix PTY spawning are not implemented.
+> Harbor focuses on delivering a fast, reliable daily-use Windows terminal. Native Unix PTY spawning remains unimplemented (`crates/harbor-pty/src/unix.rs` is a stub); WSL and SSH inside Windows sessions are supported within documented [compatibility boundaries](docs/terminal/compatibility.md).
 
-## Build and Run
+## Download and Install
 
-An operational PTY session currently requires Windows.
+Prebuilt Windows x64 preview packages are published on [GitHub Releases](https://github.com/wangjq4214/harbor/releases):
+
+| Format | Filename | Best for |
+| --- | --- | --- |
+| **Windows Installer** | `harbor-<version>-windows-x64.msi` | Standard per-user or all-users installation with Start Menu and Uninstall entries; reads `~/.harbor/config.toml` |
+| **Portable ZIP** | `harbor-<version>-windows-x64-portable.zip` | Self-contained directory with `harbor.portable`; reads `config.toml` next to `harbor.exe` |
+
+> **Note on code signing:** Preview packages are currently **unsigned** and may trigger a Windows SmartScreen or unknown-publisher prompt. Verify the download source on GitHub Releases before running.
+
+Keep `harbor.exe` together with its adjacent `conpty/` runtime directory (and `harbor-server.exe` when installed/extracted). See the [Windows release and upgrade guide](docs/app/releases.md) for scope, upgrades, and portable isolation rules.
+
+## Quick Start & Configuration
+
+### Common shortcuts
+
+| Action | Default shortcut |
+| --- | --- |
+| New tab | `Ctrl+T` |
+| Split left / right | `Ctrl+Shift+D` |
+| Split top / bottom | `Ctrl+Shift+E` |
+| Maximize / restore pane | `Ctrl+Shift+M` |
+| Close pane / close tab | `Ctrl+W` / `Ctrl+Shift+W` |
+| Command palette | `Ctrl+Shift+P` |
+| Search in session | `Ctrl+Shift+F` |
+| Previous / next prompt (OSC 133) | `Ctrl+Shift+Up` / `Ctrl+Shift+Down` |
+| Copy last command output | `Ctrl+Shift+O` |
+| Reload configuration | `Ctrl+Shift+R` |
+
+See [Commands and shortcuts](docs/app/commands.md) for the full command catalog and keybinding grammar.
+
+### Configuration file
+
+- **Standard / MSI installs:** `~/.harbor/config.toml`
+- **Portable ZIP:** `config.toml` in the same directory as the `harbor.exe` + `harbor.portable` marker
+
+Start by copying [`config.example.toml`](config.example.toml) to your config path. Settings reload automatically on save; see the [Configuration reference](docs/app/configuration.md) for all options and live vs. restart behavior.
+
+## Build from Source
+
+Building and running an operational PTY session currently requires Windows (x64 MSVC toolchain and Visual Studio C++ build tools):
 
 ```powershell
 ./scripts/setup/fetch_conpty.ps1
 cargo run
 ```
 
-For local development with huacnlee/cargo's shared cache, use PowerShell 7:
+To build unsigned local Windows x64 MSI / Portable ZIP packages (`target/dist/`):
 
 ```powershell
-./scripts/dev/run_harbor.ps1
-# Or build and stage the runtime without opening a window:
-./scripts/dev/run_harbor.ps1 -BuildOnly
+./scripts/packaging/package_windows.ps1
+# Or Portable ZIP only (no WiX / .NET SDK required):
+./scripts/packaging/package_windows.ps1 -Format Zip
 ```
 
-The script reports the selected Cargo, uses its JSON executable path, and stages
-ConPTY after every build, including cache hits. `-Release` selects release mode.
-It does not change PATH or toolchains; CI continues using upstream Cargo directly.
-On Windows, `just` test recipes use a separate
-[Cargo test staging wrapper](docs/developer/testing.md) for shared-cache artifacts.
-Plain `cargo run` or `cargo test` with the shared-cache fork does not perform this staging step.
+For contributor architecture notes, shared Cargo cache helpers, WASDK binding regeneration, testing suites, and hot-reload workflows, see the [Developer guide](docs/developer/README.md).
 
-Run the fetch script once after cloning, and again when the pinned runtime changes.
-Windows builds stage the pinned [Microsoft ConPTY runtime](third_party/conpty/README.md)
-in `target/<profile>/conpty/`. When distributing or moving `harbor.exe`, include
-the complete adjacent `conpty/` directory (DLL, hosts, version and license).
-An incomplete bundle is reported as a PTY startup error rather than falling back
-to an older Windows console host with incompatible resize behavior.
+## Reusable Library Crates
 
-To regenerate the checked-in Windows App SDK bindings, restore the pinned build-time
-[WASDK metadata](third_party/wasdk/README.md) with `./scripts/setup/fetch_wasdk.ps1`.
-Normal builds do not require this download.
+Harbor's core subsystems are structured as pre-1.0 workspace libraries you can embed via path/revision dependencies:
 
-### Windows Release Packages
-
-Build unsigned x64 MSI/portable assets with `./scripts/packaging/package_windows.ps1`. See the [release guide](docs/app/releases.md) for prerequisites, payload, install/portable paths, upgrades and publication policy.
-
-## Library Crates
-
-The reusable subsystems have crate-level usage guides:
-
-- [`harbor-widget`](crates/harbor-widget/README.md) — declarative components, state, layout, input, rendering, and optional `winit` hosting.
-- [`harbor-terminal`](crates/harbor-terminal/README.md) — ANSI/VT parsing, screen state, PTY I/O, input encoding, scheduling, and wgpu rendering.
-
-Both crates are currently documented as pre-1.0 workspace libraries. Their READMEs show path-based setup, minimal examples, host integration, feature flags, and ownership boundaries.
-
-### Startup Configuration
-
-Installed/unmarked builds use `~/.harbor/config.toml`; portable builds use the file beside the marked executable. Copy [`config.example.toml`](config.example.toml) if needed. Settings are watched by default; **Ctrl+Shift+R** reloads manually. Read the [configuration reference](docs/app/configuration.md) for defaults, rejection/recovery and live/new-session/restart timing, and [commands](docs/app/commands.md) for rebinding.
+- [`harbor-widget`](crates/harbor-widget/README.md) ([guide](docs/widget/README.md)) — declarative component tree, pull-based signals, flex layout, input routing, `wgpu` rendering, and optional `winit` window hosting.
+- [`harbor-terminal`](crates/harbor-terminal/README.md) ([guide](docs/terminal/README.md)) — incremental VT/ANSI parser, terminal state & reflow, PTY I/O, input encoding, scheduling, and optional `wgpu` renderer.
 
 ## Documentation
 
-Use the [documentation index](docs/README.md) for application usage, widget development and terminal embedding guides. Contributors can use the [developer guide](docs/developer/README.md) for architecture, progress and the roadmap.
+- **End users:** [Application guide](docs/app/README.md) · [Getting started](docs/app/getting-started.md) · [Configuration](docs/app/configuration.md) · [Commands](docs/app/commands.md) · [Pane workspaces](docs/app/panes.md) · [Troubleshooting](docs/app/troubleshooting.md)
+- **Embedders:** [Widget toolkit](docs/widget/README.md) · [Terminal core](docs/terminal/README.md) · [VT reference](docs/terminal/vt.md) · [Compatibility](docs/terminal/compatibility.md) · [Security](docs/terminal/security.md)
+- **Contributors:** [Developer guide](docs/developer/README.md) · [Documentation index](docs/README.md)
+
+## License
+
+Harbor is licensed under the terms in [`LICENSE`](LICENSE).

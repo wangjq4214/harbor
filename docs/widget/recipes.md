@@ -1,6 +1,8 @@
 # Composition recipes
 
-[WIDGET home](README.md) · [Catalog](catalog.md) · [Testing](testing.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/recipes.md)
+
+[WIDGET home](README.md) · Prev: [Widget text input](widget-input.md) · Next: [Testing](testing.md)
 
 Each Rust block is independent. The native example opens a window; the other two run headlessly.
 
@@ -105,7 +107,7 @@ Immediately after device creation, SharedGpu installs actual lost/uncaptured-err
 
 One joined worker per Device calls nonblocking `Device::poll(PollType::Poll)` every 50 ms, independently of UI drawability. In wgpu-core 30 this maintains native fence progress and fires deferred callbacks, even without redraw/animation/business deadlines. DX12 additionally uses a read-only `GetDeviceRemovedReason` query: wgpu-hal 30's nonblocking fence query alone does not classify the removal sentinel. Vulkan uses wgpu's fence/timeline polling and error callbacks; physical-failure detection still depends on backend/driver reporting. It does not acquire, encode, submit or present; no render-animation Poll is introduced. Backend/driver detection latency is not a completion guarantee. A requested/presented frame does **not** prove GPU execution completed; later faults arrive on a subsequent wake/Host boundary.
 
-The last SharedGpu owner stops/unparks/joins its worker before dropping Device/Queue. No callback captures a Host, Runtime, Window or root factory; a closed proxy is harmless. Keep the proxy event conversion in the stable executable, never a reloadable generation. Borrowed external GPU users must not overwrite error/lost callbacks. Existing Runtime/root destruction before native resources and HMR release barriers are unchanged. Real driver-loss/OOM and DLL-unload evidence remain separate from harmless validation/callback tests.
+The last SharedGpu owner stops/unparks/joins its worker before dropping Device/Queue. No callback captures a Host, Runtime, Window or root factory; a closed proxy is harmless. Keep the proxy event conversion in the stable executable, never a reloadable generation. Borrowed external GPU users must not overwrite error/lost callbacks. Existing Runtime/root destruction before native resources and HMR release barriers are unchanged. Synthetic validation and callback tests do not exercise real driver-loss, OOM, or DLL-unload conditions.
 
 ### Add an application controller
 
@@ -230,7 +232,6 @@ background sampling, foreground, layout and hit bounds do not change.
 Keep filter shape and child decoration/clipping choices explicit: filter radius does not automatically clip all child content. For a different composition, `Border::with_paint` can use the same `Paint` abstraction for a gradient stroke. No new glass-specific component or whole-window Acrylic setting is needed.
 
 For an interactive overlay, retain focus handles, request initial focus deliberately, and decide dismissal/restoration policy. `FocusScope::modal(true)` supplies an in-runtime routing mechanism, not a general dialog product or a cross-window input gate. Harbor's native paste confirmation remains a separate application-owned window decision.
-For an interactive overlay, retain focus handles, request initial focus deliberately, and decide dismissal/restoration policy. `FocusScope::modal(true)` supplies in-runtime routing, not a general dialog service or a cross-window input gate.
 
 ## 4. Position a dismissible notification card
 
@@ -279,6 +280,4 @@ do not hide derived overflow. The default dimensions remain 520dp maximum width,
 Only the final `view!` node expression handles a `Result` automatically, panicking
 with the field and source location on error. Intermediate fallible setters in
 the example are handled explicitly; handwritten callers may recover instead.
-Long details wrap and scroll unless `max_lines` selects a capped/ellipsized
-presentation. Placement does not create a Portal. These headless constructions
-are not native focus or GPU appearance acceptance.
+Long details wrap and scroll unless `max_lines` selects a capped/ellipsized presentation. Placement does not create a Portal. These headless constructions validate configuration only; verify native focus and GPU appearance in a live window host.

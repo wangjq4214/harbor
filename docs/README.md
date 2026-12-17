@@ -1,23 +1,26 @@
 # Harbor Documentation
 
-## Use Harbor
+English | [Chinese (zh-CN)](zh-CN/README.md)
 
-- [Application guide](app/README.md)
-- [Getting started](app/getting-started.md)
-- [Configuration](app/configuration.md)
-- [Keyboard shortcuts and commands](app/commands.md)
-- [Installation and releases](app/releases.md)
-- [Troubleshooting](app/troubleshooting.md)
+Welcome to Harbor's documentation. Choose a section based on how you use Harbor.
 
-## Build with Harbor
+## For Terminal Users
 
-- [Widget toolkit](widget/README.md): components, layout, state, input and native hosting.
-- [Terminal core](terminal/README.md): terminal concepts, supported VT behavior and embedding.
+- [Application overview](app/README.md) — product capabilities and quick navigation.
+- [Getting started](app/getting-started.md) — launch Harbor, manage tabs and panes, search, and copy/paste.
+- [Configuration](app/configuration.md) — TOML settings, fonts, colors, shell launch, profiles, and live reload.
+- [Commands and shortcuts](app/commands.md) — command palette, built-in shortcuts, and custom bindings.
+- [Pane workspaces](app/panes.md) — split panes, focus, layout, and shell-integration directory inheritance.
+- [Installation and releases](app/releases.md) — MSI vs. portable ZIP, upgrades, and release tiers.
+- [Troubleshooting](app/troubleshooting.md) — diagnostic bundles, logs, and common solutions.
 
-The Rust libraries are pre-1.0 workspace packages. Pin a repository revision when using them in another project.
+## For Rust Library Embedders
 
-## Contribute to Harbor
+- [Widget toolkit](widget/README.md) — declarative components, layout, signals, input routing, and `winit` hosting.
+- [Terminal core](terminal/README.md) — headless VT engine, screen model, protocol support, compatibility, and security.
 
-The [developer guide](developer/README.md) contains architecture notes, the roadmap, current progress and profiling methods. Public guides stay in the sections above; test reports and run artifacts are not kept in `docs/`.
+> `harbor-widget` and `harbor-terminal` are pre-1.0 workspace libraries. Pin a specific repository revision when referencing them from an external Cargo project.
 
-- [Application design system](app/design-system.md): draft visual foundations and Quick Save design rules; not a claim of implemented behavior.
+## For Contributors (English Only)
+
+- [Developer guide](developer/README.md) — internal architecture, testing suites, profiling, roadmap, progress, and draft design notes ([design system](developer/design-system.md)).

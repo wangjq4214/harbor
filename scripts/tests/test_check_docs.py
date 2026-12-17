@@ -485,5 +485,41 @@ class LinkTests(TemporaryTree):
         self.assertIn("No network", " ".join(stdout.getvalue().split()))
 
 
+class BilingualPolicyTests(TemporaryTree):
+    def test_zh_cn_public_docs_allow_han_and_unicode_anchors_while_en_and_internal_forbid_han(self):
+        en_root = self.write("README.md", "# Harbor\n[Chinese](README.zh-CN.md)\n[Start](docs/app/start.md)\n")
+        zh_root = self.write("README.zh-CN.md", "# Harbor 中文\n[English](README.md)\n[快速开始](docs/zh-CN/app/start.md#快速开始)\n")
+        en_app = self.write("docs/app/start.md", "# Start\n")
+        zh_app = self.write("docs/zh-CN/app/start.md", "# 快速开始\n[返回](../../../README.zh-CN.md)\n")
+        dev = self.write("docs/developer/README.md", "# Developer\n")
+        grimoire = self.write(".grimoire/CONTEXT.md", "# Context\n")
+        files = [en_root, zh_root, en_app, zh_app, dev, grimoire]
+        self.assertEqual(checker.validate(files, self.root), [])
+
+        dev.write_text("# \u5f00\u53d1\n", encoding="utf-8")
+        grimoire.write_text("# \u672f\u8bed\n", encoding="utf-8")
+        en_app.write_text("# \u5f00\u59cb\n", encoding="utf-8")
+        errors = checker.validate(files, self.root)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any("docs/app/start.md:1: non-English Han character" in e for e in errors))
+        self.assertTrue(any("docs/developer/README.md:1: non-English Han character" in e for e in errors))
+        self.assertTrue(any(".grimoire/CONTEXT.md:1: non-English Han character" in e for e in errors))
+
+    def test_bilingual_parity_catches_missing_orphaned_and_unexpected_mirrors(self):
+        files = [
+            self.write("README.md", "# Harbor\n"),
+            self.write("README.zh-CN.md", "# Harbor 中文\n"),
+            self.write("docs/README.md", "# Docs\n"),
+            self.write("docs/app/guide.md", "# Guide\n"),
+            self.write("docs/zh-CN/app/extra.md", "# 多余\n"),
+            self.write("docs/zh-CN/developer/internal.md", "# 越界\n"),
+        ]
+        errors = checker.validate(files, self.root)
+        self.assertIn("docs/README.md: missing zh-CN mirror: docs/zh-CN/README.md", errors)
+        self.assertIn("docs/app/guide.md: missing zh-CN mirror: docs/zh-CN/app/guide.md", errors)
+        self.assertIn("docs/zh-CN/app/extra.md: orphaned zh-CN mirror without English source: docs/app/extra.md", errors)
+        self.assertIn("docs/zh-CN/developer/internal.md: unexpected zh-CN Markdown outside mirrored public docs", errors)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,8 @@
 # Testing components
 
-[WIDGET home](README.md) · [Learn](learn.md) · [Recipes](recipes.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/testing.md)
+
+[WIDGET home](README.md) · Prev: [Composition recipes](recipes.md)
 
 Use headless runtime tests for state, reconciliation, layout and routed events. Use a native host to check clipboard/IME, font metrics, DPI and presentation.
 
@@ -56,7 +58,7 @@ For native components, also check real typing, IME composition/cancellation, cli
 - **State changed, nothing rebuilds:** was the external signal tracked or Store watched? Did queued actions get drained and published? Did a background producer wake the host?
 - **Editor resets:** did a build create a fresh controller, change key/type/parent, or call `set_root` instead of publishing state?
 - **Overlay looks right but focus is wrong:** Portal does not supply initial focus, dismissal or modality. Verify handle ownership and routing explicitly.
-- **Headless geometry passes, native caret is wrong:** inspect actual text resources, DPI and host IME positioning; synthetic fallback metrics are not native typography proof.
+- **Headless geometry passes, native caret is wrong:** inspect actual text resources, DPI and host IME positioning; synthetic fallback metrics do not verify native typography.
 - **Glass looks like transparency only:** verify real changing backdrop content, correct paint order and the full frame encoding path; a uniform background is a poor blur diagnostic.
 
 See the [input](widget-input.md) and [flex layout](flex-layout.md) contracts.

@@ -1,6 +1,8 @@
 # Terminal concepts
 
-[Terminal core](README.md) · [Embedding](embedding.md) · [VT reference](vt.md)
+English | [Chinese (zh-CN)](../zh-CN/terminal/concepts.md)
+
+[Terminal core](README.md) · **Concepts** · [Embedding](embedding.md) · [VT reference](vt.md) · [Compatibility](compatibility.md) · [Security](security.md)
 
 A terminal is not a text editor buffer, a log string or a texture. It retains a cell grid and history, interprets control sequences incrementally, and exposes different projections for painting and content consumers. The distinctions below matter when output, resize and user interaction happen between reads.
 
