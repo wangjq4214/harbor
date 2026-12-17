@@ -144,9 +144,11 @@ pub(super) fn draw_remote_projection<'pass>(
     let Ok(mut state) = remote.state.lock() else {
         return;
     };
-    let Some((update_id, ref projection, blink_visible)) = state.projection else {
+    let Some((update_id, ref projection, _)) = state.projection else {
         return;
     };
+    let now = std::time::Instant::now();
+    let blink_visible = state.blink_visible_at(now);
     if renderer.raster_scale() != target.scale_factor {
         match sync_dpi_scale(
             renderer,
@@ -168,10 +170,13 @@ pub(super) fn draw_remote_projection<'pass>(
             cols: projection.snapshot.cols,
         });
     let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
+    let blink_changed = state.last_blink_visible != Some(blink_visible);
+    let update_changed = state.last_prepared_update_id != Some(update_id);
     let needs_prepare = mode == ExternalDrawMode::Live
-        || state.last_prepared_update_id != Some(update_id)
+        || update_changed
         || grid_changed
         || viewport_changed
+        || blink_changed
         || state.dirty;
 
     let prepared_update_id = if needs_prepare {
@@ -201,8 +206,10 @@ pub(super) fn draw_remote_projection<'pass>(
         }
         state.last_prepared_update_id = Some(update_id);
         state.last_viewport = Some((viewport, target.scale_factor));
+        state.last_blink_visible = Some(blink_visible);
+        state.blink.take_pending_redraw();
         state.dirty = false;
-        Some(update_id)
+        update_changed.then_some(update_id)
     } else {
         None
     };

@@ -357,20 +357,11 @@ impl TerminalWidgetBridge {
                 BridgeBackend::Local { terminal, .. } => {
                     schedule_demand_for_terminal(draw_id, id, terminal, now)
                 }
-                BridgeBackend::Remote { handle, .. } => {
-                    let Ok(state) = handle.state.lock() else {
-                        return ExternalScheduleDemand::empty();
-                    };
-                    if let Some((_, ref proj, _)) = state.projection {
-                        ExternalScheduleDemand {
-                            redraw_now: state.dirty || proj.frame_demand.redraw_now,
-                            deadline: proj.frame_demand.deadline,
-                            ordinary_present_eligible: proj.frame_demand.ordinary_present_eligible,
-                        }
-                    } else {
-                        ExternalScheduleDemand::empty()
-                    }
-                }
+                BridgeBackend::Remote { handle, .. } => handle
+                    .state
+                    .lock()
+                    .map(|state| state.schedule_demand(now))
+                    .unwrap_or_else(|_| ExternalScheduleDemand::empty()),
             }
         });
 
@@ -441,9 +432,12 @@ impl TerminalWidgetBridge {
                     key_wakes,
                     ctx,
                 ),
-                BridgeBackend::Remote { on_event, .. } => {
+                BridgeBackend::Remote {
+                    handle, on_event, ..
+                } => {
+                    let blink_redraw = handle.on_local_event(&mapped, std::time::Instant::now());
                     on_event(mapped);
-                    key_wakes
+                    key_wakes || blink_redraw
                 }
             };
             if invalidate {
@@ -463,7 +457,12 @@ impl TerminalWidgetBridge {
                             let _ = term.handle_event_with_outcome(lost);
                         }
                     }
-                    BridgeBackend::Remote { on_event, .. } => on_event(lost),
+                    BridgeBackend::Remote {
+                        handle, on_event, ..
+                    } => {
+                        let _ = handle.on_local_event(&lost, std::time::Instant::now());
+                        on_event(lost);
+                    }
                 }
             });
 

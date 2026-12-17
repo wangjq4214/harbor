@@ -2,11 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use harbor_terminal::RenderViewport;
 use harbor_terminal::graphics::{
     DecodedImage, ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION,
 };
+use harbor_terminal::{
+    CursorBlinkState, RenderViewport, TerminalEvent, TerminalFocusEvent, TerminalKeyboardEvent,
+};
+use harbor_widget::scene::primitive::ExternalScheduleDemand;
 
 /// Shared remote projection handle updated by the frontend IPC client without local PTYs.
 #[derive(Clone)]
@@ -19,9 +23,36 @@ pub(super) struct RemoteTerminalState {
     pub(super) last_prepared_update_id: Option<u64>,
     pub(super) last_viewport: Option<(RenderViewport, f32)>,
     pub(super) dirty: bool,
+    pub(super) focused: bool,
+    pub(super) blink: CursorBlinkState,
+    pub(super) last_blink_visible: Option<bool>,
     pub(super) highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
     pub(super) images: HashMap<u32, (u64, Arc<DecodedImage>)>,
     requested_images: HashSet<(u32, u64)>,
+}
+
+impl RemoteTerminalState {
+    pub(super) fn blink_visible_at(&self, now: Instant) -> bool {
+        !self.focused || self.blink.phase_visible(now)
+    }
+
+    pub(super) fn schedule_demand(&self, now: Instant) -> ExternalScheduleDemand {
+        let Some((_, ref proj, _)) = self.projection else {
+            return ExternalScheduleDemand::empty();
+        };
+        let ordinary_present_eligible = proj.frame_demand.ordinary_present_eligible;
+        let blinking = self.focused && proj.snapshot.cursor_visible && proj.snapshot.cursor_blink;
+        let blink_visible = self.blink_visible_at(now);
+        let blink_phase_changed =
+            blinking && self.last_blink_visible.is_some_and(|prev| prev != blink_visible);
+        let redraw_now = ordinary_present_eligible
+            && (self.dirty || self.blink.pending_redraw() || blink_phase_changed);
+        ExternalScheduleDemand {
+            redraw_now,
+            deadline: blinking.then(|| self.blink.next_deadline(now)),
+            ordinary_present_eligible,
+        }
+    }
 }
 
 impl RemoteTerminalHandle {
@@ -32,6 +63,9 @@ impl RemoteTerminalHandle {
                 last_prepared_update_id: None,
                 last_viewport: None,
                 dirty: false,
+                focused: false,
+                blink: CursorBlinkState::new(Instant::now()),
+                last_blink_visible: None,
                 highlight_spans: Vec::new(),
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
@@ -47,8 +81,56 @@ impl RemoteTerminalHandle {
         blink_visible: bool,
     ) {
         if let Ok(mut state) = self.state.lock() {
+            let cursor_moved = state.projection.as_ref().is_some_and(|(_, prev, _)| {
+                (prev.snapshot.cursor_x, prev.snapshot.cursor_y)
+                    != (projection.snapshot.cursor_x, projection.snapshot.cursor_y)
+            });
+            if cursor_moved {
+                state.blink.reset(Instant::now());
+            }
             state.projection = Some((update_id, projection, blink_visible));
             state.dirty = true;
+        }
+    }
+
+    pub(super) fn on_local_event(&self, event: &TerminalEvent, now: Instant) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        match event {
+            TerminalEvent::Focus(focus) => {
+                let focused = *focus == TerminalFocusEvent::Gained;
+                if state.focused != focused {
+                    state.focused = focused;
+                    state.blink.reset(now);
+                    return true;
+                }
+                false
+            }
+            TerminalEvent::Keyboard(
+                TerminalKeyboardEvent::KeyDown { .. } | TerminalKeyboardEvent::Ime(_),
+            ) => {
+                state.blink.reset(now);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn blink_visible_at(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.blink_visible_at(now))
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_presented_for_test(&self, update_id: u64, now: Instant) {
+        if let Ok(mut state) = self.state.lock() {
+            state.last_prepared_update_id = Some(update_id);
+            state.last_blink_visible = Some(state.blink_visible_at(now));
+            state.blink.take_pending_redraw();
+            state.dirty = false;
         }
     }
 
