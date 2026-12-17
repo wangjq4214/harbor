@@ -172,7 +172,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 - **Definition:** Configured font family/size govern terminal rendering and grid metrics only (never widget/chrome/dialog fonts); live changes preserve session/PTY identity using ordinary bounded resize ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)).
 
 ### Manual Configuration Reload
-- **Definition:** Complete-candidate validation and resource preparation committed atomically without restart, advancing OSC 10/11/12 and OSC 4 reset baselines while preserving explicit OSC RGB overrides; failed compensating PTY resizes report an explicit recovery-failed outcome with readers resumed ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)).
+- **Definition:** Complete-candidate validation and resource preparation committed atomically without restart (`harbor-server` commits history/colors/live `clipboard.osc52_write` while clients update terminal font metrics over IPC), advancing OSC 10/11/12 and OSC 4 reset baselines while preserving explicit OSC RGB overrides ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).
 - **Relationships:**
   - references TOML User Settings
 

@@ -1,11 +1,11 @@
 # Shell Integration Command Anchors and Workflows
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-15
 
 ## Context
 
-Issue [#160](https://github.com/wangjq4214/harbor/issues/160) (`[N09]`) builds interactive user workflows on top of Harbor's existing OSC 7 (`WorkingDirectoryMetadata`) and OSC 133 (`ShellIntegrationMarker`) parsing. Currently, `harbor-terminal` emits validated OSC 7/133 events and `TabSnapshot` retains only the latest single marker without bounded command history, reflow/eviction-safe command ranges, prompt navigation, single-command output copy, or server-side `SplitPane` OSC 7 directory inheritance.
+Issue [#160](https://github.com/wangjq4214/harbor/issues/160) (`[N09]`) builds interactive user workflows on top of Harbor's existing OSC 7 (`WorkingDirectoryMetadata`) and OSC 133 (`ShellIntegrationMarker`) parsing. Previously, `harbor-terminal` emitted validated OSC 7/133 events and `TabSnapshot` retained only the latest single marker without bounded command history, reflow/eviction-safe command ranges, prompt navigation, single-command output copy, or server-side `SplitPane` OSC 7 directory inheritance.
 
 At the same time, Harbor's architecture requires terminal command models to remain GPU-independent in `harbor-terminal` ([ADR 0045](./0045-gpu-independent-terminal-core-boundary.md)), preserve primary logical-anchor reflow vs. alternate-screen isolation ([ADR 0042](./0042-content-anchors-and-buffer-specific-resize.md), [ADR 0102](./0102-buffer-local-alternate-screen-ownership.md)), enforce strict untrusted-metadata rules for OSC 7 local directories ([ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md)), and synchronize actions and state cleanly across the `harbor-server`/`harbor` Named Pipe boundary ([ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md)).
 

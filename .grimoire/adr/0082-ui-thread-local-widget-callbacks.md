@@ -5,13 +5,13 @@
 
 ## Context
 
-The historical UI/API review F3 identified a mismatch between UI-thread Signal ownership (`Rc<RefCell<_>>`) and Button, IconButton and MouseRegion callback bounds (`Send + Sync`). InteractiveRegion and text-input callbacks already accepted local captures; source inspection also found the same unnecessary restriction on IconButton's `color_with` and NotificationCard's dismissal callback.
+The historical UI/API review F3 identified a mismatch between UI-thread Signal ownership (`Rc<RefCell<_>>`) and Button, IconButton and MouseRegion callback bounds (`Send + Sync`). InteractiveRegion and text-input callbacks already accepted local captures; source inspection also found the same unnecessary restriction on IconButton's `foreground_with` and NotificationCard's dismissal callback.
 
 Removing `Send + Sync` eliminates an artificial threading constraint without moving business effects into widgets.
 
 ## Decision
 
-1. **Ordinary UI callbacks are local.** Use `Fn(...) + 'static` without `Send + Sync`, with `Rc` for shared callback storage. The selected affected interfaces are Button/IconButton `on_click`, MouseRegion `on_enter`/`on_exit`, IconButton `color_with`, and Notification dismissal. Existing local InteractiveRegion/text-input callbacks remain local. Parameter types and callback timing are preserved.
+1. **Ordinary UI callbacks are local.** Use `Fn(...) + 'static` without `Send + Sync`, with `Rc` for shared callback storage. The selected affected interfaces are Button/IconButton `on_click`, MouseRegion `on_enter`/`on_exit`, IconButton `foreground_with`, and Notification dismissal. Existing local InteractiveRegion/text-input callbacks remain local. Parameter types and callback timing are preserved.
 2. **Do not extrapolate locality across real thread boundaries.** External rendering, scheduling, host and background-work interfaces retain their established ownership and threading contracts. This is not a global `Arc`-to-`Rc` conversion.
 3. **Local UI state and business intent remain distinct.** Local callbacks may capture Signal or other UI-local state directly. Application commands still use Dispatcher and Host-owned event-turn reduction/effects. Removing callback bounds does not authorize replacing business intent transport with direct reducer/platform calls.
 4. **Preserve routing and lifetime semantics.** Reuse the existing InteractiveRegion state machine, nested-control first refusal, capture/release, disabled checks and keyboard activation timing. Closure replacement and teardown continue following the established reconciliation and HMR lifecycle; local storage must not extend stale callback lifetimes.

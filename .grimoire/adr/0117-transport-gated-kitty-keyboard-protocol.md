@@ -1,6 +1,6 @@
 # Transport-Gated Kitty Keyboard Protocol
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-14
 
 ## Context
@@ -12,7 +12,7 @@ Issue [#161](https://github.com/wangjq4214/harbor/issues/161) (`[N10]`) tracks p
 - **Clean `tmux 3.2a`** (`TERM=screen`) intercepted outer queries, timed out waiting for replies, collapsed `CSI 97;5u` to `0x01`, and dropped `CSI 13;2u`.
 - **SSH** and **SSH + `tmux`** remained `NOT RUN` due to no provisioned authorized SSH endpoint.
 
-Meanwhile, Harbor's current keyboard boundary (`harbor-widget` `KeyboardEvent` / `Key`, `harbor-terminal` `TerminalKeyboardEvent` / `TerminalKey` / `TerminalModifiers`, mirrored over `harbor-ipc`) omits key-repeat/release distinctions, unshifted/shifted/base-layout keys, associated text, standalone modifier keys, and lock states (`CapsLock`/`NumLock`), and `Screen` does not yet track Kitty keyboard mode stacks. Existing boundaries must be preserved: [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md) (application command precedence), [ADR 0102](./0102-buffer-local-alternate-screen-ownership.md) (buffer-local alternate-screen ownership), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) (modal confirmation input gate), and [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (client-server IPC separation).
+Previously, Harbor's keyboard boundary (`harbor-widget` `KeyboardEvent` / `Key`, `harbor-terminal` `TerminalKeyboardEvent` / `TerminalKey` / `TerminalModifiers`, mirrored over `harbor-ipc`) omitted key-repeat/release distinctions, unshifted/shifted/base-layout keys, associated text, standalone modifier keys, and lock states (`CapsLock`/`NumLock`), and `Screen` did not yet track Kitty keyboard mode stacks. Existing boundaries must be preserved: [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md) (application command precedence), [ADR 0102](./0102-buffer-local-alternate-screen-ownership.md) (buffer-local alternate-screen ownership), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) (modal confirmation input gate), and [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (client-server IPC separation).
 
 ## Decision
 

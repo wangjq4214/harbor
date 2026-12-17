@@ -6,7 +6,7 @@
 
 ## Context
 
-Windows PowerShell pads table rows with ordinary spaces to the right margin. Harbor currently treats all printed spaces as retained reflow atoms, so resizing can produce visually empty continuation rows between entries. ADR-0045 proposed hiding those rows while preserving every tail space for selection and copy, but the current physical-cell-only storage, cursor and selection APIs cannot do that without a coordinated off-grid text and cursor redesign. The user chose the smaller Windows Terminal-style behavior instead.
+Windows PowerShell pads table rows with ordinary spaces to the right margin. Harbor currently treats all printed spaces as retained reflow atoms, so resizing can produce visually empty continuation rows between entries. An earlier draft proposal suggested hiding those rows while preserving every tail space for selection and copy, but the current physical-cell-only storage, cursor and selection APIs cannot do that without a coordinated off-grid text and cursor redesign. The user chose the smaller Windows Terminal-style behavior instead.
 
 ## Decision
 
