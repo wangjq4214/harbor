@@ -162,34 +162,38 @@ impl CellDto {
     pub fn from_cell(cell: &Cell) -> Self {
         Self {
             ch: cell.ch,
-            suffix: cell.suffix.clone(),
-            overflow_tail_is_zwj: cell.text_overflow.tail_is_zwj(),
+            suffix: cell.suffix().to_owned(),
+            overflow_tail_is_zwj: cell.text_overflow().tail_is_zwj(),
             width: cell.width,
             isolated_mark: cell.isolated_mark,
             wide_continuation: cell.wide_continuation,
             fg: cell.fg,
             bg: cell.bg,
             attrs: cell.attrs.raw(),
-            underline_color: cell.underline_color,
+            underline_color: cell.underline_color(),
             protected: cell.protected,
-            hyperlink: cell.hyperlink.map(HyperlinkId::get),
+            hyperlink: cell.hyperlink().map(HyperlinkId::get),
         }
     }
 
     pub fn into_cell(self) -> Cell {
-        Cell {
-            ch: self.ch,
+        let extra = harbor_terminal::CellExtra {
             suffix: self.suffix,
             text_overflow: TextUnitOverflow::from_tail_is_zwj(self.overflow_tail_is_zwj),
+            underline_color: self.underline_color,
+            hyperlink: self.hyperlink.and_then(HyperlinkId::from_u32),
+        }
+        .into_option();
+        Cell {
+            ch: self.ch,
             width: self.width,
             isolated_mark: self.isolated_mark,
             wide_continuation: self.wide_continuation,
             fg: self.fg,
             bg: self.bg,
             attrs: CellAttrs::from_raw(self.attrs),
-            underline_color: self.underline_color,
             protected: self.protected,
-            hyperlink: self.hyperlink.and_then(HyperlinkId::from_u32),
+            extra,
         }
     }
 }
@@ -368,9 +372,10 @@ impl TerminalProjectionDto {
                         continue;
                     }
                     let end = range.end_col.min(snap.cols);
+                    let row_cells = snap.row(range.row);
                     let mut cells = Vec::with_capacity(end.saturating_sub(range.start_col));
-                    for col in range.start_col..end {
-                        cells.push(CellDto::from_cell(snap.cell(range.row, col)));
+                    for cell in &row_cells[range.start_col..end] {
+                        cells.push(CellDto::from_cell(cell));
                     }
                     runs.push(DirtyCellRunDto {
                         row: range.row,
@@ -466,9 +471,9 @@ impl TerminalProjectionDto {
                             "dirty cell run exceeds snapshot bounds".to_owned(),
                         ));
                     }
-                    let base = run.row * self.cols + run.start_col;
+                    let row_slice = patched.row_mut(run.row, self.cols);
                     for (offset, cell) in run.cells.into_iter().enumerate() {
-                        patched[base + offset] = cell.into_cell();
+                        row_slice[run.start_col + offset] = cell.into_cell();
                     }
                 }
                 (patched, UpdateDamage::Ranges(self.dirty_ranges.clone()))
