@@ -3,7 +3,8 @@
 
 Usage: python scripts/docs/check_examples.py [--check | --prepare-only]
 Add --include-readmes to include the widget and terminal crate READMEs.
-Only docs/widget/**/*.md and docs/terminal/**/*.md are selected by default.
+Selects docs/widget/**/*.md, docs/terminal/**/*.md, and any present zh-CN mirrors
+under docs/zh-CN/{widget,terminal}/**/*.md by default.
 
 Generated sources and a derived Cargo.lock live in target/docs-examples;
 compiled artifacts reuse root target/ via --target-dir. Each preparation seeds
@@ -59,8 +60,19 @@ def rust_string(value: str) -> str:
 
 
 def markdown_files(root: Path, include_readmes: bool = False) -> list[Path]:
-    files = [path for area in ("widget", "terminal")
-             for path in (root / "docs" / area).rglob("*.md") if path.is_file()]
+    areas = (
+        Path("docs/widget"),
+        Path("docs/terminal"),
+        Path("docs/zh-CN/widget"),
+        Path("docs/zh-CN/terminal"),
+    )
+    files = [
+        path
+        for area in areas
+        if (root / area).is_dir()
+        for path in (root / area).rglob("*.md")
+        if path.is_file()
+    ]
     if include_readmes:
         for crate in ("harbor-widget", "harbor-terminal"):
             readme = root / "crates" / crate / "README.md"

@@ -1,6 +1,8 @@
 # Widget catalog
 
-[WIDGET home](README.md) · [Learn](learn.md) · [Recipes](recipes.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/catalog.md)
+
+[WIDGET home](README.md) · Prev: [Mental models](concepts.md) · Next: [Explicit layout and fallible nodes](layout.md)
 
 Browse by the job you need to do. The tables describe available public APIs and their constraints.
 

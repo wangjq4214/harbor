@@ -1,5 +1,7 @@
 # Terminal core
 
+English | [Chinese (zh-CN)](../zh-CN/terminal/README.md)
+
 Harbor's terminal core turns a byte stream into retained terminal state and turns structured user input into terminal protocol bytes. It can be used without a window, PTY process or GPU. A separately owned, optional wgpu renderer projects that state into a host's render pass.
 
 Harbor is a pre-1.0 Rust workspace library. Pin the repository revision when embedding it; there is no stable C ABI.
@@ -14,7 +16,7 @@ Harbor is a pre-1.0 Rust workspace library. Pin the repository revision when emb
 | Diagnose TERM, ConPTY, WSL, SSH or tmux differences | [Compatibility](compatibility.md) |
 | Decide what terminal output may do to the host; understand actual limits | [Security](security.md) |
 
-Related guides: [application](../app/README.md) and [widget toolkit](../widget/README.md).
+Related guides: [Documentation hub](../README.md) · [Application guide](../app/README.md) · [Widget toolkit](../widget/README.md).
 
 ## Minimal headless use
 

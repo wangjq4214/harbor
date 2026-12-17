@@ -1,10 +1,14 @@
 # Getting started
 
-[Application guide](README.md) · [Configuration](configuration.md) · [Commands](commands.md)
+English | [Chinese (zh-CN)](../zh-CN/app/getting-started.md)
+
+[Application guide](README.md) · [Configuration](configuration.md) · [Commands](commands.md) · [Troubleshooting](troubleshooting.md)
 
 ## 1. Launch on Windows
 
-For packaged builds, choose the [MSI or portable ZIP](releases.md). Launch an MSI installation from its Start Menu entry. For ZIP, extract the **entire** archive and launch `harbor.exe`; keep its adjacent `conpty/` directory intact. Copying the executable alone is insufficient.
+For packaged builds, choose the [MSI or portable ZIP](releases.md). Launch an MSI installation from its Start Menu entry. For ZIP, extract the **entire** archive and launch `harbor.exe`; keep its adjacent `conpty/` directory and `harbor-server.exe` intact. Copying `harbor.exe` alone is insufficient.
+
+Harbor runs as a thin frontend (`harbor.exe`) attached to a background daemon (`harbor-server.exe`) with a resident Windows system tray icon. Closing the last tab closes the window and frees GPU resources while keeping the tray daemon available to reopen or focus windows; use the tray menu to exit the background server completely.
 
 For a source checkout with Rust and Windows C++ build tools, run from the repository root:
 
@@ -25,9 +29,11 @@ Harbor first attempts a configured shell, if any. Windows defaults are tried in 
 - **Ctrl+W** closes the focused pane; **Ctrl+Shift+W** closes the whole active tab. The last pane closes its tab; the final tab closes the window. Closing is not hiding.
 - Use the left tab rail to activate or close a tab or create another. It expands at 900 logical pixels of window width and compacts below that; there is no configuration option for this breakpoint.
 
-Output in an unfocused session marks its tab unread. Focusing a pane clears that session's unread state; the tab indicator remains while another session is unread. Closing an active tab selects its right neighbor, otherwise its left neighbor. Each tab is a workspace of independent sessions: **Ctrl+Shift+D / Ctrl+Shift+E** split left/right or top/bottom, **Ctrl+Shift+] / Ctrl+Shift+[** cycle pane focus, and **Ctrl+Shift+M** maximizes/restores. Click to focus or drag a divider. See [pane inheritance/fallback, geometry and verification limits](panes.md); current-directory recognition requires opt-in shell integration. To create a tab from a named recipe, use **New from profile…** in the rail or the palette's **New session from profile…** action; see [profile setup and launch rules](configuration.md#named-profile-launch-contract).
+Output in an unfocused session marks its tab unread. Focusing a pane clears that session's unread state; the tab indicator remains while another session is unread. Closing an active tab selects its right neighbor, otherwise its left neighbor. Each tab is a workspace of independent sessions: **Ctrl+Shift+D / Ctrl+Shift+E** split left/right or top/bottom, **Ctrl+Shift+] / Ctrl+Shift+[** cycle pane focus, and **Ctrl+Shift+M** maximizes/restores. Click to focus or drag a divider. See [pane inheritance/fallback and geometry](panes.md); current-directory recognition requires opt-in shell integration. To create a tab from a named recipe, use **New from profile…** in the rail or the palette's **New session from profile…** action; see [profile setup and launch rules](configuration.md#named-profile-launch-contract).
 
-To discover these and other existing actions, press **Ctrl+Shift+P**, type part of a command label or ID, select with Up/Down and press Enter. Escape closes the palette after cancelling any active IME composition. See [palette behavior and verification limits](commands.md#command-palette).
+When your shell emits OSC 133 prompt markers, **Ctrl+Shift+Up / Ctrl+Shift+Down** jump between prompts in the primary buffer, **Ctrl+Shift+O** copies the last or navigated command's output, and tab badges report exited command status.
+
+To discover these and other existing actions, press **Ctrl+Shift+P**, type part of a command label or ID, select with Up/Down and press Enter. Escape closes the palette after cancelling any active IME composition. See [palette behavior and shortcuts](commands.md#command-palette).
 
 ## 3. Review, select, copy, and paste
 

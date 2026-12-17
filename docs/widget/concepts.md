@@ -1,6 +1,8 @@
 # Mental models: descriptions, identity and work
 
-[WIDGET home](README.md) · [Learn](learn.md) · [Catalog](catalog.md)
+English | [Chinese (zh-CN)](../zh-CN/widget/concepts.md)
+
+[WIDGET home](README.md) · Prev: [Learn WIDGET](learn.md) · Next: [Widget catalog](catalog.md)
 
 Think in three separate lifetimes: **a description is rebuilt, a fiber is retained, and a host presents frames**. Conflating them leads to reset editors, stale subscriptions and windows that never wake.
 

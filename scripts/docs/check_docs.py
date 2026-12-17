@@ -37,6 +37,31 @@ HTML_ANCHOR = re.compile(
 # roots are scanned there; local evidence under docs is deliberately included.
 SOURCE_ROOTS = ("docs", ".grimoire", "scripts", "crates", "third_party")
 GENERATED_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv"}
+PUBLIC_AREAS = ("docs/app/", "docs/widget/", "docs/terminal/")
+ZH_PUBLIC_AREAS = ("docs/zh-CN/app/", "docs/zh-CN/widget/", "docs/zh-CN/terminal/")
+
+
+def is_zh_cn_doc(relative: str) -> bool:
+    """Return whether a repository-relative path belongs to Simplified Chinese public docs."""
+    return relative == "README.zh-CN.md" or relative.startswith("docs/zh-CN/")
+
+
+def expected_zh_cn_mirror(relative: str) -> str | None:
+    """Map an English public doc path to its required zh-CN mirror path."""
+    if relative == "README.md":
+        return "README.zh-CN.md"
+    if relative == "docs/README.md" or relative.startswith(PUBLIC_AREAS):
+        return "docs/zh-CN/" + relative[len("docs/"):]
+    return None
+
+
+def expected_en_source(relative: str) -> str | None:
+    """Map a zh-CN doc path back to its canonical English public doc path."""
+    if relative == "README.zh-CN.md":
+        return "README.md"
+    if relative == "docs/zh-CN/README.md" or relative.startswith(ZH_PUBLIC_AREAS):
+        return "docs/" + relative[len("docs/zh-CN/"):]
+    return None
 
 
 def git_files(root: Path, *, staged: bool = False) -> set[Path] | None:
@@ -283,6 +308,7 @@ def deliverable_target(
 
 def validate(
     files: list[Path], root: Path, *, available: set[Path] | None = None,
+    check_parity: bool | None = None,
 ) -> list[str]:
     errors: list[str] = []
     texts: dict[Path, str] = {}
@@ -303,16 +329,19 @@ def validate(
             texts[path] = path.read_text(encoding="utf-8")
         return texts[path]
 
+    relatives: set[str] = set()
     for path in files:
         relative = path.relative_to(root).as_posix()
+        relatives.add(relative)
         try:
             text = read(path)
         except (OSError, UnicodeError) as error:
             errors.append(f"{relative}: cannot read Markdown: {error}")
             continue
-        for line_number, line in enumerate(text.splitlines(), 1):
-            if HAN.search(line):
-                errors.append(f"{relative}:{line_number}: non-English Han character")
+        if not is_zh_cn_doc(relative):
+            for line_number, line in enumerate(text.splitlines(), 1):
+                if HAN.search(line):
+                    errors.append(f"{relative}:{line_number}: non-English Han character")
 
         visible = INLINE_CODE.sub(lambda m: "\n" * m[0].count("\n"), prose(text))
         for match in LINK.finditer(visible):
@@ -334,6 +363,23 @@ def validate(
                         errors.append(f"{location}: missing Markdown fragment: {raw_target}")
             except (OSError, UnicodeError, ValueError) as error:
                 errors.append(f"{location}: cannot check local link {raw_target}: {error}")
+
+    if check_parity is None:
+        check_parity = any(
+            is_zh_cn_doc(rel) or rel.startswith(PUBLIC_AREAS)
+            for rel in relatives
+        )
+    if check_parity:
+        for rel in sorted(relatives):
+            mirror = expected_zh_cn_mirror(rel)
+            if mirror is not None and mirror not in relatives:
+                errors.append(f"{rel}: missing zh-CN mirror: {mirror}")
+            if is_zh_cn_doc(rel):
+                source_en = expected_en_source(rel)
+                if source_en is None:
+                    errors.append(f"{rel}: unexpected zh-CN Markdown outside mirrored public docs")
+                elif source_en not in relatives:
+                    errors.append(f"{rel}: orphaned zh-CN mirror without English source: {source_en}")
     return errors
 
 
@@ -347,7 +393,8 @@ def main(argv: list[str] | None = None) -> int:
             "In a checkout, local targets must belong to the Git file set (directories need a candidate file). "
             "Working-tree mode includes nonignored new files but cannot prove they will be committed; "
             "--staged exports indexed content only and excludes intent-to-add entries. "
-            "Checks Han-character policy (including code), inline Markdown links/images, URL-decoded "
+            "Checks Han-character policy (English-only outside README.zh-CN.md and docs/zh-CN/**; including code), "
+            "1:1 English/zh-CN public doc parity, inline Markdown links/images, URL-decoded "
             "local paths and Markdown heading/quoted HTML-anchor fragments. Fenced code, inline "
             "code and HTML comments are ignored for links/anchors. Not a full CommonMark parser: "
             "reference/HTML links, nested block/list headings or fences, complex inline markup, "

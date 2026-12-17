@@ -1,0 +1,106 @@
+# 命令与快捷键
+
+[English](../../app/commands.md) | 简体中文
+
+[应用指南](README.md) · [配置参考](configuration.md) · [用户工作流](getting-started.md)
+
+## 内置快捷键
+
+快捷键均采用同时按下的组合键，不支持多段按键序列（chord chain）。下表中的名称为**应用命令 ID**，并非 Shell 命令或 CLI 子命令。
+
+窗格切换默认使用美式键盘布局中 `]` / `[` 键位对应的逻辑符号 `}` / `{` 配合 `Ctrl+Shift`。若在 TOML 中显式覆盖绑定，请使用 `key = "}"` / `key = "{"` 与 `modifiers = ["ctrl", "shift"]`。标点符号按键盘布局实际报告的字符匹配，不会自动剥离 Shift 转换回未按 Shift 时的字符；普通输入和显式配置的 `[` / `]` 绑定保持其各自语义，使用其他语言键盘布局时可按需重绑。
+
+| 命令 ID | 默认快捷键 | 说明与上下文 |
+| --- | --- | --- |
+| `app.command-palette` | Ctrl+Shift+P | 打开或聚焦命令面板 |
+| `app.reload-configuration` | Ctrl+Shift+R | 对当前配置文件路径执行严格热重载（独立于文件监听） |
+| `app.export-diagnostics` | 无 | 导出脱敏诊断包（含 `summary.json` 及受限日志尾部） |
+| `app.new-tab` | Ctrl+T | 使用 `[shell]` 配置新建并激活标签页 |
+| `app.open-profile` | 无 | 打开共享的命名配置选择器 |
+| `app.close-pane` | Ctrl+W | 关闭当前聚焦窗格；最后一个窗格关闭时关闭所属标签页 |
+| `app.close-active-tab` | Ctrl+Shift+W | 关闭整个当前标签页及其中全部会话；最后一个标签页关闭窗口 |
+| `app.split-horizontal` | Ctrl+Shift+D | 按当前源上下文左右分屏，或回退至默认 Shell |
+| `app.split-vertical` | Ctrl+Shift+E | 按当前源上下文上下分屏 |
+| `app.next-pane` | Ctrl+Shift+] | 按创建顺序循环切换至下一窗格 |
+| `app.previous-pane` | Ctrl+Shift+[ | 按创建顺序循环切换至上一窗格 |
+| `app.maximize-pane` | Ctrl+Shift+M | 最大化或恢复当前聚焦窗格 |
+| `app.next-tab` | Ctrl+Tab | 循环切换至下一标签页 |
+| `app.previous-tab` | Ctrl+Shift+Tab | 循环切换至上一标签页 |
+| `app.select-tab-1` | Ctrl+1 | 选择第 1 个标签页（若存在） |
+| `app.select-tab-2` | Ctrl+2 | 选择第 2 个标签页（若存在） |
+| `app.select-tab-3` | Ctrl+3 | 选择第 3 个标签页（若存在） |
+| `app.select-tab-4` | Ctrl+4 | 选择第 4 个标签页（若存在） |
+| `app.select-tab-5` | Ctrl+5 | 选择第 5 个标签页（若存在） |
+| `app.select-tab-6` | Ctrl+6 | 选择第 6 个标签页（若存在） |
+| `app.select-tab-7` | Ctrl+7 | 选择第 7 个标签页（若存在） |
+| `app.select-tab-8` | Ctrl+8 | 选择第 8 个标签页（若存在） |
+| `app.select-tab-9` | Ctrl+9 | 选择第 9 个标签页（非最后一个） |
+| `terminal.copy` | Ctrl+Shift+C | 复制当前选区（无选区时复制空文本），并清除选区 |
+| `terminal.copy-or-interrupt` | Ctrl+C | 有非空选区时复制，否则透传中断键给子进程 |
+| `terminal.paste` | Ctrl+V | 粘贴系统剪贴板文本并在需要时触发多行确认 |
+| `terminal.page-up` | PageUp | 主缓冲区向上翻页；备用屏幕中透传给子程序 |
+| `terminal.page-down` | PageDown | 主缓冲区向下翻页；备用屏幕中透传给子程序 |
+| `terminal.scroll-to-top` | Home | 滚回主缓冲区顶部；备用屏幕中透传给子程序 |
+| `terminal.scroll-to-bottom` | End | 滚回主缓冲区底部；备用屏幕中透传给子程序 |
+| `terminal.search` | Ctrl+Shift+F | 打开或聚焦当前会话搜索 |
+| `terminal.search-next` | F3 | 下一条匹配项（首次从最早开始，循环） |
+| `terminal.search-previous` | Shift+F3 | 上一条匹配项（首次从最新开始，循环） |
+| `terminal.search-close` | 无全局绑定 | 关闭并取消搜索，恢复终端焦点 |
+| `shell.previous-prompt` | Ctrl+Shift+Up | 滚动主缓冲区至上一条已追踪的 OSC 133 提示符；备用屏幕透传 |
+| `shell.next-prompt` | Ctrl+Shift+Down | 滚动主缓冲区至下一条已追踪的 OSC 133 提示符；备用屏幕透传 |
+| `shell.copy-command-output` | Ctrl+Shift+O | 选中并复制定位到的或最近一条 OSC 133 命令的未折行输出；备用屏幕透传 |
+
+即使当前未打开搜索或没有匹配结果，搜索快捷键仍会被消费；如需让子程序接收这些按键，请将其显式解绑。在搜索框内按 `Escape` 可关闭搜索（若正处于输入法组合则先取消组合）；在输入框内按 `Enter`/`Shift+Enter` 可跳转匹配项。Harbor **没有全局 `Escape` 绑定**。
+
+## 命令面板
+
+按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。应用级浅/深色外观切换暂未提供。相关限制请参阅[分屏工作区](panes.md)。
+
+输入显示名称或命令 ID 的**不区分大小写子串**即可过滤（非模糊匹配）。空查询会展示全部目录；无匹配时显示空状态且不可执行。使用上下方向键选中行，按 Enter 触发一次。每行会显示当前实际**生效的**快捷键（包含多个备选绑定或 `Unbound`），而非被覆盖前的默认值。热重载成功后会即时更新显示；重载失败则保持原有绑定。打开面板的命令 ID 为 `app.command-palette`，同样支持自定义绑定。
+
+当前上下文不可用的命令会以禁用状态呈现（不附带额外原因文案或悬浮提示），例如在备用屏幕中滚动、跳转不存在的标签页序号或关闭未打开的搜索。真正执行前会再次校验上下文，因此触发被拒绝的命令不会把 Enter 或方向键漏给终端。成功或无变更操作不弹出通知，关闭面板及动作自身效果即反馈；失败或被拒绝的操作会弹出带命令名与原因的 3 秒通知（后续成功执行会自动清除）。重载错误使用独立通知，同样 3 秒自动消失。
+
+查询输入框复用通用单行编辑器：支持光标定位与选区、Unicode 安全编辑、Ctrl+A/C/X/V、Ctrl+Z 撤销及 Ctrl+Y/Ctrl+Shift+Z 重做。输入框内的剪贴板快捷键仅作用于查询文本，不影响终端。输入法组合预编辑（preedit）期间不会触发过滤，确认候选词也不会误触发命令；按 Escape 先取消输入法组合，再次按 Escape 关闭面板。
+
+取消命令面板会返回终端交互。标签页动作会聚焦到目标终端；关闭最后一个标签页将请求关闭窗口；打开或跳转搜索会把焦点移至搜索框；关闭搜索会恢复终端焦点；复制、滚动与重载返回终端交互；粘贴在触发多行确认时会保留确认窗口及输入门控，而不会把焦点抢回面板。窗口失焦时命令面板自动关闭。注意在部分高对比度终端背景上，面板半透明玻璃下方的文字可能轻微透出影响可读性；当前验证记录请参阅[开发进度（英文）](../../developer/progress.md)。
+
+## 命名配置选择器
+
+通过命令面板选择 **New session from profile…**（`app.open-profile`，默认无快捷键），或在标签栏点击 **New from profile…** 即可进入二级选择器。该界面沿用命令面板尺寸，首行包含左箭头返回图标、过滤输入框以及右侧确认对勾图标。过滤支持名称与稳定 ID 的不区分大小写子串匹配；按上下方向键选择，按 Enter、点击对勾或点击条目即可启动一次。无有效选择或启动中时确认按钮保持禁用。按 Escape 先取消输入法组合，再返回主命令列表，再次 Escape 关闭面板；鼠标后退键同样可返回上一级。
+
+配置热重载成功后会刷新候选列表；重载被拒绝时保留既有列表。被移除的配置不会因位置顺延而误选其他配置；正在编辑或已删除的条目会被拒绝执行。成功启动会聚焦新建终端，创建失败则弹出通知并保持已有会话不受影响。在命令面板与搜索栏之间切换会销毁旧编辑态而不会挂起保留，原有确认浮层的输入门控规则保持不变。
+
+## 快捷键作用域
+
+- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End` 与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序。
+- 聚焦的搜索框或命令面板会接管自身的编辑快捷键（如 Ctrl+A/C/X/V/Z/Y），只修改查询文本。确认浮层打开期间，所有终端输入均会被门控阻塞。
+
+## 自定义绑定语法
+
+在选定的[配置文件](configuration.md#配置文件位置)中按如下格式配置：
+
+```toml
+[keybindings.app.command-palette]
+bindings = [{ modifiers = ["ctrl", "shift"], key = "p" }]
+
+[keybindings.app.new-tab]
+bindings = [{ modifiers = ["ctrl"], key = "n" }]
+
+[keybindings.terminal.paste]
+bindings = [
+  { modifiers = ["ctrl"], key = "v" },
+  { modifiers = ["shift"], key = "insert" },
+]
+
+[keybindings.terminal.page-up]
+bindings = []
+```
+
+- 省略某条命令的配置表则保留内置默认绑定；显式声明 `bindings` 数组将**完全替换**其默认绑定；设置 `bindings = []` 表示解绑；数组内多条记录表示多个备选快捷键（非连续按键序列）。
+- 每条记录必须且仅能包含 `modifiers` 与 `key` 字段。
+- 修饰键 token（忽略首尾空格与 ASCII 大小写）：`ctrl`/`control`、`shift`、`alt`、`meta`/`super`/`win`；同一修饰键别名不可重复；无修饰键请使用 `[]`。
+- 按键 token（忽略首尾空格与 ASCII 大小写）：单个非控制字符，或 `tab`、`enter`、`space`、`escape`/`esc`、`backspace`、`insert`、`delete`、`home`、`end`、`pageup`/`page-up`、`pagedown`/`page-down`、`up`、`down`、`left`、`right`。
+- **当前限制：** 内置默认支持 `F3`/`Shift+F3`，但自定义键位暂不接受 `"f3"` 等功能键名称。请省略对应表以保留默认、使用 `[]` 解绑，或改用上述受支持键名。
+- 未知命令 ID、不支持的键名、同命令内重复组合以及跨命令冲突（包括与被省略命令默认快捷键的冲突）均视为错误。启动时出错会恢复全套默认绑定，热重载时出错则整份候选配置被拒绝。若需复用已被占用的按键组合，必须同时修改或解绑其原属命令。
+
+上例中额外添加了 `Shift+Insert`，该绑定并非内置默认。

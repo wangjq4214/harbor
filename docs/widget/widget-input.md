@@ -1,5 +1,9 @@
 # Widget Text Input
 
+English | [Chinese (zh-CN)](../zh-CN/widget/widget-input.md)
+
+[WIDGET home](README.md) · Prev: [Parent-directed flex layout](flex-layout.md) · Next: [Composition recipes](recipes.md)
+
 `harbor-widget` exposes `TextEditingController`, `EditableText` and `TextField`.
 The controller owns editing state, the undecorated editor owns input behavior,
 and the field composes the editor with padding and a `BoxDecoration`.

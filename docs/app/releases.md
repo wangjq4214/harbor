@@ -1,5 +1,7 @@
 # Windows releases and updates
 
+English | [Chinese (zh-CN)](../zh-CN/app/releases.md)
+
 [Application guide](README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md)
 
 ## Choose a format
@@ -64,8 +66,8 @@ Harbor separates Windows releases into two readiness tiers so release notes accu
 
 ### Windows Preview
 
-- **Scope:** Delivered core terminal engine, primary reflow, Unicode width/emoji/nerd-font rendering, live configuration reload, literal search, command palette, named profiles and quick save, split panes, bounded rolling logs and `crash-*.log` reporting, headless `harbor --diagnostics` and Command Palette diagnostic export, and validated x64 MSI / portable ZIP packaging.
-- **Declared exclusions:** Kitty keyboard/graphics protocols, full N09 shell-integration workflows, native Unix PTY support, and code signing / SmartScreen reputation (packages are unsigned).
+- **Scope:** Core terminal engine, primary reflow, Unicode width/emoji/Nerd Font rendering, client-server architecture with resident Windows system tray, live configuration reload, literal search, command palette, named profiles and Quick Save, split panes, bounded OSC 133 prompt/output workflows and split-only OSC 7 CWD inheritance, transport-gated Kitty keyboard protocol and static Kitty graphics, bounded rolling logs and `crash-*.log` reporting, headless `harbor --diagnostics` and Command Palette diagnostic export, and validated x64 MSI / portable ZIP packaging.
+- **Declared exclusions:** Zero-configuration shell-profile injection, Kitty protocol passthrough over `tmux`/Classic Console/unverified SSH transports, OSC 52 clipboard reads, native Unix PTY support, and code signing / SmartScreen reputation (packages are unsigned).
 
 ### Windows Daily-use
 

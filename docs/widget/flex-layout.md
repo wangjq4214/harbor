@@ -1,5 +1,9 @@
 # Parent-Directed Flex Layout
 
+English | [Chinese (zh-CN)](../zh-CN/widget/flex-layout.md)
+
+[WIDGET home](README.md) · Prev: [Explicit layout and fallible nodes](layout.md) · Next: [Widget text input](widget-input.md)
+
 `harbor-widget` measures child subtrees through an indexed parent-directed boundary,
 then validates and commits the complete candidate geometry. Layout never builds
 Components, invokes external draw callbacks, or publishes trial rectangles.

@@ -1,5 +1,7 @@
 # Troubleshooting and compatibility
 
+English | [Chinese (zh-CN)](../zh-CN/app/troubleshooting.md)
+
 [Application guide](README.md) · [Configuration](configuration.md) · [Commands](commands.md) · [Releases](releases.md)
 
 ## Collect useful diagnostics
@@ -68,9 +70,8 @@ Terminal fonts are independent of UI fonts. An unavailable family can fall back 
 
 ## Current limitations
 
-- Native Unix shell sessions are not implemented. This is separate from running WSL or SSH inside a Windows-hosted session; compatibility with every remote/application combination is not guaranteed.
-- Kitty keyboard/graphics protocols and OSC 52 clipboard reads are not implemented.
-- Split panes and quick saving of presets are not available. Named profiles have a [shared chooser with scoped native verification limits](commands.md#named-profile-chooser).
-- The existing-command palette is integrated, but its [Windows acceptance remains incomplete](../../.grimoire/spec/0030-command-palette.md#delivery-and-outstanding-acceptance). Text behind the palette and overlapping notices reduced readability in the tested setup.
-
-For terminal protocol details, see [compatibility](../terminal/compatibility.md).
+- Native Unix shell sessions are not implemented. Running WSL or SSH inside a Windows-hosted session is separate, and compatibility with every remote/application combination is not guaranteed.
+- Transport-gated Kitty keyboard protocol and static Kitty graphics are supported only on verified direct paths (Native Windows VT Input and direct WSL); `tmux`, Classic Console Input, and unverified SSH paths remain unsupported.
+- OSC 52 clipboard reads are always denied; host-authorized writes follow [clipboard policy](configuration.md#clipboard-policy).
+- Zero-configuration shell-profile injection is not performed; opt-in OSC 133/7 integration is required for shell prompt workflows and split-pane directory inheritance.
+- For detailed terminal protocol support and internal verification progress, see [compatibility](../terminal/compatibility.md) and [development progress](../developer/progress.md).

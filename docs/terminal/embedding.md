@@ -1,6 +1,8 @@
 # Embedding the terminal core
 
-[Terminal core](README.md) · [Concepts](concepts.md) · [Security](security.md)
+English | [Chinese (zh-CN)](../zh-CN/terminal/embedding.md)
+
+[Terminal core](README.md) · [Concepts](concepts.md) · **Embedding** · [VT reference](vt.md) · [Compatibility](compatibility.md) · [Security](security.md)
 
 Harbor exposes a Rust engine and a concrete renderer, not a universal renderer trait, C ABI or complete native host. A custom embedder supplies the responsibilities below. Importing the widget runtime is not required by the engine.
 
