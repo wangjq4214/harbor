@@ -42,14 +42,14 @@ fn saved_hyperlink_restores_and_erase_cells_are_unlinked() {
     screen.save_cursor();
     screen.open_hyperlink("https://two.test".to_owned(), None);
     screen.write_char('a');
-    let second = screen.cell(0, 0).hyperlink;
+    let second = screen.cell(0, 0).hyperlink();
     screen.restore_cursor();
     screen.write_char('b');
-    assert_ne!(screen.cell(0, 1).hyperlink, second);
+    assert_ne!(screen.cell(0, 1).hyperlink(), second);
 
     screen.set_cursor_position(1, 1);
     screen.erase_line(0);
     for col in 0..screen.cols() {
-        assert!(screen.cell(0, col).hyperlink.is_none());
+        assert!(screen.cell(0, col).hyperlink().is_none());
     }
 }

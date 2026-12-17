@@ -1011,9 +1011,9 @@ fn pack_line<'a>(
                 logical.source_span.generation < top
                     || last_source_row.is_some_and(|last| logical.source_span.generation < last)
                     || cell.ch != ' '
-                    || !cell.suffix.is_empty()
+                    || !cell.suffix().is_empty()
                     || cell.protected
-                    || cell.hyperlink.is_some()
+                    || cell.hyperlink().is_some()
             })
             .map_or(0, |index| index + 1);
         geometry_end.max(cursor_floor)
@@ -1176,9 +1176,9 @@ fn is_simple_glyph<C: Borrow<Cell>>(glyph: &LogicalGlyph<C>) -> bool {
         && cell.ch.is_ascii()
         && !cell.wide_continuation
         && !cell.isolated_mark
-        && cell.suffix.is_empty()
+        && cell.suffix().is_empty()
         && !cell.protected
-        && cell.hyperlink.is_none()
+        && cell.hyperlink().is_none()
 }
 
 fn validate_glyph<C: Borrow<Cell>>(glyph: &LogicalGlyph<C>) -> Result<(), PreparationError> {

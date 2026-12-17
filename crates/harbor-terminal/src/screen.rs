@@ -365,7 +365,7 @@ impl Screen {
             .active
             .normal
             .cell_at_generation(generation, col)?
-            .hyperlink?;
+            .hyperlink()?;
         Some((id, self.active.hyperlinks.get(id)?.uri.as_str()))
     }
 
@@ -390,7 +390,7 @@ impl Screen {
         let id = hyperlinks.intern(uri, external_id, || {
             let mut reachable: HashSet<_> = normal
                 .retained_cells()
-                .filter_map(|cell| cell.hyperlink)
+                .filter_map(|cell| cell.hyperlink())
                 .collect();
             reachable.extend(pen_state.hyperlink_ids());
             reachable
@@ -992,29 +992,41 @@ impl Screen {
 
     // ── write_char (coordinator) ───────────────────────────────────────
 
+    pub(crate) fn write_ascii_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_char(byte as char);
+        }
+    }
+
     pub fn write_char(&mut self, ch: char) {
+        let is_printable_ascii = (0x20..=0x7e).contains(&(ch as u32));
         let anchor_capture = self.tracks_content_anchors().then(|| {
             let (_, right_limit) = self
                 .active
                 .cursor
                 .margins
                 .active_bounds(self.active.normal.cols());
-            let width =
-                CellWriter::effective_input_width(&self.active.normal, &self.active.cursor, ch);
-            // Width promotion consumes the neighboring physical cell. Capture its
-            // content identity before the writer shifts or overwrites it.
-            let promoted_before =
-                CellWriter::promotion_base(&self.active.normal, &self.active.cursor, ch)
-                    .filter(|&(_, col)| col < right_limit)
-                    .and_then(|_| {
-                        let dropped = self
-                            .active
-                            .cursor
-                            .modes
-                            .insert
-                            .then_some((right_limit, right_limit + 1));
-                        self.capture_edit_anchor(1, dropped)
-                    });
+            let (width, promoted_before) = if is_printable_ascii {
+                (1, None)
+            } else {
+                let width =
+                    CellWriter::effective_input_width(&self.active.normal, &self.active.cursor, ch);
+                // Width promotion consumes the neighboring physical cell. Capture its
+                // content identity before the writer shifts or overwrites it.
+                let promoted_before =
+                    CellWriter::promotion_base(&self.active.normal, &self.active.cursor, ch)
+                        .filter(|&(_, col)| col < right_limit)
+                        .and_then(|_| {
+                            let dropped = self
+                                .active
+                                .cursor
+                                .modes
+                                .insert
+                                .then_some((right_limit, right_limit + 1));
+                            self.capture_edit_anchor(1, dropped)
+                        });
+                (width, promoted_before)
+            };
             let cursor_before = self.active.cursor.write_cursor_state();
             let before_generation = self.live_cursor_position().generation;
             let wide_wraps = width == 2

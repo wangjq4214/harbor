@@ -97,7 +97,7 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
     let mut engine = crate::Terminal::new_headless(2, 8);
     engine.put_str("👩");
     let mut snap = (*engine.read_update(std::time::Instant::now()).snapshot).clone();
-    snap.cells[0].suffix = "\u{200d}\u{301}".repeat(128);
+    snap.cells[0].set_suffix("\u{200d}\u{301}".repeat(128));
     let source = snap.cells[0].raw_text();
     let viewport = RenderViewport::with_surface(9.0, 19.0, (256, 128), (256, 128));
     let mut layer = SequenceLayer::default();

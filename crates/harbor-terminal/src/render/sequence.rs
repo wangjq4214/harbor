@@ -21,12 +21,13 @@ pub(super) fn emoji_candidate(cell: &Cell) -> bool {
     if cell.wide_continuation || cell.isolated_mark || cell.attrs.contains(CellAttrs::CONCEAL) {
         return false;
     }
-    if cell.ch.is_ascii() && cell.suffix.is_empty() {
+    if cell.ch.is_ascii() && cell.suffix().is_empty() {
         return false;
     }
     let mut encoded = [0; 4];
     let first = cell.ch.encode_utf8(&mut encoded);
-    if cell.suffix.is_empty() {
+    let suffix = cell.suffix();
+    if suffix.is_empty() {
         classify_unit(first, PresentationIntent::Auto) == UnitKind::Emoji
     } else {
         // Classification depends on the lead and selector/join/keycap presence.
@@ -35,7 +36,7 @@ pub(super) fn emoji_candidate(cell: &Cell) -> bool {
         let mut len = first.len();
         source[..len].copy_from_slice(first.as_bytes());
         for marker in ['\u{fe0e}', '\u{fe0f}', '\u{200d}', '\u{20e3}'] {
-            if cell.suffix.contains(marker) {
+            if suffix.contains(marker) {
                 len += marker.encode_utf8(&mut source[len..]).len();
             }
         }
@@ -130,14 +131,14 @@ impl Candidate {
             && self.color == color
             && self.request.as_ref().map_or_else(
                 || {
-                    cell.ch.len_utf16() + cell.suffix.chars().map(char::len_utf16).sum::<usize>()
+                    cell.ch.len_utf16() + cell.suffix().chars().map(char::len_utf16).sum::<usize>()
                         > SEQUENCE_MAX_UTF16
                 },
                 |r| {
                     let mut encoded = [0; 4];
                     r.source
                         .strip_prefix(cell.ch.encode_utf8(&mut encoded) as &str)
-                        == Some(cell.suffix.as_str())
+                        == Some(cell.suffix())
                         && r.style.bold == cell.attrs.contains(CellAttrs::BOLD)
                         && r.style.italic == cell.attrs.contains(CellAttrs::ITALIC)
                 },
@@ -210,7 +211,7 @@ fn sequence_request(
     palette: &Palette,
     scale: f32,
 ) -> Option<SequenceRequest> {
-    if cell.ch.len_utf16() + cell.suffix.chars().map(char::len_utf16).sum::<usize>()
+    if cell.ch.len_utf16() + cell.suffix().chars().map(char::len_utf16).sum::<usize>()
         > SEQUENCE_MAX_UTF16
     {
         return None;

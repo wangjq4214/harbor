@@ -18,12 +18,12 @@ fn normalizes_width_and_moves_complete_wide_atoms_past_edge_padding() {
         },
     );
     let hyperlink = HyperlinkId::from_nonzero(NonZeroU32::new(7).unwrap());
-    let wide = Cell {
+    let mut wide = Cell {
         ch: '界',
         protected: true,
-        hyperlink: Some(hyperlink),
         ..Cell::default()
     };
+    wide.set_hyperlink(Some(hyperlink));
     normal.write_meaningful_cell(0, 1, wide.clone());
     normal.write_meaningful_cell(0, 2, Cell::wide_continuation_of(&wide));
     normal.write_meaningful_cell(
@@ -63,9 +63,10 @@ fn preserves_meaningful_trailing_blanks_and_hyperlink_payload() {
             ..Cell::default()
         },
         Cell::default(),
-        Cell {
-            hyperlink: Some(hyperlink),
-            ..Cell::default()
+        {
+            let mut cell = Cell::default();
+            cell.set_hyperlink(Some(hyperlink));
+            cell
         },
     ]
     .into_iter()
@@ -79,7 +80,7 @@ fn preserves_meaningful_trailing_blanks_and_hyperlink_payload() {
     assert_eq!(prepared.rows().len(), 2);
     assert_eq!(prepared.rows()[0].cells[1].ch, ' ');
     assert!(prepared.rows()[0].cell_state[1].is_meaningful());
-    assert_eq!(prepared.rows()[1].cells[0].hyperlink, Some(hyperlink));
+    assert_eq!(prepared.rows()[1].cells[0].hyperlink(), Some(hyperlink));
     assert!(prepared.rows()[1].cell_state[0].is_meaningful());
     assert_eq!(prepared.rows()[1].metadata.logical_start, 2);
 }
@@ -201,10 +202,13 @@ fn narrow_and_wide_preparations_preserve_logical_payload_without_padding() {
             bg: harbor_config::Color::Indexed(2),
             ..Cell::default()
         },
-        Cell {
-            ch: '界',
-            hyperlink: Some(hyperlink),
-            ..Cell::default()
+        {
+            let mut cell = Cell {
+                ch: '界',
+                ..Cell::default()
+            };
+            cell.set_hyperlink(Some(hyperlink));
+            cell
         },
         Cell {
             ch: 'b',
@@ -699,9 +703,10 @@ fn conpty_tail_clipping_keeps_interior_spaces_protection_and_links() {
             protected: true,
             ..overlined_blank()
         },
-        Cell {
-            hyperlink: Some(HyperlinkId::from_nonzero(NonZeroU32::new(7).unwrap())),
-            ..overlined_blank()
+        {
+            let mut cell = overlined_blank();
+            cell.set_hyperlink(Some(HyperlinkId::from_nonzero(NonZeroU32::new(7).unwrap())));
+            cell
         },
         Cell {
             ch: 'Z',

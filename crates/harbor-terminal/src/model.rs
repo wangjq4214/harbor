@@ -153,15 +153,57 @@ impl TextUnitOverflow {
     }
 }
 
-/// One visible terminal grid cell.
+/// Cold, infrequently populated per-cell metadata boxed out of `Cell` to keep
+/// the primary grid cell compact (`<= 32` bytes).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Cell {
-    /// Leading scalar; retained source after it is stored in `suffix`.
-    pub ch: char,
+pub struct CellExtra {
     /// Original trailing scalars, never including a synthetic presentation cue.
     pub suffix: String,
     /// Overflow recognition state; content consumers use only `ch` and `suffix`.
     pub text_overflow: TextUnitOverflow,
+    /// Independent underline color; Default follows the effective foreground.
+    pub underline_color: Color,
+    /// Screen-local OSC 8 hyperlink identity, if any.
+    pub hyperlink: Option<HyperlinkId>,
+}
+
+impl Default for CellExtra {
+    fn default() -> Self {
+        Self {
+            suffix: String::new(),
+            text_overflow: TextUnitOverflow::default(),
+            underline_color: Color::Default,
+            hyperlink: None,
+        }
+    }
+}
+
+impl CellExtra {
+    /// Returns true when every cold field holds its default value.
+    #[inline]
+    pub fn is_default(&self) -> bool {
+        self.suffix.is_empty()
+            && self.text_overflow == TextUnitOverflow::default()
+            && self.underline_color == Color::Default
+            && self.hyperlink.is_none()
+    }
+
+    /// Wraps non-default extra metadata into `Some(Box::new(self))`, collapsing default values to `None`.
+    #[inline]
+    pub fn into_option(self) -> Option<Box<Self>> {
+        if self.is_default() {
+            None
+        } else {
+            Some(Box::new(self))
+        }
+    }
+}
+
+/// One visible terminal grid cell.
+#[derive(Clone, Debug, Eq)]
+pub struct Cell {
+    /// Leading scalar; retained source after it is stored in `suffix`.
+    pub ch: char,
     /// Assigned grid width of this text unit (zero for a wide continuation).
     pub width: u8,
     /// An isolated combining mark needs a display-only dotted-circle cue.
@@ -174,47 +216,184 @@ pub struct Cell {
     pub bg: Color,
     /// Text style attributes.
     pub attrs: CellAttrs,
-    /// Independent underline color; Default follows the effective foreground.
-    pub underline_color: Color,
     /// True if this character is protected against selective erasure (DECSCA).
     pub protected: bool,
-    /// Screen-local OSC 8 hyperlink identity, if any.
-    pub hyperlink: Option<HyperlinkId>,
+    /// Boxed cold metadata (`suffix`, `text_overflow`, `underline_color`, `hyperlink`).
+    pub extra: Option<Box<CellExtra>>,
+}
+
+impl PartialEq for Cell {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.ch == other.ch
+            && self.width == other.width
+            && self.isolated_mark == other.isolated_mark
+            && self.wide_continuation == other.wide_continuation
+            && self.fg == other.fg
+            && self.bg == other.bg
+            && self.attrs == other.attrs
+            && self.protected == other.protected
+            && match (&self.extra, &other.extra) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                (Some(a), None) | (None, Some(a)) => a.is_default(),
+            }
+    }
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Self {
             ch: ' ',
-            suffix: String::new(),
-            text_overflow: TextUnitOverflow::default(),
             width: 1,
             isolated_mark: false,
             wide_continuation: false,
             fg: Color::Default,
             bg: Color::Default,
             attrs: CellAttrs::default(),
-            underline_color: Color::Default,
             protected: false,
-            hyperlink: None,
+            extra: None,
         }
     }
 }
 
 impl Cell {
+    /// Trailing scalars stored for this cell (empty when no extra metadata is allocated).
+    #[inline]
+    pub fn suffix(&self) -> &str {
+        self.extra.as_deref().map_or("", |e| e.suffix.as_str())
+    }
+
+    #[inline]
+    pub fn suffix_capacity(&self) -> usize {
+        self.extra.as_deref().map_or(0, |e| e.suffix.capacity())
+    }
+
+    #[inline]
+    pub fn push_suffix(&mut self, ch: char) {
+        self.extra
+            .get_or_insert_with(Default::default)
+            .suffix
+            .push(ch);
+    }
+
+    #[inline]
+    pub fn push_suffix_str(&mut self, s: &str) {
+        if !s.is_empty() {
+            self.extra
+                .get_or_insert_with(Default::default)
+                .suffix
+                .push_str(s);
+        }
+    }
+
+    #[inline]
+    pub fn set_suffix(&mut self, suffix: String) {
+        if suffix.is_empty() {
+            self.clear_suffix();
+        } else {
+            self.extra.get_or_insert_with(Default::default).suffix = suffix;
+        }
+    }
+
+    #[inline]
+    pub fn clear_suffix(&mut self) {
+        if let Some(extra) = self.extra.as_deref_mut() {
+            extra.suffix.clear();
+            if extra.is_default() {
+                self.extra = None;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn underline_color(&self) -> Color {
+        self.extra
+            .as_deref()
+            .map_or(Color::Default, |e| e.underline_color)
+    }
+
+    #[inline]
+    pub fn set_underline_color(&mut self, color: Color) {
+        if color == Color::Default {
+            if let Some(extra) = self.extra.as_deref_mut() {
+                extra.underline_color = Color::Default;
+                if extra.is_default() {
+                    self.extra = None;
+                }
+            }
+        } else {
+            self.extra
+                .get_or_insert_with(Default::default)
+                .underline_color = color;
+        }
+    }
+
+    #[inline]
+    pub fn hyperlink(&self) -> Option<HyperlinkId> {
+        self.extra.as_deref().and_then(|e| e.hyperlink)
+    }
+
+    #[inline]
+    pub fn set_hyperlink(&mut self, link: Option<HyperlinkId>) {
+        if link.is_none() {
+            if let Some(extra) = self.extra.as_deref_mut() {
+                extra.hyperlink = None;
+                if extra.is_default() {
+                    self.extra = None;
+                }
+            }
+        } else {
+            self.extra.get_or_insert_with(Default::default).hyperlink = link;
+        }
+    }
+
+    #[inline]
+    pub fn text_overflow(&self) -> TextUnitOverflow {
+        self.extra
+            .as_deref()
+            .map_or_else(TextUnitOverflow::default, |e| e.text_overflow)
+    }
+
+    #[inline]
+    pub fn set_text_overflow(&mut self, overflow: TextUnitOverflow) {
+        if overflow == TextUnitOverflow::default() {
+            if let Some(extra) = self.extra.as_deref_mut() {
+                extra.text_overflow = overflow;
+                if extra.is_default() {
+                    self.extra = None;
+                }
+            }
+        } else {
+            self.extra
+                .get_or_insert_with(Default::default)
+                .text_overflow = overflow;
+        }
+    }
+
     pub(crate) fn can_extend_text(&self, ch: char) -> bool {
-        self.text_overflow.tail_is_zwj.is_none()
-            && self.suffix.len() <= MAX_TEXT_UNIT_BYTES - self.ch.len_utf8() - ch.len_utf8()
+        let Some(extra) = self.extra.as_deref() else {
+            return true;
+        };
+        extra.text_overflow.tail_is_zwj.is_none()
+            && extra.suffix.len() <= MAX_TEXT_UNIT_BYTES - self.ch.len_utf8() - ch.len_utf8()
     }
 
     pub(crate) fn input_ends_with_zwj(&self) -> bool {
-        self.text_overflow
+        let Some(extra) = self.extra.as_deref() else {
+            return false;
+        };
+        extra
+            .text_overflow
             .tail_is_zwj
-            .unwrap_or_else(|| self.suffix.ends_with('\u{200d}'))
+            .unwrap_or_else(|| extra.suffix.ends_with('\u{200d}'))
     }
 
     pub(crate) fn discard_text_extension(&mut self, ch: char) {
-        self.text_overflow.tail_is_zwj = Some(ch == '\u{200d}');
+        self.extra
+            .get_or_insert_with(Default::default)
+            .text_overflow
+            .tail_is_zwj = Some(ch == '\u{200d}');
     }
 
     /// Grid width, including legacy callers constructing a wide `ch` directly.
@@ -231,25 +410,30 @@ impl Cell {
             return String::new();
         }
         let mut text = self.ch.to_string();
-        text.push_str(&self.suffix);
+        text.push_str(self.suffix());
         text
     }
 
     /// The hidden trailing half of a double-width unit painted with `base`'s style.
     pub(crate) fn wide_continuation_of(base: &Cell) -> Self {
+        let extra = base.extra.as_deref().and_then(|e| {
+            CellExtra {
+                underline_color: e.underline_color,
+                hyperlink: e.hyperlink,
+                ..CellExtra::default()
+            }
+            .into_option()
+        });
         Self {
             ch: ' ',
-            suffix: String::new(),
-            text_overflow: TextUnitOverflow::default(),
             width: 0,
             isolated_mark: false,
             wide_continuation: true,
             fg: base.fg,
             bg: base.bg,
             attrs: base.attrs,
-            underline_color: base.underline_color,
             protected: base.protected,
-            hyperlink: base.hyperlink,
+            extra,
         }
     }
 
@@ -281,8 +465,6 @@ impl Cell {
         hyperlink: Option<HyperlinkId>,
     ) {
         self.ch = ch;
-        self.suffix.clear();
-        self.text_overflow = TextUnitOverflow::default();
         self.width = unicode_width::UnicodeWidthChar::width(ch)
             .unwrap_or(1)
             .clamp(1, 2) as u8;
@@ -291,21 +473,27 @@ impl Cell {
         self.fg = fg;
         self.bg = bg;
         self.attrs = attrs;
-        self.underline_color = Color::Default;
         self.protected = protected;
-        self.hyperlink = hyperlink;
+        self.extra = hyperlink.map(|link| {
+            Box::new(CellExtra {
+                hyperlink: Some(link),
+                ..CellExtra::default()
+            })
+        });
     }
 
     /// Applies a single SGR (Select Graphic Rendition) code to this cell,
     /// mutating foreground, background, attributes, and protection in place.
     pub fn apply_sgr(&mut self, code: usize) {
+        let mut underline_color = self.underline_color();
         apply_scalar_sgr(
             code,
             &mut self.fg,
             &mut self.bg,
             &mut self.attrs,
-            &mut self.underline_color,
+            &mut underline_color,
         );
+        self.set_underline_color(underline_color);
         if code == 0 {
             self.protected = false;
         }
@@ -662,10 +850,16 @@ pub struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
+    /// Returns a contiguous slice of cells for display `row`.
+    #[inline]
+    pub fn row(&self, row: usize) -> &[Cell] {
+        self.cells.row_slice(row, self.cols)
+    }
+
     /// Returns a reference to the cell at `(row, col)` in display coordinates.
     #[inline]
     pub fn cell(&self, row: usize, col: usize) -> &Cell {
-        &self.cells[row * self.cols + col]
+        &self.row(row)[col]
     }
 
     /// Returns the character at `(row, col)` in display coordinates.
@@ -807,5 +1001,10 @@ mod tests {
             palette.resolve(Color::Rgb(10, 20, 30)),
             Rgba::from_rgb8(10, 20, 30).components()
         );
+    }
+
+    #[test]
+    fn cell_stays_compact() {
+        assert!(std::mem::size_of::<super::Cell>() <= 32);
     }
 }

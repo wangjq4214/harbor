@@ -4,27 +4,33 @@ fn copy_fixture(rows: usize, cols: usize) -> NormalBuf {
     let mut buf = NormalBuf::with_max_scrollback(rows, cols, 0);
     for index in 0..buf.cells.len() {
         let mut cell = match index % 5 {
-            0 => Cell {
-                ch: '界',
-                suffix: format!("\u{301}{index}\u{200d}\u{1f680}"),
-                width: 2,
-                protected: true,
-                ..Cell::default()
-            },
+            0 => {
+                let mut cell = Cell {
+                    ch: '界',
+                    width: 2,
+                    protected: true,
+                    ..Cell::default()
+                };
+                cell.set_suffix(format!("\u{301}{index}\u{200d}\u{1f680}"));
+                cell
+            }
             1 => Cell::wide_continuation_of(&buf.cells[index - 1]),
-            2 => Cell {
-                ch: '\u{301}',
-                suffix: format!("\u{fe0f}{index}"),
-                isolated_mark: true,
-                ..Cell::default()
-            },
+            2 => {
+                let mut cell = Cell {
+                    ch: '\u{301}',
+                    isolated_mark: true,
+                    ..Cell::default()
+                };
+                cell.set_suffix(format!("\u{fe0f}{index}"));
+                cell
+            }
             3 => {
                 let mut cell = Cell::default();
                 cell.apply_sgr(41);
                 cell.apply_sgr(4);
-                cell.hyperlink = Some(crate::model::HyperlinkId::from_nonzero(
+                cell.set_hyperlink(Some(crate::model::HyperlinkId::from_nonzero(
                     std::num::NonZeroU32::new(index as u32 + 1).unwrap(),
-                ));
+                )));
                 cell
             }
             _ => Cell::default(),
@@ -580,14 +586,9 @@ fn attribute_mutation_preserves_explicit_provenance_and_recomputes_style_visibil
     let hyperlink = crate::model::HyperlinkId::from_nonzero(
         std::num::NonZeroU32::new(1).expect("non-zero hyperlink ID"),
     );
-    buf.write_meaningful_cell(
-        0,
-        3,
-        Cell {
-            hyperlink: Some(hyperlink),
-            ..Cell::default()
-        },
-    );
+    let mut linked = Cell::default();
+    linked.set_hyperlink(Some(hyperlink));
+    buf.write_meaningful_cell(0, 3, linked);
     buf.mutate_cell_semantics(0, 3, |cell| cell.apply_sgr(49));
     assert!(
         buf.cell_is_meaningful(0, 3),

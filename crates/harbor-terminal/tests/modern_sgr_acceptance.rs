@@ -138,7 +138,7 @@ fn combined_decorated_blank_reflow_copy_and_erase_preserve_source() {
             let expected = screen.cell(0, 2).clone();
             assert!(expected.attrs.contains(CellAttrs::CONCEAL));
             assert!(expected.attrs.contains(CellAttrs::OVERLINE));
-            assert_eq!(expected.underline_color, Color::Rgb(10, 20, 30));
+            assert_eq!(expected.underline_color(), Color::Rgb(10, 20, 30));
             screen.resize(4, 3);
             for (row, col) in [(0, 2), (1, 0), (1, 1), (1, 2)] {
                 assert_eq!(screen.cell(row, col), &expected);
@@ -170,17 +170,17 @@ fn combined_save_alternate_reset_and_invalid_candidates_recover() {
         let cell = screen.cell(0, 0).clone();
         assert_eq!(cell.attrs.underline_style(), UnderlineStyle::Curly);
         assert_eq!(screen.cell(0, 1).attrs, cell.attrs);
-        assert_eq!(screen.cell(0, 1).underline_color, cell.underline_color);
+        assert_eq!(screen.cell(0, 1).underline_color(), cell.underline_color());
         feed(
             &mut parser,
             &mut screen,
             b"\x1b[?1049h\x1b[0mALT\x1b[?1049lX",
         );
         assert_eq!(screen.cell(0, 2).attrs, cell.attrs);
-        assert_eq!(screen.cell(0, 2).underline_color, cell.underline_color);
+        assert_eq!(screen.cell(0, 2).underline_color(), cell.underline_color());
         feed(&mut parser, &mut screen, b"\x1b[4:99;58:2::999:20:30mY");
         assert_eq!(screen.cell(0, 3).attrs, cell.attrs);
-        assert_eq!(screen.cell(0, 3).underline_color, cell.underline_color);
+        assert_eq!(screen.cell(0, 3).underline_color(), cell.underline_color());
         feed(
             &mut parser,
             &mut screen,

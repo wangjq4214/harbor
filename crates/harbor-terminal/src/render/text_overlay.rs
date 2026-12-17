@@ -180,7 +180,8 @@ impl CellOverlays {
                     continue;
                 }
                 // Ordinary cells do not need geometry/color calculation.
-                if !cell.isolated_mark && cell.suffix.is_empty() {
+                let suffix = cell.suffix();
+                if !cell.isolated_mark && suffix.is_empty() {
                     continue;
                 }
                 let (x, y) = view.viewport.cell_pos(row, col);
@@ -196,7 +197,7 @@ impl CellOverlays {
                     .then_some(('\u{25cc}', false))
                     .into_iter()
                     .chain(
-                        suffix_paint_chars(&cell.suffix)
+                        suffix_paint_chars(suffix)
                             .chain(cell.isolated_mark.then_some(cell.ch))
                             .map(|ch| (ch, true)),
                     );

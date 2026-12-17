@@ -29,7 +29,7 @@ impl CellSource for Cell {
         if self.wide_continuation {
             0
         } else {
-            self.ch.len_utf8() + self.suffix.len()
+            self.ch.len_utf8() + self.suffix().len()
         }
     }
 }

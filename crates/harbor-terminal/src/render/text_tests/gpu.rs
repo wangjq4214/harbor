@@ -249,10 +249,10 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
         .clone();
     let mixed = "\u{301}B\u{fe0f}\u{200d}中\u{e0100}\u{327}\u{7}";
     snap.cells[0].ch = 'e';
-    snap.cells[0].suffix = mixed.into();
+    snap.cells[0].set_suffix(mixed.into());
     snap.cells[1].ch = '\u{301}';
     snap.cells[1].isolated_mark = true;
-    snap.cells[1].suffix = "\u{327}B\u{fe0e}\u{200d}".into();
+    snap.cells[1].set_suffix("\u{327}B\u{fe0e}\u{200d}".into());
     snap.cells[2] = snap.cells[1].clone();
     snap.cells[2].attrs.set(CellAttrs::CONCEAL);
     snap.cells[3] = snap.cells[1].clone();
@@ -313,11 +313,11 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
     });
     assert_eq!(mixed_pixels, reference);
 
-    snap.cells[0].suffix = "\u{301}\u{327}".into();
-    snap.cells[1].suffix = "\u{327}".into();
-    snap.cells[2].suffix.clear();
+    snap.cells[0].set_suffix("\u{301}\u{327}".into());
+    snap.cells[1].set_suffix("\u{327}".into());
+    snap.cells[2].clear_suffix();
     snap.cells[2].isolated_mark = false;
-    snap.cells[3].suffix.clear();
+    snap.cells[3].clear_suffix();
     snap.cells[3].isolated_mark = false;
     layer.prepare_with_dirty(
         gpu,
@@ -548,7 +548,7 @@ fn unsupported_sequence_keeps_a_fitted_leading_glyph_and_source_then_overwrites_
     let mut engine = Terminal::new_headless(4, 16);
     engine.put_str("👩");
     let mut snap = (*engine.read_update(Instant::now()).snapshot).clone();
-    snap.cells[0].suffix = "\u{200d}A".into();
+    snap.cells[0].set_suffix("\u{200d}A".into());
     let (mut layer, viewport) = text(gpu, &snap);
     assert!(layer.sequences.emoji_cells.contains(&0));
     assert!(
@@ -569,7 +569,7 @@ fn unsupported_sequence_keeps_a_fitted_leading_glyph_and_source_then_overwrites_
         assert!((15.99..=34.01).contains(&x) && (15.99..=35.01).contains(&y));
     }
     snap.cells[0].ch = 'x';
-    snap.cells[0].suffix.clear();
+    snap.cells[0].clear_suffix();
     snap.cells[0].width = 1;
     snap.cells[1] = Cell::default();
     layer.prepare_with_dirty(

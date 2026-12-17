@@ -296,19 +296,22 @@ impl PenState {
 
     /// Returns a blank cell tinted with the current SGR attributes, for erase ops.
     pub(crate) fn erase_cell(&self) -> Cell {
+        let extra = (self.pen.underline_color != Color::Default).then(|| {
+            Box::new(crate::model::CellExtra {
+                underline_color: self.pen.underline_color,
+                ..crate::model::CellExtra::default()
+            })
+        });
         Cell {
             ch: ' ',
-            suffix: String::new(),
-            text_overflow: Default::default(),
             width: 1,
             isolated_mark: false,
             wide_continuation: false,
             fg: self.pen.fg,
             bg: self.pen.bg,
             attrs: self.pen.attrs,
-            underline_color: self.pen.underline_color,
             protected: false,
-            hyperlink: None,
+            extra,
         }
     }
 
@@ -529,9 +532,12 @@ mod tests {
             let mut cell = Cell {
                 fg: Color::Rgb(1, 2, 3),
                 bg: Color::Bright(5),
-                underline_color: Color::Indexed(6),
                 protected: true,
-                hyperlink: Some(hyperlink),
+                extra: Some(Box::new(crate::model::CellExtra {
+                    underline_color: Color::Indexed(6),
+                    hyperlink: Some(hyperlink),
+                    ..crate::model::CellExtra::default()
+                })),
                 ..Cell::default()
             };
             cell.attrs.set(CellAttrs::BOLD | CellAttrs::CONCEAL);
@@ -541,15 +547,15 @@ mod tests {
                 fg: cell.fg,
                 bg: cell.bg,
                 attrs: cell.attrs,
-                underline_color: cell.underline_color,
+                underline_color: cell.underline_color(),
                 protected: cell.protected,
             };
-            state.active_hyperlink = cell.hyperlink;
+            state.active_hyperlink = cell.hyperlink();
 
             cell.apply_sgr(code);
             state.set_sgr_slice(&[Some(code)]);
             assert_eq!(
-                (cell.fg, cell.bg, cell.attrs, cell.underline_color),
+                (cell.fg, cell.bg, cell.attrs, cell.underline_color()),
                 (
                     state.pen.fg,
                     state.pen.bg,
@@ -560,7 +566,7 @@ mod tests {
             );
             assert!(state.pen.protected, "SGR {code} must not clear DECSCA");
             assert_eq!(cell.protected, code != 0);
-            assert_eq!(cell.hyperlink, Some(hyperlink));
+            assert_eq!(cell.hyperlink(), Some(hyperlink));
             assert_eq!(state.active_hyperlink, Some(hyperlink));
         }
     }

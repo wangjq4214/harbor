@@ -133,7 +133,7 @@ fn protected_and_hyperlinked_tail_blanks_are_not_trimmed() {
     let mut linked = Terminal::new_headless(5, 8);
     linked.put_str("a \x1b]8;;https://example.com\x1b\\ \x1b]8;;\x1b\\  \r\nb");
     linked.resize(5, 2);
-    assert!(linked.screen().cell(1, 0).hyperlink.is_some());
+    assert!(linked.screen().cell(1, 0).hyperlink().is_some());
     assert_eq!(linked.row_text(2), "b ");
 }
 

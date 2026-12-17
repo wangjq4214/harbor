@@ -238,7 +238,7 @@ fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
             ]
             .into_iter()
             .flatten()
-            .chain(suffix_paint_chars(&cell.suffix))
+            .chain(suffix_paint_chars(cell.suffix()))
         })
 }
 
@@ -263,6 +263,7 @@ pub struct Text {
     cell_overlays: CellOverlays,
     ime_overlay: ImeOverlay,
     staging: Vec<TexturedVertex>,
+    requested_chars: Vec<char>,
     combined_damage: Vec<DirtyRange>,
     dirty: bool,
     rows: usize,
@@ -366,6 +367,7 @@ impl Text {
             ime_overlay: ImeOverlay::default(),
             vertex_buffer,
             staging: Vec::new(),
+            requested_chars: Vec::new(),
             combined_damage: Vec::new(),
             dirty: true,
             rows,
@@ -437,20 +439,35 @@ impl Text {
         chars
     }
 
-    fn collect_unique_chars_from_dirty(
+    fn collect_uncached_dirty_chars_into(
         snap: &TerminalSnapshot,
         dirty_ranges: &[DirtyRange],
-    ) -> Vec<char> {
-        let mut chars: Vec<char> = dirty_ranges
-            .iter()
-            .flat_map(|range| {
-                (range.start_col..range.end_col)
-                    .flat_map(move |col| paint_chars(snap.cell(range.row, col)))
-            })
-            .collect();
-        chars.sort_unstable();
-        chars.dedup();
-        chars
+        atlas: &GlyphAtlas,
+        out: &mut Vec<char>,
+    ) {
+        out.clear();
+        for range in dirty_ranges {
+            let row_cells = snap.row(range.row);
+            for cell in &row_cells[range.start_col..range.end_col] {
+                if cell.wide_continuation || cell.attrs.contains(CellAttrs::CONCEAL) {
+                    continue;
+                }
+                if (0x21..=0x7e).contains(&(cell.ch as u32))
+                    && cell.suffix().is_empty()
+                    && !cell.isolated_mark
+                {
+                    if atlas.glyph_by_char(cell.ch).is_none() {
+                        out.push(cell.ch);
+                    }
+                    continue;
+                }
+                out.extend(paint_chars(cell));
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
     }
 
     #[cfg(test)]
@@ -474,15 +491,21 @@ impl Text {
     ) {
         let (surf_w, surf_h) = viewport.surface_dimensions();
         verts.reserve((range.end_col - range.start_col) * 6);
-        for col in range.start_col..range.end_col {
-            let cell = snap.cell(range.row, col);
-            let idx = range.row * snap.cols + col;
-            if self.sequences.tile_cells.contains(&idx) {
+        let row_cells = snap.row(range.row);
+        let has_tiles = !self.sequences.tile_cells.is_empty();
+        let has_emojis = !self.sequences.emoji_cells.is_empty();
+        let row_base = range.row * snap.cols;
+        for (offset, cell) in row_cells[range.start_col..range.end_col].iter().enumerate() {
+            let col = range.start_col + offset;
+            let idx = row_base + col;
+            if has_tiles && self.sequences.tile_cells.contains(&idx) {
                 push_transparent_quad(verts);
                 continue;
             }
+            let is_ascii_ordinary =
+                (0x21..=0x7e).contains(&(cell.ch as u32)) && cell.suffix().is_empty();
             if cell.ch != ' '
-                && !super::box_drawing::is_box_drawing(cell.ch)
+                && (is_ascii_ordinary || !super::box_drawing::is_box_drawing(cell.ch))
                 && !cell.isolated_mark
                 && !cell.wide_continuation
                 && !cell.attrs.contains(CellAttrs::CONCEAL)
@@ -492,10 +515,16 @@ impl Text {
             {
                 let (cell_x, cell_y) = viewport.cell_pos(range.row, col);
                 let baseline = cell_y + self.metrics.ascent.ceil();
-                let assigned_width = self.metrics.cell_width * f32::from(cell.grid_width());
-                let is_icon =
-                    super::nerd_icons::contains(cell.ch) && !super::sequence::emoji_candidate(cell);
-                if self.sequences.emoji_cells.contains(&idx) || is_icon {
+                let grid_width = if cell.width == 1 && !cell.ch.is_ascii() {
+                    cell.grid_width()
+                } else {
+                    cell.width
+                };
+                let assigned_width = self.metrics.cell_width * f32::from(grid_width);
+                let is_icon = !is_ascii_ordinary
+                    && super::nerd_icons::contains(cell.ch)
+                    && !super::sequence::emoji_candidate(cell);
+                if (has_emojis && self.sequences.emoji_cells.contains(&idx)) || is_icon {
                     let bounds = harbor_text::TileBounds {
                         left: glyph.bearing_x,
                         top: self.metrics.ascent.ceil() as i32
@@ -670,11 +699,18 @@ impl Text {
         }
         let bytes_per_cell = 6 * std::mem::size_of::<TexturedVertex>();
 
-        let mut requested = if resized {
-            Self::collect_all_chars(snap)
+        let mut requested = std::mem::take(&mut self.requested_chars);
+        requested.clear();
+        if resized {
+            requested = Self::collect_all_chars(snap);
         } else {
-            Self::collect_unique_chars_from_dirty(snap, dirty_ranges)
-        };
+            Self::collect_uncached_dirty_chars_into(
+                snap,
+                dirty_ranges,
+                &self.atlas,
+                &mut requested,
+            );
+        }
         if let Some(preedit) = preedit {
             requested.extend(preedit.text.chars());
         }
@@ -688,6 +724,7 @@ impl Text {
                 }
                 active
             });
+        self.requested_chars = requested;
         let scalar_changed = result.evicted || !result.new_keys.is_empty();
         let projection_dirty = self.dirty || resized;
         self.apply_rasterize_result(gpu, result);
@@ -1006,17 +1043,17 @@ mod tests {
 
         cell.ch = ' ';
         assert!(paint_chars(&cell).next().is_none());
-        cell.suffix.push('\u{301}');
+        cell.push_suffix('\u{301}');
         assert_eq!(paint_chars(&cell).collect::<Vec<_>>(), ['\u{301}']);
     }
 
     #[test]
     fn paint_chars_streams_long_suffix_without_truncation() {
-        let cell = Cell {
+        let mut cell = Cell {
             ch: 'e',
-            suffix: "\u{301}".repeat(128),
             ..Cell::default()
         };
+        cell.set_suffix("\u{301}".repeat(128));
         let mut chars = paint_chars(&cell);
         assert_eq!(chars.next(), Some('e'));
         assert_eq!(chars.filter(|&ch| ch == '\u{301}').count(), 128);
@@ -1029,7 +1066,7 @@ mod tests {
                 ch: char::from_u32(scalar).unwrap(),
                 ..Cell::default()
             };
-            cell.suffix.push('\u{301}');
+            cell.push_suffix('\u{301}');
             assert_eq!(paint_chars(&cell).collect::<Vec<_>>(), ['\u{301}']);
             assert_eq!(cell.grid_width(), 1);
             assert_eq!(cell.raw_text(), format!("{}\u{301}", cell.ch));
@@ -1041,10 +1078,11 @@ mod tests {
     fn mixed_suffixes_collect_only_paintable_zero_width_scalars() {
         let mut cell = Cell {
             ch: 'e',
-            suffix: "\u{301}B\u{fe00}\u{fe0f}\u{200d}中\u{e0100}\u{e01ef}\u{327}\u{7}\u{200b}"
-                .into(),
             ..Cell::default()
         };
+        cell.set_suffix(
+            "\u{301}B\u{fe00}\u{fe0f}\u{200d}中\u{e0100}\u{e01ef}\u{327}\u{7}\u{200b}".into(),
+        );
         assert_eq!(
             paint_chars(&cell).collect::<Vec<_>>(),
             ['e', '\u{301}', '\u{327}', '\u{200b}']
@@ -1073,7 +1111,7 @@ mod tests {
             CellAttrs::default(),
             false,
         );
-        heart.suffix.push('\u{fe0f}');
+        heart.push_suffix('\u{fe0f}');
         heart.width = 2;
         assert_eq!(paint_chars(&heart).collect::<Vec<_>>(), ['♥']);
         assert_eq!(heart.raw_text(), "♥️");
@@ -1085,7 +1123,7 @@ mod tests {
             CellAttrs::default(),
             false,
         );
-        joined.suffix.push_str("\u{200d}💻");
+        joined.push_suffix_str("\u{200d}💻");
         assert_eq!(paint_chars(&joined).collect::<Vec<_>>(), ['👩']);
         assert_eq!(joined.raw_text(), "👩‍💻");
     }
@@ -1108,7 +1146,7 @@ mod tests {
             CellAttrs::default(),
             false,
         );
-        base.suffix.push('\u{0301}');
+        base.push_suffix('\u{0301}');
         let mut isolated = Cell::default();
         isolated.set(
             '\u{0301}',

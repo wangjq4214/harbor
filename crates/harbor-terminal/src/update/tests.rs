@@ -173,8 +173,8 @@ fn overflow_bookkeeping_refreshes_projection_without_semantic_invalidation_or_da
     let next = t.read_update(Instant::now());
     assert_eq!(old.snapshot.cells.shared_rows_with(&next.snapshot.cells), 2);
     assert_ne!(
-        old.snapshot.cells[0].text_overflow,
-        next.snapshot.cells[0].text_overflow
+        old.snapshot.cells[0].text_overflow(),
+        next.snapshot.cells[0].text_overflow()
     );
 }
 

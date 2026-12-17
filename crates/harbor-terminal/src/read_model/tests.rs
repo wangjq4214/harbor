@@ -78,7 +78,9 @@ fn subset_does_not_decode_or_copy_unrequested_history() {
     // Deliberately malformed/unbounded suffix outside the selected subset. A
     // full-history decoder would fail/clone it before returning the live subset.
     t.screen.cell_mut(0, 0).wide_continuation = true;
-    t.screen.cell_mut(0, 0).suffix = "\u{301}".repeat(200_000);
+    t.screen
+        .cell_mut(0, 0)
+        .set_suffix("\u{301}".repeat(200_000));
     t.put_str("\x1b[2;1Hok");
     let page = t
         .read_content(
@@ -231,7 +233,9 @@ fn hard_limits_and_oversized_units_have_explicit_non_looping_errors() {
     assert_eq!(text(&exact), "a\u{301}");
     assert_eq!(exact.copied_units, 1);
     assert!(exact.continuation.is_none());
-    t.screen.cell_mut(0, 0).suffix = "\u{301}".repeat(MAX_READ_PAYLOAD_BYTES);
+    t.screen
+        .cell_mut(0, 0)
+        .set_suffix("\u{301}".repeat(MAX_READ_PAYLOAD_BYTES));
     assert!(matches!(
         t.read_content(
             visible(1),

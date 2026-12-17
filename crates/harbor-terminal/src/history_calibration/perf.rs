@@ -93,7 +93,7 @@ fn calibration_text_unit_candidates() {
                         unit,
                         "{name} chunk={chunk} alt={alternate}"
                     );
-                    suffix_capacity = cell.suffix.capacity();
+                    suffix_capacity = cell.suffix_capacity();
                     // An independent following unit remains independent on this baseline.
                     let next_col = usize::from(cell.grid_width());
                     terminal.process_output(b"Z");

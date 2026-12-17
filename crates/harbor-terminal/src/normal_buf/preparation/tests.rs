@@ -13,19 +13,14 @@ fn fixture(with_suffix: bool) -> NormalBuf {
     for _ in 0..3 {
         for row in 0..2 {
             for col in 0..4 {
-                normal.write_meaningful_cell(
-                    row,
-                    col,
-                    Cell {
-                        ch: 'a',
-                        suffix: if with_suffix {
-                            "\u{301}".repeat(32)
-                        } else {
-                            String::new()
-                        },
-                        ..Cell::default()
-                    },
-                );
+                let mut cell = Cell {
+                    ch: 'a',
+                    ..Cell::default()
+                };
+                if with_suffix {
+                    cell.set_suffix("\u{301}".repeat(32));
+                }
+                normal.write_meaningful_cell(row, col, cell);
             }
         }
         normal.scroll_up_full_screen(1, Cell::default());
@@ -47,16 +42,17 @@ fn retention_and_rectangular_allocate_suffixes_only_once_in_final_storage() {
     let count = retained
         .retained_rows()
         .flat_map(|r| r.cells)
-        .filter(|c| !c.suffix.is_empty())
+        .filter(|c| !c.suffix().is_empty())
         .count();
     assert!(count > 0);
-    assert_eq!(cost.calls - plain_cost.calls, count);
+    // One Box<CellExtra> + one String buffer per retained cell with suffix.
+    assert_eq!(cost.calls - plain_cost.calls, count * 2);
     assert_eq!(source, before);
     for (old, new) in source.retained_rows().skip(2).zip(retained.retained_rows()) {
         assert_eq!(old.cells, new.cells);
         for (a, b) in old.cells.iter().zip(new.cells) {
-            if !a.suffix.is_empty() {
-                assert_ne!(a.suffix.as_ptr(), b.suffix.as_ptr());
+            if !a.suffix().is_empty() {
+                assert_ne!(a.suffix().as_ptr(), b.suffix().as_ptr());
             }
         }
     }
@@ -66,13 +62,13 @@ fn retention_and_rectangular_allocate_suffixes_only_once_in_final_storage() {
     let count = rect
         .retained_rows()
         .flat_map(|r| r.cells)
-        .filter(|c| !c.suffix.is_empty())
+        .filter(|c| !c.suffix().is_empty())
         .count();
     assert!(count > 0);
-    assert_eq!(cost.calls - plain_cost.calls, count);
+    assert_eq!(cost.calls - plain_cost.calls, count * 2);
     assert_eq!(source, before);
     drop(source);
-    assert_eq!(rect.cell(0, 0).suffix, "\u{301}".repeat(32));
+    assert_eq!(rect.cell(0, 0).suffix(), "\u{301}".repeat(32));
 }
 
 #[test]

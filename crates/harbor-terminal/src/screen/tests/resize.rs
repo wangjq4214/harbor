@@ -341,7 +341,7 @@ fn prepared_resize_retains_only_reachable_hyperlinks() {
     let mut screen = Screen::new(2, 8);
     screen.open_hyperlink("https://retained.example".into(), None);
     screen.write_char('R');
-    let retained_id = screen.cell(0, 0).hyperlink.unwrap();
+    let retained_id = screen.cell(0, 0).hyperlink().unwrap();
     screen.close_hyperlink();
     screen.open_hyperlink("https://stale.example".into(), None);
     screen.close_hyperlink();

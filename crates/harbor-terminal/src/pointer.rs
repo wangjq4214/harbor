@@ -559,7 +559,7 @@ impl PointerInteraction {
                 let hyperlink = screen
                     .cell_at_generation(cell.generation, cell.col)
                     .and_then(|pressed_cell| {
-                        pressed_cell.hyperlink.map(|hyperlink| HyperlinkPress {
+                        pressed_cell.hyperlink().map(|hyperlink| HyperlinkPress {
                             cell,
                             hyperlink,
                             pressed_cell: pressed_cell.clone(),

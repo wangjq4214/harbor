@@ -51,7 +51,7 @@ impl CellState {
     }
 
     fn fresh_fill(cell: &Cell) -> Self {
-        if cell.ch != ' ' || cell.wide_continuation || cell.hyperlink.is_some() {
+        if cell.ch != ' ' || cell.wide_continuation || cell.hyperlink().is_some() {
             Self::explicit(cell)
         } else {
             Self::erase(cell)
@@ -582,7 +582,17 @@ impl NormalBuf {
         let index = ring_row * self.cols + col;
         self.cells[index] = cell;
         self.cell_state[index] = state;
-        self.recompute_ring_row_extent(ring_row);
+        if state.is_meaningful() {
+            self.touch_ring_row(ring_row);
+            let meta = &mut self.row_metadata[ring_row];
+            if col + 1 > meta.meaningful_extent {
+                meta.meaningful_extent = col + 1;
+            }
+        } else if col + 1 >= self.row_metadata[ring_row].meaningful_extent {
+            self.recompute_ring_row_extent(ring_row);
+        } else {
+            self.touch_ring_row(ring_row);
+        }
         self.mark_range_dirty(display_row, col, col + 1);
     }
 
