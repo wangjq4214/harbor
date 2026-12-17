@@ -673,7 +673,7 @@ impl Screen {
     }
 
     pub fn backspace(&mut self) {
-        self.active.cursor.backspace(&self.active.normal);
+        self.active.cursor.backspace();
     }
 
     pub fn set_cursor_position(&mut self, row_1_based: usize, col_1_based: usize) {
@@ -961,6 +961,11 @@ impl Screen {
             .set_tab_stop(self.active.cursor.cursor.x);
     }
 
+    pub fn reset_tab_stops(&mut self) {
+        let cols = self.active.normal.cols();
+        self.active.pen_state.reset_tab_stops(cols);
+    }
+
     pub fn clear_tab_stops(&mut self, mode: usize) {
         self.active
             .pen_state
@@ -1072,29 +1077,32 @@ impl Screen {
 
     pub fn horizontal_tab(&mut self) {
         self.active.cursor.clear_pending_wrap();
-        let right_limit = if self.active.cursor.margins.enabled {
+        let last_col = self.active.normal.cols().saturating_sub(1);
+        let right_limit = if self.active.cursor.margins.enabled
+            && self.active.cursor.cursor.x <= self.active.cursor.margins.right
+        {
             self.active.cursor.margins.right
         } else {
-            self.active.normal.cols()
+            last_col
         };
         let mut target = right_limit;
         for col in (self.active.cursor.cursor.x + 1)..=right_limit {
-            if col < self.active.pen_state.tab_stops.0.len()
-                && self.active.pen_state.tab_stops.0[col]
+            if self
+                .active
+                .pen_state
+                .tab_stops
+                .0
+                .get(col)
+                .copied()
+                .unwrap_or(false)
             {
                 target = col;
                 break;
             }
         }
         if target > self.active.cursor.cursor.x {
-            let spaces = target - self.active.cursor.cursor.x;
-            self.edit_cells(|pen_state, normal, cursor| {
-                for _ in 0..spaces {
-                    CellWriter::write_internal_char(pen_state, normal, cursor, ' ');
-                }
-            });
+            self.active.cursor.cursor.x = target;
         }
-        self.active.cursor.clear_pending_wrap();
     }
 
     /// Moves forward over `steps` tab stops without changing any cells.

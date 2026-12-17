@@ -159,7 +159,59 @@ fn backspace_on_double_width_character_is_non_destructive() {
     terminal.put_str("中\u{8}");
 
     assert_eq!(terminal.row_text(0), "中   ");
+    assert_cursor(&terminal, (1, 0));
+
+    terminal.put_str("\u{8}");
+
+    assert_eq!(terminal.row_text(0), "中   ");
     assert_cursor(&terminal, (0, 0));
+}
+
+#[test]
+fn backspace_erases_single_cjk_character_without_corrupting_preceding_text_or_prompt() {
+    let mut terminal = Terminal::new_headless(1, 10);
+
+    terminal.put_str("> 你好");
+    assert_cursor(&terminal, (6, 0));
+
+    terminal.put_str("\u{8}\u{8}  \u{8}\u{8}");
+    assert_eq!(terminal.row_text(0), "> 你       ");
+    assert_cursor(&terminal, (4, 0));
+
+    terminal.put_str("\u{8}\u{8}  \u{8}\u{8}");
+    assert_eq!(terminal.row_text(0), ">         ");
+    assert_cursor(&terminal, (2, 0));
+}
+
+#[test]
+fn horizontal_tab_preserves_existing_cells_and_does_not_dirty_skipped_range() {
+    let mut terminal = Terminal::new_headless(1, 12);
+
+    terminal.put_str("▀▄█▀▄█");
+    let baseline = terminal.read_update(Instant::now());
+    assert!(terminal.acknowledge_update(&baseline));
+    assert!(terminal.screen().dirty_ranges().is_empty());
+
+    terminal.put_str("\r\tX");
+    assert_eq!(terminal.row_text(0), "▀▄█▀▄█  X   ");
+    assert_cursor(&terminal, (9, 0));
+
+    let dirty = terminal.screen().dirty_ranges();
+    assert!(
+        dirty.iter().all(|r| r.row == 0 && r.start_col >= 8),
+        "skipped cells 0..8 must not be marked dirty: {dirty:?}"
+    );
+}
+
+#[test]
+fn decst8c_resets_tab_stops_to_every_eight_columns() {
+    let mut terminal = Terminal::new_headless(1, 20);
+
+    terminal.put_str("\x1b[3g\r\t");
+    assert_cursor(&terminal, (19, 0));
+
+    terminal.put_str("\x1b[?5W\r\t");
+    assert_cursor(&terminal, (8, 0));
 }
 
 #[test]

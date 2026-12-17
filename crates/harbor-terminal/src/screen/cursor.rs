@@ -542,17 +542,15 @@ impl CursorEngine {
         };
     }
 
-    /// VT non-destructive backspace: move cursor left, skipping wide-continuation cells.
-    pub(crate) fn backspace(&mut self, normal: &NormalBuf) {
+    /// VT non-destructive backspace: move cursor left by one column.
+    pub(crate) fn backspace(&mut self) {
         self.clear_pending_wrap();
-        if self.cursor.x == 0 {
-            return;
-        }
-        self.cursor.x -= 1;
-
-        if normal.cell(self.cursor.y, self.cursor.x).wide_continuation && self.cursor.x > 0 {
-            self.cursor.x -= 1;
-        }
+        let limit = if self.margins.enabled && self.margins.contains(self.cursor.x) {
+            self.margins.left
+        } else {
+            0
+        };
+        self.cursor.x = self.cursor.x.saturating_sub(1).max(limit);
     }
 
     // ── scroll region / margins ───────────────────────────────────
