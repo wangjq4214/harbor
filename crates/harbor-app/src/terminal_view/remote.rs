@@ -43,8 +43,10 @@ impl RemoteTerminalState {
         let ordinary_present_eligible = proj.frame_demand.ordinary_present_eligible;
         let blinking = self.focused && proj.snapshot.cursor_visible && proj.snapshot.cursor_blink;
         let blink_visible = self.blink_visible_at(now);
-        let blink_phase_changed =
-            blinking && self.last_blink_visible.is_some_and(|prev| prev != blink_visible);
+        let blink_phase_changed = blinking
+            && self
+                .last_blink_visible
+                .is_some_and(|prev| prev != blink_visible);
         let redraw_now = ordinary_present_eligible
             && (self.dirty || self.blink.pending_redraw() || blink_phase_changed);
         ExternalScheduleDemand {
