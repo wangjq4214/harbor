@@ -211,7 +211,11 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 - **Definition:** Terminal-only color scheme independent of `Application Appearance Mode`; theme changes must not recolor chrome, buttons, or rail ([ADR 0058](./adr/0058-terminal-themes-separate-from-application-appearance.md)).
 
 ### Application Appearance Mode
-- **Definition:** Application-wide day/night (light/dark) mode boundary separate from `Terminal Theme` and compositor tint; defaults/switching UI remain unspecified ([ADR 0058](./adr/0058-terminal-themes-separate-from-application-appearance.md)).
+- **Definition:** Application-wide chrome and overlay appearance boundary separate from `Terminal Theme` and compositor tint: built-in presets (`system` default, `dark`, `light`, `high-contrast`), Windows accessibility fallbacks (`reduced_transparency`, `reduced_motion`, high-contrast auto-detection with explicit overrides), live `[appearance]` TOML reload, and non-persisting runtime `Command Palette` overrides ([ADR 0058](./adr/0058-terminal-themes-separate-from-application-appearance.md), [ADR 0070](./adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0121](./adr/0121-application-appearance-presets-and-accessibility-fallbacks.md)).
+- **Relationships:**
+  - references Native Glass Material
+  - references Windows Acrylic Backdrop
+  - references Command Palette
 
 ### Harbor Server
 - **Definition:** Resident Windows background daemon (`harbor-server.exe`) owning `harbor-pty` child processes, VT parsing, `harbor-terminal` screen/scrollback state, `TabManager` tab/pane topology, config watching/reload, and `System Tray Host`, persisting across frontend window close until explicitly exited ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).
