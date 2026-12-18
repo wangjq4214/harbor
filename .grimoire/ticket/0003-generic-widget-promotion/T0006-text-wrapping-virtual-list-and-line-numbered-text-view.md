@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0006
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R9)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,10 +31,10 @@ Expose reusable measured-advance text wrapping/measurement helpers (shared with 
 
 ## Acceptance
 
-- [ ] `VirtualList` renders only the visible item slice (plus overscan) for large item counts and updates cleanly on `ScrollController` scroll events.
-- [ ] `LineNumberedTextView` handles proportional ASCII/CJK wrapping, zero-width combining marks, oversized single glyphs, continuation rows without line numbers, right-aligned digit-width gutter, and cache invalidation on `prepare_text_geometry`.
-- [ ] `confirmation/preview.rs` delegates to `LineNumberedTextView` without duplicating `AdvanceTable`/wrap-cache logic, passes all existing preview and confirmation tests, and preserves the 2-clip GPU budget (`HARBOR_TEST_GPU=dx12-warp` passes).
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `VirtualList` renders only the visible item slice (plus overscan) for large item counts and updates cleanly on `ScrollController` scroll events.
+- [x] `LineNumberedTextView` handles proportional ASCII/CJK wrapping, zero-width combining marks, oversized single glyphs, continuation rows without line numbers, right-aligned digit-width gutter, and cache invalidation on `prepare_text_geometry`.
+- [x] `confirmation/preview.rs` delegates to `LineNumberedTextView` without duplicating `AdvanceTable`/wrap-cache logic, passes all existing preview and confirmation tests, and preserves the 2-clip GPU budget (`HARBOR_TEST_GPU=dx12-warp` passes).
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

@@ -67,10 +67,10 @@ pub use widgets::{
     ConstrainedBox, DEFAULT_SCROLL_LINE_STEP, Disclosure, Expanded, ExternalSurface, Flex,
     FlexOptions, Flexible, Focus, FocusHandle, FocusScope, FormField, Icon, IconButton,
     InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback, LayoutObserver,
-    MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay, MouseRegion,
-    NotificationCard, OverlayAnchor, PointerListener, Portal, Row, ScrollController, ScrollMetrics,
-    ScrollView, SelectableText, Separator, ShortcutBadge, ShortcutMap, Spacer, SplitAxis,
-    SplitController, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip,
+    LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay,
+    MouseRegion, NotificationCard, OverlayAnchor, PointerListener, Portal, Row, ScrollController,
+    ScrollMetrics, ScrollView, SelectableText, Separator, ShortcutBadge, ShortcutMap, Spacer,
+    SplitAxis, SplitController, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip, VirtualList,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};
