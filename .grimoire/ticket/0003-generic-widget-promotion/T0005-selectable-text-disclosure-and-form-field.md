@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R7, R8, R11-FormField)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,11 +33,11 @@ Promote `SelectableText`, `Disclosure`, and `FormField` into `harbor-widget` to 
 
 ## Acceptance
 
-- [ ] `SelectableText` allows text selection/copy while staying read-only and updating displayed text when rebuilt with new content.
-- [ ] `Disclosure` supports both controlled and uncontrolled toggle states and hides/unmounts body content when collapsed.
-- [ ] `FormField` renders label, input child, and optional helper/error caption with validated spacing.
-- [ ] `quick_save.rs`, `group_popup.rs`, and `tab_rail.rs` migrate to the new widgets with all `quick_save`, `tab_groups`, and `tabs` tests passing.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `SelectableText` allows text selection/copy while staying read-only and updating displayed text when rebuilt with new content.
+- [x] `Disclosure` supports both controlled and uncontrolled toggle states and hides/unmounts body content when collapsed.
+- [x] `FormField` renders label, input child, and optional helper/error caption with validated spacing.
+- [x] `quick_save.rs`, `group_popup.rs`, and `tab_rail.rs` migrate to the new widgets with all `quick_save`, `tab_groups`, and `tabs` tests passing.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

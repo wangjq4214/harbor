@@ -14,8 +14,8 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, FocusScope, KeyChord,
-    LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, FocusScope, FormField,
+    KeyChord, LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator,
     ShortcutMap, SizedBox, TextField,
     input::event::{Key, Modifiers},
     layout::{Point, Size},
@@ -279,26 +279,24 @@ pub(crate) fn render_group_editor(
                                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                                 .gap(design::FIELD_GAP) => {
                                 design::text_with_tokens(title, TextRole::Title, &tokens);
-                                Column::new()
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                    .gap(design::LABEL_GAP) => {
-                                    design::text_with_tokens("Group name", TextRole::Label, &tokens);
+                                FormField::new(design::text_with_tokens("Group name", TextRole::Label, &tokens))
+                                    .gap(design::LABEL_GAP)
+                                    .expect("valid label gap") => {
                                     ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
                                         name_field.keyed(format!("group-editor-name-{generation}"));
                                     }
                                 }
-                                Column::new()
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                    .gap(design::LABEL_GAP) => {
-                                    design::text_with_tokens("Default directory", TextRole::Label, &tokens);
-                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
-                                    }
-                                    design::text_with_tokens(
+                                FormField::new(design::text_with_tokens("Default directory", TextRole::Label, &tokens))
+                                    .gap(design::LABEL_GAP)
+                                    .expect("valid label gap")
+                                    .supporting(design::text_with_tokens(
                                         "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
                                         TextRole::Supporting,
                                         &tokens,
-                                    );
+                                    )) => {
+                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
+                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
+                                    }
                                 }
                                 if is_create {
                                     Checkbox::new("Persist group across restarts", persistent)

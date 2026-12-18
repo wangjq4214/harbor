@@ -12,9 +12,10 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher,
-    Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
-    LayoutObserver, LucideIcon, PointerListener, Row, ScrollView, Separator, SizedBox, Stack,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
+    Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState,
+    InteractiveRegion, LayoutObserver, LucideIcon, PointerListener, Row, ScrollView, Separator,
+    SizedBox, Stack,
     input::{
         event::{PointerButton, PointerPhase},
         event_ctx::EventHandled,
@@ -220,37 +221,43 @@ fn group_section(
     let compact = presentation == RailPresentation::Compact;
     let indent = if compact { 4.0 } else { 10.0 };
 
+    let header = group_header_row(
+        cx,
+        group,
+        any_unread,
+        any_active,
+        rolled_status,
+        presentation,
+        drag_visual,
+        controller,
+        dispatcher.clone(),
+        tokens,
+    );
     harbor_widget::view! {
-        Column::with_options(FlexOptions {
-            gap: 2.0,
-            cross_axis_alignment: CrossAxisAlignment::Stretch,
-            ..Default::default()
-        })
-        .expect("valid group column")
-        .keyed(format!("tab-group-section-{}", group.id)) => {
-            group_header_row(
-                cx,
-                group,
-                any_unread,
-                any_active,
-                rolled_status,
-                presentation,
-                drag_visual,
-                controller,
-                dispatcher.clone(),
-                tokens,
-            );
-            if !group.collapsed {
-                for member in members {
-                    Padding::new(Insets {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: indent,
-                    })
-                    .expect("valid indent")
-                    .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
-                        tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
+        Disclosure::new("")
+            .header(header)
+            .open(!group.collapsed)
+            .gap(2.0)
+            .expect("valid group column gap")
+            .keyed(format!("tab-group-section-{}", group.id)) => {
+            if !members.is_empty() {
+                Column::with_options(FlexOptions {
+                    gap: 2.0,
+                    cross_axis_alignment: CrossAxisAlignment::Stretch,
+                    ..Default::default()
+                })
+                .expect("valid group members column") => {
+                    for member in members {
+                        Padding::new(Insets {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: indent,
+                        })
+                        .expect("valid indent")
+                        .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
+                            tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
+                        }
                     }
                 }
             }
