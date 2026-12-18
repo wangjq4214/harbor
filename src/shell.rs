@@ -287,6 +287,14 @@ impl ActiveSession {
             combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
         }
 
+        let (drag_changed, drag_deadline) = self.remote.workspace_ui.advance_tab_drag(now);
+        if drag_changed && let Some(wait) = self.main_host.request_frame().wait {
+            combined_flow = combined_flow.arbitrate(wait);
+        }
+        if let Some(deadline) = drag_deadline {
+            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+        }
+
         if let Some(deadline) = self.startup_retry_deadline {
             if now >= deadline {
                 self.startup_retry_deadline = None;

@@ -383,3 +383,321 @@ fn command_palette_exposes_group_commands_with_source_aware_availability() {
         assert!(command_availability(AppCommand::Group(cmd), &grouped, ctx).is_ok());
     }
 }
+
+fn drag_press(runtime: &mut Runtime, point: Point) {
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        point,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.update(Instant::now());
+}
+
+fn drag_move(runtime: &mut Runtime, point: Point) {
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        point,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.update(Instant::now());
+}
+
+fn drag_release(runtime: &mut Runtime, point: Point) {
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        point,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.update(Instant::now());
+}
+
+fn rect_point(rect: Rect, rel_x: f32, rel_y: f32) -> Point {
+    Point::new(
+        rect.min.x + (rect.max.x - rect.min.x) * rel_x,
+        rect.min.y + (rect.max.y - rect.min.y) * rel_y,
+    )
+}
+
+#[test]
+fn tab_drag_distinguishes_normal_click_from_reorder_and_in_group_reorder() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    let g1 = TabGroupId(1);
+    let snapshots = vec![
+        grouped_snapshot(1, None, true, false),
+        grouped_snapshot(2, None, false, false),
+        grouped_snapshot(3, Some(1), false, false),
+        grouped_snapshot(4, Some(1), false, false),
+    ];
+    let groups = vec![TabGroupSnapshot {
+        id: g1,
+        name: "Repo".to_owned(),
+        collapsed: false,
+        persistent: false,
+        default_directory: None,
+    }];
+    let rail_order = vec![
+        RailItem::Tab(TabId(1)),
+        RailItem::Tab(TabId(2)),
+        RailItem::Group(g1),
+    ];
+    ui.sync_remote_panes(
+        snapshots,
+        groups,
+        rail_order,
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+        1200.0,
+    );
+
+    let mut rt = mount(ui.clone(), 1200, 720);
+    let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+    let tab2_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+    let tab3_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(3)));
+    let tab4_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(4)));
+
+    // 1. Small movement (< 6dp) acts as normal click (Activate), not drag.
+    let t2_start = rect_point(tab2_rect, 0.35, 0.5);
+    drag_press(&mut rt, t2_start);
+    drag_move(&mut rt, Point::new(t2_start.x, t2_start.y + 3.0));
+    drag_release(&mut rt, Point::new(t2_start.x, t2_start.y + 3.0));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Tab(TabCommand::Activate(TabId(2)))
+    );
+    assert!(!ui.tabs().drag().is_dragging());
+
+    // 2. Drag ungrouped tab 1 below tab 2's bottom edge -> UngroupedInsert { index: 1 }.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.9));
+    assert!(ui.tabs().drag().is_dragging());
+    drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.9));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveTab {
+            tab_id: TabId(1),
+            group_id: None,
+            index: Some(1),
+        })
+    );
+
+    // 3. Drag grouped tab 3 below sibling tab 4 -> GroupInsert { group_id: Some(g1), index: Some(1) }.
+    drag_press(&mut rt, rect_point(tab3_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab4_rect, 0.35, 0.85));
+    drag_release(&mut rt, rect_point(tab4_rect, 0.35, 0.85));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveTab {
+            tab_id: TabId(3),
+            group_id: Some(g1),
+            index: Some(1),
+        })
+    );
+
+    // 4. Subsequent normal click on dragged tab 1 activates it cleanly (capture handoff cancelled child).
+    click(
+        &mut rt,
+        rect_point(tab1_rect, 0.35, 0.5),
+        PointerButton::Left,
+    );
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Tab(TabCommand::Activate(TabId(1)))
+    );
+}
+
+#[test]
+fn tab_drag_moves_into_group_header_and_out_to_ungrouped() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    let g1 = TabGroupId(1);
+    let snapshots = vec![
+        grouped_snapshot(1, None, true, false),
+        grouped_snapshot(2, Some(1), false, false),
+    ];
+    let groups = vec![TabGroupSnapshot {
+        id: g1,
+        name: "Repo".to_owned(),
+        collapsed: false,
+        persistent: false,
+        default_directory: None,
+    }];
+    let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)];
+    ui.sync_remote_panes(
+        snapshots,
+        groups,
+        rail_order,
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+
+    let mut rt = mount(ui.clone(), 1200, 720);
+    let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+    let tab2_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+    let g1_header_rect = find_keyed_rect(&rt, &format!("tab-group-header-{g1}"));
+
+    // Drag ungrouped tab 1 onto group header 1 -> MoveTab into g1 with index: None.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(g1_header_rect, 0.35, 0.5));
+    drag_release(&mut rt, rect_point(g1_header_rect, 0.35, 0.5));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveTab {
+            tab_id: TabId(1),
+            group_id: Some(g1),
+            index: None,
+        })
+    );
+
+    // Drag grouped tab 2 onto ungrouped tab 1's top edge -> MoveTab to ungrouped index 0.
+    drag_press(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab1_rect, 0.35, 0.2));
+    drag_release(&mut rt, rect_point(tab1_rect, 0.35, 0.2));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveTab {
+            tab_id: TabId(2),
+            group_id: None,
+            index: Some(0),
+        })
+    );
+}
+
+#[test]
+fn tab_drag_dwell_switches_between_reorder_and_hover_to_group() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    let snapshots = vec![
+        grouped_snapshot(1, None, true, false),
+        grouped_snapshot(2, None, false, false),
+    ];
+    let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))];
+    ui.sync_remote_panes(
+        snapshots,
+        Vec::new(),
+        rail_order,
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+
+    let mut rt = mount(ui.clone(), 1200, 720);
+    let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+    let tab2_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+
+    // Immediate release inside tab 2's center band (< 350ms dwell) emits MoveTab (reorder), not CreateFromTabs.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+    assert!(
+        matches!(
+            *ui.tabs().drag().visual().read(),
+            Some(harbor_app::tab_drag::TabDragVisual {
+                target: harbor_app::tab_drag::TabDropTarget::UngroupedInsert { .. },
+                ..
+            })
+        ),
+        "before dwell expires, visual stays an insertion reorder target"
+    );
+    drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveTab {
+            tab_id: TabId(1),
+            group_id: None,
+            ..
+        })
+    ));
+
+    // Dwell past threshold promotes visual to MergeWithTab and release emits CreateFromTabs.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+    let (changed, next_deadline) = ui.advance_tab_drag(
+        Instant::now()
+            + harbor_app::tab_drag::HOVER_MERGE_DWELL
+            + std::time::Duration::from_millis(25),
+    );
+    assert!(changed);
+    assert!(next_deadline.is_none());
+    assert_eq!(
+        ui.tabs().drag().visual().read().map(|v| v.target),
+        Some(harbor_app::tab_drag::TabDropTarget::MergeWithTab {
+            target_tab: TabId(2),
+        })
+    );
+    rt.update(Instant::now());
+
+    drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::CreateFromTabs {
+            dragged_tab: TabId(1),
+            target_tab: TabId(2),
+        })
+    );
+}
+
+#[test]
+fn tab_drag_cancels_on_escape_and_window_deactivation_without_emitting() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    let snapshots = vec![
+        grouped_snapshot(1, None, true, false),
+        grouped_snapshot(2, None, false, false),
+    ];
+    let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))];
+    ui.sync_remote_panes(
+        snapshots,
+        Vec::new(),
+        rail_order,
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+
+    let mut rt = mount(ui.clone(), 1200, 720);
+    rt.request_focus(&ui.terminal_focus());
+    rt.update(Instant::now());
+    let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+    let tab2_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+
+    // 1. Escape cancels active drag even while terminal focus is active.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
+    assert!(ui.tabs().drag().is_dragging());
+    key_tap(&mut rt, Key::Escape);
+    assert!(!ui.tabs().drag().is_dragging());
+    assert!(ui.tabs().drag().visual().read().is_none());
+    drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
+    assert!(ui.drain_actions().is_empty());
+
+    // 2. Window deactivation cancels active drag cleanly.
+    drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
+    assert!(ui.tabs().drag().is_dragging());
+    ui.set_window_active(false);
+    rt.update(Instant::now());
+    assert!(!ui.tabs().drag().is_dragging());
+    assert!(ui.tabs().drag().visual().read().is_none());
+    drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
+    assert!(ui.drain_actions().is_empty());
+}

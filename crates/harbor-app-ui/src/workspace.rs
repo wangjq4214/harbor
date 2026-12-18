@@ -15,8 +15,9 @@ use harbor_app::{
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, ComponentExt as _, Expanded, Focus, FocusScope, Row, ShortcutMap,
-    SplitPane, ThemeProvider,
+    ActionHandler, ActionOutcome, ComponentExt as _, Expanded, Focus, FocusScope, KeyChord, Row,
+    ShortcutMap, SplitPane, ThemeProvider,
+    input::event::{Key, Modifiers},
     scene::primitive::Color,
     view::{BuildCx, Component, View},
     widgets::{padding::Padding, stack::Stack},
@@ -104,6 +105,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let popups = state.popups.clone();
     let notices = state.notices.clone();
     let bindings_owned = bindings.clone();
+    let drag = controller.tabs().drag().clone();
     harbor_widget::view! {
         ThemeProvider::new(root_theme).expect("valid product root theme") => {
             move |cx: &mut BuildCx| {
@@ -130,28 +132,42 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                 let disconnect_overlay = disconnect_reason.as_ref().map(|reason| {
                     crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
                 });
+                let drag_for_cancel = drag.clone();
                 harbor_widget::view! { Stack::new() => {
                     root.clone() => {
-                        FocusScope::new() => {
-                            actions.clone() => {
-                                shortcuts.clone() => {
-                                    Row::new() => {
-                                        tab_rail(
-                                            cx,
-                                            &tab_state,
-                                            controller.tabs(),
-                                            dispatcher.clone(),
-                                            resolved_appearance,
-                                        );
-                                        terminal_panel(
-                                            cx,
-                                            &controller,
-                                            active_bridge.clone(),
-                                            tab_state.layout.as_ref(),
-                                            &popups,
-                                            &bindings_owned,
-                                            resolved_appearance,
-                                        );
+                        ActionHandler::new(move |_: CancelTabDragAction| {
+                            if drag_for_cancel.cancel() {
+                                ActionOutcome::Consumed
+                            } else {
+                                ActionOutcome::PassThrough
+                            }
+                        }) => {
+                            ShortcutMap::new().bind(
+                                KeyChord::new(Key::Escape, Modifiers::default()),
+                                CancelTabDragAction,
+                            ) => {
+                                FocusScope::new() => {
+                                    actions.clone() => {
+                                        shortcuts.clone() => {
+                                            Row::new() => {
+                                                tab_rail(
+                                                    cx,
+                                                    &tab_state,
+                                                    controller.tabs(),
+                                                    dispatcher.clone(),
+                                                    resolved_appearance,
+                                                );
+                                                terminal_panel(
+                                                    cx,
+                                                    &controller,
+                                                    active_bridge.clone(),
+                                                    tab_state.layout.as_ref(),
+                                                    &popups,
+                                                    &bindings_owned,
+                                                    resolved_appearance,
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -349,3 +365,6 @@ fn command_outcome(command: AppCommand, bridge: &TerminalWidgetBridge) -> Action
         _ => ActionOutcome::Consumed,
     }
 }
+
+#[derive(Clone, Copy)]
+struct CancelTabDragAction;

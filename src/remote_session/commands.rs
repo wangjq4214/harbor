@@ -265,6 +265,31 @@ impl RemoteSessionCoordinator {
                             );
                         }
                     }
+                    TabGroupCommand::MoveTab {
+                        tab_id,
+                        group_id,
+                        index,
+                    } => {
+                        self.ipc
+                            .send(&ClientMessage::GroupAction(GroupActionDto::MoveTab {
+                                tab_id: TabIdDto(tab_id.0),
+                                group_id: group_id.map(|id| GroupIdDto(id.0)),
+                                index,
+                            }));
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                    TabGroupCommand::CreateFromTabs {
+                        dragged_tab,
+                        target_tab,
+                    } => {
+                        self.ipc.send(&ClientMessage::GroupAction(
+                            GroupActionDto::CreateFromTabs {
+                                dragged_tab: TabIdDto(dragged_tab.0),
+                                target_tab: TabIdDto(target_tab.0),
+                            },
+                        ));
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
                     TabGroupCommand::CommitEditor => {
                         if let CommandSource::Popup { generation } = request.source
                             && let Some(submission) =

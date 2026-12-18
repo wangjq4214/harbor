@@ -13,6 +13,7 @@ pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};
 mod search;
 pub use search::SearchCommandOutcome;
 pub mod pane_layout;
+pub mod tab_drag;
 pub mod tab_manager;
 pub mod tab_view;
 mod terminal_commands;

@@ -1,8 +1,11 @@
 //! Tab rail presentation and tab-specific controls.
 
+use std::time::Instant;
+
 use crate::appearance::design_system::{self as design, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
+    tab_drag::{TabDragVisual, TabDropTarget},
     tab_manager::{CommandStatus, RailItem, TabGroupId, TabGroupSnapshot, TabSnapshot},
     tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
@@ -11,9 +14,14 @@ use harbor_widget::{
     Align, Alignment2D, Axis, Border, BorderRadius, BoxDecoration, ClipBehavior, Column,
     ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
     DecoratedBox, Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
-    InteractionState, InteractiveRegion, LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
-    layout::Size,
-    scene::primitive::Color,
+    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, PointerListener, Row,
+    ScrollView, Separator, SizedBox, Stack,
+    input::{
+        event::{PointerButton, PointerPhase},
+        event_ctx::EventHandled,
+    },
+    layout::{Point, Rect, Size},
+    scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
     widgets::{Tooltip, padding::Padding, text_label::TextLabel},
 };
@@ -25,6 +33,8 @@ pub(crate) fn tab_rail(
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
 ) -> View {
+    cx.track(controller.drag().visual());
+    let drag_visual = *controller.drag().visual().read();
     let tokens = ProductTokens::resolve(appearance);
     let compact = state.presentation == RailPresentation::Compact;
     let actions = [
@@ -55,22 +65,25 @@ pub(crate) fn tab_rail(
         cross_axis_alignment: CrossAxisAlignment::Center,
         ..Default::default()
     };
+    let drag_listener = rail_drag_listener(controller.clone(), dispatcher.clone(), tokens.accent);
     harbor_widget::view! { SizedBox::width(state.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
-                ScrollView::new().controller(controller.scroll().clone()) => {
-                    Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
-                        Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
-                            for item in state.rail_order.iter() {
-                                match *item {
-                                    RailItem::Tab(tab_id) => {
-                                        if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
-                                            tab_row(cx, snapshot, state.presentation, controller, dispatcher.clone(), &tokens);
+                drag_listener => {
+                    ScrollView::new().controller(controller.scroll().clone()) => {
+                        Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
+                            Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
+                                for item in state.rail_order.iter() {
+                                    match *item {
+                                        RailItem::Tab(tab_id) => {
+                                            if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
+                                                tab_row(cx, snapshot, state.presentation, drag_visual, controller, dispatcher.clone(), &tokens);
+                                            }
                                         }
-                                    }
-                                    RailItem::Group(group_id) => {
-                                        if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
-                                            group_section(cx, group, &state.snapshots, state.presentation, controller, dispatcher.clone(), &tokens);
+                                        RailItem::Group(group_id) => {
+                                            if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
+                                                group_section(cx, group, &state.snapshots, state.presentation, drag_visual, controller, dispatcher.clone(), &tokens);
+                                            }
                                         }
                                     }
                                 }
@@ -96,6 +109,7 @@ fn tab_row(
     cx: &mut BuildCx,
     snapshot: &TabSnapshot,
     presentation: RailPresentation,
+    drag_visual: Option<TabDragVisual>,
     controller: &TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
@@ -111,8 +125,25 @@ fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
-    let style = rail_style(cx, compact, tokens);
+    let is_merge_target =
+        drag_visual.is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id });
+    let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
+    let mut style = rail_style(cx, compact, tokens);
+    if is_merge_target {
+        style.border_width = 2.0;
+        style.normal.background = Color {
+            a: 0.18,
+            ..tokens.accent
+        };
+        style.normal.border = tokens.accent;
+        style.hovered = style.normal;
+        style.pressed = style.normal;
+    } else if is_dragged {
+        style.normal.foreground.a *= 0.55;
+        style.selected.foreground.a *= 0.55;
+    }
     let tokens_copy = *tokens;
+    let drag_for_obs = controller.drag().clone();
     let region = InteractiveRegion::new()
         .style(style.clone()).expect("valid control style")
         .selected(snapshot.active)
@@ -165,15 +196,17 @@ fn tab_row(
             }
         });
     Tooltip::new(snapshot.title.clone())
-        .child(region)
+        .child(LayoutObserver::new(move |rect| drag_for_obs.set_tab_rect(id, rect)).child(region))
         .keyed(format!("terminal-tab-{id}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn group_section(
     cx: &mut BuildCx,
     group: &TabGroupSnapshot,
     snapshots: &[TabSnapshot],
     presentation: RailPresentation,
+    drag_visual: Option<TabDragVisual>,
     controller: &TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
@@ -203,6 +236,7 @@ fn group_section(
                 any_active,
                 rolled_status,
                 presentation,
+                drag_visual,
                 controller,
                 dispatcher.clone(),
                 tokens,
@@ -217,7 +251,7 @@ fn group_section(
                     })
                     .expect("valid indent")
                     .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
-                        tab_row(cx, member, presentation, controller, dispatcher.clone(), tokens);
+                        tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
                     }
                 }
             }
@@ -233,6 +267,7 @@ fn group_header_row(
     any_active: bool,
     rolled_status: Option<CommandStatus>,
     presentation: RailPresentation,
+    drag_visual: Option<TabDragVisual>,
     controller: &TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
@@ -252,8 +287,26 @@ fn group_header_row(
         tooltip.push_str(" (persisted)");
     }
 
-    let style = group_header_style(cx, compact, tokens);
+    let is_drop_target = drag_visual.is_some_and(|v| {
+        matches!(
+            v.target,
+            TabDropTarget::GroupInsert {
+                group_id,
+                index: None
+            } if group_id == gid
+        )
+    });
+    let mut style = group_header_style(cx, compact, tokens);
+    if is_drop_target {
+        style.border_width = 1.5;
+        style.normal.background = Color {
+            a: 0.16,
+            ..tokens.accent
+        };
+        style.normal.border = tokens.accent;
+    }
     let tokens_copy = *tokens;
+    let drag_for_obs = controller.drag().clone();
     let toggle_dispatcher = dispatcher.clone();
     let menu_dispatcher = dispatcher.clone();
     let add_dispatcher = dispatcher;
@@ -363,7 +416,10 @@ fn group_header_row(
     });
 
     Tooltip::new(tooltip)
-        .child(region)
+        .child(
+            LayoutObserver::new(move |rect| drag_for_obs.set_group_header_rect(gid, rect))
+                .child(region),
+        )
         .keyed(format!("tab-group-header-{gid}"))
 }
 
@@ -439,6 +495,135 @@ fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
     } else {
         None
     }
+}
+
+fn rail_drag_listener(
+    controller: TabUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    accent_color: Color,
+) -> PointerListener {
+    let pointer_controller = controller.clone();
+    let paint_controller = controller;
+    PointerListener::new()
+        .on_pointer(move |pointer, ctx, _rect| {
+            let drag = pointer_controller.drag();
+            match pointer.phase {
+                PointerPhase::Down
+                    if pointer.button == PointerButton::Left && !ctx.is_capture_phase() =>
+                {
+                    if drag.take_captured_pointer(pointer.pointer_id) {
+                        ctx.release_pointer(pointer.pointer_id);
+                    }
+                    EventHandled::Ignored
+                }
+                PointerPhase::Down
+                    if pointer.button == PointerButton::Left && ctx.is_capture_phase() =>
+                {
+                    let state = pointer_controller.state().read().clone();
+                    if let Some((tab_id, tab_rect, is_ungrouped)) =
+                        drag.tab_at_point(pointer.position, &state)
+                    {
+                        let in_close_zone = state.presentation == RailPresentation::Expanded
+                            && pointer.position.x >= tab_rect.max.x - 28.0;
+                        if !in_close_zone {
+                            drag.begin_press(
+                                pointer.pointer_id,
+                                tab_id,
+                                is_ungrouped,
+                                pointer.position,
+                            );
+                        }
+                    }
+                    EventHandled::Ignored
+                }
+                PointerPhase::Move => {
+                    if drag.has_press(pointer.pointer_id) {
+                        let state = pointer_controller.state().read().clone();
+                        let was_dragging = drag.is_dragging();
+                        let _ = drag.update_move(
+                            pointer.pointer_id,
+                            pointer.position,
+                            &state,
+                            Instant::now(),
+                        );
+                        if drag.is_dragging() {
+                            if !was_dragging {
+                                drag.set_captured_pointer(pointer.pointer_id);
+                                ctx.capture_pointer(pointer.pointer_id);
+                            }
+                            ctx.invalidate_paint();
+                            return EventHandled::Handled;
+                        }
+                    }
+                    EventHandled::Ignored
+                }
+                PointerPhase::Up if pointer.button == PointerButton::Left => {
+                    if drag.is_dragging_pointer(pointer.pointer_id) {
+                        let state = pointer_controller.state().read().clone();
+                        let cmd = drag.finish_release(
+                            pointer.pointer_id,
+                            pointer.position,
+                            &state,
+                            Instant::now(),
+                        );
+                        ctx.release_pointer(pointer.pointer_id);
+                        ctx.invalidate_paint();
+                        if let Some(cmd) = cmd {
+                            dispatcher.dispatch(AppCommandRequest {
+                                command: AppCommand::Group(cmd),
+                                focus: TabFocusPolicy::PreserveRail,
+                                source: CommandSource::Direct,
+                            });
+                        }
+                        EventHandled::Handled
+                    } else {
+                        if drag.has_press(pointer.pointer_id) {
+                            drag.cancel();
+                        }
+                        if drag.take_captured_pointer(pointer.pointer_id) {
+                            ctx.release_pointer(pointer.pointer_id);
+                            ctx.invalidate_paint();
+                            return EventHandled::Handled;
+                        }
+                        EventHandled::Ignored
+                    }
+                }
+                PointerPhase::Cancel => {
+                    let captured = drag.take_captured_pointer(pointer.pointer_id);
+                    if drag.has_press(pointer.pointer_id) || captured {
+                        let was_active = drag.cancel();
+                        ctx.release_pointer(pointer.pointer_id);
+                        if was_active || captured {
+                            ctx.invalidate_paint();
+                        }
+                        EventHandled::Handled
+                    } else {
+                        EventHandled::Ignored
+                    }
+                }
+                _ => EventHandled::Ignored,
+            }
+        })
+        .paint_after_children(move |rect, _metrics| {
+            let Some(visual) = *paint_controller.drag().visual().read() else {
+                return Vec::new();
+            };
+            let Some(y) = visual.indicator_y else {
+                return Vec::new();
+            };
+            let min_x = rect.min.x + 6.0;
+            let max_x = (rect.max.x - 6.0).max(min_x);
+            let min_y = (y - 1.0).max(rect.min.y);
+            let max_y = (y + 1.0).min(rect.max.y).max(min_y);
+            vec![Primitive::Quad {
+                rect: Rect {
+                    min: Point::new(min_x, min_y),
+                    max: Point::new(max_x, max_y),
+                },
+                color: accent_color,
+                corner_radius: 1.0,
+            }]
+        })
 }
 
 fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {

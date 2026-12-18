@@ -580,6 +580,9 @@ impl WorkspaceUiController {
     }
 
     pub fn set_window_active(&self, active: bool) {
+        if !active {
+            self.tabs.drag().cancel();
+        }
         self.update_state(|state| {
             if state.window_active == active {
                 return false;
@@ -587,6 +590,11 @@ impl WorkspaceUiController {
             state.window_active = active;
             true
         });
+    }
+
+    pub fn advance_tab_drag(&self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
+        let state = self.tabs.state().read().clone();
+        self.tabs.drag().advance_dwell(now, &state)
     }
 
     pub fn resolved_appearance(&self) -> ResolvedAppearance {

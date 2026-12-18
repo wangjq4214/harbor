@@ -1,6 +1,7 @@
 //! Product-owned tab snapshots, responsive presentation and interaction handles.
 
 use crate::{
+    tab_drag::TabDragController,
     tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabIndex, TabSnapshot},
     terminal_view::TerminalWidgetBridge,
 };
@@ -73,6 +74,7 @@ pub struct TabUiController {
     pub state: Signal<TabUiState>,
     tab_focus: Arc<Mutex<HashMap<TabId, FocusHandle>>>,
     group_focus: Arc<Mutex<HashMap<TabGroupId, FocusHandle>>>,
+    drag: TabDragController,
     #[doc(hidden)]
     pub scroll: ScrollController,
 }
@@ -99,6 +101,7 @@ impl TabUiController {
             }),
             tab_focus: Arc::new(Mutex::new(tab_focus)),
             group_focus: Arc::new(Mutex::new(HashMap::new())),
+            drag: TabDragController::new(),
             scroll: ScrollController::new(),
         }
     }
@@ -151,6 +154,7 @@ impl TabUiController {
                 handles.entry(group.id).or_insert_with(FocusHandle::new);
             }
         }
+        self.drag.prune_rects(&snapshots, &groups);
         self.state.set(TabUiState {
             layout,
             snapshots,
@@ -189,6 +193,10 @@ impl TabUiController {
 
     pub fn state(&self) -> &Signal<TabUiState> {
         &self.state
+    }
+
+    pub fn drag(&self) -> &TabDragController {
+        &self.drag
     }
 
     pub fn scroll(&self) -> &ScrollController {

@@ -67,8 +67,9 @@ pub use widgets::{
     DEFAULT_SCROLL_LINE_STEP, Expanded, ExternalSurface, Flex, FlexOptions, Flexible, Focus,
     FocusHandle, FocusScope, Icon, IconButton, InteractionState, InteractiveRegion, KeyChord,
     LayoutChangedCallback, LayoutObserver, MainAxisAlignment, MouseRegion, NotificationCard,
-    Portal, Row, ScrollController, ScrollMetrics, ScrollView, Separator, ShortcutMap, Spacer,
-    SplitAxis, SplitController, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip,
+    PointerListener, Portal, Row, ScrollController, ScrollMetrics, ScrollView, Separator,
+    ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack, TextLabel, ThemeProvider,
+    Tooltip,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};

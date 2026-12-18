@@ -115,6 +115,15 @@ pub enum TabGroupCommand {
     ToggleCollapse(Option<TabGroupId>),
     TogglePersistent(Option<TabGroupId>),
     Delete(Option<TabGroupId>),
+    MoveTab {
+        tab_id: TabId,
+        group_id: Option<TabGroupId>,
+        index: Option<usize>,
+    },
+    CreateFromTabs {
+        dragged_tab: TabId,
+        target_tab: TabId,
+    },
     CommitEditor,
     ClosePopup,
 }
@@ -803,6 +812,8 @@ pub fn command_availability(
         AppCommand::Group(cmd) => match cmd {
             TabGroupCommand::OpenCreateEditor
             | TabGroupCommand::OpenContextMenu { .. }
+            | TabGroupCommand::MoveTab { .. }
+            | TabGroupCommand::CreateFromTabs { .. }
             | TabGroupCommand::CommitEditor
             | TabGroupCommand::ClosePopup
             | TabGroupCommand::OpenEditEditor(Some(_))
