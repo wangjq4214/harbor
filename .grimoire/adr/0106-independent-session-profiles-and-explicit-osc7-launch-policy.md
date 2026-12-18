@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-11-02
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md).
+**Extended by:** [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md) (home-directory final fallback and tilde expansion for `[profiles.*].directory`).
 
 ## Context
 

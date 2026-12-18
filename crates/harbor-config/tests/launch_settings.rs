@@ -135,3 +135,28 @@ fn malformed_toml_never_echoes_environment_source_or_parser_values() {
         assert!(!format!("{startup:?}").contains("SYNTHETIC_SECRET"));
     }
 }
+
+#[test]
+fn tilde_directory_expands_for_shell_and_profiles_end_to_end() {
+    let home = harbor_config::default_launch_directory().unwrap();
+    if Some(home.as_path()) != dirs::home_dir().as_deref() {
+        return;
+    }
+
+    let config = Config::new();
+    config.write(
+        "[shell]\ndirectory = '~'\n[profiles.home]\nname = 'Home'\nprogram = 'cmd.exe'\ndirectory = '~/'",
+    );
+    let startup = load_from_path(&config.0);
+    let live = load_candidate_from_path(&config.0).unwrap();
+    assert!(startup.diagnostics.is_empty(), "{startup:?}");
+    assert_eq!(startup, live);
+    assert_eq!(
+        live.settings.shell.directory.as_deref(),
+        Some(home.as_path())
+    );
+    assert_eq!(
+        live.settings.profiles["home"].launch.directory.as_deref(),
+        Some(home.as_path())
+    );
+}

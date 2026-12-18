@@ -121,6 +121,12 @@ fn complete_repertoire_has_expected_direction_weight_and_special_forms() {
     for ch in ['A', ' ', '▀', '⠿', '\u{24ff}', '\u{2580}'] {
         assert!(shape(ch).is_none());
     }
+    for n in 0x2500..=0x259f {
+        assert!(is_procedural(char::from_u32(n).unwrap()), "U+{n:04X}");
+    }
+    for ch in ['A', ' ', '⠿', '\u{24ff}', '\u{25a0}'] {
+        assert!(!is_procedural(ch), "U+{:04X}", ch as u32);
+    }
 }
 
 #[test]
@@ -300,6 +306,142 @@ fn invalid_extreme_and_clipped_geometry_is_finite_bounded_and_safe() {
             .iter()
             .all(|v| v.color[3] == 0.0)
     );
+}
+
+#[test]
+fn block_elements_partition_cells_join_seamlessly_and_respect_cell_attrs() {
+    let base = viewport();
+    for n in 0x2580..=0x259f {
+        let ch = char::from_u32(n).unwrap();
+        let output = vertices(ch, &base, 0, 0);
+        assert!(
+            output.iter().any(|v| v.color[3] != 0.0),
+            "U+{n:04X} emitted geometry"
+        );
+        assert!(output.iter().all(|v| {
+            v.position
+                .iter()
+                .chain(v.color.iter())
+                .all(|x| x.is_finite())
+        }));
+        assert_eq!(output.len(), BOX_VERTICES_PER_CELL);
+    }
+
+    for (width, height, origin) in [(13.0, 30.0, (0.0, 0.0)), (9.3, 17.7, (3.35, 4.45))] {
+        let view = RenderViewport {
+            cell_width: width,
+            line_height: height,
+            allocation_origin: origin,
+            ..base
+        };
+        let edge = |o: f32, size: f32, index: usize| {
+            (f64::from(o) + index as f64 * f64::from(size)).round()
+        };
+
+        // Horizontal joins across col 1 | col 2 at row 1.
+        let x_join = edge(origin.0, width, 2);
+        let y0 = edge(origin.1, height, 1);
+        let y1 = edge(origin.1, height, 2);
+        for ch in ['▀', '▄', '█'] {
+            let left = vertices(ch, &view, 1, 1);
+            let right = vertices(ch, &view, 1, 2);
+            for y_idx in (y0 as usize)..(y1 as usize) {
+                let y = y_idx as f64 + 0.5;
+                assert_eq!(
+                    covers(&left, &view, x_join - 0.01, y),
+                    covers(&right, &view, x_join + 0.01, y),
+                    "horizontal seam U+{:04X} y={y}",
+                    ch as u32
+                );
+            }
+            assert!(
+                ((y0 as usize)..(y1 as usize)).any(|y| covers(
+                    &left,
+                    &view,
+                    x_join - 0.01,
+                    y as f64 + 0.5
+                )),
+                "horizontal coverage U+{:04X}",
+                ch as u32
+            );
+        }
+
+        // Vertical joins across row 1 | row 2 at col 1.
+        let y_join = edge(origin.1, height, 2);
+        let x0 = edge(origin.0, width, 1);
+        let x1 = edge(origin.0, width, 2);
+        for (top_ch, bottom_ch) in [('▄', '▀'), ('█', '█')] {
+            let top = vertices(top_ch, &view, 1, 1);
+            let bottom = vertices(bottom_ch, &view, 2, 1);
+            for x_idx in (x0 as usize)..(x1 as usize) {
+                let x = x_idx as f64 + 0.5;
+                assert!(
+                    covers(&top, &view, x, y_join - 0.01)
+                        && covers(&bottom, &view, x, y_join + 0.01),
+                    "vertical seam U+{:04X}/U+{:04X} x={x}",
+                    top_ch as u32,
+                    bottom_ch as u32
+                );
+            }
+        }
+
+        // Complement pairs partition cell (1, 1) with zero overlap and zero gap.
+        for (a, b) in [('▀', '▄'), ('▌', '▐'), ('▔', '▇'), ('▉', '▕'), ('▚', '▞')]
+        {
+            let va = vertices(a, &view, 1, 1);
+            let vb = vertices(b, &view, 1, 1);
+            for y_idx in (y0 as usize)..(y1 as usize) {
+                for x_idx in (x0 as usize)..(x1 as usize) {
+                    let x = x_idx as f64 + 0.5;
+                    let y = y_idx as f64 + 0.5;
+                    let ca = covers(&va, &view, x, y);
+                    let cb = covers(&vb, &view, x, y);
+                    assert_ne!(
+                        ca, cb,
+                        "complement U+{:04X}/U+{:04X} at ({x},{y}): ca={ca}, cb={cb}",
+                        a as u32, b as u32
+                    );
+                }
+            }
+        }
+    }
+
+    // Shades cover the full cell with 0.25, 0.50, 0.75 alpha.
+    for (ch, expected_alpha) in [('░', 0.25_f32), ('▒', 0.50), ('▓', 0.75)] {
+        let output = vertices(ch, &base, 0, 0);
+        let non_zero: Vec<_> = output.iter().filter(|v| v.color[3] != 0.0).collect();
+        assert_eq!(non_zero.len(), 6, "shade U+{:04X}", ch as u32);
+        for v in non_zero {
+            assert!((v.color[3] - expected_alpha).abs() < 1e-6);
+        }
+        assert!(covers(&output, &base, 0.5, 0.5));
+        assert!(covers(&output, &base, 15.5, 23.5));
+    }
+
+    // CONCEAL, wide_continuation, and INVERSE semantics.
+    let mut concealed = cell('▀');
+    concealed.attrs.set(CellAttrs::CONCEAL);
+    assert!(
+        cell_vertices(&concealed, &base, &Palette::default(), 0, 0)
+            .iter()
+            .all(|v| v.color[3] == 0.0)
+    );
+    let mut continuation = cell('▀');
+    continuation.wide_continuation = true;
+    assert!(
+        cell_vertices(&continuation, &base, &Palette::default(), 0, 0)
+            .iter()
+            .all(|v| v.color[3] == 0.0)
+    );
+    let mut inverse = cell('▀');
+    inverse.bg = Color::Rgb(10, 20, 30);
+    inverse.attrs.set(CellAttrs::INVERSE);
+    let palette = Palette::default();
+    let expected_color = palette.resolve(Color::Rgb(10, 20, 30));
+    let inv_verts = cell_vertices(&inverse, &base, &palette, 0, 0);
+    let painted: Vec<_> = inv_verts.iter().filter(|v| v.color[3] != 0.0).collect();
+    assert!(!painted.is_empty());
+    assert!(painted.iter().all(|v| v.color == expected_color));
 }
 
 use crate::test_gpu::device as test_gpu;

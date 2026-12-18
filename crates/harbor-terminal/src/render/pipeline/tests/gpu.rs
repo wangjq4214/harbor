@@ -451,3 +451,156 @@ fn gpu_sparse_slots_clear_hidden_tail_after_shrink_and_regrow() {
         assert!(terminal.acknowledge_update(&empty));
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_srgb_target_preserves_default_background_and_ansi_colors_without_double_gamma() {
+    let (device, queue) = crate::test_gpu::device();
+    let fonts = || {
+        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+            family: Some("Consolas".into()),
+            size: 16.0,
+        })
+        .unwrap()
+    };
+    let metrics = TextMetrics::from_font_metrics(fonts().font_metrics());
+
+    for format in [
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let gpu = TerminalGpuAccess::new(&device, &queue, format);
+        let is_bgra = format == wgpu::TextureFormat::Bgra8UnormSrgb;
+        let to_rgba = |px: [u8; 4]| -> [u8; 4] {
+            if is_bgra {
+                [px[2], px[1], px[0], px[3]]
+            } else {
+                px
+            }
+        };
+
+        // 1) Opaque default background (#1e1e2e -> [30, 30, 46, 255]) & explicit TrueColor cell (#405070)
+        //    plus opaque block glyph with ANSI foreground.
+        let mut terminal = Terminal::new_headless(2, 8);
+        terminal.set_backdrop_available(false);
+        terminal.put_str("\x1b[48;2;64;80;112m \x1b[0m\x1b[38;2;128;160;200m\u{2588}");
+        let update = terminal.read_update(Instant::now());
+        let mut pipeline =
+            TerminalRenderPipeline::new(gpu, (160, 96), fonts(), metrics, &update).unwrap();
+        assert!(pipeline.prepare(gpu, &update, false));
+
+        let target = crate::test_gpu::readback::target(&device, "srgb-terminal", 160, 96, format);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("srgb terminal opaque pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        let pixels = crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        );
+        let sample = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * 160 + x) * 4) as usize;
+            to_rgba([
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            ])
+        };
+
+        // Margin outside text grid still shows exact default #1e1e2e background (30, 30, 46).
+        let default_bg = sample(4, 4);
+        assert!(
+            default_bg[0].abs_diff(30) <= 1
+                && default_bg[1].abs_diff(30) <= 1
+                && default_bg[2].abs_diff(46) <= 1
+                && default_bg[3] == 255,
+            "{format:?}: expected opaque #1e1e2e background, got {default_bg:?}"
+        );
+
+        let pad = harbor_config::TEXT_PADDING;
+        let mid_y = (pad + metrics.line_height * 0.5) as u32;
+        let cell0_x = (pad + metrics.cell_width * 0.5) as u32;
+        let truecolor_bg = sample(cell0_x, mid_y);
+        assert!(
+            truecolor_bg[0].abs_diff(64) <= 1
+                && truecolor_bg[1].abs_diff(80) <= 1
+                && truecolor_bg[2].abs_diff(112) <= 1
+                && truecolor_bg[3] == 255,
+            "{format:?}: expected #405070 cell bg, got {truecolor_bg:?}"
+        );
+
+        let cell1_x = (pad + metrics.cell_width * 1.5) as u32;
+        let block_fg = sample(cell1_x, mid_y);
+        assert!(
+            block_fg[0].abs_diff(128) <= 2
+                && block_fg[1].abs_diff(160) <= 2
+                && block_fg[2].abs_diff(200) <= 2
+                && block_fg[3] == 255,
+            "{format:?}: expected #80a0c8 glyph fg, got {block_fg:?}"
+        );
+
+        // 2) Translucent default background (backdrop_available = true, alpha = 0.85).
+        //    In sRGB render target, hardware blends linear(30/255)*0.85 + 0 and encodes sRGB,
+        //    which ExternalComposite later adjusts for DWM; without double-gamma it must stay dark
+        //    (well below the double-gamma ~#606075 wash-out).
+        terminal.set_backdrop_available(true);
+        let update_translucent = terminal.read_update(Instant::now());
+        assert!(pipeline.prepare(gpu, &update_translucent, false));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("srgb terminal translucent pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        let translucent_pixels = crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        );
+        let idx = ((4 * 160 + 4) * 4) as usize;
+        let translucent_bg = to_rgba([
+            translucent_pixels[idx],
+            translucent_pixels[idx + 1],
+            translucent_pixels[idx + 2],
+            translucent_pixels[idx + 3],
+        ]);
+        assert!(
+            translucent_bg[0].abs_diff(27) <= 2
+                && translucent_bg[1].abs_diff(27) <= 2
+                && translucent_bg[2].abs_diff(43) <= 2
+                && translucent_bg[3].abs_diff(217) <= 1,
+            "{format:?}: expected linear-premultiplied translucent #1e1e2e (not ~96..117), got {translucent_bg:?}"
+        );
+    }
+}

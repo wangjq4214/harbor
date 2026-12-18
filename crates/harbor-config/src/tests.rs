@@ -765,3 +765,124 @@ fn appearance_invalid_live_candidates_are_rejected_atomically() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn default_launch_directory_uses_home_when_available_and_falls_back_to_cwd() {
+    let dir = test_directory();
+    let home = dir.join("home");
+    let file = dir.join("not-a-dir.txt");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(&file, b"x").unwrap();
+    let cwd = std::env::current_dir().unwrap();
+
+    assert_eq!(
+        default_launch_directory_with(Some(home.clone())).unwrap(),
+        home
+    );
+    assert_eq!(default_launch_directory_with(None).unwrap(), cwd);
+    assert_eq!(
+        default_launch_directory_with(Some(dir.join("missing"))).unwrap(),
+        cwd
+    );
+    assert_eq!(default_launch_directory_with(Some(file)).unwrap(), cwd);
+    assert_eq!(
+        default_launch_directory_with(Some(PathBuf::from("relative"))).unwrap(),
+        cwd
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shell_and_profile_directories_expand_leading_tilde_only_for_non_project_entries() {
+    let dir = test_directory();
+    let config_dir = dir.join("cfg");
+    let home_dir = dir.join("home");
+    let sub_dir = home_dir.join("projects");
+    let rel_dir = config_dir.join("local-rel");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&sub_dir).unwrap();
+    fs::create_dir_all(&rel_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+
+    for spec in ["~", "~/", "~\\", "~/projects", "~\\projects"] {
+        let expected = if spec.contains("projects") {
+            sub_dir.clone()
+        } else {
+            home_dir.clone()
+        };
+        let toml_source = format!(
+            "[shell]\ndirectory = '{spec}'\n[profiles.work]\nname = 'Work'\nprogram = 'pwsh.exe'\ndirectory = '{spec}'"
+        );
+        let doc: Value = toml::from_str(&toml_source).unwrap();
+        let loaded = parse_document_at_with_home(doc, &config_path, Some(&home_dir));
+        assert!(loaded.diagnostics.is_empty(), "{spec}: {loaded:?}");
+        assert_eq!(loaded.settings.shell.directory.as_ref(), Some(&expected));
+        assert_eq!(
+            loaded.settings.profiles["work"].launch.directory.as_ref(),
+            Some(&expected)
+        );
+    }
+
+    // Relative paths without leading tilde stay anchored to config.toml's parent.
+    let doc: Value = toml::from_str("[shell]\ndirectory = 'local-rel'").unwrap();
+    let loaded = parse_document_at_with_home(doc, &config_path, Some(&home_dir));
+    assert!(loaded.diagnostics.is_empty());
+    assert_eq!(loaded.settings.shell.directory.as_ref(), Some(&rel_dir));
+
+    // ~user forms are not expanded and fail resolution when absent under config parent.
+    for unexpanded in ["~other", "~other/projects"] {
+        let toml_source = format!(
+            "[shell]\ndirectory = '{unexpanded}'\n[profiles.work]\nname = 'Work'\nprogram = 'pwsh.exe'\ndirectory = '{unexpanded}'"
+        );
+        let doc: Value = toml::from_str(&toml_source).unwrap();
+        let loaded = parse_document_at_with_home(doc, &config_path, Some(&home_dir));
+        assert!(loaded.settings.shell.directory.is_none());
+        assert!(!loaded.settings.profiles.contains_key("work"));
+        assert_eq!(
+            loaded
+                .diagnostics
+                .iter()
+                .filter(|d| d.level == DiagnosticLevel::Error)
+                .count(),
+            2
+        );
+    }
+
+    // Project preset directories do not expand tilde.
+    let doc: Value = toml::from_str(
+        "[profiles.proj]\nname = 'Proj'\nprogram = 'pwsh.exe'\n[profiles.proj.project]\nenvironment = 'local-pwsh'\ndirectory = '~'",
+    )
+    .unwrap();
+    let loaded = parse_document_at_with_home(doc, &config_path, Some(&home_dir));
+    assert!(!loaded.settings.profiles.contains_key("proj"));
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.level == DiagnosticLevel::Error)
+    );
+
+    // Unavailable home or missing subdirectory fails cleanly.
+    let doc: Value = toml::from_str("[shell]\ndirectory = '~'").unwrap();
+    let no_home = parse_document_at_with_home(doc, &config_path, None);
+    assert!(no_home.settings.shell.directory.is_none());
+    assert!(
+        no_home
+            .diagnostics
+            .iter()
+            .any(|d| d.level == DiagnosticLevel::Error)
+    );
+
+    let doc: Value = toml::from_str("[shell]\ndirectory = '~/missing'").unwrap();
+    let missing_sub = parse_document_at_with_home(doc, &config_path, Some(&home_dir));
+    assert!(missing_sub.settings.shell.directory.is_none());
+    assert!(
+        missing_sub
+            .diagnostics
+            .iter()
+            .any(|d| d.level == DiagnosticLevel::Error)
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -212,6 +212,19 @@ pub fn default_config_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".harbor").join("config.toml"))
 }
 
+/// Resolves the default session launch directory: the user's home directory
+/// when available and accessible, otherwise the inherited process directory.
+pub fn default_launch_directory() -> std::io::Result<PathBuf> {
+    default_launch_directory_with(dirs::home_dir())
+}
+
+fn default_launch_directory_with(home: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    if let Some(home) = home.filter(|path| path.is_absolute() && path.is_dir()) {
+        return Ok(home);
+    }
+    std::env::current_dir()
+}
+
 const PORTABLE_MARKER: &str = "harbor.portable";
 const PORTABLE_CONFIG: &str = "config.toml";
 
@@ -380,12 +393,16 @@ fn parse_error_location(error: &toml::de::Error, source: &str) -> String {
 }
 
 fn parse_document_at(document: Value, path: &Path) -> SettingsLoad {
+    parse_document_at_with_home(document, path, dirs::home_dir().as_deref())
+}
+
+fn parse_document_at_with_home(document: Value, path: &Path, home: Option<&Path>) -> SettingsLoad {
     let mut loaded = parse_document(document);
     if let Some(directory) = loaded.settings.shell.directory.take() {
-        match resolve_directory(directory, path) {
+        match resolve_directory_with_tilde(directory, path, home) {
             Ok(directory) => loaded.settings.shell.directory = Some(directory),
             Err(reason) => loaded.diagnostics.push(error(format!(
-                "shell.directory: {reason}; using inherited directory"
+                "shell.directory: {reason}; using default directory"
             ))),
         }
     }
@@ -402,7 +419,7 @@ fn parse_document_at(document: Value, path: &Path) -> SettingsLoad {
         let Some(directory) = profile.launch.directory.take() else {
             return true;
         };
-        match resolve_directory(directory, path) {
+        match resolve_directory_with_tilde(directory, path, home) {
             Ok(directory) => {
                 profile.launch.directory = Some(directory);
                 true
@@ -416,6 +433,36 @@ fn parse_document_at(document: Value, path: &Path) -> SettingsLoad {
         }
     });
     loaded
+}
+
+fn expand_tilde(directory: PathBuf, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let Some(raw) = directory.to_str() else {
+        return Ok(directory);
+    };
+    if raw == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .ok_or("could not resolve the user home directory");
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let home = home.ok_or("could not resolve the user home directory")?;
+        let rest = rest.trim_start_matches(['/', '\\']);
+        return Ok(if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        });
+    }
+    Ok(directory)
+}
+
+fn resolve_directory_with_tilde(
+    directory: PathBuf,
+    path: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, &'static str> {
+    let expanded = expand_tilde(directory, home)?;
+    resolve_directory(expanded, path)
 }
 
 fn resolve_directory(directory: PathBuf, path: &Path) -> Result<PathBuf, &'static str> {
@@ -726,7 +773,7 @@ fn parse_shell(
         match value.as_str().filter(|path| !path.is_empty() && !path.contains('\0')) {
             Some(directory) => settings.directory = Some(PathBuf::from(directory)),
             None => diagnostics.push(error(
-                "shell.directory must be a non-empty path string without NUL; using inherited directory",
+                "shell.directory must be a non-empty path string without NUL; using default directory",
             )),
         }
     }
