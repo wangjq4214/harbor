@@ -1,6 +1,6 @@
 # Vertical Tab Groups, Directory Inheritance, and Per-Group Persistence
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-18
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md).
 

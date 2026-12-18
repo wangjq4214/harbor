@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0062](../../spec/0062-vertical-tab-groups.md) (`R6`), [ADR 0123](../../adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 

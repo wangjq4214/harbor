@@ -2,6 +2,7 @@
 
 **Source:** [Spec 0062](../../spec/0062-vertical-tab-groups.md), [ADR 0123](../../adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md)
 **Ticket folder:** `.grimoire/ticket/0002-vertical-tab-groups/`
+**Status:** Done
 
 ## Overview
 

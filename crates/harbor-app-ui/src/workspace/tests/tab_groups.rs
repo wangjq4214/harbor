@@ -701,3 +701,227 @@ fn tab_drag_cancels_on_escape_and_window_deactivation_without_emitting() {
     drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.5));
     assert!(ui.drain_actions().is_empty());
 }
+
+#[cfg(test)]
+mod gpu {
+    use super::*;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{
+        renderer::{FrameTarget, Viewport},
+        scene::primitive::ExternalDrawGpu,
+    };
+
+    fn render_workspace(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        runtime: &mut Runtime,
+        viewport: Viewport,
+    ) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let (width, height) = viewport.physical_size;
+        let target = crate::test_gpu::readback::target(
+            device,
+            "tab groups gpu regression",
+            width,
+            height,
+            format,
+        );
+        let view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        runtime.prepare_text(queue);
+        runtime.encode_frame(
+            ExternalDrawGpu::new(device, queue, format),
+            &mut encoder,
+            FrameTarget {
+                view: &view,
+                clear_color: wgpu::Color {
+                    r: 0.08,
+                    g: 0.09,
+                    b: 0.12,
+                    a: 1.0,
+                },
+            },
+            viewport,
+            false,
+        );
+        crate::test_gpu::readback::read(
+            device,
+            queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        )
+    }
+
+    fn pixel_at(pixels: &[u8], width: u32, point: Point) -> [u8; 4] {
+        let x = (point.x.max(0.0) as u32).min(width.saturating_sub(1));
+        let y = point.y.max(0.0) as u32;
+        let idx = ((y * width + x) * 4) as usize;
+        [
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        ]
+    }
+
+    fn region_has_variance(pixels: &[u8], width: u32, rect: Rect) -> bool {
+        let min_x = (rect.min.x.max(0.0) as u32) + 2;
+        let max_x = ((rect.max.x as u32).min(width.saturating_sub(1))).saturating_sub(2);
+        let min_y = (rect.min.y.max(0.0) as u32) + 2;
+        let max_y = (rect.max.y as u32).saturating_sub(2);
+        let first = pixel_at(pixels, width, Point::new(min_x as f32, min_y as f32));
+        for y in (min_y..=max_y).step_by(2) {
+            for x in (min_x..=max_x).step_by(3) {
+                if pixel_at(pixels, width, Point::new(x as f32, y as f32)) != first {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
+    fn tab_group_rail_context_menu_compact_and_hover_merge_render_across_presets() {
+        let (device, queue) = crate::test_gpu::device();
+        let g1 = TabGroupId(1);
+        let g2 = TabGroupId(2);
+
+        for mode in [
+            AppearanceMode::Dark,
+            AppearanceMode::Light,
+            AppearanceMode::HighContrast,
+        ] {
+            let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+            ui.publish_appearance_config(AppearanceSettings {
+                mode,
+                reduced_transparency: if mode == AppearanceMode::HighContrast {
+                    AccessibilityOverride::System
+                } else {
+                    AccessibilityOverride::Enabled
+                },
+                reduced_motion: AccessibilityOverride::Enabled,
+            });
+            ui.set_window_active(true);
+
+            let snapshots = vec![
+                grouped_snapshot(1, None, true, false),
+                grouped_snapshot(2, None, false, false),
+                grouped_snapshot(3, Some(1), false, false),
+                grouped_snapshot(4, Some(2), false, true),
+            ];
+            let groups = vec![
+                TabGroupSnapshot {
+                    id: g1,
+                    name: "Repo".to_owned(),
+                    default_directory: None,
+                    collapsed: false,
+                    persistent: true,
+                },
+                TabGroupSnapshot {
+                    id: g2,
+                    name: "Logs".to_owned(),
+                    default_directory: None,
+                    collapsed: true,
+                    persistent: false,
+                },
+            ];
+            let rail_order = vec![
+                RailItem::Tab(TabId(1)),
+                RailItem::Tab(TabId(2)),
+                RailItem::Group(g1),
+                RailItem::Group(g2),
+            ];
+            ui.sync_remote_panes(
+                snapshots.clone(),
+                groups.clone(),
+                rail_order.clone(),
+                Some(bridge(1)),
+                None,
+                &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+                1200.0,
+            );
+
+            // 1. Expanded rail with ungrouped tabs + expanded & collapsed groups.
+            let expanded_vp = Viewport::new(1200, 720, 1.0);
+            let mut rt = Runtime::new();
+            rt.set_viewport(expanded_vp.clone());
+            rt.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+            rt.set_root(tab_workspace(ui.clone(), false));
+            rt.update(Instant::now());
+
+            let header1_rect = find_keyed_rect(&rt, "tab-group-header-1");
+            let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+            let tab2_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+            let baseline = render_workspace(&device, &queue, &mut rt, expanded_vp.clone());
+            assert!(
+                region_has_variance(&baseline, 1200, header1_rect),
+                "expanded group header must render visible content in {mode:?}"
+            );
+
+            // 2. Group context menu overlay alters rendered pixels over menu region.
+            let menu_focus = ui.open_group_context_menu(g1, (48.0, 96.0));
+            rt.request_focus(&menu_focus);
+            rt.update(Instant::now());
+            let menu_item_rect = find_keyed_rect(&rt, "group-menu-new-tab");
+            let with_menu = render_workspace(&device, &queue, &mut rt, expanded_vp.clone());
+            assert!(
+                region_has_variance(&with_menu, 1200, menu_item_rect),
+                "group context menu must render visible content in {mode:?}"
+            );
+            assert_ne!(
+                pixel_at(&baseline, 1200, rect_point(menu_item_rect, 0.5, 0.5)),
+                pixel_at(&with_menu, 1200, rect_point(menu_item_rect, 0.5, 0.5)),
+                "group context menu must visibly paint over workspace in {mode:?}"
+            );
+            key_tap(&mut rt, Key::Escape);
+            if let Some(CommandSource::Popup { generation }) =
+                ui.drain_actions().first().map(|a| a.source)
+            {
+                assert!(ui.close_group_popup(generation));
+            }
+            rt.update(Instant::now());
+
+            // 3. Hover-merge highlight changes target tab appearance when dwell expires.
+            drag_press(&mut rt, rect_point(tab1_rect, 0.35, 0.5));
+            drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+            let (changed, _) = ui.advance_tab_drag(
+                Instant::now()
+                    + harbor_app::tab_drag::HOVER_MERGE_DWELL
+                    + std::time::Duration::from_millis(25),
+            );
+            assert!(changed);
+            rt.update(Instant::now());
+            let with_merge = render_workspace(&device, &queue, &mut rt, expanded_vp);
+            assert_ne!(
+                pixel_at(&baseline, 1200, rect_point(tab2_rect, 0.5, 0.1)),
+                pixel_at(&with_merge, 1200, rect_point(tab2_rect, 0.5, 0.1)),
+                "hover-merge target accent border/fill must visibly render in {mode:?}"
+            );
+            key_tap(&mut rt, Key::Escape);
+            drag_release(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
+            ui.drain_actions();
+
+            // 4. Compact rail mode renders expanded & collapsed groups cleanly.
+            ui.sync_remote_panes(
+                snapshots,
+                groups,
+                rail_order,
+                Some(bridge(1)),
+                None,
+                &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+                560.0,
+            );
+            let compact_vp = Viewport::new(560, 720, 1.0);
+            rt.set_viewport(compact_vp.clone());
+            rt.update(Instant::now());
+            let compact_header = find_keyed_rect(&rt, "tab-group-header-1");
+            let compact_pixels = render_workspace(&device, &queue, &mut rt, compact_vp);
+            assert!(
+                region_has_variance(&compact_pixels, 560, compact_header),
+                "compact group header must render visible initials/chevron in {mode:?}"
+            );
+        }
+    }
+}

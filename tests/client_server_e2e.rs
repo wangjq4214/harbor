@@ -12,8 +12,8 @@ use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::endpoint::{InstallMode, PIPE_ENV_VAR, resolve_pipe_name_for};
 use harbor_ipc::protocol::{
-    ClientMessage, ConnectMode, HandshakeOutcome, PaneActionDto, PaneNodeDto, ServerMessage,
-    SessionIdDto, TabActionDto,
+    ClientMessage, ConnectMode, GroupActionDto, HandshakeOutcome, PaneActionDto, PaneNodeDto,
+    RailItemDto, ServerMessage, SessionIdDto, TabActionDto, TabIdDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 use harbor_terminal::{
@@ -763,4 +763,365 @@ fn diagnostics_cli_collects_server_and_client_logs_and_live_server_status() {
     assert!(!summary.contains(terminal_secret));
     let server_log_copy = fs::read_to_string(bundle_path.join("harbor-server.log")).unwrap();
     assert!(!server_log_copy.contains(terminal_secret));
+}
+
+fn first_leaf_session(tree: &PaneNodeDto) -> SessionIdDto {
+    match tree {
+        PaneNodeDto::Leaf { session_id, .. } => *session_id,
+        PaneNodeDto::Split { first, .. } => first_leaf_session(first),
+    }
+}
+
+fn recv_topology(
+    client: &mut TestClient,
+    timeout: Duration,
+    mut pred: impl FnMut(&WorkspaceTopologyDto) -> bool,
+) -> WorkspaceTopologyDto {
+    client.recv_until(timeout, |msg| match msg {
+        ServerMessage::WorkspaceTopologyChanged(topo) if pred(topo) => Some(topo.clone()),
+        _ => None,
+    })
+}
+
+fn toml_literal_path(path: &Path) -> String {
+    format!("'{}'", path.display())
+}
+
+#[test]
+fn tab_groups_e2e_crud_directory_inheritance_and_reattach() {
+    let app = IsolatedAppDir::new(true);
+    let base = app._temp.path();
+    let shell_dir = base.join("e2e_shell_ws");
+    let group_dir = base.join("e2e_grp_ws");
+    let profile_dir = base.join("e2e_prof_ws");
+    fs::create_dir_all(&shell_dir).unwrap();
+    fs::create_dir_all(&group_dir).unwrap();
+    fs::create_dir_all(&profile_dir).unwrap();
+
+    fs::write(
+        app.app_dir.join("config.toml"),
+        format!(
+            "[shell]\nprogram = \"cmd.exe\"\nargs = []\ndirectory = {}\n\n\
+             [profiles.explicit]\nname = \"Explicit Dir\"\nprogram = \"cmd.exe\"\nargs = []\ndirectory = {}\n\n\
+             [profiles.inherit]\nname = \"Inherit Group Dir\"\nprogram = \"cmd.exe\"\nargs = []\n",
+            toml_literal_path(&shell_dir),
+            toml_literal_path(&profile_dir),
+        ),
+    )
+    .unwrap();
+
+    let pipe = next_unique_pipe("tab-groups-crud");
+    let _server = app.spawn_server(&pipe, &[]);
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let initial_tab_id = match &snapshot {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => topology.tabs[0].id,
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    };
+
+    // E1: Create a group with default_directory and launch a new tab inside it.
+    let group_dir_str = group_dir.to_string_lossy().into_owned();
+    client.send(&ClientMessage::GroupAction(GroupActionDto::Create {
+        name: "Repo".to_owned(),
+        default_directory: Some(group_dir_str.clone()),
+        persistent: false,
+    }));
+    let topo = recv_topology(&mut client, Duration::from_secs(3), |t| t.groups.len() == 1);
+    let g1 = topo.groups[0].id;
+    assert_eq!(
+        topo.groups[0].default_directory.as_deref(),
+        Some(group_dir_str.as_str())
+    );
+
+    client.send(&ClientMessage::TabAction(TabActionDto::NewInGroup(g1)));
+    let topo = recv_topology(&mut client, Duration::from_secs(4), |t| {
+        t.tabs.iter().any(|tab| tab.group_id == Some(g1))
+    });
+    let g1_tab = topo
+        .tabs
+        .iter()
+        .find(|tab| tab.group_id == Some(g1))
+        .expect("g1 tab");
+    let g1_tab_id = g1_tab.id;
+    let g1_sess = first_leaf_session(&g1_tab.tree);
+    client.send_command_line(g1_sess, "cd");
+    client.wait_for_text(g1_sess, "e2e_grp_ws", Duration::from_secs(6));
+
+    // E2: Named profile with explicit directory overrides group directory; profile without directory inherits group directory.
+    client.send(&ClientMessage::LaunchProfile {
+        profile_id: "explicit".to_owned(),
+        in_new_tab: true,
+        source_session: None,
+        target_group: Some(g1),
+    });
+    let topo = recv_topology(&mut client, Duration::from_secs(4), |t| {
+        t.tabs.iter().filter(|tab| tab.group_id == Some(g1)).count() == 2
+    });
+    let explicit_tab = topo
+        .tabs
+        .iter()
+        .find(|tab| tab.group_id == Some(g1) && tab.id != g1_tab_id)
+        .expect("explicit profile tab");
+    let explicit_tab_id = explicit_tab.id;
+    let explicit_sess = first_leaf_session(&explicit_tab.tree);
+    client.send_command_line(explicit_sess, "cd");
+    client.wait_for_text(explicit_sess, "e2e_prof_ws", Duration::from_secs(6));
+
+    client.send(&ClientMessage::LaunchProfile {
+        profile_id: "inherit".to_owned(),
+        in_new_tab: true,
+        source_session: None,
+        target_group: Some(g1),
+    });
+    let topo = recv_topology(&mut client, Duration::from_secs(4), |t| {
+        t.tabs.iter().filter(|tab| tab.group_id == Some(g1)).count() == 3
+    });
+    let inherit_tab = topo
+        .tabs
+        .iter()
+        .find(|tab| tab.group_id == Some(g1) && tab.id != g1_tab_id && tab.id != explicit_tab_id)
+        .expect("inherit profile tab");
+    let inherit_sess = first_leaf_session(&inherit_tab.tree);
+    client.send_command_line(inherit_sess, "cd");
+    client.wait_for_text(inherit_sess, "e2e_grp_ws", Duration::from_secs(6));
+
+    // E4 & E5: New tab while g1 tab is active inherits g1; MoveTab extracts it to ungrouped; CreateFromTabs merges two ungrouped tabs into a new group.
+    client.send(&ClientMessage::TabAction(TabActionDto::New));
+    let topo = recv_topology(&mut client, Duration::from_secs(4), |t| {
+        t.tabs.iter().filter(|tab| tab.group_id == Some(g1)).count() == 4
+    });
+    let extra_tab = topo
+        .tabs
+        .iter()
+        .find(|tab| {
+            tab.group_id == Some(g1)
+                && tab.id != g1_tab_id
+                && tab.id != explicit_tab_id
+                && tab.id != inherit_tab.id
+        })
+        .expect("new tab inheriting active g1 group")
+        .id;
+
+    client.send(&ClientMessage::GroupAction(GroupActionDto::MoveTab {
+        tab_id: extra_tab,
+        group_id: None,
+        index: Some(1),
+    }));
+    let topo = recv_topology(&mut client, Duration::from_secs(3), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| tab.id == extra_tab && tab.group_id.is_none())
+    });
+    assert_eq!(
+        topo.tabs
+            .iter()
+            .filter(|tab| tab.group_id.is_none())
+            .count(),
+        2
+    );
+
+    client.send(&ClientMessage::GroupAction(
+        GroupActionDto::CreateFromTabs {
+            dragged_tab: extra_tab,
+            target_tab: initial_tab_id,
+        },
+    ));
+    let topo = recv_topology(&mut client, Duration::from_secs(3), |t| t.groups.len() == 2);
+    let g2 = topo
+        .groups
+        .iter()
+        .find(|g| g.id != g1)
+        .expect("auto-created hover group")
+        .id;
+    assert_eq!(
+        topo.tabs
+            .iter()
+            .filter(|tab| tab.group_id == Some(g2))
+            .count(),
+        2
+    );
+
+    client.send(&ClientMessage::GroupAction(GroupActionDto::SetCollapsed {
+        group_id: g1,
+        collapsed: true,
+    }));
+    let expected_topo = recv_topology(&mut client, Duration::from_secs(3), |t| {
+        t.groups.iter().any(|g| g.id == g1 && g.collapsed)
+    });
+
+    // E8: Client detach and fresh reattach preserves complete group, collapse, member, and rail order state.
+    client.detach();
+    let (mut client2, reattach_snap) = TestClient::attach(&pipe);
+    let ServerMessage::WorkspaceSnapshot {
+        topology: re_topo, ..
+    } = reattach_snap
+    else {
+        panic!("expected WorkspaceSnapshot on reattach");
+    };
+    assert_eq!(re_topo.groups, expected_topo.groups);
+    assert_eq!(re_topo.rail_order, expected_topo.rail_order);
+    assert_eq!(re_topo.tabs.len(), expected_topo.tabs.len());
+
+    // E7: Closing all member tabs leaves g2 as an empty group; deleting g1 ungroups its members cleanly.
+    let g2_members: Vec<TabIdDto> = re_topo
+        .tabs
+        .iter()
+        .filter(|tab| tab.group_id == Some(g2))
+        .map(|tab| tab.id)
+        .collect();
+    for tab_id in g2_members {
+        client2.send(&ClientMessage::TabAction(TabActionDto::Close(tab_id)));
+    }
+    let after_close = recv_topology(&mut client2, Duration::from_secs(4), |t| {
+        t.tabs.iter().all(|tab| tab.group_id != Some(g2))
+    });
+    assert!(
+        after_close.groups.iter().any(|g| g.id == g2),
+        "empty group g2 must remain in rail until deleted"
+    );
+
+    let g1_member_count = after_close
+        .tabs
+        .iter()
+        .filter(|tab| tab.group_id == Some(g1))
+        .count();
+    let total_tabs_before_delete = after_close.tabs.len();
+    client2.send(&ClientMessage::GroupAction(GroupActionDto::Delete {
+        group_id: g1,
+    }));
+    let after_delete = recv_topology(&mut client2, Duration::from_secs(3), |t| {
+        t.groups.iter().all(|g| g.id != g1)
+    });
+    assert_eq!(after_delete.tabs.len(), total_tabs_before_delete);
+    assert_eq!(
+        after_delete
+            .tabs
+            .iter()
+            .filter(|tab| tab.group_id.is_none())
+            .count(),
+        g1_member_count
+    );
+    assert!(
+        !after_delete.rail_order.contains(&RailItemDto::Group(g1)),
+        "deleted group must leave rail_order"
+    );
+
+    client2.detach();
+}
+
+#[test]
+fn tab_groups_e2e_persistence_and_portable_isolation() {
+    let portable_a = IsolatedAppDir::new(true);
+    let portable_b = IsolatedAppDir::new(true);
+    let config_path = portable_a.app_dir.join("config.toml");
+    let config_before = fs::read_to_string(&config_path).unwrap();
+    let saved_dir = portable_a._temp.path().join("persisted_ws");
+    fs::create_dir_all(&saved_dir).unwrap();
+    let saved_dir_str = saved_dir.to_string_lossy().into_owned();
+
+    let pipe_a = next_unique_pipe("tab-groups-persist-a");
+    let mut server_a = portable_a.spawn_server(&pipe_a, &[]);
+    let (mut client_a, _) = TestClient::attach(&pipe_a);
+
+    client_a.send(&ClientMessage::GroupAction(GroupActionDto::Create {
+        name: "Persisted".to_owned(),
+        default_directory: Some(saved_dir_str.clone()),
+        persistent: true,
+    }));
+    let topo = recv_topology(&mut client_a, Duration::from_secs(3), |t| {
+        t.groups.iter().any(|g| g.name == "Persisted")
+    });
+    let persisted_id = topo
+        .groups
+        .iter()
+        .find(|g| g.name == "Persisted")
+        .unwrap()
+        .id;
+
+    client_a.send(&ClientMessage::GroupAction(GroupActionDto::SetCollapsed {
+        group_id: persisted_id,
+        collapsed: true,
+    }));
+    client_a.send(&ClientMessage::GroupAction(GroupActionDto::Create {
+        name: "Ephemeral".to_owned(),
+        default_directory: None,
+        persistent: false,
+    }));
+    let _ = recv_topology(&mut client_a, Duration::from_secs(3), |t| {
+        t.groups.len() == 2 && t.groups.iter().any(|g| g.id == persisted_id && g.collapsed)
+    });
+
+    // State file lives in portable_a's isolated dir and never mutates config.toml.
+    let state_file_a = portable_a.app_dir.join("tab-groups.json");
+    assert!(
+        state_file_a.is_file(),
+        "expected isolated portable tab-groups.json at {}",
+        state_file_a.display()
+    );
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), config_before);
+
+    // Portable B runs isolated and must not see Portable A's persisted groups.
+    let pipe_b = next_unique_pipe("tab-groups-persist-b");
+    let mut server_b = portable_b.spawn_server(&pipe_b, &[]);
+    let (client_b, snap_b) = TestClient::attach(&pipe_b);
+    match snap_b {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => {
+            assert!(topology.groups.is_empty());
+        }
+        other => panic!("expected WorkspaceSnapshot for portable_b, got {other:?}"),
+    }
+    client_b.detach();
+    server_b.kill_and_wait();
+
+    // Restart server A cleanly and verify only the persistent group returns (collapsed + default_directory, empty).
+    client_a.send(&ClientMessage::QuitServer);
+    assert!(server_a.wait_exit(Duration::from_secs(5)).success());
+    drop(client_a);
+
+    let pipe_a2 = next_unique_pipe("tab-groups-persist-a2");
+    let mut server_a2 = portable_a.spawn_server(&pipe_a2, &[]);
+    let (mut client_a2, snap_a2) = TestClient::attach(&pipe_a2);
+    let restored_id = match snap_a2 {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => {
+            assert_eq!(topology.groups.len(), 1);
+            let grp = &topology.groups[0];
+            assert_eq!(grp.name, "Persisted");
+            assert_eq!(
+                grp.default_directory.as_deref(),
+                Some(saved_dir_str.as_str())
+            );
+            assert!(grp.collapsed);
+            assert!(grp.persistent);
+            assert!(topology.tabs.iter().all(|t| t.group_id != Some(grp.id)));
+            grp.id
+        }
+        other => panic!("expected WorkspaceSnapshot after restart, got {other:?}"),
+    };
+
+    // Disabling persistence removes the group from future restarts.
+    client_a2.send(&ClientMessage::GroupAction(GroupActionDto::SetPersistent {
+        group_id: restored_id,
+        persistent: false,
+    }));
+    let _ = recv_topology(&mut client_a2, Duration::from_secs(3), |t| {
+        t.groups
+            .iter()
+            .any(|g| g.id == restored_id && !g.persistent)
+    });
+    client_a2.send(&ClientMessage::QuitServer);
+    assert!(server_a2.wait_exit(Duration::from_secs(5)).success());
+    drop(client_a2);
+
+    let pipe_a3 = next_unique_pipe("tab-groups-persist-a3");
+    let _server_a3 = portable_a.spawn_server(&pipe_a3, &[]);
+    let (client_a3, snap_a3) = TestClient::attach(&pipe_a3);
+    match snap_a3 {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => {
+            assert!(
+                topology.groups.is_empty(),
+                "disabling persistence must exclude group on next restart"
+            );
+        }
+        other => panic!("expected WorkspaceSnapshot on third boot, got {other:?}"),
+    }
+    client_a3.detach();
 }

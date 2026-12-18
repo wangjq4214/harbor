@@ -2,7 +2,7 @@
 
 English | [Chinese (zh-CN)](../zh-CN/app/README.md)
 
-Harbor is a Windows-first, GPU-accelerated terminal application featuring a client-server daemon with a resident system tray, tabbed split-pane workspaces, configurable shortcuts, TOML live reload, shell-integration workflows, and current-session search.
+Harbor is a Windows-first, GPU-accelerated terminal application featuring a client-server daemon with a resident system tray, vertical tabs with collapsible tab groups (per-group working directory inheritance, Edge-style drag-to-reorder and dwell hover-to-group, and isolated `tab-groups.json` persistence), tabbed split-pane workspaces, configurable shortcuts, TOML live reload, shell-integration workflows, and current-session search.
 
 | I want to… | Read |
 | --- | --- |

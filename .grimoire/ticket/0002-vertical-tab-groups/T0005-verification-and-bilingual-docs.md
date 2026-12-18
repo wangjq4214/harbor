@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0005
 **Source:** [Spec 0062](../../spec/0062-vertical-tab-groups.md) (`E1`–`E8`, `Test Plan`), [ADR 0120](../../adr/0120-bilingual-external-documentation-architecture.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 

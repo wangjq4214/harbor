@@ -1,7 +1,7 @@
 # Vertical Tab Groups with Directory Context and Per-Group Persistence
 
 **Spec ID:** 0062
-**Status:** Draft
+**Status:** Implemented
 **Date:** 2026-12-18
 **Sources:** Conversation refinement (2026-12-18), [ADR 0123](../adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0106](../adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](../adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0122](../adr/0122-home-directory-launch-fallback-and-tilde-expansion.md), [ADR 0057](../adr/0057-windows-installation-and-portable-isolation.md), [ADR 0077](../adr/0077-extensible-exclusive-application-popups.md), [ADR 0116](../adr/0116-prefer-view-macro-for-application-ui-composition.md).
 

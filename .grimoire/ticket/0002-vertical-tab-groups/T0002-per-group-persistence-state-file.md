@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0062](../../spec/0062-vertical-tab-groups.md) (`R4`), [ADR 0123](../../adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0057](../../adr/0057-windows-installation-and-portable-isolation.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 

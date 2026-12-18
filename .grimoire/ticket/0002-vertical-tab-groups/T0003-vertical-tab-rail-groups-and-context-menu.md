@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0062](../../spec/0062-vertical-tab-groups.md) (`R1`, `R2`, `R5`, `R7`), [ADR 0077](../../adr/0077-extensible-exclusive-application-popups.md), [ADR 0116](../../adr/0116-prefer-view-macro-for-application-ui-composition.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 

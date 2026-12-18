@@ -100,7 +100,7 @@ The `work` table key is the stable identity: nonempty ASCII letters, digits, `_`
 
 An invalid profile is unavailable at startup, with a diagnostic; it never becomes a partially recovered alternative recipe. Any invalid profile rejects the **whole** live candidate, including otherwise valid live fields. Accepted add/edit/remove replaces the complete future catalog. Existing children and their recorded launch facts are not rewritten.
 
-A typed named launch resolves the current accepted identity, never a cached recipe. Its directory precedence is explicit absolute launch directory → configured profile directory → usable local source-session OSC 7 directory → user home directory `~` (falling back to Harbor's process directory only if home is unavailable). Explicit/configured invalid or disappearing directories fail rather than falling through. A failed named executable starts **no substitute shell** and leaves existing sessions intact. Restore the directory/executable and a later request may succeed.
+A typed named launch resolves the current accepted identity, never a cached recipe. Its directory precedence is explicit absolute launch directory → configured profile directory → target tab group's `default_directory` (when launching inside a group) → usable local source-session OSC 7 directory → user home directory `~` (falling back to Harbor's process directory only if home is unavailable). Explicit/configured invalid or disappearing directories fail rather than falling through. A failed named executable starts **no substitute shell** and leaves existing sessions intact. Restore the directory/executable and a later request may succeed.
 
 OSC 7 interpretation is explicit Host policy, not parser-driven `chdir`. The Host converts already-decoded drive URI paths such as `/C:/project name` (original URI: `file:///C:/project%20name`) to native paths without a second percent decode. Empty authority, `localhost` and OS-reported local computer names are eligible; remote authorities, UNC/device forms, mapped network drives and reparse-point paths are not inherited. Missing/reset/malformed or unusable metadata cannot defeat a higher-priority directory. No global cwd/environment changes or runtime shell/environment scraping are performed.
 
@@ -162,6 +162,13 @@ This controls terminal-program-requested OSC 52 **system clipboard writes/clears
 ## Keybinding options
 
 `[keybindings.<namespace>.<command>]` takes `bindings`, an array of records containing `modifiers` (array of strings) and `key` (string). Omitted command tables keep built-in defaults; `bindings = []` unbinds; records replace rather than append to a command's defaults. Accepted changes are live. See the complete [command inventory, grammar, and context rules](commands.md).
+
+## Vertical tab groups and state isolation
+
+Vertical tab groups organize tabs in the vertical rail with collapsible headers, optional per-group `default_directory`, and opt-in persistence across `harbor-server` restarts.
+
+- **Directory precedence for tabs created inside a group (`+` or Command Palette):** Named Profile explicit `directory` (when launching a profile into the group with an explicit directory) → `TabGroup.default_directory` → `[shell].directory` → user home directory `~` (process directory fallback). Expanding `~` / `~/...` / `~\...` works in `TabGroup.default_directory`, and relative paths resolve against the same parent directory as the active `config.toml`.
+- **Isolated persistence (`tab-groups.json`):** Harbor **never mutates `config.toml`** when tab groups are created, edited, collapsed, or persisted. Only groups with persistence enabled are saved atomically to `tab-groups.json` alongside the active configuration scope (`~/.harbor/tab-groups.json` in Installed mode, or `<exe-dir>/tab-groups.json` in Portable mode). Only group definitions (name, optional `default_directory`, collapsed state, and relative rail order) are restored across daemon restarts—old terminal tabs and processes are not resurrected automatically.
 
 ## Small complete example
 
