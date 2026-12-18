@@ -46,7 +46,7 @@ pub struct MenuItem {
     icon_color: Option<Color>,
     trailing: Option<View>,
     disabled: bool,
-    style: Option<ControlStyle>,
+    style: Option<Box<ControlStyle>>,
     key: Option<String>,
     on_select: Option<Rc<dyn Fn()>>,
 }
@@ -88,7 +88,7 @@ impl MenuItem {
 
     pub fn style(mut self, style: ControlStyle) -> Result<Self, crate::theme::AppearanceError> {
         style.validate()?;
-        self.style = Some(style);
+        self.style = Some(Box::new(style));
         Ok(self)
     }
 
@@ -105,7 +105,8 @@ impl MenuItem {
     fn build_region(&self, cx: &BuildCx, selected: bool) -> InteractiveRegion {
         let style = self
             .style
-            .clone()
+            .as_deref()
+            .cloned()
             .unwrap_or_else(|| cx.theme().button.clone());
         let style_for_child = style.clone();
         let label = self.label.clone();
