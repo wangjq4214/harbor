@@ -770,7 +770,12 @@ mod tests {
         let x = (pad + metrics.cell_width * 0.5) as u32;
         let y = (pad + metrics.line_height * 0.5) as u32;
         let idx = ((y * surface_w + x) * 4) as usize;
-        let px = [pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]];
+        let px = [
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        ];
         assert!(
             px[0].abs_diff(30) <= 1
                 && px[1].abs_diff(30) <= 1

@@ -517,7 +517,12 @@ fn gpu_srgb_target_preserves_default_background_and_ansi_colors_without_double_g
         );
         let sample = |x: u32, y: u32| -> [u8; 4] {
             let idx = ((y * 160 + x) * 4) as usize;
-            to_rgba([pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]])
+            to_rgba([
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            ])
         };
 
         // Margin outside text grid still shows exact default #1e1e2e background (30, 30, 46).
