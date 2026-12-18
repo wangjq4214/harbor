@@ -5,8 +5,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use harbor_config::{
-    AgentInvocation, Color, Osc52WritePolicy, Palette, ProfileId, ProjectEnvironment,
-    ProjectRecipe, RawKeybinding, RawKeybindings, Rgba, SessionProfile, ShellSettings,
+    AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
+    Osc52WritePolicy, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
+    RawKeybindings, Rgba, SessionProfile, ShellSettings,
 };
 use harbor_terminal::graphics::{MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION};
 use harbor_terminal::{
@@ -1032,6 +1033,25 @@ impl_enum_codec!(Osc52WritePolicy, "Osc52WritePolicy" {
     2 => Confirm,
 });
 
+impl_enum_codec!(AppearanceMode, "AppearanceMode" {
+    0 => System,
+    1 => Dark,
+    2 => Light,
+    3 => HighContrast,
+});
+
+impl_enum_codec!(AccessibilityOverride, "AccessibilityOverride" {
+    0 => System,
+    1 => Enabled,
+    2 => Disabled,
+});
+
+impl_struct_codec!(AppearanceSettings {
+    mode: AppearanceMode,
+    reduced_transparency: AccessibilityOverride,
+    reduced_motion: AccessibilityOverride,
+});
+
 impl_struct_codec!(RawKeybinding {
     modifiers: Vec<String>,
     key: String,
@@ -1115,6 +1135,7 @@ impl_struct_codec!(ConfigUpdateDto {
     font_family: Option<String>,
     font_size: f32,
     palette: Palette,
+    appearance: AppearanceSettings,
     osc52_write: Osc52WritePolicy,
     raw_keybindings: RawKeybindings,
     profiles: BTreeMap<ProfileId, SessionProfile>,

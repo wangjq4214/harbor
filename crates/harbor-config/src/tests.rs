@@ -615,3 +615,153 @@ fn loading_config_with_unknown_and_legacy_keys_never_mutates_file_bytes() {
         );
     }
 }
+
+#[test]
+fn appearance_defaults_and_supported_values_parse_without_touching_palette() {
+    for source in ["", "[appearance]"] {
+        let loaded = parse(source);
+        assert_eq!(loaded.settings.appearance, AppearanceSettings::default());
+        assert_eq!(loaded.settings.appearance.mode, AppearanceMode::System);
+        assert_eq!(
+            loaded.settings.appearance.reduced_transparency,
+            AccessibilityOverride::System
+        );
+        assert_eq!(
+            loaded.settings.appearance.reduced_motion,
+            AccessibilityOverride::System
+        );
+        assert!(loaded.diagnostics.is_empty());
+    }
+
+    for (mode_str, expected_mode) in [
+        ("system", AppearanceMode::System),
+        ("dark", AppearanceMode::Dark),
+        ("light", AppearanceMode::Light),
+        ("high-contrast", AppearanceMode::HighContrast),
+    ] {
+        for (rt_toml, expected_rt) in [
+            ("\"system\"", AccessibilityOverride::System),
+            ("true", AccessibilityOverride::Enabled),
+            ("false", AccessibilityOverride::Disabled),
+        ] {
+            for (rm_toml, expected_rm) in [
+                ("\"system\"", AccessibilityOverride::System),
+                ("true", AccessibilityOverride::Enabled),
+                ("false", AccessibilityOverride::Disabled),
+            ] {
+                let loaded = parse(&format!(
+                    "[appearance]\nmode = \"{mode_str}\"\nreduced_transparency = {rt_toml}\nreduced_motion = {rm_toml}\n[colors]\nforeground = \"#112233\""
+                ));
+                assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                assert_eq!(
+                    loaded.settings.appearance,
+                    AppearanceSettings {
+                        mode: expected_mode,
+                        reduced_transparency: expected_rt,
+                        reduced_motion: expected_rm,
+                    }
+                );
+                assert_eq!(
+                    loaded.settings.colors.foreground,
+                    Rgba::from_rgb8(0x11, 0x22, 0x33)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn appearance_startup_recovers_invalid_fields_and_warns_on_unknown_or_shader_keys() {
+    let loaded = parse(
+        r##"
+        [appearance]
+        mode = "invalid-mode"
+        reduced_transparency = true
+        reduced_motion = "yes"
+        blur_sigma = 24.0
+        refraction = 0.5
+        [colors]
+        foreground = "#abcdef"
+        "##,
+    );
+    assert_eq!(loaded.settings.appearance.mode, AppearanceMode::System);
+    assert_eq!(
+        loaded.settings.appearance.reduced_transparency,
+        AccessibilityOverride::Enabled
+    );
+    assert_eq!(
+        loaded.settings.appearance.reduced_motion,
+        AccessibilityOverride::System
+    );
+    assert_eq!(
+        loaded.settings.colors.foreground,
+        Rgba::from_rgb8(0xab, 0xcd, 0xef)
+    );
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .count(),
+        2
+    );
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Warning)
+            .count(),
+        2
+    );
+
+    let non_table = parse("appearance = 'dark'\n[colors]\nbackground = '#223344'");
+    assert_eq!(non_table.settings.appearance, AppearanceSettings::default());
+    assert_eq!(
+        non_table.settings.colors.background,
+        Rgba::from_rgb8(0x22, 0x33, 0x44)
+    );
+    assert_eq!(non_table.diagnostics.len(), 1);
+    assert_eq!(non_table.diagnostics[0].level, DiagnosticLevel::Error);
+}
+
+#[test]
+fn appearance_invalid_live_candidates_are_rejected_atomically() {
+    let dir = test_directory();
+    let path = dir.join("config.toml");
+    for source in [
+        "appearance = 1",
+        "[appearance]\nmode = 'midnight'",
+        "[appearance]\nmode = ''",
+        "[appearance]\nmode = 1",
+        "[appearance]\nreduced_transparency = 'yes'",
+        "[appearance]\nreduced_transparency = 1",
+        "[appearance]\nreduced_motion = 'off'",
+        "[appearance]\nreduced_motion = []",
+        "[appearance]\nmode = 'light'\nreduced_motion = 'invalid'",
+    ] {
+        fs::write(&path, source).unwrap();
+        let err = load_candidate_from_path(&path).unwrap_err();
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "{source}: {err:?}"
+        );
+    }
+
+    fs::write(
+        &path,
+        "[appearance]\nmode = 'high-contrast'\nreduced_transparency = false\nreduced_motion = true",
+    )
+    .unwrap();
+    let ok = load_candidate_from_path(&path).unwrap();
+    assert_eq!(
+        ok.settings.appearance,
+        AppearanceSettings {
+            mode: AppearanceMode::HighContrast,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Enabled,
+        }
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

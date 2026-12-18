@@ -32,6 +32,7 @@ pub struct WorkspaceUiState {
     pub(crate) profiles:
         Arc<std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>>,
     pub(crate) profiles_revision: u64,
+    pub appearance_config: harbor_config::AppearanceSettings,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
@@ -359,6 +360,20 @@ impl WorkspaceUiController {
             state.keybindings = Some(Arc::new(keybindings));
             true
         });
+    }
+
+    pub fn publish_appearance_config(&self, appearance: harbor_config::AppearanceSettings) {
+        self.update_state(|state| {
+            if state.appearance_config == appearance {
+                return false;
+            }
+            state.appearance_config = appearance;
+            true
+        });
+    }
+
+    pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
+        self.store.state().read().appearance_config
     }
 
     pub fn report_configuration_result(&self, message: String) {

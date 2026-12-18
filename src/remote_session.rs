@@ -138,6 +138,8 @@ impl RemoteSessionCoordinator {
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui.publish_keybindings(resolved.keybindings);
         self.workspace_ui.publish_profiles(config.profiles.clone());
+        self.workspace_ui
+            .publish_appearance_config(config.appearance);
         self.config_diagnostics = map_config_diagnostics(&config.diagnostics);
         if notify && !config.diagnostics.is_empty() {
             let text = config

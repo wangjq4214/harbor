@@ -291,8 +291,11 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
     );
 
     // 4. Live config.toml reload applies and broadcasts ConfigReloaded.
-    std::fs::write(&config_path, "[colors]\nbackground = \"#112233\"\n")
-        .expect("update config.toml");
+    std::fs::write(
+        &config_path,
+        "[colors]\nbackground = \"#112233\"\n[appearance]\nmode = \"light\"\nreduced_transparency = true\nreduced_motion = false\n",
+    )
+    .expect("update config.toml");
 
     let mut saw_config_reload = false;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -306,6 +309,14 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
             assert_eq!(
                 cfg.palette.background,
                 harbor_config::Rgba::from_rgb8(0x11, 0x22, 0x33)
+            );
+            assert_eq!(
+                cfg.appearance,
+                harbor_config::AppearanceSettings {
+                    mode: harbor_config::AppearanceMode::Light,
+                    reduced_transparency: harbor_config::AccessibilityOverride::Enabled,
+                    reduced_motion: harbor_config::AccessibilityOverride::Disabled,
+                }
             );
             saw_config_reload = true;
             break;

@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use harbor_config::{Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_config::{AppearanceSettings, Osc52WritePolicy, Palette, RawKeybindings};
 use harbor_ipc::endpoint::InstallMode;
 use harbor_ipc::protocol::{
     ConfigUpdateDto, HandshakeOutcome, PaneIdDto, PaneNodeDto, SessionIdDto, SessionSnapshotDto,
@@ -56,6 +56,7 @@ fn sample_snapshot() -> ServerMessage {
             font_family: None,
             font_size: 14.0,
             palette: Palette::default(),
+            appearance: AppearanceSettings::default(),
             osc52_write: Osc52WritePolicy::Allow,
             raw_keybindings: RawKeybindings::default(),
             profiles: std::collections::BTreeMap::new(),

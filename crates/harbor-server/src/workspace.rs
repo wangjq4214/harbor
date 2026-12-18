@@ -116,6 +116,7 @@ impl ServerWorkspace {
             font_family: self.settings.font.family.clone(),
             font_size: self.settings.font.size,
             palette: self.settings.colors,
+            appearance: self.settings.appearance,
             osc52_write: self.settings.clipboard.osc52_write,
             raw_keybindings: self.settings.keybindings.clone(),
             profiles: self.settings.profiles.clone(),
