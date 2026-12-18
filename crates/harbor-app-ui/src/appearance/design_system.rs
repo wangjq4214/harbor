@@ -191,7 +191,7 @@ impl ProductTokens {
                 let input_fill = if opaque {
                     rgb(0.96, 0.97, 0.98)
                 } else {
-                    rgba(1.0, 1.0, 1.0, 0.62)
+                    rgba(1.0, 1.0, 1.0, 0.36)
                 };
                 Self {
                     appearance,

@@ -187,3 +187,49 @@ fn active_inactive_state_and_light_dark_presets_update_chrome_without_altering_t
     assert_eq!(projection.appearance.palette(), custom_palette);
     let _ = ConfirmationOverlayState::kind;
 }
+
+#[test]
+fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdrops() {
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let (_tabs, controller, mut runtime) = appearance_controller(
+            AppearanceSettings {
+                mode,
+                reduced_transparency: AccessibilityOverride::Disabled,
+                reduced_motion: AccessibilityOverride::Disabled,
+            },
+            true,
+        );
+
+        controller.open_palette();
+        runtime.update(Instant::now());
+        let delta = runtime.pending_delta().unwrap();
+        let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+
+        let materials: Vec<[f32; 4]> = items
+            .iter()
+            .filter_map(|item| match item.primitive {
+                Primitive::BackdropMaterial { corner_radii, .. } => Some(corner_radii),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            materials.len(),
+            2,
+            "translucent {mode:?} command palette must emit only outer panel + single selected row glass (got {})",
+            materials.len()
+        );
+        for radii in materials {
+            assert_eq!(
+                radii, [12.0; 4],
+                "translucent {mode:?} BackdropMaterial corner radii must match 12dp panel radius"
+            );
+        }
+
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item.primitive, Primitive::BackdropBlur { .. })),
+            "translucent {mode:?} command palette uses BackdropMaterial rather than bare BackdropBlur"
+        );
+    }
+}

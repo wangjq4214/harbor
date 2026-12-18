@@ -137,6 +137,9 @@ pub(crate) fn popup_icon_button_for(
     let width = style.icon_size + style.horizontal_padding * 2.0;
     style.horizontal_padding = 0.0;
     style.radius = 12.0; // Match the search panel's outer corners.
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
     InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")

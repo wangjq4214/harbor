@@ -468,11 +468,15 @@ fn palette_entry_row(
     style.min_height = 0.0;
     style.horizontal_padding = 0.0;
     style.border_width = 0.0;
+    style.radius = crate::appearance::design_system::PANEL_RADIUS;
     style.normal = transparent;
     style.hovered = transparent;
     style.pressed = transparent;
     style.selected = transparent;
     style.disabled = transparent;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
     let resolved_appearance = tokens.appearance;
     let region = InteractiveRegion::new()
         .style(style)

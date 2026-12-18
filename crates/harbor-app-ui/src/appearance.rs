@@ -171,7 +171,7 @@ impl GlassAppearance {
                             r: 1.0,
                             g: 1.0,
                             b: 1.0,
-                            a: 0.62,
+                            a: 0.28,
                         },
                     ),
                     GradientStop::new(
@@ -180,7 +180,7 @@ impl GlassAppearance {
                             r: 0.96,
                             g: 0.97,
                             b: 0.99,
-                            a: 0.68,
+                            a: 0.34,
                         },
                     ),
                     GradientStop::new(
@@ -189,7 +189,7 @@ impl GlassAppearance {
                             r: 0.92,
                             g: 0.94,
                             b: 0.97,
-                            a: 0.64,
+                            a: 0.30,
                         },
                     ),
                 ],
@@ -218,7 +218,7 @@ impl GlassAppearance {
                 radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
                 content_clip: ClipBehavior::AntiAlias,
                 panel_fill: surface.into(),
-                panel_border: Border::all(tokens.border_subtle, 1.0).unwrap(),
+                panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
                 input_fill: tokens.input_fill,
                 input_border: if command_palette_style {
                     tokens.input_border

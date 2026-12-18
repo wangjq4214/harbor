@@ -101,6 +101,11 @@ struct LiveBackdropState {
     backend: Box<dyn WindowBackdropBackend>,
     status: BackdropStatus,
     surface_supports_transparency: bool,
+    applied_theme: Option<Theme>,
+}
+
+fn should_reapply_window_theme(applied: Option<Theme>, target: Theme) -> bool {
+    applied != Some(target)
 }
 
 impl BackdropControllerHandle {
@@ -114,16 +119,31 @@ impl BackdropControllerHandle {
             return false;
         };
         let style = backdrop_style_for_appearance(resolved);
-        window.set_theme(Some(match resolved.preset {
+        let target_theme = match resolved.preset {
             ResolvedAppearancePreset::Light => Theme::Light,
             ResolvedAppearancePreset::Dark | ResolvedAppearancePreset::HighContrast => Theme::Dark,
-        }));
+        };
+        let theme_changed = should_reapply_window_theme(live.applied_theme, target_theme);
+        if theme_changed {
+            window.set_theme(Some(target_theme));
+            #[cfg(target_os = "windows")]
+            {
+                suppress_caption_title_and_icon(window);
+                let _ = apply_dwm_immersive_dark_mode(window, target_theme == Theme::Dark);
+            }
+            live.applied_theme = Some(target_theme);
+        }
         live.status = live.backend.update_appearance(window, &style, resolved);
         let effective_available = !resolved.opaque_surfaces()
             && live.status.backdrop_available
             && live.surface_supports_transparency;
         #[cfg(target_os = "windows")]
-        if !effective_available {
+        if effective_available {
+            if theme_changed {
+                let _ = extend_dwm_frame_into_client_area(window);
+                let _ = clear_dwm_caption_color(window);
+            }
+        } else {
             paint_gdi_background(window, style.fallback);
         }
         effective_available
@@ -198,10 +218,16 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
                 anyhow::anyhow!("main window platform hooks were already consumed")
             })?;
         let status = backend.apply(window, &self.style);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = apply_dwm_immersive_dark_mode(window, true);
+            let _ = clear_dwm_caption_color(window);
+        }
         *self.controller.inner.borrow_mut() = Some(LiveBackdropState {
             backend,
             status,
             surface_supports_transparency: false,
+            applied_theme: Some(Theme::Dark),
         });
         Ok(MainWindowPlatformState {
             controller: self.controller.clone(),
@@ -459,12 +485,14 @@ impl WindowBackdropBackend for DwmTransientAcrylicBackend {
         resolved: ResolvedAppearance,
     ) -> BackdropStatus {
         if resolved.opaque_surfaces() {
-            let _ = set_dwm_system_backdrop(window, 1); // DWMSBT_NONE
+            let _ = set_dwm_system_backdrop(window, DWMSBT_NONE);
             return BackdropStatus {
                 tier: BackdropTier::OpaqueFallback,
                 backdrop_available: false,
             };
         }
+        let _ = set_dwm_system_backdrop(window, DWMSBT_TRANSIENTWINDOW);
+        let _ = clear_dwm_caption_color(window);
         self.apply(window, style)
     }
 }
@@ -576,12 +604,24 @@ fn dwm_composition_enabled() -> bool {
     result == 0 && enabled != 0
 }
 
+#[cfg(target_os = "windows")]
+const DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1: u32 = 19;
+#[cfg(target_os = "windows")]
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+#[cfg(target_os = "windows")]
+const DWMWA_CAPTION_COLOR: u32 = 35;
+#[cfg(target_os = "windows")]
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+#[cfg(target_os = "windows")]
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+#[cfg(target_os = "windows")]
+const DWMSBT_NONE: u32 = 1;
+#[cfg(target_os = "windows")]
+const DWMSBT_TRANSIENTWINDOW: u32 = 3;
+
 /// Verifies that DWM accepted the requested TransientWindow acrylic backdrop.
 #[cfg(target_os = "windows")]
 fn transient_window_backdrop_applied(window: &Window) -> bool {
-    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-    const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmGetWindowAttribute(
@@ -625,9 +665,7 @@ const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 #[cfg(target_os = "windows")]
-fn set_dwm_system_backdrop(window: &Window, backdrop_type: u32) -> bool {
-    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-
+fn dwm_set_u32_attribute(window: &Window, attribute: u32, value: u32) -> bool {
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmSetWindowAttribute(
@@ -644,11 +682,28 @@ fn set_dwm_system_backdrop(window: &Window, backdrop_type: u32) -> bool {
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop_type as *const u32).cast(),
+            attribute,
+            (&value as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         ) == 0
     }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_dwm_immersive_dark_mode(window: &Window, dark: bool) -> bool {
+    let value = u32::from(dark);
+    dwm_set_u32_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, value)
+        || dwm_set_u32_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1, value)
+}
+
+#[cfg(target_os = "windows")]
+fn clear_dwm_caption_color(window: &Window) -> bool {
+    dwm_set_u32_attribute(window, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE)
+}
+
+#[cfg(target_os = "windows")]
+fn set_dwm_system_backdrop(window: &Window, backdrop_type: u32) -> bool {
+    dwm_set_u32_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, backdrop_type)
 }
 
 /// Applies accent-policy Acrylic on `window` using the packed tint gradient.
@@ -927,6 +982,29 @@ mod tests {
         });
         assert_eq!(hc.fallback, [0.0, 0.0, 0.0]);
         assert_eq!(hc.tint_opacity, 1.0);
+    }
+
+    #[test]
+    fn should_reapply_window_theme_only_when_effective_theme_changes() {
+        assert!(should_reapply_window_theme(None, Theme::Dark));
+        assert!(should_reapply_window_theme(Some(Theme::Light), Theme::Dark));
+        assert!(should_reapply_window_theme(Some(Theme::Dark), Theme::Light));
+        assert!(!should_reapply_window_theme(Some(Theme::Dark), Theme::Dark));
+        assert!(!should_reapply_window_theme(
+            Some(Theme::Light),
+            Theme::Light
+        ));
+    }
+
+    #[test]
+    fn dwm_attribute_constants_match_win32_values() {
+        assert_eq!(DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1, 19);
+        assert_eq!(DWMWA_USE_IMMERSIVE_DARK_MODE, 20);
+        assert_eq!(DWMWA_CAPTION_COLOR, 35);
+        assert_eq!(DWMWA_COLOR_NONE, 0xFFFF_FFFE);
+        assert_eq!(DWMWA_SYSTEMBACKDROP_TYPE, 38);
+        assert_eq!(DWMSBT_NONE, 1);
+        assert_eq!(DWMSBT_TRANSIENTWINDOW, 3);
     }
 }
 
