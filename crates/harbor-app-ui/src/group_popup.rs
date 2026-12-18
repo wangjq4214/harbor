@@ -14,14 +14,13 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, Expanded, FocusScope, Icon,
-    KeyChord, LucideIcon, MainAxisAlignment, ModalOverlay, Padding, Row, Separator, ShortcutMap,
-    SizedBox, TextField,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, FocusScope, KeyChord,
+    LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator,
+    ShortcutMap, SizedBox, TextField,
     input::event::{Key, Modifiers},
     layout::{Point, Size},
     scene::primitive::Color,
     view::{BuildCx, Component as _, View},
-    widgets::text_label::TextLabel,
 };
 
 pub(crate) fn render_context_menu(
@@ -41,15 +40,6 @@ pub(crate) fn render_context_menu(
     let shortcut_dispatch = dispatcher.clone();
     let gid = group.id;
 
-    let shortcuts = ShortcutMap::new().bind(
-        KeyChord::new(Key::Escape, Modifiers::default()),
-        AppCommand::Group(TabGroupCommand::ClosePopup),
-    );
-    let actions = ActionHandler::new(move |command| {
-        shortcut_dispatch.dispatch(AppCommandRequest::popup(command, generation));
-        ActionOutcome::Consumed
-    });
-
     let item_style = menu_item_style(cx, &tokens);
     let danger_style = menu_danger_style(cx, &tokens);
     let collapse_label = if group.collapsed {
@@ -65,6 +55,98 @@ pub(crate) fn render_context_menu(
     let d_collapse = dispatcher.clone();
     let d_delete = dispatcher;
 
+    let menu_widget = Menu::new()
+        .focus_handle(menu.focus)
+        .on_dismiss(move || {
+            shortcut_dispatch.dispatch(AppCommandRequest::popup(
+                AppCommand::Group(TabGroupCommand::ClosePopup),
+                generation,
+            ));
+        })
+        .item(
+            MenuItem::new("New tab in group")
+                .icon(Some(LucideIcon::Plus))
+                .style(item_style.clone())
+                .expect("valid menu style")
+                .icon_color(tokens.foreground)
+                .expect("valid icon color")
+                .key("group-menu-new-tab")
+                .on_select(move || {
+                    d_new.dispatch(AppCommandRequest::popup(
+                        AppCommand::Tab(TabCommand::NewInGroup(gid)),
+                        generation,
+                    ));
+                }),
+        )
+        .item(
+            MenuItem::new("Rename / Edit directory")
+                .style(item_style.clone())
+                .expect("valid menu style")
+                .icon_color(tokens.foreground)
+                .expect("valid icon color")
+                .key("group-menu-edit")
+                .on_select(move || {
+                    d_edit.dispatch(AppCommandRequest::popup(
+                        AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
+                        generation,
+                    ));
+                }),
+        )
+        .item(
+            MenuItem::new("Persist across restarts")
+                .icon(group.persistent.then_some(LucideIcon::Check))
+                .style(item_style.clone())
+                .expect("valid menu style")
+                .icon_color(tokens.foreground)
+                .expect("valid icon color")
+                .key("group-menu-persist")
+                .on_select(move || {
+                    d_persist.dispatch(AppCommandRequest::popup(
+                        AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
+                        generation,
+                    ));
+                }),
+        )
+        .item(
+            MenuItem::new(collapse_label)
+                .icon(Some(if group.collapsed {
+                    LucideIcon::ChevronDown
+                } else {
+                    LucideIcon::ChevronUp
+                }))
+                .style(item_style)
+                .expect("valid menu style")
+                .icon_color(tokens.foreground)
+                .expect("valid icon color")
+                .key("group-menu-collapse")
+                .on_select(move || {
+                    d_collapse.dispatch(AppCommandRequest::popup(
+                        AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
+                        generation,
+                    ));
+                }),
+        )
+        .separator(
+            Separator::horizontal()
+                .color(tokens.divider)
+                .expect("valid divider"),
+        )
+        .item(
+            MenuItem::new("Delete group (ungroup tabs)")
+                .icon(Some(LucideIcon::X))
+                .style(danger_style)
+                .expect("valid menu style")
+                .icon_color(tokens.status_error)
+                .expect("valid icon color")
+                .key("group-menu-delete")
+                .on_select(move || {
+                    d_delete.dispatch(AppCommandRequest::popup(
+                        AppCommand::Group(TabGroupCommand::Delete(Some(gid))),
+                        generation,
+                    ));
+                }),
+        );
+
     harbor_widget::view! {
         AnchoredOverlay::point(anchor)
             .margin(8.0)
@@ -79,83 +161,9 @@ pub(crate) fn render_context_menu(
             .keyed(format!("group-context-menu-{generation}")) => {
             SizedBox::width(236.0) => {
                 FocusScope::new().modal(true) => {
-                    actions => {
-                        shortcuts => {
-                            glass.glass_panel() => {
-                                Padding::all(6.0) => {
-                                    Column::new()
-                                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                        .gap(2.0) => {
-                                        menu_item_button(
-                                            "New tab in group",
-                                            Some(LucideIcon::Plus),
-                                            item_style.clone(),
-                                            tokens.foreground,
-                                            move || {
-                                                d_new.dispatch(AppCommandRequest::popup(
-                                                    AppCommand::Tab(TabCommand::NewInGroup(gid)),
-                                                    generation,
-                                                ));
-                                            },
-                                        )
-                                        .focus_handle(menu.focus)
-                                        .keyed("group-menu-new-tab");
-                                        menu_item_button(
-                                            "Rename / Edit directory",
-                                            None,
-                                            item_style.clone(),
-                                            tokens.foreground,
-                                            move || {
-                                                d_edit.dispatch(AppCommandRequest::popup(
-                                                    AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
-                                                    generation,
-                                                ));
-                                            },
-                                        ).keyed("group-menu-edit");
-                                        menu_item_button(
-                                            "Persist across restarts",
-                                            group.persistent.then_some(LucideIcon::Check),
-                                            item_style.clone(),
-                                            tokens.foreground,
-                                            move || {
-                                                d_persist.dispatch(AppCommandRequest::popup(
-                                                    AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
-                                                    generation,
-                                                ));
-                                            },
-                                        ).keyed("group-menu-persist");
-                                        menu_item_button(
-                                            collapse_label,
-                                            Some(if group.collapsed {
-                                                LucideIcon::ChevronDown
-                                            } else {
-                                                LucideIcon::ChevronUp
-                                            }),
-                                            item_style,
-                                            tokens.foreground,
-                                            move || {
-                                                d_collapse.dispatch(AppCommandRequest::popup(
-                                                    AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
-                                                    generation,
-                                                ));
-                                            },
-                                        ).keyed("group-menu-collapse");
-                                        Separator::horizontal().color(tokens.divider).expect("valid divider");
-                                        menu_item_button(
-                                            "Delete group (ungroup tabs)",
-                                            Some(LucideIcon::X),
-                                            danger_style,
-                                            tokens.status_error,
-                                            move || {
-                                                d_delete.dispatch(AppCommandRequest::popup(
-                                                    AppCommand::Group(TabGroupCommand::Delete(Some(gid))),
-                                                    generation,
-                                                ));
-                                            },
-                                        ).keyed("group-menu-delete");
-                                    }
-                                }
-                            }
+                    glass.glass_panel() => {
+                        Padding::all(6.0) => {
+                            menu_widget;
                         }
                     }
                 }
@@ -333,45 +341,6 @@ pub(crate) fn render_group_editor(
             }
         }
     }
-}
-
-fn menu_item_button(
-    label: &str,
-    icon: Option<LucideIcon>,
-    style: ControlStyle,
-    icon_color: Color,
-    on_click: impl Fn() + 'static,
-) -> harbor_widget::InteractiveRegion {
-    let label_owned = label.to_owned();
-    let style_for_child = style.clone();
-    harbor_widget::InteractiveRegion::new()
-        .style(style)
-        .expect("valid menu style")
-        .on_activate(move |_| on_click())
-        .child_with(move |_cx, interaction| {
-            let fg = style_for_child.resolve_state(&interaction).foreground;
-            let row_icon_color = if icon_color == Color::TRANSPARENT {
-                fg
-            } else {
-                icon_color
-            };
-            harbor_widget::view! {
-                Row::with_options(harbor_widget::FlexOptions {
-                    gap: 8.0,
-                    cross_axis_alignment: CrossAxisAlignment::Center,
-                    ..Default::default()
-                }) => {
-                    SizedBox::width(16.0) => {
-                        if let Some(icon) = icon {
-                            Icon::new(icon).size(14.0).expect("valid icon size").foreground(row_icon_color).expect("valid icon color");
-                        }
-                    }
-                    Expanded::new() => {
-                        TextLabel::new(label_owned.clone()).foreground(fg).expect("valid label color").ellipsis();
-                    }
-                }
-            }
-        })
 }
 
 fn menu_item_style(cx: &BuildCx, tokens: &ProductTokens) -> ControlStyle {

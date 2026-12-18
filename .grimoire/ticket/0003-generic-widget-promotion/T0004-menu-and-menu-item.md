@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R3)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -27,9 +27,9 @@ Provide domain-agnostic `Menu` and `MenuItem` widgets in `harbor-widget` with ic
 
 ## Acceptance
 
-- [ ] `harbor-widget` tests verify `Menu` keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End` skipping disabled items), `Enter`/`Space` activation, `Escape` dismissal, and leading-slot alignment.
-- [ ] `group_popup::render_context_menu` uses `AnchoredOverlay` + `Menu` / `MenuItem`, `menu_item_button` is removed, and existing `tab_groups` / `popups` tests pass plus new edge-clamping and keyboard-navigation assertions pass.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `harbor-widget` tests verify `Menu` keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End` skipping disabled items), `Enter`/`Space` activation, `Escape` dismissal, and leading-slot alignment.
+- [x] `group_popup::render_context_menu` uses `AnchoredOverlay` + `Menu` / `MenuItem`, `menu_item_button` is removed, and existing `tab_groups` / `popups` tests pass plus new edge-clamping and keyboard-navigation assertions pass.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

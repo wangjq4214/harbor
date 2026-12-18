@@ -702,6 +702,84 @@ fn tab_drag_cancels_on_escape_and_window_deactivation_without_emitting() {
     assert!(ui.drain_actions().is_empty());
 }
 
+#[test]
+fn context_menu_clamps_near_bottom_right_edge_and_supports_keyboard_navigation() {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let term = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(sink),
+        || true,
+    )));
+    let bridge1 = TerminalWidgetBridge::new(
+        ExternalDrawId::new(1),
+        term,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge1.clone()), 800.0);
+    let g1 = TabGroupId(1);
+    ui.sync_remote_panes(
+        vec![grouped_snapshot(1, Some(1), true, false)],
+        vec![TabGroupSnapshot {
+            id: g1,
+            name: "Repo".to_owned(),
+            default_directory: None,
+            collapsed: false,
+            persistent: false,
+        }],
+        vec![RailItem::Group(g1)],
+        Some(bridge1),
+        None,
+        &[SessionId(1)],
+        800.0,
+    );
+    let mut rt = mount(ui.clone(), 800, 600);
+
+    // Anchor right against the bottom-right corner; menu must remain wholly inside viewport bounds.
+    let focus = ui.open_group_context_menu(g1, (790.0, 590.0));
+    rt.request_focus(&focus);
+    rt.update(Instant::now());
+
+    for key in [
+        "group-menu-new-tab",
+        "group-menu-edit",
+        "group-menu-persist",
+        "group-menu-collapse",
+        "group-menu-delete",
+    ] {
+        let item_rect = find_keyed_rect(&rt, key);
+        assert!(
+            item_rect.min.x >= 8.0
+                && item_rect.max.x <= 792.0
+                && item_rect.min.y >= 8.0
+                && item_rect.max.y <= 592.0,
+            "context menu item '{key}' clipped outside viewport: {item_rect:?}"
+        );
+    }
+
+    // ArrowDown twice selects "Rename / Edit directory" and Enter dispatches OpenEditEditor.
+    key_tap(&mut rt, Key::ArrowDown);
+    key_tap(&mut rt, Key::ArrowDown);
+    key_tap(&mut rt, Key::Enter);
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(g1)))
+    );
+
+    // End + Enter activates the last item ("Delete group").
+    key_tap(&mut rt, Key::End);
+    key_tap(&mut rt, Key::Enter);
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::Delete(Some(g1)))
+    );
+}
+
 #[cfg(test)]
 mod gpu {
     use super::*;
