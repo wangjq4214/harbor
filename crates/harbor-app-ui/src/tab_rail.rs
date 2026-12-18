@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::appearance::design_system::{self as design, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
-    tab_drag::{TabDragVisual, TabDropTarget},
+    tab_drag::{TAB_DRAG_THRESHOLD_DP, TabDragVisual, TabDropTarget},
     tab_manager::{CommandStatus, RailItem, TabGroupId, TabGroupSnapshot, TabSnapshot},
     tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
@@ -13,13 +13,9 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
     ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
-    Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState,
-    InteractiveRegion, LayoutObserver, LucideIcon, PointerListener, Row, ScrollView, Separator,
+    Dispatcher, DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
+    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, Row, ScrollView, Separator,
     SizedBox, Stack,
-    input::{
-        event::{PointerButton, PointerPhase},
-        event_ctx::EventHandled,
-    },
     layout::{Point, Rect, Size},
     scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
@@ -507,108 +503,49 @@ fn rail_drag_listener(
     controller: TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     accent_color: Color,
-) -> PointerListener {
-    let pointer_controller = controller.clone();
+) -> DragRecognizer {
+    let press_controller = controller.clone();
+    let move_controller = controller.clone();
+    let end_controller = controller.clone();
+    let cancel_controller = controller.clone();
     let paint_controller = controller;
-    PointerListener::new()
-        .on_pointer(move |pointer, ctx, _rect| {
-            let drag = pointer_controller.drag();
-            match pointer.phase {
-                PointerPhase::Down
-                    if pointer.button == PointerButton::Left && !ctx.is_capture_phase() =>
-                {
-                    if drag.take_captured_pointer(pointer.pointer_id) {
-                        ctx.release_pointer(pointer.pointer_id);
-                    }
-                    EventHandled::Ignored
+    DragRecognizer::new()
+        .threshold(TAB_DRAG_THRESHOLD_DP)
+        .expect("valid tab drag threshold")
+        .on_press(move |origin| {
+            let state = press_controller.state().read().clone();
+            let drag = press_controller.drag();
+            if let Some((tab_id, tab_rect, is_ungrouped)) = drag.tab_at_point(origin, &state) {
+                let in_close_zone = state.presentation == RailPresentation::Expanded
+                    && origin.x >= tab_rect.max.x - 28.0;
+                if !in_close_zone {
+                    drag.begin_press(0, tab_id, is_ungrouped, origin);
+                    return true;
                 }
-                PointerPhase::Down
-                    if pointer.button == PointerButton::Left && ctx.is_capture_phase() =>
-                {
-                    let state = pointer_controller.state().read().clone();
-                    if let Some((tab_id, tab_rect, is_ungrouped)) =
-                        drag.tab_at_point(pointer.position, &state)
-                    {
-                        let in_close_zone = state.presentation == RailPresentation::Expanded
-                            && pointer.position.x >= tab_rect.max.x - 28.0;
-                        if !in_close_zone {
-                            drag.begin_press(
-                                pointer.pointer_id,
-                                tab_id,
-                                is_ungrouped,
-                                pointer.position,
-                            );
-                        }
-                    }
-                    EventHandled::Ignored
-                }
-                PointerPhase::Move => {
-                    if drag.has_press(pointer.pointer_id) {
-                        let state = pointer_controller.state().read().clone();
-                        let was_dragging = drag.is_dragging();
-                        let _ = drag.update_move(
-                            pointer.pointer_id,
-                            pointer.position,
-                            &state,
-                            Instant::now(),
-                        );
-                        if drag.is_dragging() {
-                            if !was_dragging {
-                                drag.set_captured_pointer(pointer.pointer_id);
-                                ctx.capture_pointer(pointer.pointer_id);
-                            }
-                            ctx.invalidate_paint();
-                            return EventHandled::Handled;
-                        }
-                    }
-                    EventHandled::Ignored
-                }
-                PointerPhase::Up if pointer.button == PointerButton::Left => {
-                    if drag.is_dragging_pointer(pointer.pointer_id) {
-                        let state = pointer_controller.state().read().clone();
-                        let cmd = drag.finish_release(
-                            pointer.pointer_id,
-                            pointer.position,
-                            &state,
-                            Instant::now(),
-                        );
-                        ctx.release_pointer(pointer.pointer_id);
-                        ctx.invalidate_paint();
-                        if let Some(cmd) = cmd {
-                            dispatcher.dispatch(AppCommandRequest {
-                                command: AppCommand::Group(cmd),
-                                focus: TabFocusPolicy::PreserveRail,
-                                source: CommandSource::Direct,
-                            });
-                        }
-                        EventHandled::Handled
-                    } else {
-                        if drag.has_press(pointer.pointer_id) {
-                            drag.cancel();
-                        }
-                        if drag.take_captured_pointer(pointer.pointer_id) {
-                            ctx.release_pointer(pointer.pointer_id);
-                            ctx.invalidate_paint();
-                            return EventHandled::Handled;
-                        }
-                        EventHandled::Ignored
-                    }
-                }
-                PointerPhase::Cancel => {
-                    let captured = drag.take_captured_pointer(pointer.pointer_id);
-                    if drag.has_press(pointer.pointer_id) || captured {
-                        let was_active = drag.cancel();
-                        ctx.release_pointer(pointer.pointer_id);
-                        if was_active || captured {
-                            ctx.invalidate_paint();
-                        }
-                        EventHandled::Handled
-                    } else {
-                        EventHandled::Ignored
-                    }
-                }
-                _ => EventHandled::Ignored,
             }
+            false
+        })
+        .on_move(move |pos| {
+            let state = move_controller.state().read().clone();
+            let _ = move_controller
+                .drag()
+                .update_move(0, pos, &state, Instant::now());
+        })
+        .on_end(move |pos| {
+            let state = end_controller.state().read().clone();
+            if let Some(cmd) = end_controller
+                .drag()
+                .finish_release(0, pos, &state, Instant::now())
+            {
+                dispatcher.dispatch(AppCommandRequest {
+                    command: AppCommand::Group(cmd),
+                    focus: TabFocusPolicy::PreserveRail,
+                    source: CommandSource::Direct,
+                });
+            }
+        })
+        .on_cancel(move || {
+            cancel_controller.drag().cancel();
         })
         .paint_after_children(move |rect, _metrics| {
             let Some(visual) = *paint_controller.drag().visual().read() else {

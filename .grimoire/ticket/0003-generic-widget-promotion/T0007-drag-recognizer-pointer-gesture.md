@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0007
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R10)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -27,9 +27,9 @@ Promote threshold-gated pointer drag gesture mechanics (`DragRecognizer`) into `
 
 ## Acceptance
 
-- [ ] `harbor-widget` unit/mounted tests verify `DragRecognizer` sub-threshold release does not trigger drag/capture, threshold crossing captures pointer once, and `PointerPhase::Cancel` / `Up` cleanly releases pointer and invokes `on_cancel` / `on_end`.
-- [ ] `tab_rail.rs` and `tab_drag.rs` use `DragRecognizer` with duplicate pointer-capture tracking removed, and all `tab_drag` and `tab_groups` tests pass.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `harbor-widget` unit/mounted tests verify `DragRecognizer` sub-threshold release does not trigger drag/capture, threshold crossing captures pointer once, and `PointerPhase::Cancel` / `Up` cleanly releases pointer and invokes `on_cancel` / `on_end`.
+- [x] `tab_rail.rs` and `tab_drag.rs` use `DragRecognizer` with duplicate pointer-capture tracking removed, and all `tab_drag` and `tab_groups` tests pass.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

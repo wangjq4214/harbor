@@ -67,7 +67,6 @@ struct TabDragInner {
     tab_rects: HashMap<TabId, Rect>,
     group_header_rects: HashMap<TabGroupId, Rect>,
     session: Option<DragSession>,
-    captured_pointer: Option<u64>,
 }
 
 /// Shared pointer-drag coordinator for the vertical tab rail.
@@ -173,33 +172,6 @@ impl TabDragController {
             .ok()
             .and_then(|inner| inner.session)
             .is_some_and(|session| session.active)
-    }
-
-    pub fn is_dragging_pointer(&self, pointer_id: u64) -> bool {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|inner| inner.session)
-            .is_some_and(|session| session.active && session.pointer_id == pointer_id)
-    }
-
-    /// Records that the widget host has captured `pointer_id` for an active drag.
-    pub fn set_captured_pointer(&self, pointer_id: u64) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.captured_pointer = Some(pointer_id);
-        }
-    }
-
-    /// Consumes and returns whether `pointer_id` is currently recorded as captured.
-    pub fn take_captured_pointer(&self, pointer_id: u64) -> bool {
-        self.inner.lock().ok().is_some_and(|mut inner| {
-            if inner.captured_pointer == Some(pointer_id) {
-                inner.captured_pointer = None;
-                true
-            } else {
-                false
-            }
-        })
     }
 
     /// Updates an active or pending pointer press on move.
@@ -317,9 +289,6 @@ impl TabDragController {
             let session = inner.session?;
             if session.pointer_id != pointer_id {
                 return None;
-            }
-            if inner.captured_pointer == Some(pointer_id) {
-                inner.captured_pointer = None;
             }
             let mut session = inner.session.take().expect("checked above");
             if !session.active {
