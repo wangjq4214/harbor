@@ -14,9 +14,11 @@
 pub(crate) mod wasdk;
 
 use std::cell::RefCell;
+use std::rc::Rc;
 #[cfg(target_os = "windows")]
 use windows_core::w;
 
+use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_config::WindowBackdropStyle;
 use harbor_terminal::alpha_mode_supports_transparency;
 use harbor_widget::winit::{WindowPlatformHooks, WindowSurfaceInfo};
@@ -49,19 +51,90 @@ pub(crate) struct BackdropStatus {
     pub(crate) backdrop_available: bool,
 }
 
-/// Capability: apply the unified window backdrop tint.
+/// Derives the compositor backdrop tint & opaque fallback RGB for a resolved appearance.
+pub(crate) fn backdrop_style_for_appearance(resolved: ResolvedAppearance) -> WindowBackdropStyle {
+    match resolved.preset {
+        ResolvedAppearancePreset::Dark => WindowBackdropStyle::default(),
+        ResolvedAppearancePreset::Light => WindowBackdropStyle {
+            tint_rgb: [0.97, 0.98, 0.99],
+            tint_opacity: 0.62,
+            luminosity_opacity: 0.92,
+            fallback: [0.941, 0.949, 0.961],
+        },
+        ResolvedAppearancePreset::HighContrast => WindowBackdropStyle {
+            tint_rgb: [0.0, 0.0, 0.0],
+            tint_opacity: 1.0,
+            luminosity_opacity: 1.0,
+            fallback: [0.0, 0.0, 0.0],
+        },
+    }
+}
+
+/// Capability: apply the unified window backdrop tint and update it dynamically.
 ///
 /// [`configure_attributes`](Self::configure_attributes) runs before window
 /// creation; [`apply`](Self::apply) runs after the window exists.
 pub(crate) trait WindowBackdropBackend {
     fn configure_attributes(&self, attrs: WindowAttributes) -> WindowAttributes;
     fn apply(&self, window: &Window, style: &WindowBackdropStyle) -> BackdropStatus;
+    fn update_appearance(
+        &self,
+        window: &Window,
+        style: &WindowBackdropStyle,
+        resolved: ResolvedAppearance,
+    ) -> BackdropStatus {
+        let _ = (window, style, resolved);
+        BackdropStatus {
+            tier: BackdropTier::OpaqueFallback,
+            backdrop_available: false,
+        }
+    }
+}
+
+/// Shared handle allowing `Shell` to adjust backdrop behavior live after window creation.
+#[derive(Clone, Default)]
+pub(crate) struct BackdropControllerHandle {
+    inner: Rc<RefCell<Option<LiveBackdropState>>>,
+}
+
+struct LiveBackdropState {
+    backend: Box<dyn WindowBackdropBackend>,
+    status: BackdropStatus,
+    surface_supports_transparency: bool,
+}
+
+impl BackdropControllerHandle {
+    pub(crate) fn reconcile_appearance(
+        &self,
+        window: &Window,
+        resolved: ResolvedAppearance,
+    ) -> bool {
+        let mut borrow = self.inner.borrow_mut();
+        let Some(live) = borrow.as_mut() else {
+            return false;
+        };
+        let style = backdrop_style_for_appearance(resolved);
+        window.set_theme(Some(match resolved.preset {
+            ResolvedAppearancePreset::Light => Theme::Light,
+            ResolvedAppearancePreset::Dark | ResolvedAppearancePreset::HighContrast => Theme::Dark,
+        }));
+        live.status = live.backend.update_appearance(window, &style, resolved);
+        let effective_available = !resolved.opaque_surfaces()
+            && live.status.backdrop_available
+            && live.surface_supports_transparency;
+        #[cfg(target_os = "windows")]
+        if !effective_available {
+            paint_gdi_background(window, style.fallback);
+        }
+        effective_available
+    }
 }
 
 /// Application-owned platform policy for the main native window.
 pub(crate) struct MainWindowPlatformHooks {
     backend: RefCell<Option<Box<dyn WindowBackdropBackend>>>,
     style: WindowBackdropStyle,
+    controller: BackdropControllerHandle,
 }
 
 impl MainWindowPlatformHooks {
@@ -69,13 +142,18 @@ impl MainWindowPlatformHooks {
         Self {
             backend: RefCell::new(Some(backend)),
             style,
+            controller: BackdropControllerHandle::default(),
         }
+    }
+
+    pub(crate) fn controller(&self) -> BackdropControllerHandle {
+        self.controller.clone()
     }
 }
 
 /// Backdrop state retained for the complete host lifetime.
 pub(crate) struct MainWindowPlatformState {
-    _backend: Box<dyn WindowBackdropBackend>,
+    controller: BackdropControllerHandle,
     status: BackdropStatus,
 }
 
@@ -120,8 +198,13 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
                 anyhow::anyhow!("main window platform hooks were already consumed")
             })?;
         let status = backend.apply(window, &self.style);
+        *self.controller.inner.borrow_mut() = Some(LiveBackdropState {
+            backend,
+            status,
+            surface_supports_transparency: false,
+        });
         Ok(MainWindowPlatformState {
-            _backend: backend,
+            controller: self.controller.clone(),
             status,
         })
     }
@@ -132,8 +215,11 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
         setup: &mut Self::Setup,
         surface: WindowSurfaceInfo,
     ) -> anyhow::Result<bool> {
-        let backdrop_available =
-            setup.status.backdrop_available && alpha_mode_supports_transparency(surface.alpha_mode);
+        let surface_transparent = alpha_mode_supports_transparency(surface.alpha_mode);
+        if let Some(live) = setup.controller.inner.borrow_mut().as_mut() {
+            live.surface_supports_transparency = surface_transparent;
+        }
+        let backdrop_available = setup.status.backdrop_available && surface_transparent;
         #[cfg(target_os = "windows")]
         if !backdrop_available {
             paint_gdi_background(window, self.style.fallback);
@@ -302,6 +388,38 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
         }
         accent_policy_status(window, style)
     }
+
+    fn update_appearance(
+        &self,
+        window: &Window,
+        style: &WindowBackdropStyle,
+        resolved: ResolvedAppearance,
+    ) -> BackdropStatus {
+        let opaque = resolved.opaque_surfaces();
+        let is_light = resolved.preset == ResolvedAppearancePreset::Light;
+        if let Some(state) = self.state.borrow().as_ref()
+            && state
+                .update(style, is_light, opaque, resolved.window_active)
+                .is_ok()
+        {
+            return BackdropStatus {
+                tier: if opaque {
+                    BackdropTier::OpaqueFallback
+                } else {
+                    BackdropTier::WasdkAcrylic
+                },
+                backdrop_available: !opaque,
+            };
+        }
+        if opaque {
+            let _ = apply_accent_disabled_backdrop(window);
+            return BackdropStatus {
+                tier: BackdropTier::OpaqueFallback,
+                backdrop_available: false,
+            };
+        }
+        self.apply(window, style)
+    }
 }
 // ── Tier 2: DWM TransientWindow acrylic ─────────────────────────────────────
 
@@ -333,6 +451,22 @@ impl WindowBackdropBackend for DwmTransientAcrylicBackend {
         tracing::warn!("DWM transient acrylic unavailable; falling back to accent policy");
         accent_policy_status(window, style)
     }
+
+    fn update_appearance(
+        &self,
+        window: &Window,
+        style: &WindowBackdropStyle,
+        resolved: ResolvedAppearance,
+    ) -> BackdropStatus {
+        if resolved.opaque_surfaces() {
+            let _ = set_dwm_system_backdrop(window, 1); // DWMSBT_NONE
+            return BackdropStatus {
+                tier: BackdropTier::OpaqueFallback,
+                backdrop_available: false,
+            };
+        }
+        self.apply(window, style)
+    }
 }
 
 // ── Tier 3: accent-policy acrylic ───────────────────────────────────────────
@@ -351,6 +485,22 @@ impl WindowBackdropBackend for AccentPolicyBackend {
     }
 
     fn apply(&self, window: &Window, style: &WindowBackdropStyle) -> BackdropStatus {
+        accent_policy_status(window, style)
+    }
+
+    fn update_appearance(
+        &self,
+        window: &Window,
+        style: &WindowBackdropStyle,
+        resolved: ResolvedAppearance,
+    ) -> BackdropStatus {
+        if resolved.opaque_surfaces() {
+            let _ = apply_accent_disabled_backdrop(window);
+            return BackdropStatus {
+                tier: BackdropTier::OpaqueFallback,
+                backdrop_available: false,
+            };
+        }
         accent_policy_status(window, style)
     }
 }
@@ -474,11 +624,48 @@ const WCA_ACCENT_POLICY: u32 = 19;
 #[cfg(target_os = "windows")]
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
+#[cfg(target_os = "windows")]
+fn set_dwm_system_backdrop(window: &Window, backdrop_type: u32) -> bool {
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let Some(hwnd) = win32_hwnd(window) else {
+        return false;
+    };
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop_type as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+    }
+}
+
 /// Applies accent-policy Acrylic on `window` using the packed tint gradient.
 ///
 /// Missing HWND, an absent export, or API failure is logged and ignored.
 #[cfg(target_os = "windows")]
+fn apply_accent_disabled_backdrop(window: &Window) -> bool {
+    apply_accent_policy_mode(window, 0, 0)
+}
+
+#[cfg(target_os = "windows")]
 fn apply_acrylic_accent_backdrop(window: &Window, gradient_abgr: u32) -> bool {
+    apply_accent_policy_mode(window, ACCENT_ENABLE_ACRYLICBLURBEHIND, gradient_abgr)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_accent_policy_mode(window: &Window, accent_state: u32, gradient_abgr: u32) -> bool {
     #[repr(C)]
     struct AccentPolicy {
         accent_state: u32,
@@ -522,7 +709,7 @@ fn apply_acrylic_accent_backdrop(window: &Window, gradient_abgr: u32) -> bool {
         unsafe { std::mem::transmute(proc) };
 
     let mut policy = AccentPolicy {
-        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_state,
         accent_flags: 0,
         gradient_color: gradient_abgr,
         animation_id: 0,
@@ -721,6 +908,25 @@ mod tests {
 
         // Assert
         assert_eq!(abgr, 0x40_BF_80_40);
+    }
+
+    #[test]
+    fn backdrop_style_follows_resolved_preset_and_opaque_fallback() {
+        let dark = backdrop_style_for_appearance(ResolvedAppearance::default());
+        assert_eq!(dark.fallback, WindowBackdropStyle::default().fallback);
+
+        let light = backdrop_style_for_appearance(ResolvedAppearance {
+            preset: ResolvedAppearancePreset::Light,
+            ..Default::default()
+        });
+        assert!(light.fallback[0] > 0.9 && light.fallback[1] > 0.9 && light.fallback[2] > 0.9);
+
+        let hc = backdrop_style_for_appearance(ResolvedAppearance {
+            preset: ResolvedAppearancePreset::HighContrast,
+            ..Default::default()
+        });
+        assert_eq!(hc.fallback, [0.0, 0.0, 0.0]);
+        assert_eq!(hc.tint_opacity, 1.0);
     }
 }
 

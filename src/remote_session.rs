@@ -165,6 +165,13 @@ impl RemoteSessionCoordinator {
             .update_presentation(logical_window_width(host.window()))
     }
 
+    pub(crate) fn set_backdrop_available(&mut self, available: bool) {
+        if self.panes.set_backdrop_available(available) {
+            self.ipc
+                .send(&ClientMessage::SetBackdropAvailable(available));
+        }
+    }
+
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
         self.panes
             .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)

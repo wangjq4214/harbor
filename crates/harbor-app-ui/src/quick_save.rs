@@ -422,7 +422,6 @@ fn naming_step(
     ui: &WorkspaceUiController,
     generation: u64,
     appearance: &GlassAppearance,
-    resolved_appearance: ResolvedAppearance,
     tokens: &ProductTokens,
     dispatch: &harbor_widget::Dispatcher<AppCommandRequest>,
 ) -> View {
@@ -458,7 +457,7 @@ fn naming_step(
     let button = popup_icon_button_for(
         LucideIcon::Check,
         glass_icon_button_style(cx),
-        resolved_appearance,
+        tokens.appearance,
     )
     .disabled(save.pending())
     .on_activate(move |_| {
@@ -597,7 +596,6 @@ fn panel(
                                                         ui,
                                                         generation,
                                                         &appearance,
-                                                        resolved_appearance,
                                                         &tokens,
                                                         &dispatch,
                                                     );

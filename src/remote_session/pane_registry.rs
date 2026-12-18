@@ -149,6 +149,14 @@ impl RemotePaneRegistry {
         self.backdrop_available
     }
 
+    pub(super) fn set_backdrop_available(&mut self, available: bool) -> bool {
+        if self.backdrop_available == available {
+            return false;
+        }
+        self.backdrop_available = available;
+        true
+    }
+
     fn alloc_draw_id(&mut self) -> ExternalDrawId {
         let id = ExternalDrawId::new(self.next_draw_id);
         self.next_draw_id += 1;

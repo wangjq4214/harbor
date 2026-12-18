@@ -13,6 +13,8 @@ pub(crate) enum AppEvent {
     GpuWake,
     /// Background diagnostic bundle export finished on a worker thread.
     DiagnosticsExported(Result<std::path::PathBuf, String>),
+    /// Windows accessibility or theme preference changed (`WM_SETTINGCHANGE`).
+    SystemAppearanceChanged,
     /// Opaque adapter work transported to the owning main-window Host.
     #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
     WidgetHostWork(harbor_widget::winit::WidgetHmrWork),

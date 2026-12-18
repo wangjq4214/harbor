@@ -61,6 +61,26 @@ impl ResolvedAppearance {
     }
 }
 
+/// Host OS appearance and accessibility preferences observed by the native client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SystemAppearanceSignals {
+    pub dark_mode: bool,
+    pub high_contrast: bool,
+    pub transparency_enabled: bool,
+    pub reduced_motion: bool,
+}
+
+impl Default for SystemAppearanceSignals {
+    fn default() -> Self {
+        Self {
+            dark_mode: true,
+            high_contrast: false,
+            transparency_enabled: true,
+            reduced_motion: false,
+        }
+    }
+}
+
 /// In-memory session override applied via Command Palette without modifying `config.toml`.
 /// Cleared automatically when a `ConfigUpdateDto` reload arrives from `harbor-server`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -78,6 +98,7 @@ pub struct WorkspaceUiState {
     pub(crate) profiles_revision: u64,
     pub appearance_config: harbor_config::AppearanceSettings,
     pub appearance_override: AppearanceSessionOverride,
+    pub system_appearance: SystemAppearanceSignals,
     pub window_active: bool,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
@@ -92,6 +113,7 @@ impl Default for WorkspaceUiState {
             profiles_revision: 0,
             appearance_config: harbor_config::AppearanceSettings::default(),
             appearance_override: AppearanceSessionOverride::default(),
+            system_appearance: SystemAppearanceSignals::default(),
             window_active: true,
             notices: ConfigurationNotices::default(),
             popups: crate::popups::PopupSlot::default(),
@@ -107,9 +129,16 @@ impl WorkspaceUiState {
             .mode
             .unwrap_or(self.appearance_config.mode);
         let preset = match mode {
-            harbor_config::AppearanceMode::System | harbor_config::AppearanceMode::Dark => {
-                ResolvedAppearancePreset::Dark
+            harbor_config::AppearanceMode::System => {
+                if self.system_appearance.high_contrast {
+                    ResolvedAppearancePreset::HighContrast
+                } else if self.system_appearance.dark_mode {
+                    ResolvedAppearancePreset::Dark
+                } else {
+                    ResolvedAppearancePreset::Light
+                }
             }
+            harbor_config::AppearanceMode::Dark => ResolvedAppearancePreset::Dark,
             harbor_config::AppearanceMode::Light => ResolvedAppearancePreset::Light,
             harbor_config::AppearanceMode::HighContrast => ResolvedAppearancePreset::HighContrast,
         };
@@ -117,7 +146,7 @@ impl WorkspaceUiState {
             Some(explicit) => explicit,
             None => match self.appearance_config.reduced_transparency {
                 harbor_config::AccessibilityOverride::System => {
-                    preset == ResolvedAppearancePreset::HighContrast
+                    !self.system_appearance.transparency_enabled
                 }
                 harbor_config::AccessibilityOverride::Enabled => true,
                 harbor_config::AccessibilityOverride::Disabled => false,
@@ -126,7 +155,9 @@ impl WorkspaceUiState {
         let reduced_motion = match self.appearance_override.reduced_motion {
             Some(explicit) => explicit,
             None => match self.appearance_config.reduced_motion {
-                harbor_config::AccessibilityOverride::System => false,
+                harbor_config::AccessibilityOverride::System => {
+                    self.system_appearance.reduced_motion
+                }
                 harbor_config::AccessibilityOverride::Enabled => true,
                 harbor_config::AccessibilityOverride::Disabled => false,
             },
@@ -486,6 +517,20 @@ impl WorkspaceUiController {
         self.store.state().read().appearance_override
     }
 
+    pub fn publish_system_appearance(&self, signals: SystemAppearanceSignals) -> bool {
+        self.update_state(|state| {
+            if state.system_appearance == signals {
+                return false;
+            }
+            state.system_appearance = signals;
+            true
+        })
+    }
+
+    pub fn system_appearance(&self) -> SystemAppearanceSignals {
+        self.store.state().read().system_appearance
+    }
+
     pub fn apply_appearance_command(&self, command: crate::command::AppearanceCommand) {
         use crate::command::AppearanceCommand;
         use harbor_config::AppearanceMode;
@@ -702,6 +747,82 @@ mod tests {
             ResolvedAppearance {
                 preset: ResolvedAppearancePreset::Dark,
                 reduced_transparency: false,
+                reduced_motion: false,
+                window_active: true,
+            }
+        );
+    }
+
+    #[test]
+    fn system_appearance_signals_reconcile_with_config_and_session_override_precedence() {
+        let controller = WorkspaceUiController::new(Vec::new(), None, 1000.0);
+
+        // With default `system` config, OS light mode + disabled transparency + reduced motion apply.
+        assert!(
+            controller.publish_system_appearance(SystemAppearanceSignals {
+                dark_mode: false,
+                high_contrast: false,
+                transparency_enabled: false,
+                reduced_motion: true,
+            })
+        );
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Light,
+                reduced_transparency: true,
+                reduced_motion: true,
+                window_active: true,
+            }
+        );
+
+        // OS high contrast promotes `system` mode to HighContrast + forced opaque.
+        controller.publish_system_appearance(SystemAppearanceSignals {
+            dark_mode: true,
+            high_contrast: true,
+            transparency_enabled: true,
+            reduced_motion: false,
+        });
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::HighContrast,
+                reduced_transparency: true,
+                reduced_motion: false,
+                window_active: true,
+            }
+        );
+
+        // Explicit TOML config overrides OS flags when not set to `system`.
+        controller.publish_appearance_config(AppearanceSettings {
+            mode: AppearanceMode::Dark,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        });
+        controller.publish_system_appearance(SystemAppearanceSignals {
+            dark_mode: false,
+            high_contrast: true,
+            transparency_enabled: false,
+            reduced_motion: true,
+        });
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Dark,
+                reduced_transparency: false,
+                reduced_motion: false,
+                window_active: true,
+            }
+        );
+
+        // Command Palette override takes highest precedence over TOML and OS signals.
+        controller.apply_appearance_command(AppearanceCommand::Light);
+        controller.apply_appearance_command(AppearanceCommand::ToggleReducedTransparency);
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Light,
+                reduced_transparency: true,
                 reduced_motion: false,
                 window_active: true,
             }
