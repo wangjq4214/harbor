@@ -2,13 +2,10 @@
 
 mod project_review;
 
-use crate::{
-    appearance::{
-        GlassAppearance,
-        design_system::{self as design, ControlRole, ProductTokens, TextRole},
-        glass_icon_button_style,
-    },
-    search_bar::popup_icon_button_for,
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self as design, ControlRole, ProductTokens, TextRole},
+    popup_icon_button_style,
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
@@ -17,8 +14,8 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, CrossAxisAlignment, Expanded, Focus, FocusScope, Insets, KeyChord, LucideIcon,
-    Padding, Portal, Row, ScrollView, ShortcutMap, TextEditingController, TextField,
+    ConstrainedBox, CrossAxisAlignment, Expanded, Focus, FocusScope, IconButton, Insets, KeyChord,
+    LucideIcon, Padding, Portal, Row, ScrollView, ShortcutMap, TextEditingController, TextField,
     input::event::{Key, Modifiers},
     view::{BuildCx, Component, View},
     widgets::text_label::TextLabel,
@@ -454,18 +451,16 @@ fn naming_step(
             ))
         });
     let advance = dispatch.clone();
-    let button = popup_icon_button_for(
-        LucideIcon::Check,
-        glass_icon_button_style(cx),
-        tokens.appearance,
-    )
-    .disabled(save.pending())
-    .on_activate(move |_| {
-        advance.dispatch(AppCommandRequest::popup(
-            AppCommand::AdvanceQuickSave,
-            generation,
-        ))
-    });
+    let button = IconButton::new(LucideIcon::Check, "Continue to review")
+        .style(popup_icon_button_style(cx, tokens.appearance))
+        .expect("valid popup icon button style")
+        .disabled(save.pending())
+        .on_click(move |_| {
+            advance.dispatch(AppCommandRequest::popup(
+                AppCommand::AdvanceQuickSave,
+                generation,
+            ))
+        });
     harbor_widget::view! {
         ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
             Row::new()

@@ -482,9 +482,11 @@ fn disabled_search_button_has_no_hover_glass_or_activation() {
     runtime.set_viewport(Viewport::new(100, 100, 1.0));
     runtime.set_root(move |cx: &mut BuildCx| {
         let callback = callback.clone();
-        popup_icon_button(LucideIcon::X, glass_icon_button_style(cx))
+        harbor_widget::IconButton::new(LucideIcon::X, "Close search")
+            .style(popup_icon_button_style(cx, ResolvedAppearance::default()))
+            .expect("valid popup icon button style")
             .disabled(true)
-            .on_activate(move |_| callback.store(true, std::sync::atomic::Ordering::Relaxed))
+            .on_click(move |_| callback.store(true, std::sync::atomic::Ordering::Relaxed))
             .build(cx)
     });
     runtime.update(Instant::now());

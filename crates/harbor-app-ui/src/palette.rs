@@ -1,9 +1,6 @@
 //! Command palette and profile chooser presentation.
 
-use crate::{
-    appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style},
-    search_bar::popup_icon_button_for,
-};
+use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandContext, ResolvedKeybindings},
     tab_manager::TabSnapshot,
@@ -14,7 +11,8 @@ use harbor_app::{
 };
 use harbor_widget::{
     Column, ComponentExt as _, ConstrainedBox, ControlColors, CrossAxisAlignment, Expanded,
-    FocusScope, InteractiveRegion, LucideIcon, Portal, Row, ScrollView, ShortcutBadge, TextField,
+    FocusScope, IconButton, InteractiveRegion, LucideIcon, Portal, Row, ScrollView, ShortcutBadge,
+    TextField,
     decoration::{Border, BorderRadius, BoxDecoration},
     layout::{BoxConstraints, Rect, Size},
     scene::primitive::{Color, Primitive},
@@ -314,7 +312,7 @@ fn profile_input_row<I: Component + Clone + 'static>(
     let generation = palette.generation;
     let back = controller.dispatcher();
     let confirm = controller.clone();
-    let style = glass_icon_button_style(cx);
+    let style = popup_icon_button_style(cx, _resolved_appearance);
     let pending = palette.invocation.is_some();
     let confirm_disabled = pending
         || entries.get(palette.selected).is_none_or(|entry| {
@@ -335,20 +333,23 @@ fn profile_input_row<I: Component + Clone + 'static>(
     move |_cx: &mut BuildCx| {
         let back = back.clone();
         let confirm = confirm.clone();
-        let back =
-            popup_icon_button_for(LucideIcon::ArrowLeft, style.clone(), _resolved_appearance)
-                .focusable(false)
-                .disabled(pending)
-                .on_activate(move |_| {
-                    back.dispatch(AppCommandRequest::popup(
-                        AppCommand::BackToCommands(generation),
-                        generation,
-                    ))
-                });
-        let confirm = popup_icon_button_for(LucideIcon::Check, style.clone(), _resolved_appearance)
+        let back = IconButton::new(LucideIcon::ArrowLeft, "Back to commands")
+            .style(style.clone())
+            .expect("valid popup icon button style")
+            .focusable(false)
+            .disabled(pending)
+            .on_click(move |_| {
+                back.dispatch(AppCommandRequest::popup(
+                    AppCommand::BackToCommands(generation),
+                    generation,
+                ))
+            });
+        let confirm = IconButton::new(LucideIcon::Check, "Launch selected profile")
+            .style(style.clone())
+            .expect("valid popup icon button style")
             .focusable(false)
             .disabled(confirm_disabled)
-            .on_activate(move |_| confirm.palette_submit(generation));
+            .on_click(move |_| confirm.palette_submit(generation));
         // Bound the stretch row to one editor line, not the whole results panel.
         // Runtime text metrics can differ from the headless fixture's 20dp line.
         harbor_widget::view! {

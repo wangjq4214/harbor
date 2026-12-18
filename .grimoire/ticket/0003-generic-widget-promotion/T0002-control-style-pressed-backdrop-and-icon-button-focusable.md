@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R11-ControlStyle/IconButton)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,10 +29,10 @@ Close the gap that forced `harbor-app-ui` to bypass `IconButton` with `popup_ico
 
 ## Acceptance
 
-- [ ] `ControlStyle::pressed_backdrop` is validated and painted when pressed in `ControlSurface`, verified by `harbor-widget` tests.
-- [ ] `IconButton::focusable(false)` skips `Tab`/`Shift+Tab` traversal while retaining click activation and full-hitbox glass hover/pressed backdrop feedback.
-- [ ] `popup_icon_button` and `popup_icon_button_for` are removed from `crates/harbor-app-ui/src/search_bar.rs` with all existing search, palette, and GPU (`dx12-warp`) tests passing.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `ControlStyle::pressed_backdrop` is validated and painted when pressed in `ControlSurface`, verified by `harbor-widget` tests.
+- [x] `IconButton::focusable(false)` skips `Tab`/`Shift+Tab` traversal while retaining click activation and full-hitbox glass hover/pressed backdrop feedback.
+- [x] `popup_icon_button` and `popup_icon_button_for` are removed from `crates/harbor-app-ui/src/search_bar.rs` with all existing search, palette, and GPU (`dx12-warp`) tests passing.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

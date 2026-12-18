@@ -324,6 +324,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         theme.button.normal_backdrop = None;
         theme.button.selected_backdrop = None;
         theme.button.hovered_backdrop = None;
+        theme.button.pressed_backdrop = None;
         theme.button.disabled = colors(
             if is_light {
                 rgb(0.78, 0.80, 0.84)
@@ -386,6 +387,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             normal_backdrop: None,
             selected_backdrop: None,
             hovered_backdrop: None,
+            pressed_backdrop: None,
             focus_ring: tokens.focus_ring,
             pressed_feedback: !appearance.reduced_motion,
             ..theme.icon_button

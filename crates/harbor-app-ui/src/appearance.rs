@@ -5,9 +5,9 @@ use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
     Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
     BorderRadius, BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior,
-    ComponentExt as _, ConstrainedBox, DecoratedBox, EdgeRefraction, FocusScope, GradientStop,
-    Insets, InteractionState, LinearGradient, Padding, Paint, Portal, SingleChild, Stack,
-    WithChildren,
+    ComponentExt as _, ConstrainedBox, ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction,
+    FocusScope, GradientStop, Insets, InteractionState, LinearGradient, Padding, Paint, Portal,
+    SingleChild, Stack, WithChildren,
     input::{
         event::UiEvent,
         event_ctx::{EventCtx, EventHandled},
@@ -19,7 +19,7 @@ use harbor_widget::{
 };
 
 /// Transparent overlay controls share the search panel's hover/press feedback.
-pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> harbor_widget::theme::ControlStyle {
+pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> ControlStyle {
     let mut style = cx.theme().icon_button.clone();
     style.min_height = 32.0;
     style.icon_size = 18.0;
@@ -37,6 +37,59 @@ pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> harbor_widget::theme::Con
     style.normal.foreground.a *= 0.78;
     style.hovered.foreground.a = style.hovered.foreground.a.max(0.92);
     style.pressed.foreground.a *= 0.5;
+    style
+}
+
+/// Icon-button style for floating popups (search, palette, quick save) with
+/// full-hitbox hover and pressed glass material feedback.
+pub(crate) fn popup_icon_button_style(
+    cx: &BuildCx,
+    appearance: ResolvedAppearance,
+) -> ControlStyle {
+    let mut style = glass_icon_button_style(cx);
+    style.radius = 12.0;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style.pressed_backdrop = None;
+
+    let apply_state = |interaction: InteractionState| {
+        GlassAppearance::command_palette_row_for(
+            appearance,
+            style.normal.foreground,
+            InteractionState {
+                selected: true,
+                ..interaction
+            },
+        )
+        .map(|row| {
+            let fill = match row.panel_fill {
+                Paint::Solid(color) => color,
+                _ => Color::TRANSPARENT,
+            };
+            let backdrop = row.material.map(|material| {
+                ControlBackdrop::new(row.blur_sigma, row.refraction, material)
+                    .expect("valid popup icon button backdrop")
+            });
+            (fill, backdrop)
+        })
+    };
+
+    if let Some((fill, backdrop)) = apply_state(InteractionState {
+        hovered: true,
+        ..Default::default()
+    }) {
+        style.hovered.background = fill;
+        style.hovered_backdrop = backdrop;
+    }
+    if let Some((fill, backdrop)) = apply_state(InteractionState {
+        hovered: true,
+        pressed: true,
+        ..Default::default()
+    }) {
+        style.pressed.background = fill;
+        style.pressed_backdrop = backdrop;
+    }
     style
 }
 
