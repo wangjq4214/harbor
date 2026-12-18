@@ -234,7 +234,7 @@ fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
         .flat_map(|cell| {
             [
                 cell.isolated_mark.then_some('\u{25cc}'),
-                (cell.ch != ' ' && !super::box_drawing::is_box_drawing(cell.ch)).then_some(cell.ch),
+                (cell.ch != ' ' && !super::box_drawing::is_procedural(cell.ch)).then_some(cell.ch),
             ]
             .into_iter()
             .flatten()
@@ -505,7 +505,7 @@ impl Text {
             let is_ascii_ordinary =
                 (0x21..=0x7e).contains(&(cell.ch as u32)) && cell.suffix().is_empty();
             if cell.ch != ' '
-                && (is_ascii_ordinary || !super::box_drawing::is_box_drawing(cell.ch))
+                && (is_ascii_ordinary || !super::box_drawing::is_procedural(cell.ch))
                 && !cell.isolated_mark
                 && !cell.wide_continuation
                 && !cell.attrs.contains(CellAttrs::CONCEAL)

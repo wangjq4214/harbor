@@ -171,6 +171,14 @@ pub(super) fn is_box_drawing(ch: char) -> bool {
     ('\u{2500}'..='\u{257f}').contains(&ch)
 }
 
+pub(super) fn is_block_element(ch: char) -> bool {
+    ('\u{2580}'..='\u{259f}').contains(&ch)
+}
+
+pub(super) fn is_procedural(ch: char) -> bool {
+    is_box_drawing(ch) || is_block_element(ch)
+}
+
 fn shape(ch: char) -> Option<Shape> {
     is_box_drawing(ch).then(|| SHAPES[ch as usize - 0x2500])
 }
@@ -277,6 +285,77 @@ fn band(center: f64, thickness: f64) -> (f64, f64) {
     (start, start + thickness)
 }
 
+fn split_eighths(start: f64, end: f64, eighths: u8) -> f64 {
+    let span = end - start;
+    let offset = (span * f64::from(eighths) / 8.0).round();
+    if span >= 2.0 {
+        start + offset.clamp(1.0, span - 1.0)
+    } else {
+        start + offset
+    }
+}
+
+fn emit_block_element(mesh: &mut Mesh, ch: char, l: f64, r: f64, u: f64, b: f64) {
+    match ch {
+        '\u{2580}' => mesh.rect(l, u, r, split_eighths(u, b, 4)),
+        '\u{2581}'..='\u{2587}' => {
+            let k = (ch as u32 - 0x2580) as u8;
+            mesh.rect(l, split_eighths(u, b, 8 - k), r, b);
+        }
+        '\u{2588}' => mesh.rect(l, u, r, b),
+        '\u{2589}'..='\u{258f}' => {
+            let k = (0x2590 - ch as u32) as u8;
+            mesh.rect(l, u, split_eighths(l, r, k), b);
+        }
+        '\u{2590}' => mesh.rect(split_eighths(l, r, 4), u, r, b),
+        '\u{2591}' => {
+            mesh.color[3] *= 0.25;
+            mesh.rect(l, u, r, b);
+        }
+        '\u{2592}' => {
+            mesh.color[3] *= 0.50;
+            mesh.rect(l, u, r, b);
+        }
+        '\u{2593}' => {
+            mesh.color[3] *= 0.75;
+            mesh.rect(l, u, r, b);
+        }
+        '\u{2594}' => mesh.rect(l, u, r, split_eighths(u, b, 1)),
+        '\u{2595}' => mesh.rect(split_eighths(l, r, 7), u, r, b),
+        '\u{2596}'..='\u{259f}' => {
+            // Bitmask: TL=1, TR=2, BL=4, BR=8.
+            const QUADRANTS: [u8; 10] = [
+                0b0100, // U+2596 ▖
+                0b1000, // U+2597 ▗
+                0b0001, // U+2598 ▘
+                0b1101, // U+2599 ▙
+                0b1001, // U+259A ▚
+                0b0111, // U+259B ▛
+                0b1011, // U+259C ▜
+                0b0010, // U+259D ▝
+                0b0110, // U+259E ▞
+                0b1110, // U+259F ▟
+            ];
+            let mask = QUADRANTS[ch as usize - 0x2596];
+            let xm = split_eighths(l, r, 4);
+            let ym = split_eighths(u, b, 4);
+            if mask & 0b0001 != 0 {
+                mesh.rect(l, u, xm, ym);
+            }
+            if mask & 0b0010 != 0 {
+                mesh.rect(xm, u, r, ym);
+            }
+            if mask & 0b0100 != 0 {
+                mesh.rect(l, ym, xm, b);
+            }
+            if mask & 0b1000 != 0 {
+                mesh.rect(xm, ym, r, b);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn cell_vertices(
     cell: &Cell,
     view: &RenderViewport,
@@ -285,12 +364,13 @@ pub(super) fn cell_vertices(
     col: usize,
 ) -> [ColoredVertex; BOX_VERTICES_PER_CELL] {
     let empty = [ColoredVertex::default(); BOX_VERTICES_PER_CELL];
-    if !view.is_drawable() || cell.wide_continuation || cell.attrs.contains(CellAttrs::CONCEAL) {
+    if !view.is_drawable()
+        || cell.wide_continuation
+        || cell.attrs.contains(CellAttrs::CONCEAL)
+        || !is_procedural(cell.ch)
+    {
         return empty;
     }
-    let Some(shape) = shape(cell.ch) else {
-        return empty;
-    };
     // Both sides of a shared edge use this identical indexed expression, NOT
     // a rounded cell origin plus a separately rounded width. f64 intermediates
     // also prevent finite f32 dimensions/origins overflowing during projection.
@@ -333,117 +413,70 @@ pub(super) fn cell_vertices(
         ],
         color: glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs),
     };
-    let cx = (l + r) / 2.0;
-    let cy = (u + b) / 2.0;
-    let t = (f64::from(view.cell_width.min(view.line_height)) / 8.0)
-        .round()
-        .max(1.0);
-    let [left, right, up, down] = shape.arms;
-    match shape.kind {
-        Kind::Slash | Kind::Backslash | Kind::Cross => {
-            if shape.kind != Kind::Backslash {
-                mesh.diagonal([l, b], [r, u], t);
-            }
-            if shape.kind != Kind::Slash {
-                mesh.diagonal([l, u], [r, b], t);
-            }
-        }
-        Kind::Round => {
-            let sx = if right != 0 { 1.0 } else { -1.0 };
-            let sy = if down != 0 { 1.0 } else { -1.0 };
-            let radius = ((r - l).min(b - u) / 4.0).max(t);
-            let center = [cx + sx * radius, cy + sy * radius];
-            let point = |angle: f64, radius: f64| {
-                [
-                    center[0] - sx * radius * angle.sin(),
-                    center[1] - sy * radius * angle.cos(),
-                ]
-            };
-            for i in 0..8 {
-                let a = i as f64 * std::f64::consts::FRAC_PI_2 / 8.0;
-                let z = (i + 1) as f64 * std::f64::consts::FRAC_PI_2 / 8.0;
-                mesh.quad([
-                    point(a, radius + t / 2.0),
-                    point(z, radius + t / 2.0),
-                    point(z, (radius - t / 2.0).max(0.0)),
-                    point(a, (radius - t / 2.0).max(0.0)),
-                ]);
-            }
-            // Arc endpoints share the same pixel-aligned bands as straight arms.
-            let (y0, y1) = band(cy, t);
-            let (x0, x1) = band(cx, t);
-            if right != 0 {
-                mesh.rect(center[0] - t / 2.0, y0, r, y1);
-            } else {
-                mesh.rect(l, y0, center[0] + t / 2.0, y1);
-            }
-            if down != 0 {
-                mesh.rect(x0, center[1] - t / 2.0, x1, b);
-            } else {
-                mesh.rect(x0, u, x1, center[1] + t / 2.0);
-            }
-        }
-        Kind::Dash2 | Kind::Dash3 | Kind::Dash4 => {
-            let count = match shape.kind {
-                Kind::Dash2 => 2,
-                Kind::Dash3 => 3,
-                _ => 4,
-            };
-            let horizontal = left != 0;
-            let (start, end) = if horizontal { (l, r) } else { (u, b) };
-            let thickness = t * f64::from(if horizontal { left } else { up });
-            let (lo, hi) = band(if horizontal { cy } else { cx }, thickness);
-            for i in 0..count {
-                let a = start + (end - start) * (i as f64 + 0.15) / count as f64;
-                let z = start + (end - start) * (i as f64 + 0.85) / count as f64;
-                if horizontal {
-                    mesh.rect(a, lo, z, hi);
-                } else {
-                    mesh.rect(lo, a, hi, z);
+    if let Some(shape) = shape(cell.ch) {
+        let cx = (l + r) / 2.0;
+        let cy = (u + b) / 2.0;
+        let t = (f64::from(view.cell_width.min(view.line_height)) / 8.0)
+            .round()
+            .max(1.0);
+        let [left, right, up, down] = shape.arms;
+        match shape.kind {
+            Kind::Slash | Kind::Backslash | Kind::Cross => {
+                if shape.kind != Kind::Backslash {
+                    mesh.diagonal([l, b], [r, u], t);
+                }
+                if shape.kind != Kind::Slash {
+                    mesh.diagonal([l, u], [r, b], t);
                 }
             }
-        }
-        Kind::Straight => {
-            // Double arms turn into matching perpendicular lanes. At a tee/cross
-            // they stop at the inner lanes, leaving the intended central gap.
-            // A single perpendicular bar instead joins both double lanes.
-            let d = t;
-            for (dir, style) in shape.arms.into_iter().enumerate() {
-                if style == 0 {
-                    continue;
-                }
-                let horizontal = dir < 2;
-                let positive = dir == 1 || dir == 3;
-                let (center, cross, low, high, p0, p1) = if horizontal {
-                    (cx, cy, l, r, up, down)
-                } else {
-                    (cy, cx, u, b, left, right)
+            Kind::Round => {
+                let sx = if right != 0 { 1.0 } else { -1.0 };
+                let sy = if down != 0 { 1.0 } else { -1.0 };
+                let radius = ((r - l).min(b - u) / 4.0).max(t);
+                let center = [cx + sx * radius, cy + sy * radius];
+                let point = |angle: f64, radius: f64| {
+                    [
+                        center[0] - sx * radius * angle.sin(),
+                        center[1] - sy * radius * angle.cos(),
+                    ]
                 };
-                let lanes: &[f64] = if style == 3 { &[-1.0, 1.0] } else { &[0.0] };
-                for &lane in lanes {
-                    let thickness = if style == 3 { t } else { t * f64::from(style) };
-                    let (lo, hi) = band(cross + lane * d, thickness);
-                    let perpendicular = if lane < 0.0 { p0 } else { p1 };
-                    let reach = if style == 3 {
-                        if perpendicular == 3 {
-                            if positive { d } else { -d }
-                        } else if perpendicular == 0 {
-                            if positive { -d } else { d }
-                        } else {
-                            0.0
-                        }
-                    } else if p0 == 3 || p1 == 3 {
-                        if positive { -d } else { d }
-                    } else {
-                        0.0
-                    };
-                    // For an isolated half-line, stop at the center exactly.
-                    let cap = if p0 != 0 || p1 != 0 { t / 2.0 } else { 0.0 };
-                    let (a, z) = if positive {
-                        (center + reach - cap, high)
-                    } else {
-                        (low, center + reach + cap)
-                    };
+                for i in 0..8 {
+                    let a = i as f64 * std::f64::consts::FRAC_PI_2 / 8.0;
+                    let z = (i + 1) as f64 * std::f64::consts::FRAC_PI_2 / 8.0;
+                    mesh.quad([
+                        point(a, radius + t / 2.0),
+                        point(z, radius + t / 2.0),
+                        point(z, (radius - t / 2.0).max(0.0)),
+                        point(a, (radius - t / 2.0).max(0.0)),
+                    ]);
+                }
+                // Arc endpoints share the same pixel-aligned bands as straight arms.
+                let (y0, y1) = band(cy, t);
+                let (x0, x1) = band(cx, t);
+                if right != 0 {
+                    mesh.rect(center[0] - t / 2.0, y0, r, y1);
+                } else {
+                    mesh.rect(l, y0, center[0] + t / 2.0, y1);
+                }
+                if down != 0 {
+                    mesh.rect(x0, center[1] - t / 2.0, x1, b);
+                } else {
+                    mesh.rect(x0, u, x1, center[1] + t / 2.0);
+                }
+            }
+            Kind::Dash2 | Kind::Dash3 | Kind::Dash4 => {
+                let count = match shape.kind {
+                    Kind::Dash2 => 2,
+                    Kind::Dash3 => 3,
+                    _ => 4,
+                };
+                let horizontal = left != 0;
+                let (start, end) = if horizontal { (l, r) } else { (u, b) };
+                let thickness = t * f64::from(if horizontal { left } else { up });
+                let (lo, hi) = band(if horizontal { cy } else { cx }, thickness);
+                for i in 0..count {
+                    let a = start + (end - start) * (i as f64 + 0.15) / count as f64;
+                    let z = start + (end - start) * (i as f64 + 0.85) / count as f64;
                     if horizontal {
                         mesh.rect(a, lo, z, hi);
                     } else {
@@ -451,7 +484,58 @@ pub(super) fn cell_vertices(
                     }
                 }
             }
+            Kind::Straight => {
+                // Double arms turn into matching perpendicular lanes. At a tee/cross
+                // they stop at the inner lanes, leaving the intended central gap.
+                // A single perpendicular bar instead joins both double lanes.
+                let d = t;
+                for (dir, style) in shape.arms.into_iter().enumerate() {
+                    if style == 0 {
+                        continue;
+                    }
+                    let horizontal = dir < 2;
+                    let positive = dir == 1 || dir == 3;
+                    let (center, cross, low, high, p0, p1) = if horizontal {
+                        (cx, cy, l, r, up, down)
+                    } else {
+                        (cy, cx, u, b, left, right)
+                    };
+                    let lanes: &[f64] = if style == 3 { &[-1.0, 1.0] } else { &[0.0] };
+                    for &lane in lanes {
+                        let thickness = if style == 3 { t } else { t * f64::from(style) };
+                        let (lo, hi) = band(cross + lane * d, thickness);
+                        let perpendicular = if lane < 0.0 { p0 } else { p1 };
+                        let reach = if style == 3 {
+                            if perpendicular == 3 {
+                                if positive { d } else { -d }
+                            } else if perpendicular == 0 {
+                                if positive { -d } else { d }
+                            } else {
+                                0.0
+                            }
+                        } else if p0 == 3 || p1 == 3 {
+                            if positive { -d } else { d }
+                        } else {
+                            0.0
+                        };
+                        // For an isolated half-line, stop at the center exactly.
+                        let cap = if p0 != 0 || p1 != 0 { t / 2.0 } else { 0.0 };
+                        let (a, z) = if positive {
+                            (center + reach - cap, high)
+                        } else {
+                            (low, center + reach + cap)
+                        };
+                        if horizontal {
+                            mesh.rect(a, lo, z, hi);
+                        } else {
+                            mesh.rect(lo, a, hi, z);
+                        }
+                    }
+                }
+            }
         }
+    } else {
+        emit_block_element(&mut mesh, cell.ch, l, r, u, b);
     }
     mesh.vertices
 }
@@ -524,7 +608,7 @@ impl BoxDrawing {
             .prepare(gpu, snap.rows, ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
                     let cell = snap.cell(row, col);
-                    if is_box_drawing(cell.ch)
+                    if is_procedural(cell.ch)
                         && !cell.wide_continuation
                         && !cell.attrs.contains(CellAttrs::CONCEAL)
                     {
