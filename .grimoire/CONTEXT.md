@@ -192,6 +192,14 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 - **Relationships:**
   - references New-Session Launch Settings
 
+### Tab Group
+- **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (taking precedence over `[shell].directory` and `~` for ordinary group launches, and serving as fallback when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json` or portable directory) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md)).
+- **Relationships:**
+  - belongs to Harbor Server
+  - references Named Session Profile
+  - references Portable Distribution Mode
+  - references Application UI Composition
+
 ### Session Profile Save
 - **Definition:** User-confirmed preset snapshot (`Quick Save`) recognizing local `pwsh`, WSL `bash`, or direct-SSH `bash` via guided shell integration and remembering the last recognized `pi`/Codex/Claude Code/OpenCode invocation with original arguments (venv deferred). Unknown directory/context is shown for correction, suspected secrets require user action, and writes preserve unrelated settings/comments and reject conflicts ([ADR 0110](./adr/0110-last-recognized-agent-launch-with-original-arguments.md)).
 - **Synonyms:** Quick Save
