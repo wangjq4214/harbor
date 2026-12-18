@@ -3,19 +3,13 @@ pub(crate) mod design_system;
 use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
-    Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
-    BorderRadius, BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior,
-    ComponentExt as _, ConstrainedBox, ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction,
-    FocusScope, GradientStop, Insets, InteractionState, LinearGradient, Padding, Paint, Portal,
-    SingleChild, Stack, WithChildren,
-    input::{
-        event::UiEvent,
-        event_ctx::{EventCtx, EventHandled},
-    },
-    layout::{BoxConstraints, Point, Rect, Size},
-    scene::primitive::{Color, Primitive},
-    text::TextMetrics,
-    view::{BuildCx, Component, PrimitiveLeaf, View},
+    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
+    BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior, ComponentExt as _,
+    ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction, GradientStop, Insets,
+    InteractionState, LinearGradient, ModalOverlay, Padding, Paint, SingleChild, WithChildren,
+    layout::Point,
+    scene::primitive::Color,
+    view::{BuildCx, Component, View},
 };
 
 /// Transparent overlay controls share the search panel's hover/press feedback.
@@ -514,8 +508,7 @@ impl WithChildren for GlassPanel {
     }
 }
 
-/// Shared centered modal glass/opaque dialog shell (`Portal` + `ModalPointerBarrier` +
-/// `FocusScope::modal(true)` + `GlassPanel` + `Padding`).
+/// Shared centered modal glass/opaque dialog shell (`ModalOverlay` + `GlassPanel` + `Padding`).
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) fn modal_glass_dialog(
@@ -543,30 +536,21 @@ pub(crate) fn modal_dialog_with_appearance(
     appearance: ResolvedAppearance,
     content: View,
 ) -> View {
-    let mut constraints = ConstrainedBox::new().max_width(max_width);
+    let mut overlay = ModalOverlay::new().max_width(max_width);
     if let Some(max_height) = max_height {
-        constraints = constraints.max_height(max_height);
+        overlay = overlay.max_height(max_height);
     }
     let surface = GlassAppearance::for_appearance(appearance, true);
     harbor_widget::view! {
-        Portal::new().keyed(key.into()) => {
-            Stack::new() => {
-                View::leaf(ModalPointerBarrier);
-                Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
-                    constraints => {
-                        FocusScope::new().modal(true) => {
-                            surface.glass_panel() => {
-                                Padding::new(Insets {
-                                    left: design_system::PANEL_PADDING,
-                                    right: design_system::PANEL_PADDING,
-                                    top: vertical_padding,
-                                    bottom: vertical_padding,
-                                }) => {
-                                    content;
-                                }
-                            }
-                        }
-                    }
+        overlay.keyed(key.into()) => {
+            surface.glass_panel() => {
+                Padding::new(Insets {
+                    left: design_system::PANEL_PADDING,
+                    right: design_system::PANEL_PADDING,
+                    top: vertical_padding,
+                    bottom: vertical_padding,
+                }) => {
+                    content;
                 }
             }
         }
@@ -610,38 +594,6 @@ impl TerminalDecorationPreset {
 
     pub fn container_for(appearance: ResolvedAppearance) -> DecoratedBox {
         DecoratedBox::new(Self::decoration_for(appearance)).clip_behavior(ClipBehavior::AntiAlias)
-    }
-}
-
-/// Transparent modal pointer barrier: leaves the terminal backdrop undimmed while
-/// preventing outside clicks/scrolls from activating background panes or rails.
-#[derive(Clone)]
-pub(crate) struct ModalPointerBarrier;
-
-impl PrimitiveLeaf for ModalPointerBarrier {
-    fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            0.0
-        };
-        let height = if constraints.max.height.is_finite() {
-            constraints.max.height
-        } else {
-            0.0
-        };
-        constraints.constrain(Size::new(width, height))
-    }
-
-    fn paint_primitives(&self, _rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
-        Vec::new()
-    }
-
-    fn handle_event(&self, event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
-        match event {
-            UiEvent::Pointer(_) | UiEvent::PointerBoundary(_) => EventHandled::Handled,
-            _ => EventHandled::Ignored,
-        }
     }
 }
 

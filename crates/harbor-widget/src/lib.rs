@@ -63,13 +63,14 @@ pub use widgets::backdrop_filter::{
 };
 pub use widgets::decorated_box::DecoratedBox;
 pub use widgets::{
-    ActionHandler, ActionOutcome, Axis, Badge, Button, CONTENT_SLOT_KEY, Column, ConstrainedBox,
-    DEFAULT_SCROLL_LINE_STEP, Expanded, ExternalSurface, Flex, FlexOptions, Flexible, Focus,
-    FocusHandle, FocusScope, Icon, IconButton, InteractionState, InteractiveRegion, KeyChord,
-    Keycap, LayoutChangedCallback, LayoutObserver, MainAxisAlignment, MouseRegion,
-    NotificationCard, PointerListener, Portal, Row, ScrollController, ScrollMetrics, ScrollView,
-    Separator, ShortcutBadge, ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack,
-    TextLabel, ThemeProvider, Tooltip,
+    ActionHandler, ActionOutcome, AnchoredOverlay, Axis, Badge, Button, CONTENT_SLOT_KEY, Column,
+    ConstrainedBox, DEFAULT_SCROLL_LINE_STEP, Expanded, ExternalSurface, Flex, FlexOptions,
+    Flexible, Focus, FocusHandle, FocusScope, Icon, IconButton, InteractionState,
+    InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback, LayoutObserver, MainAxisAlignment,
+    ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, PointerListener,
+    Portal, Row, ScrollController, ScrollMetrics, ScrollView, Separator, ShortcutBadge,
+    ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack, TextLabel, ThemeProvider,
+    Tooltip,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};

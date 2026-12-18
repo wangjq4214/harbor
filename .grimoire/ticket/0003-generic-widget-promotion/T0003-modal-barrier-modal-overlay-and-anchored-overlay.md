@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R1, R2, R6)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -32,11 +32,11 @@ Promote generic overlay building blocks—`ModalBarrier`, `AnchoredOverlay`, and
 
 ## Acceptance
 
-- [ ] `ModalBarrier` blocks pointer/hover propagation and triggers `on_dismiss` on pointer down when configured.
-- [ ] `AnchoredOverlay` clamps/flips content near right/bottom/top/left viewport edges so the popup remains fully inside viewport bounds.
-- [ ] `ModalOverlay` establishes modal `FocusScope` inside `Portal` with `ModalBarrier` and optional `Escape`/outside-click dismissal.
-- [ ] `ModalPointerBarrier` and `DismissiblePointerBarrier` are deleted; `appearance.rs`, `group_popup.rs`, and `palette.rs` use the promoted widgets with all existing popup/confirmation/palette/tab-group tests passing.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `ModalBarrier` blocks pointer/hover propagation and triggers `on_dismiss` on pointer down when configured.
+- [x] `AnchoredOverlay` clamps/flips content near right/bottom/top/left viewport edges so the popup remains fully inside viewport bounds.
+- [x] `ModalOverlay` establishes modal `FocusScope` inside `Portal` with `ModalBarrier` and optional `Escape`/outside-click dismissal.
+- [x] `ModalPointerBarrier` and `DismissiblePointerBarrier` are deleted; `appearance.rs`, `group_popup.rs`, and `palette.rs` use the promoted widgets with all existing popup/confirmation/palette/tab-group tests passing.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

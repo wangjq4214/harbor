@@ -1,7 +1,5 @@
 //! In-window vertical tab group context menu and create/edit modal overlay.
 
-use std::rc::Rc;
-
 use crate::appearance::{
     GlassAppearance,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
@@ -15,64 +13,16 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Button, Checkbox, Column, ComponentExt as _,
+    ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
     ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, Expanded, FocusScope, Icon,
-    Insets, KeyChord, LucideIcon, MainAxisAlignment, Padding, Portal, PositionAlignment, Row,
-    Separator, ShortcutMap, SizedBox, Stack, TextField,
-    input::{
-        event::{Key, Modifiers, PointerPhase, UiEvent},
-        event_ctx::{EventCtx, EventHandled},
-    },
-    layout::{BoxConstraints, Size},
-    scene::primitive::{Color, Primitive},
-    text::TextMetrics,
-    view::{BuildCx, Component as _, PrimitiveLeaf, View},
+    KeyChord, LucideIcon, MainAxisAlignment, ModalOverlay, Padding, Row, Separator, ShortcutMap,
+    SizedBox, TextField,
+    input::event::{Key, Modifiers},
+    layout::{Point, Size},
+    scene::primitive::Color,
+    view::{BuildCx, Component as _, View},
     widgets::text_label::TextLabel,
 };
-
-struct DismissiblePointerBarrier {
-    on_dismiss: Rc<dyn Fn()>,
-}
-
-impl PrimitiveLeaf for DismissiblePointerBarrier {
-    fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            0.0
-        };
-        let height = if constraints.max.height.is_finite() {
-            constraints.max.height
-        } else {
-            0.0
-        };
-        constraints.constrain(Size::new(width, height))
-    }
-
-    fn paint_primitives(
-        &self,
-        _rect: harbor_widget::layout::Rect,
-        _metrics: &TextMetrics,
-    ) -> Vec<Primitive> {
-        Vec::new()
-    }
-
-    fn handle_event(
-        &self,
-        event: &UiEvent,
-        _ctx: &mut EventCtx,
-        _rect: harbor_widget::layout::Rect,
-    ) -> EventHandled {
-        match event {
-            UiEvent::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
-                (self.on_dismiss)();
-                EventHandled::Handled
-            }
-            UiEvent::Pointer(_) | UiEvent::PointerBoundary(_) => EventHandled::Handled,
-            _ => EventHandled::Ignored,
-        }
-    }
-}
 
 pub(crate) fn render_context_menu(
     cx: &mut BuildCx,
@@ -107,8 +57,7 @@ pub(crate) fn render_context_menu(
     } else {
         "Collapse group"
     };
-    let left_inset = menu.anchor.0.max(8.0);
-    let top_inset = menu.anchor.1.max(8.0);
+    let anchor = Point::new(menu.anchor.0.max(8.0), menu.anchor.1.max(8.0));
 
     let d_new = dispatcher.clone();
     let d_edit = dispatcher.clone();
@@ -117,104 +66,93 @@ pub(crate) fn render_context_menu(
     let d_delete = dispatcher;
 
     harbor_widget::view! {
-        Portal::new().keyed(format!("group-context-menu-{generation}")) => {
-            Stack::new() => {
-                View::leaf(DismissiblePointerBarrier {
-                    on_dismiss: Rc::new(move || {
-                        dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                            AppCommand::Group(TabGroupCommand::ClosePopup),
-                            generation,
-                        ));
-                    }),
-                });
-                Align::new(Alignment2D::new(
-                    PositionAlignment::Start,
-                    PositionAlignment::Start,
-                ))
-                .insets(Insets {
-                    top: top_inset,
-                    right: 8.0,
-                    bottom: 8.0,
-                    left: left_inset,
-                }) => {
-                    SizedBox::width(236.0) => {
-                        FocusScope::new().modal(true) => {
-                            actions => {
-                                shortcuts => {
-                                    glass.glass_panel() => {
-                                        Padding::all(6.0) => {
-                                            Column::new()
-                                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                .gap(2.0) => {
-                                                menu_item_button(
-                                                    "New tab in group",
-                                                    Some(LucideIcon::Plus),
-                                                    item_style.clone(),
-                                                    tokens.foreground,
-                                                    move || {
-                                                        d_new.dispatch(AppCommandRequest::popup(
-                                                            AppCommand::Tab(TabCommand::NewInGroup(gid)),
-                                                            generation,
-                                                        ));
-                                                    },
-                                                )
-                                                .focus_handle(menu.focus)
-                                                .keyed("group-menu-new-tab");
-                                                menu_item_button(
-                                                    "Rename / Edit directory",
-                                                    None,
-                                                    item_style.clone(),
-                                                    tokens.foreground,
-                                                    move || {
-                                                        d_edit.dispatch(AppCommandRequest::popup(
-                                                            AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
-                                                            generation,
-                                                        ));
-                                                    },
-                                                ).keyed("group-menu-edit");
-                                                menu_item_button(
-                                                    "Persist across restarts",
-                                                    group.persistent.then_some(LucideIcon::Check),
-                                                    item_style.clone(),
-                                                    tokens.foreground,
-                                                    move || {
-                                                        d_persist.dispatch(AppCommandRequest::popup(
-                                                            AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
-                                                            generation,
-                                                        ));
-                                                    },
-                                                ).keyed("group-menu-persist");
-                                                menu_item_button(
-                                                    collapse_label,
-                                                    Some(if group.collapsed {
-                                                        LucideIcon::ChevronDown
-                                                    } else {
-                                                        LucideIcon::ChevronUp
-                                                    }),
-                                                    item_style,
-                                                    tokens.foreground,
-                                                    move || {
-                                                        d_collapse.dispatch(AppCommandRequest::popup(
-                                                            AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
-                                                            generation,
-                                                        ));
-                                                    },
-                                                ).keyed("group-menu-collapse");
-                                                Separator::horizontal().color(tokens.divider).expect("valid divider");
-                                                menu_item_button(
-                                                    "Delete group (ungroup tabs)",
-                                                    Some(LucideIcon::X),
-                                                    danger_style,
-                                                    tokens.status_error,
-                                                    move || {
-                                                        d_delete.dispatch(AppCommandRequest::popup(
-                                                            AppCommand::Group(TabGroupCommand::Delete(Some(gid))),
-                                                            generation,
-                                                        ));
-                                                    },
-                                                ).keyed("group-menu-delete");
-                                            }
-                                        }
+        AnchoredOverlay::point(anchor)
+            .margin(8.0)
+            .expect("valid menu margin")
+            .dismiss_on_escape(false)
+            .on_dismiss(move || {
+                dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                    AppCommand::Group(TabGroupCommand::ClosePopup),
+                    generation,
+                ));
+            })
+            .keyed(format!("group-context-menu-{generation}")) => {
+            SizedBox::width(236.0) => {
+                FocusScope::new().modal(true) => {
+                    actions => {
+                        shortcuts => {
+                            glass.glass_panel() => {
+                                Padding::all(6.0) => {
+                                    Column::new()
+                                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                        .gap(2.0) => {
+                                        menu_item_button(
+                                            "New tab in group",
+                                            Some(LucideIcon::Plus),
+                                            item_style.clone(),
+                                            tokens.foreground,
+                                            move || {
+                                                d_new.dispatch(AppCommandRequest::popup(
+                                                    AppCommand::Tab(TabCommand::NewInGroup(gid)),
+                                                    generation,
+                                                ));
+                                            },
+                                        )
+                                        .focus_handle(menu.focus)
+                                        .keyed("group-menu-new-tab");
+                                        menu_item_button(
+                                            "Rename / Edit directory",
+                                            None,
+                                            item_style.clone(),
+                                            tokens.foreground,
+                                            move || {
+                                                d_edit.dispatch(AppCommandRequest::popup(
+                                                    AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
+                                                    generation,
+                                                ));
+                                            },
+                                        ).keyed("group-menu-edit");
+                                        menu_item_button(
+                                            "Persist across restarts",
+                                            group.persistent.then_some(LucideIcon::Check),
+                                            item_style.clone(),
+                                            tokens.foreground,
+                                            move || {
+                                                d_persist.dispatch(AppCommandRequest::popup(
+                                                    AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
+                                                    generation,
+                                                ));
+                                            },
+                                        ).keyed("group-menu-persist");
+                                        menu_item_button(
+                                            collapse_label,
+                                            Some(if group.collapsed {
+                                                LucideIcon::ChevronDown
+                                            } else {
+                                                LucideIcon::ChevronUp
+                                            }),
+                                            item_style,
+                                            tokens.foreground,
+                                            move || {
+                                                d_collapse.dispatch(AppCommandRequest::popup(
+                                                    AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
+                                                    generation,
+                                                ));
+                                            },
+                                        ).keyed("group-menu-collapse");
+                                        Separator::horizontal().color(tokens.divider).expect("valid divider");
+                                        menu_item_button(
+                                            "Delete group (ungroup tabs)",
+                                            Some(LucideIcon::X),
+                                            danger_style,
+                                            tokens.status_error,
+                                            move || {
+                                                d_delete.dispatch(AppCommandRequest::popup(
+                                                    AppCommand::Group(TabGroupCommand::Delete(Some(gid))),
+                                                    generation,
+                                                ));
+                                            },
+                                        ).keyed("group-menu-delete");
                                     }
                                 }
                             }
@@ -315,85 +253,78 @@ pub(crate) fn render_group_editor(
     let save_dispatch = dispatcher;
 
     harbor_widget::view! {
-        Portal::new().keyed(format!("group-editor-{generation}")) => {
-            Stack::new() => {
-                View::leaf(DismissiblePointerBarrier {
-                    on_dismiss: Rc::new(move || {
-                        dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                            AppCommand::Group(TabGroupCommand::ClosePopup),
-                            generation,
-                        ));
-                    }),
-                });
-                Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
-                    ConstrainedBox::new().max_width(440.0) => {
-                        FocusScope::new().modal(true) => {
-                            actions => {
-                                shortcuts => {
-                                    glass.glass_panel() => {
-                                        Padding::all(design::PANEL_PADDING) => {
-                                            Column::new()
-                                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                .gap(design::FIELD_GAP) => {
-                                                design::text_with_tokens(title, TextRole::Title, &tokens);
-                                                Column::new()
-                                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                    .gap(design::LABEL_GAP) => {
-                                                    design::text_with_tokens("Group name", TextRole::Label, &tokens);
-                                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                                        name_field.keyed(format!("group-editor-name-{generation}"));
-                                                    }
-                                                }
-                                                Column::new()
-                                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                    .gap(design::LABEL_GAP) => {
-                                                    design::text_with_tokens("Default directory", TextRole::Label, &tokens);
-                                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
-                                                    }
-                                                    design::text_with_tokens(
-                                                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
-                                                        TextRole::Supporting,
-                                                        &tokens,
-                                                    );
-                                                }
-                                                if is_create {
-                                                    Checkbox::new("Persist group across restarts", persistent)
-                                                        .style(checkbox_style)
-                                                        .expect("valid checkbox style")
-                                                        .on_change(move |checked| {
-                                                            ui_persist.set_group_editor_persistent(generation, checked);
-                                                        })
-                                                        .keyed("group-editor-persistent");
-                                                }
-                                                Separator::horizontal().color(tokens.divider).expect("valid divider");
-                                                Row::new()
-                                                    .main_axis_alignment(MainAxisAlignment::End)
-                                                    .gap(10.0) => {
-                                                    Button::text("Cancel")
-                                                        .style(cancel_style)
-                                                        .expect("valid cancel style")
-                                                        .on_click(move |_| {
-                                                            cancel_dispatch.dispatch(AppCommandRequest::popup(
-                                                                AppCommand::Group(TabGroupCommand::ClosePopup),
-                                                                generation,
-                                                            ));
-                                                        })
-                                                        .keyed("group-editor-cancel");
-                                                    Button::text(confirm_label)
-                                                        .style(confirm_style)
-                                                        .expect("valid confirm style")
-                                                        .on_click(move |_| {
-                                                            save_dispatch.dispatch(AppCommandRequest::popup(
-                                                                AppCommand::Group(TabGroupCommand::CommitEditor),
-                                                                generation,
-                                                            ));
-                                                        })
-                                                        .keyed("group-editor-save");
-                                                }
-                                            }
-                                        }
+        ModalOverlay::new()
+            .max_width(440.0)
+            .dismiss_on_escape(false)
+            .on_dismiss(move || {
+                dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                    AppCommand::Group(TabGroupCommand::ClosePopup),
+                    generation,
+                ));
+            })
+            .keyed(format!("group-editor-{generation}")) => {
+            actions => {
+                shortcuts => {
+                    glass.glass_panel() => {
+                        Padding::all(design::PANEL_PADDING) => {
+                            Column::new()
+                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                .gap(design::FIELD_GAP) => {
+                                design::text_with_tokens(title, TextRole::Title, &tokens);
+                                Column::new()
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                    .gap(design::LABEL_GAP) => {
+                                    design::text_with_tokens("Group name", TextRole::Label, &tokens);
+                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
+                                        name_field.keyed(format!("group-editor-name-{generation}"));
                                     }
+                                }
+                                Column::new()
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                    .gap(design::LABEL_GAP) => {
+                                    design::text_with_tokens("Default directory", TextRole::Label, &tokens);
+                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
+                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
+                                    }
+                                    design::text_with_tokens(
+                                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
+                                        TextRole::Supporting,
+                                        &tokens,
+                                    );
+                                }
+                                if is_create {
+                                    Checkbox::new("Persist group across restarts", persistent)
+                                        .style(checkbox_style)
+                                        .expect("valid checkbox style")
+                                        .on_change(move |checked| {
+                                            ui_persist.set_group_editor_persistent(generation, checked);
+                                        })
+                                        .keyed("group-editor-persistent");
+                                }
+                                Separator::horizontal().color(tokens.divider).expect("valid divider");
+                                Row::new()
+                                    .main_axis_alignment(MainAxisAlignment::End)
+                                    .gap(10.0) => {
+                                    Button::text("Cancel")
+                                        .style(cancel_style)
+                                        .expect("valid cancel style")
+                                        .on_click(move |_| {
+                                            cancel_dispatch.dispatch(AppCommandRequest::popup(
+                                                AppCommand::Group(TabGroupCommand::ClosePopup),
+                                                generation,
+                                            ));
+                                        })
+                                        .keyed("group-editor-cancel");
+                                    Button::text(confirm_label)
+                                        .style(confirm_style)
+                                        .expect("valid confirm style")
+                                        .on_click(move |_| {
+                                            save_dispatch.dispatch(AppCommandRequest::popup(
+                                                AppCommand::Group(TabGroupCommand::CommitEditor),
+                                                generation,
+                                            ));
+                                        })
+                                        .keyed("group-editor-save");
                                 }
                             }
                         }
