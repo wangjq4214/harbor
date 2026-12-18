@@ -25,3 +25,14 @@ Consult relevant grimoire files before making design decisions that affect proje
 ## UI Composition
 
 Multi-layer or conditional/looped UI trees in `harbor-app-ui` and `harbor-app` should prefer `harbor_widget::view!` (with narrow exceptions for single-node/thin `impl Component` helpers and recoverable `ChildConstructionError` handling). See `.grimoire/adr/0116-prefer-view-macro-for-application-ui-composition.md`.
+
+## Local Verification
+
+Before finishing code, doc, or CI changes, run the fast local gate:
+- `pwsh -NoProfile -File scripts/dev/check_quick.ps1` (runs `cargo fmt --all -- --check`, `check_docs.py`, `check_layout.py`, and version/fixture lockfile checks)
+
+Also run scope-matched CI checks when relevant:
+- Public API or README example changes: `python scripts/docs/check_examples.py --include-readmes`
+- UI / renderer / theme changes: `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`
+- Terminal / reflow / PTY changes: `./scripts/dev/test_pty.ps1`
+- Debugging a CI failure: run the remaining local steps of the failing CI job, not only the first failing command.

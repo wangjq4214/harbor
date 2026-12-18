@@ -53,7 +53,41 @@ try {
             Assert-Rejected { & (Join-Path $fixture 'scripts/packaging/package_windows.ps1') -ValidateVersionOnly } 'cannot be represented'
         }
     }
-    Write-Output 'PASS: mismatched/prerelease tags and MSI numeric bounds are rejected.'
+
+    # Ensure -ValidateVersionOnly also detects an out-of-sync view-macro-renamed fixture Cargo.lock.
+    & $packager -ValidateVersionOnly | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Repository -ValidateVersionOnly check failed.' }
+    $lockFixture = Join-Path $temporary 'lock-fixture'
+    foreach ($dir in @('scripts/packaging', 'src', 'crates/harbor-widget/src', 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/src')) {
+        New-Item -ItemType Directory -Path (Join-Path $lockFixture $dir) -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $packager -Destination (Join-Path $lockFixture 'scripts/packaging/package_windows.ps1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/packaging/windows_package_version.ps1') -Destination (Join-Path $lockFixture 'scripts/packaging/windows_package_version.ps1')
+    [IO.File]::WriteAllText((Join-Path $lockFixture 'Cargo.toml'), "[package]`nname = 'harbor'`nversion = '0.1.0'`nedition = '2024'`n[workspace]`nmembers = ['.', 'crates/harbor-widget']`n")
+    [IO.File]::WriteAllText((Join-Path $lockFixture 'src/main.rs'), 'fn main() {}')
+    [IO.File]::WriteAllText((Join-Path $lockFixture 'crates/harbor-widget/Cargo.toml'), "[package]`nname = 'harbor-widget'`nversion = '0.1.0'`nedition = '2024'`n")
+    [IO.File]::WriteAllText((Join-Path $lockFixture 'crates/harbor-widget/src/lib.rs'), '')
+    Push-Location $lockFixture
+    try {
+        & cargo generate-lockfile
+        if ($LASTEXITCODE -ne 0) { throw 'Could not prepare root lockfile for lock-fixture.' }
+    } finally { Pop-Location }
+    $renamedDir = Join-Path $lockFixture 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed'
+    [IO.File]::WriteAllText((Join-Path $renamedDir 'Cargo.toml'), "[package]`nname = 'view-macro-renamed-fixture'`nversion = '0.0.0'`nedition = '2024'`n[workspace]`n[dependencies]`nwidget_alias = { package = 'harbor-widget', path = '../../../../harbor-widget' }`n")
+    [IO.File]::WriteAllText((Join-Path $renamedDir 'src/lib.rs'), '')
+    Push-Location $renamedDir
+    try {
+        & cargo generate-lockfile
+        if ($LASTEXITCODE -ne 0) { throw 'Could not prepare renamed fixture lockfile.' }
+    } finally { Pop-Location }
+    [IO.File]::WriteAllText((Join-Path $lockFixture 'crates/harbor-widget/Cargo.toml'), "[package]`nname = 'harbor-widget'`nversion = '0.1.1'`nedition = '2024'`n")
+    Push-Location $lockFixture
+    try {
+        & cargo generate-lockfile
+        if ($LASTEXITCODE -ne 0) { throw 'Could not refresh root lockfile for lock-fixture.' }
+    } finally { Pop-Location }
+    Assert-Rejected { & (Join-Path $lockFixture 'scripts/packaging/package_windows.ps1') -ValidateVersionOnly } 'out of sync'
+    Write-Output 'PASS: mismatched/prerelease tags, MSI numeric bounds, and stale fixture Cargo.lock are rejected.'
 
     # Offline build-path regression: Cargo supplies only the executable, never
     # staging ConPTY as a build-script side effect (also models a cache hit).
