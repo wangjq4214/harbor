@@ -37,10 +37,23 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.color = in.color;
     return out;
 }
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
+}
+@fragment
+fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * alpha);
 }
 "#;
 
@@ -649,11 +662,17 @@ impl Text {
         format: wgpu::TextureFormat,
         bind_group_layout: &wgpu::BindGroupLayout,
     ) -> wgpu::RenderPipeline {
+        let fs_entry = if format.is_srgb() {
+            "fs_main_srgb"
+        } else {
+            "fs_main"
+        };
         gpu::textured_pipeline(
             device,
             format,
             bind_group_layout,
             SHADER,
+            fs_entry,
             wgpu::BlendState::ALPHA_BLENDING,
             "terminal textured pipeline",
         )

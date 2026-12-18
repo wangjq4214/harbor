@@ -130,11 +130,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureLoad(src_tex, vec2<i32>(in.pos.xy), 0);
     let alpha = texel.a * clip_alpha;
     // On sRGB surfaces composited with PreMultiplied alpha (e.g. DWM/DirectComposition),
-    // scaling linear premultiplied RGB by clip_alpha produces C_srgb * clip_alpha^(1/2.2) > C_srgb * clip_alpha,
-    // which overshoots bright backdrops along anti-aliased rounded corners.
-    if in.flags != 0u && clip_alpha < 1.0 {
-        let srgb_scaled = to_srgb(texel.rgb) * clip_alpha;
-        return vec4<f32>(to_linear(srgb_scaled), alpha);
+    // hardware linear premultiplication encodes C_srgb * alpha^(1/2.2) > C_srgb * alpha,
+    // washing out both translucent interiors and anti-aliased rounded corners.
+    if in.flags != 0u && alpha < 1.0 {
+        if texel.a <= 0.0 {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        let straight_linear = texel.rgb / texel.a;
+        let srgb_premul = to_srgb(straight_linear) * alpha;
+        return vec4<f32>(to_linear(srgb_premul), alpha);
     }
     return vec4<f32>(texel.rgb * clip_alpha, alpha);
 }

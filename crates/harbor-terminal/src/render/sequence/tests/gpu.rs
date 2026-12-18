@@ -130,3 +130,96 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn srgb_target_preserves_color_atlas_midtone_bytes() {
+    let (device, queue) = crate::render::text::sequence_tests::test_gpu();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let request = SequenceRequest::new(
+        "😀",
+        FontSize::new(16.0).unwrap(),
+        FontSize::new(96.0).unwrap(),
+    );
+    let generation = harbor_text::PresentationGeneration {
+        session: 1,
+        revision: 0,
+    };
+    let mut atlas = ColorAtlas::default();
+    atlas.sync(std::slice::from_ref(&request), generation, |_| {
+        harbor_text::SequencePresentation {
+            generation,
+            outcome: harbor_text::SequenceOutcome::Complete {
+                kind: harbor_text::CompleteKind::Color,
+                tile: harbor_text::PresentationTile {
+                    bounds: TileBounds {
+                        left: -40,
+                        top: -80,
+                        width: 512,
+                        height: 512,
+                    },
+                    image_formats: 0,
+                    rgba: [30, 30, 46, 255].repeat(512 * 512),
+                },
+                runs: vec![],
+            },
+        }
+    });
+    let entry = &atlas.entries[&request];
+    let p = entry.placement.unwrap();
+    let tile = entry.tile.as_ref().unwrap();
+    let side = COLOR_ATLAS_SIDE as f32;
+    let quad = fitted_quad(
+        tile.bounds,
+        [
+            p.x as f32 / side,
+            p.y as f32 / side,
+            (p.x + 512) as f32 / side,
+            (p.y + 512) as f32 / side,
+        ],
+        [20.0, 30.0, 18.0, 19.0],
+        (256.0, 128.0),
+        [1.0; 4],
+    )
+    .unwrap();
+    let color = ColorGpu::new(gpu);
+    color.upload_full(gpu, &atlas);
+    let mut quads = VertexBuffer::new(&device);
+    quads.write(gpu, &quad);
+
+    let texture = crate::test_gpu::readback::target(&device, "color-atlas-srgb", 256, 128, format);
+    let view = texture.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("color atlas srgb pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        quads.draw(&mut pass, &color.pipeline, Some(&color.bind_group));
+    }
+    let pixels = crate::test_gpu::readback::read(
+        &device,
+        &queue,
+        encoder,
+        &texture,
+        crate::test_gpu::readback::Rows::Tight,
+    );
+    let sample = &pixels[(40 * 256 + 30) * 4..(40 * 256 + 30) * 4 + 4];
+    assert!(
+        sample[0].abs_diff(30) <= 1
+            && sample[1].abs_diff(30) <= 1
+            && sample[2].abs_diff(46) <= 1
+            && sample[3] == 255,
+        "expected sRGB midtone (30, 30, 46, 255) without double gamma, got {sample:?}"
+    );
+}

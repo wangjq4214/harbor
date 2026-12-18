@@ -182,6 +182,7 @@ impl ImageLayer {
             format,
             &bind_group_layout,
             IMAGE_SHADER,
+            "fs_main",
             wgpu::BlendState::ALPHA_BLENDING,
             "kitty image pipeline",
         );
@@ -397,7 +398,11 @@ impl ImageLayer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: if gpu.format().is_srgb() {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
@@ -688,5 +693,90 @@ mod tests {
         // Col 7 (outside pane_w = 6 cells) is clipped (remains black/clear).
         let col7_x = (pad + metrics.cell_width * 7.5) as u32;
         assert_eq!(sample(col7_x, mid_y), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn srgb_target_preserves_kitty_image_midtone_bytes() {
+        let (device, queue) = crate::test_gpu::device();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let gpu = TerminalGpuAccess::new(&device, &queue, format);
+        let fonts = load_system_fonts(&FontSettings::default()).expect("system fonts");
+        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+
+        let term = crate::Terminal::new_headless(2, 4);
+        let pad = harbor_config::TEXT_PADDING;
+        let surface_w = (pad * 2.0 + metrics.cell_width * 4.0).ceil() as u32;
+        let surface_h = (pad * 2.0 + metrics.line_height * 2.0).ceil() as u32;
+        let target = crate::test_gpu::readback::target(
+            &device,
+            "kitty-srgb-midtone",
+            surface_w,
+            surface_h,
+            format,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut proj: TerminalProjection = term
+            .read_update(std::time::Instant::now())
+            .projection()
+            .clone();
+        let midtone = Arc::new(DecodedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![30, 30, 46, 255],
+        });
+        let desc = ImagePlacementDescriptor {
+            src_width: 1,
+            src_height: 1,
+            image_width: 1,
+            image_height: 1,
+            ..sample_descriptor(1, 0, (0, 0), (2, 1), (2, 4))
+        };
+        proj.image_placements = vec![desc].into();
+
+        let mut pipeline =
+            TerminalRenderPipeline::new(gpu, (surface_w, surface_h), fonts, metrics, &proj)
+                .expect("pipeline");
+        assert!(pipeline.prepare(gpu, &proj, false));
+        pipeline.prepare_images(gpu, &proj.image_placements, |id, _| {
+            (id == 1).then(|| Arc::clone(&midtone))
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kitty srgb midtone pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        let pixels = crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        );
+        let x = (pad + metrics.cell_width * 0.5) as u32;
+        let y = (pad + metrics.line_height * 0.5) as u32;
+        let idx = ((y * surface_w + x) * 4) as usize;
+        let px = [pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]];
+        assert!(
+            px[0].abs_diff(30) <= 1
+                && px[1].abs_diff(30) <= 1
+                && px[2].abs_diff(46) <= 1
+                && px[3] == 255,
+            "expected sRGB midtone (30, 30, 46, 255) without double gamma, got {px:?}"
+        );
     }
 }

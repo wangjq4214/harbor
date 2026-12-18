@@ -48,8 +48,16 @@ fn vs_main(in: VertexInput) -> Varyings {
     return out;
 }
 
-@fragment
-fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
+
+fn scrollbar_alpha(in: Varyings) -> f32 {
     // Rounded-rectangle signed-distance field in pixel space.
     let pos = in.position.xy;
     let center = (u.rect.xy + u.rect.zw) * 0.5;
@@ -59,8 +67,17 @@ fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
     let dist = length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - u.corner_radius;
 
     // Smooth anti-aliased edge over 1 pixel boundary.
-    let alpha = 1.0 - smoothstep(-0.5, 0.5, dist);
-    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+    return 1.0 - smoothstep(-0.5, 0.5, dist);
+}
+
+@fragment
+fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color.rgb, in.color.a * scrollbar_alpha(in));
+}
+
+@fragment
+fn fs_main_srgb(in: Varyings) -> @location(0) vec4<f32> {
+    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * scrollbar_alpha(in));
 }
 "#;
 
@@ -225,7 +242,11 @@ impl Scrollbar {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if format.is_srgb() {
+                    "fs_main_srgb"
+                } else {
+                    "fs_main"
+                }),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,

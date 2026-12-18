@@ -125,9 +125,21 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.color = in.color;
     return out;
 }
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return in.color;
+}
+@fragment
+fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
 }
 "#;
 
@@ -141,6 +153,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             bind_group_layouts: &[],
             immediate_size: 0,
         });
+        let fs_entry = if format.is_srgb() {
+            "fs_main_srgb"
+        } else {
+            "fs_main"
+        };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("legacy cursor pipeline"),
             layout: Some(&layout),
@@ -152,7 +169,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fs_entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,

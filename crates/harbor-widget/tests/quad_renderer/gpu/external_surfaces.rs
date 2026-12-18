@@ -1012,6 +1012,15 @@ fn should_not_overshoot_backdrop_on_srgb_premultiplied_rounded_external_corners(
         (interior[3] as i32 - 204).abs() <= 1,
         "expected interior alpha ~204, got {interior:?}"
     );
+    // Linear [0.013, 0.013, 0.028] corresponds to sRGB ~[30, 30, 47]; under DWM
+    // sRGB-space PreMultiplied compositing at alpha=0.80, stored BGRA bytes must
+    // match to_srgb(linear) * 0.80 (~[37..38, 24, 24, 204]), not linear-premultiplied ~[42, 27, 27].
+    assert!(
+        interior[0].abs_diff(37) <= 2
+            && interior[1].abs_diff(24) <= 1
+            && interior[2].abs_diff(24) <= 1,
+        "expected sRGB-premultiplied interior BGRA ~[37, 24, 24, 204], got {interior:?}"
+    );
 
     // Simulate Windows DWM sRGB-space PreMultiplied compositing over a light backdrop.
     let backdrop = [156.0_f32, 154.0_f32, 153.0_f32]; // BGR order
