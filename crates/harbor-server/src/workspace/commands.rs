@@ -398,6 +398,8 @@ impl ServerWorkspace {
     }
 
     pub fn retire_all(&mut self) {
+        self.groups.clear();
+        self.rail_order.clear();
         self.tabs.clear();
         self.active_tab = None;
         for (_, mut session) in self.sessions.drain() {

@@ -19,10 +19,11 @@ use harbor_terminal::{
 
 use crate::protocol::{
     CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
-    DirtyCellRunDto, HandshakeOutcome, HostEffectDto, ImagePlacementDescriptorDto, PaneActionDto,
-    PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto,
-    QuickSaveDraftDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto,
-    SessionIdDto, SessionSnapshotDto, SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto,
+    DirtyCellRunDto, GroupActionDto, GroupIdDto, HandshakeOutcome, HostEffectDto,
+    ImagePlacementDescriptorDto, PaneActionDto, PaneGeometryDto, PaneIdDto, PaneNodeDto,
+    PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, QuickSaveDraftDto, RailItemDto,
+    ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto,
     TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
@@ -547,6 +548,7 @@ impl_newtype_codec! {
     TabIdDto => u64,
     PaneIdDto => u64,
     SessionIdDto => u64,
+    GroupIdDto => u64,
 }
 
 impl_enum_codec!(ConnectMode, "ConnectMode" {
@@ -599,8 +601,22 @@ impl_enum_codec!(CommandStatusDto, "CommandStatusDto" {
     1 => Finished(Option<i32>),
 });
 
+impl_struct_codec!(TabGroupDto {
+    id: GroupIdDto,
+    name: String,
+    default_directory: Option<String>,
+    collapsed: bool,
+    persistent: bool,
+});
+
+impl_enum_codec!(RailItemDto, "RailItemDto" {
+    0 => Tab(TabIdDto),
+    1 => Group(GroupIdDto),
+});
+
 impl_struct_codec!(TabSummaryDto {
     id: TabIdDto,
+    group_id: Option<GroupIdDto>,
     title: String,
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
@@ -611,6 +627,8 @@ impl_struct_codec!(TabSummaryDto {
 });
 
 impl_struct_codec!(WorkspaceTopologyDto {
+    groups: Vec<TabGroupDto>,
+    rail_order: Vec<RailItemDto>,
     tabs: Vec<TabSummaryDto>,
     active_tab: Option<TabIdDto>,
 });
@@ -946,6 +964,17 @@ impl_enum_codec!(TabActionDto, "TabActionDto" {
     4 => Next,
     5 => Previous,
     6 => Numeric(u8),
+    7 => NewInGroup(GroupIdDto),
+});
+
+impl_enum_codec!(GroupActionDto, "GroupActionDto" {
+    0 => Create { name: String, default_directory: Option<String>, persistent: bool },
+    1 => Update { group_id: GroupIdDto, name: String, default_directory: Option<String> },
+    2 => SetCollapsed { group_id: GroupIdDto, collapsed: bool },
+    3 => SetPersistent { group_id: GroupIdDto, persistent: bool },
+    4 => Delete { group_id: GroupIdDto },
+    5 => MoveTab { tab_id: TabIdDto, group_id: Option<GroupIdDto>, index: Option<usize> },
+    6 => CreateFromTabs { dragged_tab: TabIdDto, target_tab: TabIdDto },
 });
 
 impl_enum_codec!(PaneActionDto, "PaneActionDto" {
@@ -1000,7 +1029,7 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     6 => RequestFullSync { session_id: SessionIdDto },
     7 => TabAction(TabActionDto),
     8 => PaneAction(PaneActionDto),
-    9 => LaunchProfile { profile_id: String, in_new_tab: bool, source_session: Option<SessionIdDto> },
+    9 => LaunchProfile { profile_id: String, in_new_tab: bool, source_session: Option<SessionIdDto>, target_group: Option<GroupIdDto> },
     10 => CopySelection { session_id: SessionIdDto },
     11 => ScrollAction { session_id: SessionIdDto, action: ScrollActionDto },
     12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, step: Option<SearchStepDto> },
@@ -1017,6 +1046,7 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     23 => RefreshQuickSaveBaseline,
     24 => CommitQuickSave { generation: u64, profile: SessionProfile },
     25 => CancelQuickSave,
+    26 => GroupAction(GroupActionDto),
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {

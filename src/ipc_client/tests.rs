@@ -31,8 +31,11 @@ fn sample_snapshot() -> ServerMessage {
     let dto = TerminalProjectionDto::from_projection(term.read_update(now).projection(), true, now);
     ServerMessage::WorkspaceSnapshot {
         topology: WorkspaceTopologyDto {
+            groups: Vec::new(),
+            rail_order: Vec::new(),
             tabs: vec![TabSummaryDto {
                 id: TabIdDto(1),
+                group_id: None,
                 title: "pwsh".to_owned(),
                 focused_pane: PaneIdDto(1),
                 maximized_pane: None,

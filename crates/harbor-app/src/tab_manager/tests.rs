@@ -1108,3 +1108,67 @@ fn tab_snapshot_tracks_command_status_and_dispatches_shell_workflow_commands() {
             .is_ok()
     );
 }
+
+#[test]
+fn tab_ui_controller_projects_groups_rail_order_and_updates() {
+    use crate::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot};
+    use crate::tab_view::TabUiController;
+
+    let mut manager = TabManager::new();
+    let (t1, _) = create(&mut manager);
+    let (t2, _) = create(&mut manager);
+    let mut snapshots = manager.snapshots();
+    let gid = TabGroupId(10);
+    snapshots[1].group_id = Some(gid);
+
+    let groups = vec![TabGroupSnapshot {
+        id: gid,
+        name: "Repo".to_owned(),
+        default_directory: Some("~/repo".to_owned()),
+        collapsed: false,
+        persistent: true,
+    }];
+    let rail_order = vec![RailItem::Tab(t1), RailItem::Group(gid)];
+
+    let controller = TabUiController::new(Vec::new(), None, 1200.0);
+    controller.sync_with_layout_and_groups(
+        snapshots.clone(),
+        groups.clone(),
+        rail_order.clone(),
+        manager.active_bridge(),
+        None,
+        1200.0,
+    );
+
+    let state = controller.state().read();
+    assert_eq!(state.groups, groups);
+    assert_eq!(state.rail_order, rail_order);
+    assert_eq!(state.snapshots[0].group_id, None);
+    assert_eq!(state.snapshots[1].group_id, Some(gid));
+    drop(state);
+
+    // Subsequent topology update (collapsing group and ungrouping t2) replaces state cleanly.
+    let updated_groups = vec![TabGroupSnapshot {
+        id: gid,
+        name: "Repo".to_owned(),
+        default_directory: Some("~/repo".to_owned()),
+        collapsed: true,
+        persistent: false,
+    }];
+    let mut updated_snapshots = snapshots;
+    updated_snapshots[1].group_id = None;
+    let updated_order = vec![RailItem::Tab(t1), RailItem::Group(gid), RailItem::Tab(t2)];
+    controller.sync_with_layout_and_groups(
+        updated_snapshots,
+        updated_groups.clone(),
+        updated_order.clone(),
+        manager.active_bridge(),
+        None,
+        1200.0,
+    );
+
+    let state = controller.state().read();
+    assert_eq!(state.groups, updated_groups);
+    assert_eq!(state.rail_order, updated_order);
+    assert_eq!(state.snapshots[1].group_id, None);
+}

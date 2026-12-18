@@ -280,6 +280,7 @@ mod tests {
     fn mounted_workspace(width: u32, height: u32) -> (WorkspaceUiController, Runtime) {
         let snapshots = vec![TabSnapshot {
             id: TabId(1),
+            group_id: None,
             binding: PaneBinding {
                 workspace: TabId(1),
                 pane: PaneId(1),

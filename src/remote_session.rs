@@ -500,6 +500,8 @@ mod tests {
             Default::default(),
             false,
             harbor_ipc::protocol::WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
                 tabs: Vec::new(),
                 active_tab: None,
             },

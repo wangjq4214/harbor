@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    CommandStatusDto, ConfigUpdateDto, HostEffectDto, PaneIdDto, PaneNodeDto, ServerMessage,
-    SessionIdDto, TabIdDto,
+    CommandStatusDto, ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto,
+    RailItemDto, ServerMessage, SessionIdDto, TabIdDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::{
@@ -28,8 +28,17 @@ struct ServerPane {
     session_id: SessionIdDto,
 }
 
+struct ServerTabGroup {
+    id: GroupIdDto,
+    name: String,
+    default_directory: Option<String>,
+    collapsed: bool,
+    persistent: bool,
+}
+
 struct ServerTab {
     id: TabIdDto,
+    group_id: Option<GroupIdDto>,
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
     tree: PaneNodeDto,
@@ -61,9 +70,12 @@ pub struct DrainOutcome {
 
 /// Authoritative server-side terminal and workspace state.
 pub struct ServerWorkspace {
+    groups: Vec<ServerTabGroup>,
+    rail_order: Vec<RailItemDto>,
     tabs: Vec<ServerTab>,
     sessions: HashMap<SessionIdDto, ServerSession>,
     active_tab: Option<TabIdDto>,
+    next_group_id: u64,
     next_tab_id: u64,
     next_pane_id: u64,
     next_session_id: u64,
@@ -88,9 +100,12 @@ impl ServerWorkspace {
             })
             .collect();
         Self {
+            groups: Vec::new(),
+            rail_order: Vec::new(),
             tabs: Vec::new(),
             sessions: HashMap::new(),
             active_tab: None,
+            next_group_id: 1,
             next_tab_id: 1,
             next_pane_id: 1,
             next_session_id: 1,
@@ -122,6 +137,12 @@ impl ServerWorkspace {
             profiles: self.settings.profiles.clone(),
             diagnostics: self.config_diagnostics.clone(),
         }
+    }
+
+    fn alloc_group_id(&mut self) -> GroupIdDto {
+        let id = GroupIdDto(self.next_group_id);
+        self.next_group_id += 1;
+        id
     }
 
     fn alloc_tab_id(&mut self) -> TabIdDto {
@@ -157,12 +178,75 @@ impl ServerWorkspace {
         }
     }
 
+    pub(super) fn resolve_group_directory(&self, raw: &str) -> anyhow::Result<PathBuf> {
+        resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
+    }
+
+    pub(super) fn shell_command_for_group(
+        &self,
+        group_id: Option<GroupIdDto>,
+    ) -> anyhow::Result<ShellCommand> {
+        if let Some(gid) = group_id {
+            let group = self
+                .groups
+                .iter()
+                .find(|g| g.id == gid)
+                .ok_or_else(|| anyhow::anyhow!("tab group {} does not exist", gid.0))?;
+            if let Some(raw) = group.default_directory.as_deref() {
+                let directory = self.resolve_group_directory(raw)?;
+                return Ok(ShellCommand {
+                    program: self.settings.shell.program.clone(),
+                    args: self.settings.shell.args.clone(),
+                    environment: self.settings.shell.environment.clone(),
+                    directory: Some(directory),
+                    ..ShellCommand::default()
+                });
+            }
+        }
+        Ok(self.default_shell_command())
+    }
+
     fn clipboard_delivery(&self) -> ClipboardDelivery {
         match self.settings.clipboard.osc52_write {
             Osc52WritePolicy::Deny => ClipboardDelivery::Discard,
             Osc52WritePolicy::Allow | Osc52WritePolicy::Confirm => ClipboardDelivery::Latest,
         }
     }
+}
+
+fn resolve_group_directory_with(
+    raw: &str,
+    expand: impl FnOnce(&str) -> Result<PathBuf, &'static str>,
+) -> anyhow::Result<PathBuf> {
+    let trimmed = raw.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "group default directory is empty");
+    anyhow::ensure!(
+        !trimmed.contains('\0'),
+        "group default directory contains NUL"
+    );
+    let expanded =
+        expand(trimmed).map_err(|msg| anyhow::anyhow!("group default directory error: {msg}"))?;
+    anyhow::ensure!(
+        expanded.is_absolute(),
+        "group default directory '{}' must be an absolute path or start with '~'",
+        trimmed
+    );
+    anyhow::ensure!(
+        expanded.is_dir(),
+        "group default directory '{}' does not exist or is not a directory",
+        expanded.display()
+    );
+    Ok(expanded)
+}
+
+#[cfg(test)]
+fn resolve_group_directory_with_home(
+    raw: &str,
+    home: Option<&std::path::Path>,
+) -> anyhow::Result<PathBuf> {
+    resolve_group_directory_with(raw, |path| {
+        harbor_config::expand_tilde_path_with(path, home)
+    })
 }
 
 #[cfg(test)]

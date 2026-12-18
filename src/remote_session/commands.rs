@@ -8,8 +8,8 @@ use harbor_app::command::{
 use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_ipc::protocol::{
-    ClientMessage, PaneActionDto, ScrollActionDto, SearchStepDto, SessionIdDto, TabActionDto,
-    TabIdDto,
+    ClientMessage, GroupIdDto, PaneActionDto, ScrollActionDto, SearchStepDto, SessionIdDto,
+    TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -109,6 +109,7 @@ impl RemoteSessionCoordinator {
                 AppCommand::Tab(cmd) => {
                     let action = match cmd {
                         TabCommand::New => TabActionDto::New,
+                        TabCommand::NewInGroup(gid) => TabActionDto::NewInGroup(GroupIdDto(gid.0)),
                         TabCommand::Close(id) => TabActionDto::Close(TabIdDto(id.0)),
                         TabCommand::CloseActive => TabActionDto::CloseActive,
                         TabCommand::Activate(id) => TabActionDto::Activate(TabIdDto(id.0)),
@@ -182,6 +183,7 @@ impl RemoteSessionCoordinator {
                                 .source
                                 .map(|s| SessionIdDto(s.0))
                                 .or_else(|| self.panes.active_session_id()),
+                            target_group: None,
                         });
                         self.workspace_ui
                             .report_palette_result(request.command, Ok(()));

@@ -42,6 +42,7 @@ use std::{any::TypeId, sync::atomic::AtomicBool, time::Instant};
 fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
     TabSnapshot {
         id: TabId(id),
+        group_id: None,
         binding: PaneBinding {
             workspace: TabId(id),
             pane: PaneId(id),

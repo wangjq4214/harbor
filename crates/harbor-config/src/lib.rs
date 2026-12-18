@@ -435,6 +435,16 @@ fn parse_document_at_with_home(document: Value, path: &Path, home: Option<&Path>
     loaded
 }
 
+/// Expands a leading `~`, `~/...`, or `~\...` path segment against the user's home directory.
+pub fn expand_tilde_path(raw: &str) -> Result<PathBuf, &'static str> {
+    expand_tilde_path_with(raw, dirs::home_dir().as_deref())
+}
+
+/// Expands a leading `~`, `~/...`, or `~\...` path segment against an explicit home directory.
+pub fn expand_tilde_path_with(raw: &str, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    expand_tilde(PathBuf::from(raw), home)
+}
+
 fn expand_tilde(directory: PathBuf, home: Option<&Path>) -> Result<PathBuf, &'static str> {
     let Some(raw) = directory.to_str() else {
         return Ok(directory);

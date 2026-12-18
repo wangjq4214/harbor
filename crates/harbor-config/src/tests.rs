@@ -886,3 +886,24 @@ fn shell_and_profile_directories_expand_leading_tilde_only_for_non_project_entri
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn expand_tilde_path_with_handles_tilde_subpaths_absolute_and_missing_home() {
+    let dir = test_directory();
+    let home = dir.join("home");
+    assert_eq!(expand_tilde_path_with("~", Some(&home)), Ok(home.clone()));
+    assert_eq!(
+        expand_tilde_path_with("~/projects", Some(&home)),
+        Ok(home.join("projects"))
+    );
+    assert_eq!(
+        expand_tilde_path_with(r"~\projects\repo", Some(&home)),
+        Ok(home.join("projects").join("repo"))
+    );
+    assert_eq!(
+        expand_tilde_path_with(r"D:\Code\harbor", Some(&home)),
+        Ok(PathBuf::from(r"D:\Code\harbor"))
+    );
+    assert!(expand_tilde_path_with("~", None).is_err());
+    assert!(expand_tilde_path_with("~/sub", None).is_err());
+}

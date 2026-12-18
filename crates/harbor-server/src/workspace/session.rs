@@ -8,8 +8,8 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::Osc52WritePolicy;
 use harbor_ipc::protocol::{
-    CommandStatusDto, HostEffectDto, ServerMessage, SessionIdDto, SessionSnapshotDto, SplitAxisDto,
-    TerminalProjectionDto,
+    CommandStatusDto, GroupIdDto, HostEffectDto, ServerMessage, SessionIdDto, SessionSnapshotDto,
+    SplitAxisDto, TerminalProjectionDto,
 };
 use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
@@ -190,10 +190,32 @@ impl ServerWorkspace {
         Ok(session_id)
     }
 
+    fn resolve_target_group(
+        &self,
+        source_session: Option<SessionIdDto>,
+        target_group: Option<GroupIdDto>,
+    ) -> Option<GroupIdDto> {
+        target_group
+            .or_else(|| {
+                source_session.and_then(|sid| {
+                    self.tabs
+                        .iter()
+                        .find(|t| t.panes.iter().any(|p| p.session_id == sid))
+                        .and_then(|t| t.group_id)
+                })
+            })
+            .or_else(|| {
+                self.active_tab
+                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+                    .and_then(|t| t.group_id)
+            })
+    }
+
     pub(super) fn resolve_profile_launch(
         &self,
         profile_id: &str,
         source_session: Option<SessionIdDto>,
+        target_group: Option<GroupIdDto>,
         explicit_directory: Option<&Path>,
     ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
         let profile = self
@@ -201,6 +223,12 @@ impl ServerWorkspace {
             .profiles
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
+        let effective_group = self.resolve_target_group(source_session, target_group);
+        if let Some(gid) = effective_group
+            && !self.groups.iter().any(|g| g.id == gid)
+        {
+            return Err(anyhow!("tab group {} does not exist", gid.0));
+        }
         if let Some(recipe) = &profile.project {
             anyhow::ensure!(
                 explicit_directory.is_none(),
@@ -228,6 +256,11 @@ impl ServerWorkspace {
                     "selected launch directory is unavailable or not a directory"
                 );
                 dir.to_path_buf()
+            } else if let Some(raw_group_dir) = effective_group
+                .and_then(|gid| self.groups.iter().find(|g| g.id == gid))
+                .and_then(|g| g.default_directory.as_deref())
+            {
+                self.resolve_group_directory(raw_group_dir)?
             } else if let Some(meta) = source_session
                 .or_else(|| self.active_session_id())
                 .and_then(|sid| self.sessions.get(&sid))
@@ -249,11 +282,14 @@ impl ServerWorkspace {
         profile_id: &str,
         in_new_tab: bool,
         source_session: Option<SessionIdDto>,
+        target_group: Option<GroupIdDto>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<()> {
-        let (command, _pinned) = self.resolve_profile_launch(profile_id, source_session, None)?;
+        let effective_group = self.resolve_target_group(source_session, target_group);
+        let (command, _pinned) =
+            self.resolve_profile_launch(profile_id, source_session, target_group, None)?;
         if in_new_tab || self.tabs.is_empty() {
-            let _ = self.create_tab(Some(&command), wake_tx)?;
+            let _ = self.create_tab_in_group(effective_group, Some(&command), wake_tx)?;
         } else if let Some(active_id) = self.active_tab {
             let size = self.active_tab_session_size().unwrap_or(TerminalSize {
                 rows: DEFAULT_ROWS,

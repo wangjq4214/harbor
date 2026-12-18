@@ -8,10 +8,10 @@ use harbor_terminal::{
 
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::protocol::{
-    ClientHello, ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, HostEffectDto,
-    PaneActionDto, PaneIdDto, PaneNodeDto, PaneResizeDto, ProjectionCellsDto, ServerHello,
-    ServerMessage, SessionIdDto, SessionSnapshotDto, TabActionDto, TabIdDto, TabSummaryDto,
-    TerminalProjectionDto, WorkspaceTopologyDto,
+    ClientHello, ClientMessage, ConfigUpdateDto, ConnectMode, GroupIdDto, HandshakeOutcome,
+    HostEffectDto, PaneActionDto, PaneIdDto, PaneNodeDto, PaneResizeDto, ProjectionCellsDto,
+    RailItemDto, ServerHello, ServerMessage, SessionIdDto, SessionSnapshotDto, TabActionDto,
+    TabGroupDto, TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{
     PipeListener, PipeStream, client_handshake, server_read_hello, server_send_hello,
@@ -109,8 +109,17 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
         let (mut reader, mut writer) = stream.try_split().expect("split");
 
         let topology = WorkspaceTopologyDto {
+            groups: vec![TabGroupDto {
+                id: GroupIdDto(1),
+                name: "Work".to_owned(),
+                default_directory: None,
+                collapsed: false,
+                persistent: false,
+            }],
+            rail_order: vec![RailItemDto::Tab(TabIdDto(1))],
             tabs: vec![TabSummaryDto {
                 id: TabIdDto(1),
+                group_id: None,
                 title: "pwsh".to_owned(),
                 focused_pane: PaneIdDto(1),
                 maximized_pane: None,

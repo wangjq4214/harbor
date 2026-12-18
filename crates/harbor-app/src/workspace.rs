@@ -433,9 +433,12 @@ impl WorkspaceUiController {
     }
 
     /// Publishes remote server-driven tab snapshots and pane layout without a local `TabManager`.
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_remote_panes(
         &self,
         snapshots: Vec<TabSnapshot>,
+        groups: Vec<crate::tab_manager::TabGroupSnapshot>,
+        rail_order: Vec<crate::tab_manager::RailItem>,
         active_bridge: Option<TerminalWidgetBridge>,
         layout: Option<crate::pane_layout::PaneLayout>,
         live_sessions: &[crate::tab_manager::SessionId],
@@ -445,8 +448,14 @@ impl WorkspaceUiController {
             .borrow_mut()
             .retain(|session, _| live_sessions.contains(session));
         self.pane_allocations.publish(layout.as_ref());
-        self.tabs
-            .sync_with_layout(snapshots, active_bridge, layout, logical_width);
+        self.tabs.sync_with_layout_and_groups(
+            snapshots,
+            groups,
+            rail_order,
+            active_bridge,
+            layout,
+            logical_width,
+        );
     }
 
     /// Shows or clears the actionable server-disconnect modal overlay.

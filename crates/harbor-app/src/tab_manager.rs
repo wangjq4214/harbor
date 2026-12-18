@@ -29,6 +29,33 @@ impl std::fmt::Display for TabId {
     }
 }
 
+/// Stable vertical tab group identity; projected from `harbor-server`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TabGroupId(pub u64);
+
+impl std::fmt::Display for TabGroupId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Read-only product state for a vertical tab group.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TabGroupSnapshot {
+    pub id: TabGroupId,
+    pub name: String,
+    pub default_directory: Option<String>,
+    pub collapsed: bool,
+    pub persistent: bool,
+}
+
+/// Top-level entry in the vertical tab rail order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RailItem {
+    Tab(TabId),
+    Group(TabGroupId),
+}
+
 /// Strongly-typed 1-based index for tab rail navigation (1..=9).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct TabIndex(u8);
@@ -194,6 +221,7 @@ impl TerminalSession {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabSnapshot {
     pub id: TabId,
+    pub group_id: Option<TabGroupId>,
     pub binding: PaneBinding,
     pub title: String,
     pub working_directory: Option<WorkingDirectoryMetadata>,
@@ -403,7 +431,7 @@ impl TabManager {
     ) -> Result<TabActionOutcome> {
         use crate::tab_view::TabCommand;
         Ok(match command {
-            TabCommand::New => return self.create_tab(create),
+            TabCommand::New | TabCommand::NewInGroup(_) => return self.create_tab(create),
             TabCommand::Close(id) => self.close(id),
             TabCommand::CloseActive => self.close_active(),
             TabCommand::Activate(id) => self.activate(id),
@@ -571,6 +599,7 @@ impl TabManager {
                     .find(|session| session.id == pane.session)?;
                 Some(TabSnapshot {
                     id: workspace.id,
+                    group_id: None,
                     binding: PaneBinding {
                         workspace: workspace.id,
                         pane: pane.id,

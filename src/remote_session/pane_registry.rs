@@ -7,15 +7,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use harbor_app::pane_layout::PaneLayout;
-use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
+use harbor_app::tab_manager::{
+    PaneBinding, PaneId, RailItem, SessionId, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot,
+};
 use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
 use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::{FontSettings, Palette};
 use harbor_ipc::protocol::{
-    ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, SessionIdDto,
-    SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
+    ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, RailItemDto,
+    SessionIdDto, SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
 };
 use harbor_terminal::{
     Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
@@ -380,6 +382,7 @@ impl RemotePaneRegistry {
             }
             snapshots.push(TabSnapshot {
                 id: TabId(tab.id.0),
+                group_id: tab.group_id.map(|gid| TabGroupId(gid.0)),
                 binding,
                 title: tab.title.clone(),
                 working_directory: None,
@@ -391,8 +394,33 @@ impl RemotePaneRegistry {
             });
         }
 
+        let groups = self
+            .topology
+            .groups
+            .iter()
+            .map(|group| TabGroupSnapshot {
+                id: TabGroupId(group.id.0),
+                name: group.name.clone(),
+                default_directory: group.default_directory.clone(),
+                collapsed: group.collapsed,
+                persistent: group.persistent,
+            })
+            .collect();
+
+        let rail_order = self
+            .topology
+            .rail_order
+            .iter()
+            .map(|item| match item {
+                RailItemDto::Tab(id) => RailItem::Tab(TabId(id.0)),
+                RailItemDto::Group(id) => RailItem::Group(TabGroupId(id.0)),
+            })
+            .collect();
+
         workspace_ui.sync_remote_panes(
             snapshots,
+            groups,
+            rail_order,
             active_bridge,
             active_layout,
             &live_sessions,

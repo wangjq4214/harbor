@@ -705,7 +705,7 @@ pub fn command_availability(
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
         | AppCommand::Appearance(_)
-        | AppCommand::Tab(TabCommand::New) => Ok(()),
+        | AppCommand::Tab(TabCommand::New | TabCommand::NewInGroup(_)) => Ok(()),
         AppCommand::Tab(TabCommand::Numeric(index)) => {
             let tab = snapshots
                 .get(index.to_zero_based())

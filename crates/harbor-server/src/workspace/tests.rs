@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use harbor_ipc::protocol::PaneResizeDto;
+use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto};
 use harbor_terminal::TerminalOutputEvent;
 
 use super::*;
@@ -35,6 +35,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
     );
     ws.tabs.push(ServerTab {
         id: tab_id,
+        group_id: None,
         focused_pane: pane_id,
         maximized_pane: None,
         tree: PaneNodeDto::Leaf {
@@ -46,6 +47,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             session_id: sid,
         }],
     });
+    ws.rail_order.push(RailItemDto::Tab(tab_id));
     ws.active_tab = Some(tab_id);
     (ws, sid)
 }
@@ -388,26 +390,28 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
 
     // 1. Explicit directory wins over configured profile dir and OSC 7.
     let (cmd, pinned) = ws
-        .resolve_profile_launch("configured", Some(sid), Some(&explicit_dir))
+        .resolve_profile_launch("configured", Some(sid), None, Some(&explicit_dir))
         .unwrap();
     assert_eq!(cmd.directory.as_deref(), Some(explicit_dir.as_path()));
     assert!(pinned.is_none());
 
     // 2. Configured profile directory wins over OSC 7.
     let (cmd, pinned) = ws
-        .resolve_profile_launch("configured", Some(sid), None)
+        .resolve_profile_launch("configured", Some(sid), None, None)
         .unwrap();
     assert_eq!(cmd.directory.as_deref(), Some(configured_dir.as_path()));
     assert!(pinned.is_none());
 
     // 3. Invalid configured directory fails visibly without falling back to OSC 7 or cwd.
     assert!(
-        ws.resolve_profile_launch("invalid_dir", Some(sid), None)
+        ws.resolve_profile_launch("invalid_dir", Some(sid), None, None)
             .is_err()
     );
 
     // 4. Plain profile inherits validated local OSC 7 directory and isolates [shell] env.
-    let (cmd, pinned) = ws.resolve_profile_launch("plain", Some(sid), None).unwrap();
+    let (cmd, pinned) = ws
+        .resolve_profile_launch("plain", Some(sid), None, None)
+        .unwrap();
     assert_eq!(cmd.directory.as_deref(), Some(osc7_dir.as_path()));
     assert!(pinned.is_some());
     assert!(!cmd.environment.contains_key("SHELL_ONLY"));
@@ -426,7 +430,9 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
             }
         }
     }
-    let (cmd, pinned) = ws.resolve_profile_launch("plain", Some(sid), None).unwrap();
+    let (cmd, pinned) = ws
+        .resolve_profile_launch("plain", Some(sid), None, None)
+        .unwrap();
     assert_eq!(
         cmd.directory,
         Some(harbor_config::default_launch_directory().unwrap())
@@ -434,10 +440,12 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
     assert!(pinned.is_none());
 
     // 6. Project preset uses its saved project directory (never OSC 7 or explicit dir).
-    let (cmd, _) = ws.resolve_profile_launch("proj", Some(sid), None).unwrap();
+    let (cmd, _) = ws
+        .resolve_profile_launch("proj", Some(sid), None, None)
+        .unwrap();
     assert_eq!(cmd.directory.as_deref(), Some(project_dir.as_path()));
     assert!(
-        ws.resolve_profile_launch("proj", Some(sid), Some(&explicit_dir))
+        ws.resolve_profile_launch("proj", Some(sid), None, Some(&explicit_dir))
             .is_err()
     );
 }
@@ -486,4 +494,388 @@ fn quick_save_transaction_preserves_comments_and_rejects_conflicts() {
     // Duplicate preset names are rejected cleanly on a fresh transaction.
     let mut dup_tx = crate::profile_save::SaveTransaction::begin(config_path).unwrap();
     assert!(dup_tx.commit(&profile).is_err());
+}
+
+fn add_headless_tab(
+    ws: &mut ServerWorkspace,
+    group_id: Option<GroupIdDto>,
+) -> (TabIdDto, SessionIdDto) {
+    let tab_id = ws.alloc_tab_id();
+    let pane_id = ws.alloc_pane_id();
+    let sid = ws.alloc_session_id();
+    ws.sessions.insert(
+        sid,
+        ServerSession {
+            id: sid,
+            terminal: Terminal::new_headless(8, 20),
+            title: format!("tab-{}", tab_id.0),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    ws.tabs.push(ServerTab {
+        id: tab_id,
+        group_id,
+        focused_pane: pane_id,
+        maximized_pane: None,
+        tree: PaneNodeDto::Leaf {
+            pane_id,
+            session_id: sid,
+        },
+        panes: vec![ServerPane {
+            id: pane_id,
+            session_id: sid,
+        }],
+    });
+    if group_id.is_none() {
+        ws.rail_order.push(RailItemDto::Tab(tab_id));
+    }
+    ws.normalize_tab_order();
+    (tab_id, sid)
+}
+
+#[test]
+fn group_crud_ungrouped_coexistence_empty_retention_and_safe_ungroup_on_delete() {
+    let (mut ws, _sid1) = test_workspace_with_headless_session();
+    ws.next_tab_id = 2;
+    ws.next_pane_id = 2;
+    ws.next_session_id = 100;
+
+    // Create two groups with ungrouped tab 1 coexisting.
+    assert!(
+        ws.execute_group_action(GroupActionDto::Create {
+            name: "  Work  ".to_owned(),
+            default_directory: Some("  ".to_owned()),
+            persistent: false,
+        })
+        .unwrap()
+    );
+    assert!(
+        ws.execute_group_action(GroupActionDto::Create {
+            name: "".to_owned(),
+            default_directory: Some("D:\\Code\\harbor".to_owned()),
+            persistent: true,
+        })
+        .unwrap()
+    );
+
+    let topo = ws.topology();
+    assert_eq!(topo.groups.len(), 2);
+    assert_eq!(topo.groups[0].name, "Work");
+    assert_eq!(topo.groups[0].default_directory, None);
+    assert!(!topo.groups[0].persistent);
+    assert_eq!(topo.groups[1].name, "Group 2");
+    assert!(topo.groups[1].persistent);
+    assert_eq!(
+        topo.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Group(GroupIdDto(1)),
+            RailItemDto::Group(GroupIdDto(2)),
+        ]
+    );
+
+    // Update, collapse, and toggle persistent.
+    assert!(
+        ws.execute_group_action(GroupActionDto::Update {
+            group_id: GroupIdDto(1),
+            name: "Repo".to_owned(),
+            default_directory: Some("~/repo".to_owned()),
+        })
+        .unwrap()
+    );
+    assert!(
+        ws.execute_group_action(GroupActionDto::SetCollapsed {
+            group_id: GroupIdDto(1),
+            collapsed: true,
+        })
+        .unwrap()
+    );
+    assert!(
+        !ws.execute_group_action(GroupActionDto::SetCollapsed {
+            group_id: GroupIdDto(1),
+            collapsed: true,
+        })
+        .unwrap()
+    );
+    assert!(
+        ws.execute_group_action(GroupActionDto::SetPersistent {
+            group_id: GroupIdDto(1),
+            persistent: true,
+        })
+        .unwrap()
+    );
+
+    // Add tabs into Group 1 and Group 2.
+    let (t2, s2) = add_headless_tab(&mut ws, Some(GroupIdDto(1)));
+    let (t3, s3) = add_headless_tab(&mut ws, Some(GroupIdDto(2)));
+    let (t4, s4) = add_headless_tab(&mut ws, Some(GroupIdDto(2)));
+
+    // Closing the last tab inside Group 1 retains the empty group.
+    assert!(!ws.close_tab(t2));
+    assert!(!ws.sessions.contains_key(&s2));
+    assert!(ws.groups.iter().any(|g| g.id == GroupIdDto(1)));
+
+    // Deleting Group 2 moves t3 and t4 to ungrouped without closing their sessions.
+    assert!(
+        ws.execute_group_action(GroupActionDto::Delete {
+            group_id: GroupIdDto(2),
+        })
+        .unwrap()
+    );
+    assert!(ws.sessions.contains_key(&s3));
+    assert!(ws.sessions.contains_key(&s4));
+    let topo = ws.topology();
+    assert_eq!(topo.groups.len(), 1);
+    assert_eq!(
+        topo.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Group(GroupIdDto(1)),
+            RailItemDto::Tab(t3),
+            RailItemDto::Tab(t4),
+        ]
+    );
+    assert!(topo.tabs.iter().all(|t| t.group_id.is_none()));
+}
+
+#[test]
+fn group_directory_inheritance_tilde_expansion_and_missing_dir_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let sub = home.join("projects").join("repo");
+    let shell_dir = temp.path().join("shell_default");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&shell_dir).unwrap();
+
+    // Tilde expansion supports ~, ~/..., and ~\...
+    assert_eq!(
+        resolve_group_directory_with_home("~", Some(&home)).unwrap(),
+        home
+    );
+    assert_eq!(
+        resolve_group_directory_with_home("~/projects/repo", Some(&home)).unwrap(),
+        sub
+    );
+    assert_eq!(
+        resolve_group_directory_with_home(r"~\projects\repo", Some(&home)).unwrap(),
+        sub
+    );
+    assert!(resolve_group_directory_with_home("relative/path", Some(&home)).is_err());
+    assert!(resolve_group_directory_with_home("~/does-not-exist", Some(&home)).is_err());
+
+    let (mut ws, _sid) = test_workspace_with_headless_session();
+    ws.settings.shell.directory = Some(shell_dir.clone());
+
+    // Group with valid absolute directory overrides [shell].directory and ~.
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Repo".to_owned(),
+        default_directory: Some(sub.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    let cmd = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(sub.as_path()));
+
+    // Group without default_directory falls back to [shell].directory.
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Plain".to_owned(),
+        default_directory: None,
+        persistent: false,
+    })
+    .unwrap();
+    let plain_cmd = ws.shell_command_for_group(Some(GroupIdDto(2))).unwrap();
+    assert_eq!(plain_cmd.directory.as_deref(), Some(shell_dir.as_path()));
+
+    // Group with missing directory fails visibly (never falls back to [shell].directory).
+    let missing = temp.path().join("missing-group-dir");
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Broken".to_owned(),
+        default_directory: Some(missing.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    assert!(ws.shell_command_for_group(Some(GroupIdDto(3))).is_err());
+}
+
+#[test]
+fn profile_launch_precedence_with_group_fallback_and_missing_group_dir_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile_dir = temp.path().join("profile_dir");
+    let group_dir = temp.path().join("group_dir");
+    let osc7_dir = temp.path().join("osc7_dir");
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::create_dir_all(&group_dir).unwrap();
+    std::fs::create_dir_all(&osc7_dir).unwrap();
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let osc7_uri = format!(
+        "file://localhost/{}",
+        osc7_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.terminal.put_str(&format!("\x1b]7;{osc7_uri}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("with_dir").unwrap(),
+        harbor_config::SessionProfile {
+            name: "WithDir".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: Some(profile_dir.clone()),
+            },
+            project: None,
+        },
+    );
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("no_dir").unwrap(),
+        harbor_config::SessionProfile {
+            name: "NoDir".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: None,
+            },
+            project: None,
+        },
+    );
+
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Repo".into(),
+        default_directory: Some(group_dir.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(GroupIdDto(1)),
+        index: None,
+    })
+    .unwrap();
+
+    // Profile directory wins over active group's default_directory.
+    let (cmd, _) = ws
+        .resolve_profile_launch("with_dir", Some(sid), None, None)
+        .unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(profile_dir.as_path()));
+
+    // Profile without directory inherits active group's default_directory over OSC 7.
+    let (cmd, _) = ws
+        .resolve_profile_launch("no_dir", Some(sid), None, None)
+        .unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(group_dir.as_path()));
+
+    // Invalid target group directory fails visibly instead of falling back to OSC 7.
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Missing".into(),
+        default_directory: Some(temp.path().join("missing").to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    assert!(
+        ws.resolve_profile_launch("no_dir", Some(sid), Some(GroupIdDto(2)), None)
+            .is_err()
+    );
+}
+
+#[test]
+fn group_move_tab_and_create_from_tabs_infer_osc7_and_basename() {
+    let temp = tempfile::tempdir().unwrap();
+    let osc7_dir = temp.path().join("my-repo");
+    std::fs::create_dir_all(&osc7_dir).unwrap();
+    let osc7_uri = format!(
+        "file://localhost/{}",
+        osc7_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+
+    let (mut ws, _sid1) = test_workspace_with_headless_session();
+    ws.next_tab_id = 2;
+    ws.next_pane_id = 2;
+    ws.next_session_id = 100;
+    let (t2, s2) = add_headless_tab(&mut ws, None);
+    {
+        let session = ws.sessions.get_mut(&s2).unwrap();
+        session.terminal.put_str(&format!("\x1b]7;{osc7_uri}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    // Hover-merge t1 onto t2 creates a non-persistent group named after t2's OSC 7 basename.
+    assert!(
+        ws.execute_group_action(GroupActionDto::CreateFromTabs {
+            dragged_tab: TabIdDto(1),
+            target_tab: t2,
+        })
+        .unwrap()
+    );
+    let topo = ws.topology();
+    assert_eq!(topo.groups.len(), 1);
+    assert_eq!(topo.groups[0].name, "my-repo");
+    assert_eq!(
+        topo.groups[0]
+            .default_directory
+            .as_deref()
+            .map(std::path::Path::new),
+        Some(osc7_dir.as_path())
+    );
+    assert!(!topo.groups[0].persistent);
+    assert_eq!(
+        topo.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![t2, TabIdDto(1)]
+    );
+
+    // Reorder t1 before t2 within the group.
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(GroupIdDto(1)),
+        index: Some(0),
+    })
+    .unwrap();
+    assert_eq!(
+        ws.topology().tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![TabIdDto(1), t2]
+    );
+
+    // Ungroup t1 back to top-level index 0.
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: None,
+        index: Some(0),
+    })
+    .unwrap();
+    let topo = ws.topology();
+    assert_eq!(
+        topo.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Group(GroupIdDto(1))
+        ]
+    );
+    assert_eq!(topo.tabs[0].group_id, None);
+    assert_eq!(topo.tabs[1].group_id, Some(GroupIdDto(1)));
 }

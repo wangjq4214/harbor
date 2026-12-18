@@ -74,6 +74,27 @@ pub struct PaneIdDto(pub u64);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SessionIdDto(pub u64);
 
+/// Stable tab group identity on the wire.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct GroupIdDto(pub u64);
+
+/// Wire summary of a single vertical tab group.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TabGroupDto {
+    pub id: GroupIdDto,
+    pub name: String,
+    pub default_directory: Option<String>,
+    pub collapsed: bool,
+    pub persistent: bool,
+}
+
+/// Top-level entry in the vertical tab rail order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RailItemDto {
+    Tab(TabIdDto),
+    Group(GroupIdDto),
+}
+
 /// Split axis mirroring `harbor_widget::SplitAxis`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SplitAxisDto {
@@ -125,6 +146,7 @@ impl From<CommandStatusDto> for CommandStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabSummaryDto {
     pub id: TabIdDto,
+    pub group_id: Option<GroupIdDto>,
     pub title: String,
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
@@ -137,6 +159,8 @@ pub struct TabSummaryDto {
 /// Full workspace topology snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTopologyDto {
+    pub groups: Vec<TabGroupDto>,
+    pub rail_order: Vec<RailItemDto>,
     pub tabs: Vec<TabSummaryDto>,
     pub active_tab: Option<TabIdDto>,
 }
@@ -537,12 +561,48 @@ pub struct SessionSnapshotDto {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TabActionDto {
     New,
+    NewInGroup(GroupIdDto),
     Close(TabIdDto),
     CloseActive,
     Activate(TabIdDto),
     Next,
     Previous,
     Numeric(u8),
+}
+
+/// Tab group lifecycle and membership actions sent by the frontend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GroupActionDto {
+    Create {
+        name: String,
+        default_directory: Option<String>,
+        persistent: bool,
+    },
+    Update {
+        group_id: GroupIdDto,
+        name: String,
+        default_directory: Option<String>,
+    },
+    SetCollapsed {
+        group_id: GroupIdDto,
+        collapsed: bool,
+    },
+    SetPersistent {
+        group_id: GroupIdDto,
+        persistent: bool,
+    },
+    Delete {
+        group_id: GroupIdDto,
+    },
+    MoveTab {
+        tab_id: TabIdDto,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    },
+    CreateFromTabs {
+        dragged_tab: TabIdDto,
+        target_tab: TabIdDto,
+    },
 }
 
 /// Pane control actions sent by the frontend.
@@ -624,6 +684,7 @@ pub enum ClientMessage {
         profile_id: String,
         in_new_tab: bool,
         source_session: Option<SessionIdDto>,
+        target_group: Option<GroupIdDto>,
     },
     CopySelection {
         session_id: SessionIdDto,
@@ -670,6 +731,7 @@ pub enum ClientMessage {
         profile: SessionProfile,
     },
     CancelQuickSave,
+    GroupAction(GroupActionDto),
 }
 
 /// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.

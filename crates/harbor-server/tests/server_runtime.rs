@@ -1176,6 +1176,7 @@ fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
             profile_id,
             in_new_tab: true,
             source_session: Some(session_id),
+            target_group: None,
         },
     )
     .expect("send LaunchProfile");
@@ -1225,4 +1226,155 @@ fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
     drop(writer);
     drop(rx);
     server.join().expect("server clean shutdown");
+}
+
+fn wait_for_topology_match(
+    rx: &std::sync::mpsc::Receiver<ServerMessage>,
+    timeout: Duration,
+    pred: impl Fn(&WorkspaceTopologyDto) -> bool,
+) -> Option<WorkspaceTopologyDto> {
+    let deadline = Instant::now() + timeout;
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
+            && pred(&topo)
+        {
+            return Some(topo);
+        }
+    }
+    None
+}
+
+#[test]
+fn server_tab_group_new_tab_inherits_directory_and_missing_dir_emits_error_notice() {
+    use harbor_ipc::protocol::{GroupActionDto, GroupIdDto};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_path = temp.path().join("config.toml");
+    let shell_dir = temp.path().join("shell_dir");
+    let group_dir = temp.path().join("group_dir");
+    let missing_dir = temp.path().join("missing_group_dir");
+    std::fs::create_dir_all(&shell_dir).expect("create shell_dir");
+    std::fs::create_dir_all(&group_dir).expect("create group_dir");
+
+    std::fs::write(
+        &config_path,
+        format!(
+            "[shell]\ndirectory = '{}'\nargs = [\"-NoLogo\", \"-NoProfile\"]\n",
+            shell_dir.to_string_lossy().replace('\\', "\\\\")
+        ),
+    )
+    .expect("write config");
+
+    let pipe = unique_pipe("tab-groups");
+    let opts = ServerOptions {
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    };
+    let server = spawn_server_in_process(opts).expect("spawn server");
+    let (rx, mut writer, _first_session, mut proj) = connect_attach(&pipe);
+
+    // Create a group with group_dir (overriding [shell].directory) and spawn via NewInGroup.
+    write_message(
+        &mut writer,
+        &ClientMessage::GroupAction(GroupActionDto::Create {
+            name: "Repo".to_owned(),
+            default_directory: Some(group_dir.to_string_lossy().into_owned()),
+            persistent: false,
+        }),
+    )
+    .expect("create group");
+    let topo = wait_for_topology_match(&rx, Duration::from_secs(5), |t| t.groups.len() == 1)
+        .expect("group created");
+    let gid = topo.groups[0].id;
+    assert_eq!(gid, GroupIdDto(1));
+
+    write_message(
+        &mut writer,
+        &ClientMessage::TabAction(TabActionDto::NewInGroup(gid)),
+    )
+    .expect("new in group");
+    let topo = wait_for_topology_match(&rx, Duration::from_secs(5), |t| t.tabs.len() == 2)
+        .expect("new tab in group");
+    let group_tab_session = find_focused_session(&topo).expect("focused session");
+
+    send_line(
+        &mut writer,
+        group_tab_session,
+        "Write-Output (\"GRP_\" + \"CWD:\" + (Get-Location).Path)",
+    );
+    assert!(
+        wait_for_text(
+            &rx,
+            &mut writer,
+            group_tab_session,
+            &mut proj,
+            "GRP_CWD:",
+            Duration::from_secs(10),
+        ),
+        "expected GRP_CWD output, got:\n{}",
+        snapshot_text(&proj)
+    );
+    let text = snapshot_text(&proj).replace('\n', "");
+    assert!(
+        text.contains("group_dir"),
+        "expected group tab cwd to use group_dir, got:\n{}",
+        snapshot_text(&proj)
+    );
+
+    // Ctrl+T (TabActionDto::New) while active tab is in the group also spawns inside the group.
+    write_message(&mut writer, &ClientMessage::TabAction(TabActionDto::New))
+        .expect("new tab from active group tab");
+    let topo = wait_for_topology_match(&rx, Duration::from_secs(5), |t| t.tabs.len() == 3)
+        .expect("ctrl+t in group");
+    assert_eq!(
+        topo.tabs.iter().filter(|t| t.group_id == Some(gid)).count(),
+        2
+    );
+
+    // Group with missing directory fails visibly via HostEffectDto::Notice without opening a tab.
+    write_message(
+        &mut writer,
+        &ClientMessage::GroupAction(GroupActionDto::Create {
+            name: "Broken".to_owned(),
+            default_directory: Some(missing_dir.to_string_lossy().into_owned()),
+            persistent: false,
+        }),
+    )
+    .expect("create broken group");
+    let topo = wait_for_topology_match(&rx, Duration::from_secs(5), |t| t.groups.len() == 2)
+        .expect("broken group created");
+    let broken_gid = topo.groups[1].id;
+    write_message(
+        &mut writer,
+        &ClientMessage::TabAction(TabActionDto::NewInGroup(broken_gid)),
+    )
+    .expect("attempt new tab in broken group");
+
+    let mut saw_error_notice = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(ServerMessage::HostEffect(HostEffectDto::Notice { is_error: true, .. })) =
+            rx.recv_timeout(rem)
+        {
+            saw_error_notice = true;
+            break;
+        }
+    }
+    assert!(
+        saw_error_notice,
+        "expected visible error notice on missing group dir"
+    );
+
+    write_message(&mut writer, &ClientMessage::QuitServer).expect("quit");
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().expect("server join");
 }
