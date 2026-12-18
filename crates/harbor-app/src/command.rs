@@ -13,6 +13,18 @@ use crate::{
     tab_view::{TabCommand, TabFocusPolicy},
 };
 
+/// Application chrome appearance and accessibility commands exposed in the Command Palette.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppearanceCommand {
+    UseSystem,
+    Dark,
+    Light,
+    HighContrast,
+    ToggleReducedTransparency,
+    ToggleReducedMotion,
+    ResetToConfig,
+}
+
 /// An application operation that may be invoked by UI controls or keybindings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppCommand {
@@ -32,6 +44,7 @@ pub enum AppCommand {
     CloseCommandPalette(u64),
     Tab(TabCommand),
     Pane(PaneCommand),
+    Appearance(AppearanceCommand),
     CancelSplit(crate::tab_manager::PaneBinding),
     Copy,
     CopyOrInterrupt,
@@ -432,6 +445,51 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             palette_visible: true,
         },
     ]);
+    for (id, label, command) in [
+        (
+            "app.appearance-system",
+            "Appearance: Use system",
+            AppearanceCommand::UseSystem,
+        ),
+        (
+            "app.appearance-dark",
+            "Appearance: Dark",
+            AppearanceCommand::Dark,
+        ),
+        (
+            "app.appearance-light",
+            "Appearance: Light",
+            AppearanceCommand::Light,
+        ),
+        (
+            "app.appearance-high-contrast",
+            "Appearance: High contrast",
+            AppearanceCommand::HighContrast,
+        ),
+        (
+            "app.appearance-toggle-reduced-transparency",
+            "Appearance: Toggle reduced transparency",
+            AppearanceCommand::ToggleReducedTransparency,
+        ),
+        (
+            "app.appearance-toggle-reduced-motion",
+            "Appearance: Toggle reduced motion",
+            AppearanceCommand::ToggleReducedMotion,
+        ),
+        (
+            "app.appearance-reset",
+            "Appearance: Reset to config",
+            AppearanceCommand::ResetToConfig,
+        ),
+    ] {
+        entries.push(CommandDescriptor {
+            id,
+            label,
+            command: AppCommand::Appearance(command),
+            default_chords: Vec::new(),
+            palette_visible: true,
+        });
+    }
     entries
 }
 
@@ -646,6 +704,7 @@ pub fn command_availability(
         | AppCommand::ExportDiagnostics
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
+        | AppCommand::Appearance(_)
         | AppCommand::Tab(TabCommand::New) => Ok(()),
         AppCommand::Tab(TabCommand::Numeric(index)) => {
             let tab = snapshots
@@ -795,7 +854,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 38);
+        assert_eq!(registry.len(), 45);
         assert_eq!(
             registry
                 .iter()
@@ -1092,6 +1151,68 @@ mod tests {
                     },
                 )
                 .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_commands_are_registered_palette_visible_and_always_available() {
+        for (id, label, command) in [
+            (
+                "app.appearance-system",
+                "Appearance: Use system",
+                AppearanceCommand::UseSystem,
+            ),
+            (
+                "app.appearance-dark",
+                "Appearance: Dark",
+                AppearanceCommand::Dark,
+            ),
+            (
+                "app.appearance-light",
+                "Appearance: Light",
+                AppearanceCommand::Light,
+            ),
+            (
+                "app.appearance-high-contrast",
+                "Appearance: High contrast",
+                AppearanceCommand::HighContrast,
+            ),
+            (
+                "app.appearance-toggle-reduced-transparency",
+                "Appearance: Toggle reduced transparency",
+                AppearanceCommand::ToggleReducedTransparency,
+            ),
+            (
+                "app.appearance-toggle-reduced-motion",
+                "Appearance: Toggle reduced motion",
+                AppearanceCommand::ToggleReducedMotion,
+            ),
+            (
+                "app.appearance-reset",
+                "Appearance: Reset to config",
+                AppearanceCommand::ResetToConfig,
+            ),
+        ] {
+            let cmd = AppCommand::Appearance(command);
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == cmd)
+                .expect("appearance command must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(palette_command_supported(cmd));
+            assert_eq!(
+                command_availability(
+                    cmd,
+                    &[],
+                    CommandContext {
+                        alternate_screen: true,
+                        search_open: true,
+                    },
+                ),
+                Ok(())
             );
         }
     }

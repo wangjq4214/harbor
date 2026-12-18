@@ -61,6 +61,15 @@ impl ResolvedAppearance {
     }
 }
 
+/// In-memory session override applied via Command Palette without modifying `config.toml`.
+/// Cleared automatically when a `ConfigUpdateDto` reload arrives from `harbor-server`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AppearanceSessionOverride {
+    pub mode: Option<harbor_config::AppearanceMode>,
+    pub reduced_transparency: Option<bool>,
+    pub reduced_motion: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct WorkspaceUiState {
     pub keybindings: Option<Arc<ResolvedKeybindings>>,
@@ -68,6 +77,7 @@ pub struct WorkspaceUiState {
         Arc<std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>>,
     pub(crate) profiles_revision: u64,
     pub appearance_config: harbor_config::AppearanceSettings,
+    pub appearance_override: AppearanceSessionOverride,
     pub window_active: bool,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
@@ -81,6 +91,7 @@ impl Default for WorkspaceUiState {
             profiles: Arc::default(),
             profiles_revision: 0,
             appearance_config: harbor_config::AppearanceSettings::default(),
+            appearance_override: AppearanceSessionOverride::default(),
             window_active: true,
             notices: ConfigurationNotices::default(),
             popups: crate::popups::PopupSlot::default(),
@@ -91,24 +102,34 @@ impl Default for WorkspaceUiState {
 
 impl WorkspaceUiState {
     pub fn resolved_appearance(&self) -> ResolvedAppearance {
-        let preset = match self.appearance_config.mode {
+        let mode = self
+            .appearance_override
+            .mode
+            .unwrap_or(self.appearance_config.mode);
+        let preset = match mode {
             harbor_config::AppearanceMode::System | harbor_config::AppearanceMode::Dark => {
                 ResolvedAppearancePreset::Dark
             }
             harbor_config::AppearanceMode::Light => ResolvedAppearancePreset::Light,
             harbor_config::AppearanceMode::HighContrast => ResolvedAppearancePreset::HighContrast,
         };
-        let reduced_transparency = match self.appearance_config.reduced_transparency {
-            harbor_config::AccessibilityOverride::System => {
-                preset == ResolvedAppearancePreset::HighContrast
-            }
-            harbor_config::AccessibilityOverride::Enabled => true,
-            harbor_config::AccessibilityOverride::Disabled => false,
+        let reduced_transparency = match self.appearance_override.reduced_transparency {
+            Some(explicit) => explicit,
+            None => match self.appearance_config.reduced_transparency {
+                harbor_config::AccessibilityOverride::System => {
+                    preset == ResolvedAppearancePreset::HighContrast
+                }
+                harbor_config::AccessibilityOverride::Enabled => true,
+                harbor_config::AccessibilityOverride::Disabled => false,
+            },
         };
-        let reduced_motion = match self.appearance_config.reduced_motion {
-            harbor_config::AccessibilityOverride::System => false,
-            harbor_config::AccessibilityOverride::Enabled => true,
-            harbor_config::AccessibilityOverride::Disabled => false,
+        let reduced_motion = match self.appearance_override.reduced_motion {
+            Some(explicit) => explicit,
+            None => match self.appearance_config.reduced_motion {
+                harbor_config::AccessibilityOverride::System => false,
+                harbor_config::AccessibilityOverride::Enabled => true,
+                harbor_config::AccessibilityOverride::Disabled => false,
+            },
         };
         ResolvedAppearance {
             preset,
@@ -446,16 +467,58 @@ impl WorkspaceUiController {
 
     pub fn publish_appearance_config(&self, appearance: harbor_config::AppearanceSettings) {
         self.update_state(|state| {
-            if state.appearance_config == appearance {
+            let cleared_override =
+                state.appearance_override != AppearanceSessionOverride::default();
+            if state.appearance_config == appearance && !cleared_override {
                 return false;
             }
             state.appearance_config = appearance;
+            state.appearance_override = AppearanceSessionOverride::default();
             true
         });
     }
 
     pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
         self.store.state().read().appearance_config
+    }
+
+    pub fn appearance_override(&self) -> AppearanceSessionOverride {
+        self.store.state().read().appearance_override
+    }
+
+    pub fn apply_appearance_command(&self, command: crate::command::AppearanceCommand) {
+        use crate::command::AppearanceCommand;
+        use harbor_config::AppearanceMode;
+
+        self.update_state(|state| {
+            let before = state.appearance_override;
+            let current = state.resolved_appearance();
+            match command {
+                AppearanceCommand::UseSystem => {
+                    state.appearance_override.mode = Some(AppearanceMode::System);
+                }
+                AppearanceCommand::Dark => {
+                    state.appearance_override.mode = Some(AppearanceMode::Dark);
+                }
+                AppearanceCommand::Light => {
+                    state.appearance_override.mode = Some(AppearanceMode::Light);
+                }
+                AppearanceCommand::HighContrast => {
+                    state.appearance_override.mode = Some(AppearanceMode::HighContrast);
+                }
+                AppearanceCommand::ToggleReducedTransparency => {
+                    state.appearance_override.reduced_transparency =
+                        Some(!current.reduced_transparency);
+                }
+                AppearanceCommand::ToggleReducedMotion => {
+                    state.appearance_override.reduced_motion = Some(!current.reduced_motion);
+                }
+                AppearanceCommand::ResetToConfig => {
+                    state.appearance_override = AppearanceSessionOverride::default();
+                }
+            }
+            state.appearance_override != before || state.resolved_appearance() != current
+        });
     }
 
     pub fn set_window_active(&self, active: bool) {
@@ -568,5 +631,80 @@ impl TerminalAllocationMailbox {
 
     fn observer(&self) -> LayoutObserver {
         LayoutObserver::from_shared_callback(Arc::clone(&self.callback))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::AppearanceCommand;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+
+    #[test]
+    fn appearance_session_override_layers_over_config_and_clears_on_config_reload() {
+        let controller = WorkspaceUiController::new(Vec::new(), None, 1000.0);
+        let configured = AppearanceSettings {
+            mode: AppearanceMode::Dark,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        };
+        controller.publish_appearance_config(configured);
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Dark,
+                reduced_transparency: false,
+                reduced_motion: false,
+                window_active: true,
+            }
+        );
+
+        // Live Command Palette switches apply immediately without modifying config baseline.
+        controller.apply_appearance_command(AppearanceCommand::Light);
+        controller.apply_appearance_command(AppearanceCommand::ToggleReducedTransparency);
+        controller.apply_appearance_command(AppearanceCommand::ToggleReducedMotion);
+        assert_eq!(controller.appearance_config(), configured);
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Light,
+                reduced_transparency: true,
+                reduced_motion: true,
+                window_active: true,
+            }
+        );
+
+        // Reset command clears session override back to configured baseline.
+        controller.apply_appearance_command(AppearanceCommand::ResetToConfig);
+        assert_eq!(
+            controller.appearance_override(),
+            AppearanceSessionOverride::default()
+        );
+        assert_eq!(
+            controller.resolved_appearance().preset,
+            ResolvedAppearancePreset::Dark
+        );
+
+        // Apply override again, then simulate ConfigUpdateDto reload (even with identical config):
+        // reload clears the runtime override so config.toml is authoritative again (ADR 0121).
+        controller.apply_appearance_command(AppearanceCommand::HighContrast);
+        assert_eq!(
+            controller.resolved_appearance().preset,
+            ResolvedAppearancePreset::HighContrast
+        );
+        controller.publish_appearance_config(configured);
+        assert_eq!(
+            controller.appearance_override(),
+            AppearanceSessionOverride::default()
+        );
+        assert_eq!(
+            controller.resolved_appearance(),
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Dark,
+                reduced_transparency: false,
+                reduced_motion: false,
+                window_active: true,
+            }
+        );
     }
 }

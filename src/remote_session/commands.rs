@@ -358,6 +358,20 @@ impl RemoteSessionCoordinator {
                     self.spawn_diagnostics_export(host);
                     merge_wait(&mut result.wait, host.request_frame().wait);
                 }
+                AppCommand::Appearance(cmd) => {
+                    self.workspace_ui.apply_appearance_command(cmd);
+                    if from_palette {
+                        self.workspace_ui.report_palette_completion(
+                            request.command,
+                            Ok(CommandCompletion::Applied),
+                        );
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                    }
+                    merge_wait(&mut result.wait, host.request_frame().wait);
+                }
                 AppCommand::DismissNotification(revision) => {
                     self.workspace_ui.dismiss_notification(revision);
                     merge_wait(&mut result.wait, host.request_frame().wait);
