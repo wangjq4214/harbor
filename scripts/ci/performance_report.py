@@ -15,13 +15,15 @@ import sys
 
 
 PREFIX = "HARBOR_PERF "
-SCHEMA = 1
+SCHEMA = 2
 ROUNDS = 4
 # IDs, descriptions and units are trusted presentation data, not benchmark stdout.
 CORE = {
     "ingest_ascii": "ASCII output / 2000 rows",
     "ingest_ansi": "ANSI output / 2000 rows",
     "ingest_unicode": "Unicode output / 2000 rows",
+    "ingest_ascii_wide": "ASCII output / 50×200 / 2000 rows",
+    "ingest_ansi_wide": "ANSI output / 50×200 / 2000 rows",
     **{f"update_{mode}_{sessions}": f"Update {mode} / {sessions} sessions (per update)"
        for sessions in (1, 8) for mode in ("clean", "local")},
     **{f"resize_{kind}_{cols}": f"Primary resize {kind} / 160 → {cols} cols"
@@ -29,16 +31,29 @@ CORE = {
     "resize_alternate": "Alternate resize / 24×160 → 40×80",
 }
 PREPARE = {
-    f"prepare_{fixture}_{mode}": f"WARP text prepare / {fixture} / {mode}"
-    for fixture in ("ordinary", "emoji") for mode in ("clean", "local", "churn", "full")
+    **{f"prepare_{fixture}_{mode}": f"WARP text prepare / {fixture} / {mode}"
+       for fixture in ("ordinary", "emoji") for mode in ("clean", "local", "churn", "full")},
+    "scroll_read_24x80": "Scroll read_update / 24×80",
+    "scroll_prepare_24x80": "Scroll GPU prepare / 24×80",
+    "scroll_read_50x200": "Scroll read_update / 50×200",
+    "scroll_prepare_50x200": "Scroll GPU prepare / 50×200",
 }
 STAGES = {"core": CORE, "prepare": PREPARE}
 CASES = CORE | PREPARE
+MEMORY = {
+    "cell_size_bytes": "`size_of::<Cell>()`",
+    "grid_4024x80_bytes": "4024×80 cell array",
+    "grid_16024x160_bytes": "16024×160 cell array",
+}
 ERRORS = {"build failed", "measurement failed", "invalid measurement", "not measured"}
 
 
 def positive(value):
     return type(value) in (int, float) and 0 < value <= 1e15 and math.isfinite(value)
+
+
+def positive_bytes(value):
+    return type(value) is int and 1 <= value <= 10**12
 
 
 def parse_output(output, stage):
@@ -60,6 +75,26 @@ def parse_output(output, stage):
         rows[case] = samples
     if set(rows) != set(expected):
         raise ValueError("incomplete measurement")
+    return rows
+
+
+def parse_memory_output(output):
+    """Reject empty, duplicate, missing, unknown or non-positive byte counts."""
+    rows = {}
+    for line in output.splitlines():
+        if not line.startswith(PREFIX):
+            continue
+        row = json.loads(line[len(PREFIX):])
+        if not isinstance(row, dict) or set(row) != {"case", "bytes"}:
+            raise ValueError("invalid memory row")
+        case, value = row["case"], row["bytes"]
+        if not isinstance(case, str) or case not in MEMORY or case in rows:
+            raise ValueError("unknown or duplicate memory case")
+        if not positive_bytes(value):
+            raise ValueError("invalid memory bytes")
+        rows[case] = value
+    if set(rows) != set(MEMORY):
+        raise ValueError("incomplete memory measurement")
     return rows
 
 
@@ -107,6 +142,24 @@ def validate_report(report):
             for batch in batches:
                 if not isinstance(batch, list) or len(batch) != count or not all(map(positive, batch)):
                     raise ValueError("invalid process distribution")
+    memory = report.get("memory")
+    if not isinstance(memory, dict) or set(memory) != set(MEMORY):
+        raise ValueError("invalid memory cases")
+    for labels in memory.values():
+        if not isinstance(labels, dict) or set(labels) != {"base", "candidate"}:
+            raise ValueError("invalid memory revision labels")
+        for data in labels.values():
+            if not isinstance(data, dict) or set(data) != {"bytes", "error"}:
+                raise ValueError("invalid memory case data")
+            error, value = data["error"], data["bytes"]
+            if error is not None and (not isinstance(error, str) or error not in ERRORS):
+                raise ValueError("invalid error")
+            if error is not None:
+                if value is not None:
+                    raise ValueError("failed memory cases must not carry bytes")
+                continue
+            if not positive_bytes(value):
+                raise ValueError("invalid memory bytes")
     return report
 
 
@@ -127,6 +180,14 @@ def duration(ns):
     if ns >= 1e3:
         return f"{ns / 1e3:.3f} µs"
     return f"{ns:.2f} ns"
+
+
+def format_bytes(value):
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):.2f} MiB ({value:,} B)"
+    if value >= 1024:
+        return f"{value / 1024:.2f} KiB ({value:,} B)"
+    return f"{value} B"
 
 
 def render_report(report):
@@ -156,17 +217,34 @@ def render_report(report):
                      f"{change:+.1f}% | {duration(before[1])} | {duration(after[1])} |")
         details.append(f"| {name} | {duration(before[2])}–{duration(before[3])} | "
                        f"{duration(after[2])}–{duration(after[3])} |")
+    lines += [
+        "",
+        "### Memory footprint",
+        "",
+        "| Metric | Base | Candidate | Size change |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for case, name in MEMORY.items():
+        data = report["memory"][case]
+        if any(row["error"] for row in data.values()):
+            reasons = "; ".join(f"{label}: {row['error']}" for label, row in data.items()
+                                if row["error"])
+            lines.append(f"| {name} | — | — | Unavailable ({reasons}) |")
+            continue
+        before, after = data["base"]["bytes"], data["candidate"]["bytes"]
+        change = (after / before - 1) * 100
+        lines.append(f"| {name} | {format_bytes(before)} | {format_bytes(after)} | {change:+.1f}% |")
     environment = report["environment"]
     lines += [
         "",
-        "Positive time change = slower; negative = faster. No pass/fail threshold is applied.",
-        f"Same Windows runner, release/default features, {report['rounds']} processes per revision per stage, "
-        "alternating base/candidate order; builds finish before timing.",
+        "Positive time/size change = slower/larger; negative = faster/smaller. No pass/fail threshold is applied.",
+        f"Same Windows runner, release/default features, {report['rounds']} processes per revision per timing stage, "
+        "alternating base/candidate order; builds finish before timing; cell-array sizing is deterministic.",
         "Warmups excluded. Medians and p95s are summarized per process, then their medians are shown. "
         "Core update samples are batch averages, **not input/frame tail latency**.",
         "Hosted-runner noise is not calibrated: small changes are observations, not confirmed regressions.",
         "",
-        "Grid: 24×80; resize source 24×160 with up to 4000 history rows / 4 MiB. "
+        "Grid: 24×80 (plus 50×200 wide-grid ingest and scroll workloads); resize source 24×160 with up to 4000 history rows / 4 MiB. "
         "Text prepare: DX12 WARP, Consolas 16px, scale 1; GPU completion excluded from timer.",
         "**Not measured:** native input/output-to-present, ConPTY resize latency, physical GPU "
         "performance, process/GPU residency, idle power or native window lifecycle.",
@@ -248,6 +326,8 @@ def measure(args):
         },
         "results": {case: {label: {"samples": [], "error": "not measured"}
                            for label in ("base", "candidate")} for case in CASES},
+        "memory": {case: {label: {"bytes": None, "error": "not measured"}
+                          for label in ("base", "candidate")} for case in MEMORY},
     }
 
     def save():
@@ -257,6 +337,10 @@ def measure(args):
             for data in labels.values():
                 if data["error"] is not None:
                     data["samples"] = []
+        for labels in snapshot["memory"].values():
+            for data in labels.values():
+                if data["error"] is not None:
+                    data["bytes"] = None
         temporary = out / "report.tmp"
         temporary.write_text(json.dumps(snapshot, allow_nan=False), encoding="utf-8")
         temporary.replace(out / "report.json")
@@ -273,6 +357,8 @@ def measure(args):
             print(f"{label} build unavailable: {error}", file=sys.stderr)
             for case in CASES:
                 report["results"][case][label]["error"] = "build failed"
+            for case in MEMORY:
+                report["memory"][case][label]["error"] = "build failed"
         save()
 
     # Keep collecting other stages even if one adapter or revision is unavailable.
@@ -301,6 +387,19 @@ def measure(args):
             if label not in failed:
                 for case in cases:
                     report["results"][case][label]["error"] = None
+        save()
+    for label, binary in binaries.items():
+        try:
+            output = command([str(binary), "memory"], timeout=60,
+                             log=out / f"memory-{label}.log")
+            measurements = parse_memory_output(output)
+            for case in MEMORY:
+                report["memory"][case][label] = {"bytes": measurements[case], "error": None}
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            reason = "invalid measurement" if isinstance(error, ValueError) else "measurement failed"
+            print(f"memory/{label} unavailable: {error}", file=sys.stderr)
+            for case in MEMORY:
+                report["memory"][case][label] = {"bytes": None, "error": reason}
         save()
     body = render_report(report)
     print(body)
