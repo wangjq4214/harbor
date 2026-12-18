@@ -147,7 +147,12 @@ impl ServerWorkspace {
             program: self.settings.shell.program.clone(),
             args: self.settings.shell.args.clone(),
             environment: self.settings.shell.environment.clone(),
-            directory: self.settings.shell.directory.clone(),
+            directory: self
+                .settings
+                .shell
+                .directory
+                .clone()
+                .or_else(|| harbor_config::default_launch_directory().ok()),
             ..ShellCommand::default()
         }
     }

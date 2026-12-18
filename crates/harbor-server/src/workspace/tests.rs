@@ -198,11 +198,15 @@ fn split_command_inherits_validated_osc7_respects_shell_directory_and_rejects_un
     }
 
     // With [shell].directory unset, SplitPane inherits validated local OSC 7 directory,
-    // while NewTab (default_shell_command) stays on None.
+    // while NewTab (default_shell_command) uses the default launch directory (~).
+    let default_dir = harbor_config::default_launch_directory().unwrap();
     let (split_cmd, pinned) = ws.resolve_split_command(sid);
     assert_eq!(split_cmd.directory.as_deref(), Some(valid_dir.as_path()));
     assert!(pinned.is_some());
-    assert_eq!(ws.default_shell_command().directory, None);
+    assert_eq!(
+        ws.default_shell_command().directory.as_deref(),
+        Some(default_dir.as_path())
+    );
 
     // When [shell].directory is configured, SplitPane prefers [shell].directory over OSC 7.
     ws.settings.shell.directory = Some(configured_dir.clone());
@@ -233,7 +237,8 @@ fn split_command_inherits_validated_osc7_respects_shell_directory_and_rejects_un
         }
         let (fallback_cmd, fallback_pinned) = ws.resolve_split_command(sid);
         assert_eq!(
-            fallback_cmd.directory, None,
+            fallback_cmd.directory.as_deref(),
+            Some(default_dir.as_path()),
             "uri must not inherit: {bad_uri}"
         );
         assert!(fallback_pinned.is_none(), "uri must not pin: {bad_uri}");
@@ -408,7 +413,7 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
     assert!(!cmd.environment.contains_key("SHELL_ONLY"));
     assert_eq!(cmd.environment.get("PROF").map(String::as_str), Some("yes"));
 
-    // 5. Remote/unusable OSC 7 falls back to current_dir().
+    // 5. Remote/unusable OSC 7 falls back to default_launch_directory (~).
     {
         let session = ws.sessions.get_mut(&sid).unwrap();
         session.working_directory = None;
@@ -422,7 +427,10 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
         }
     }
     let (cmd, pinned) = ws.resolve_profile_launch("plain", Some(sid), None).unwrap();
-    assert_eq!(cmd.directory, Some(std::env::current_dir().unwrap()));
+    assert_eq!(
+        cmd.directory,
+        Some(harbor_config::default_launch_directory().unwrap())
+    );
     assert!(pinned.is_none());
 
     // 6. Project preset uses its saved project directory (never OSC 7 or explicit dir).

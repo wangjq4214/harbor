@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-10-15
 **Extends:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md).
-**Extended by:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0110](./0110-last-recognized-agent-launch-with-original-arguments.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (config watching/reloading runs in `harbor-server`).
+**Extended by:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0110](./0110-last-recognized-agent-launch-with-original-arguments.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (config watching/reloading runs in `harbor-server`), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md) (home-directory default fallback and tilde expansion for `[shell].directory`).
 
 ## Context
 

@@ -238,7 +238,7 @@ impl ServerWorkspace {
                 pinned = Some(local);
                 path
             } else {
-                std::env::current_dir()?
+                harbor_config::default_launch_directory()?
             };
         command.directory = Some(directory);
         Ok((command, pinned))
@@ -292,7 +292,7 @@ impl ServerWorkspace {
     ) -> (ShellCommand, Option<LocalDirectory>) {
         let mut cmd = self.default_shell_command();
         let mut pinned = None;
-        if cmd.directory.is_none()
+        if self.settings.shell.directory.is_none()
             && let Some(meta) = self
                 .sessions
                 .get(&source_session_id)
