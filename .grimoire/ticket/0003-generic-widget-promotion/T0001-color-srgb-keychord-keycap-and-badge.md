@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md) (R4, R5, R11-Badge)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Provide linear-light `Color::from_srgb` / `Color::from_srgb_u8` constructors, `K
 
 ## Acceptance
 
-- [ ] `Color::from_srgb` and `Color::from_srgb_u8` unit tests verify sRGB-to-linear conversion (0.0, 1.0, midtone, and alpha preservation).
-- [ ] `KeyChord::display_parts()` and `Keycap` / `ShortcutBadge` / `Badge` have unit/mounted render tests in `harbor-widget`.
-- [ ] `workspace.rs`, `design_system.rs`, `palette.rs`, and `tab_rail.rs` use the promoted `harbor-widget` APIs with inline sRGB/chord duplication removed and existing `harbor-app-ui` tests passing.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `Color::from_srgb` and `Color::from_srgb_u8` unit tests verify sRGB-to-linear conversion (0.0, 1.0, midtone, and alpha preservation).
+- [x] `KeyChord::display_parts()` and `Keycap` / `ShortcutBadge` / `Badge` have unit/mounted render tests in `harbor-widget`.
+- [x] `workspace.rs`, `design_system.rs`, `palette.rs`, and `tab_rail.rs` use the promoted `harbor-widget` APIs with inline sRGB/chord duplication removed and existing `harbor-app-ui` tests passing.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
 
 ## Out of Scope
 

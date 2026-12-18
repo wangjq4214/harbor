@@ -39,18 +39,8 @@ const fn neutral_white(a: f32) -> Color {
     Color { a, ..Color::WHITE }
 }
 
-const fn srgb_channel(c: f32) -> f32 {
-    // Kept as a compile-time approximation where const is needed; runtime helpers use exact srgb.
-    c
-}
-
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
-    Color {
-        r: srgb_channel(r),
-        g: srgb_channel(g),
-        b: srgb_channel(b),
-        a: 1.0,
-    }
+    Color { r, g, b, a: 1.0 }
 }
 
 const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {

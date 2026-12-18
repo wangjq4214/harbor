@@ -11,11 +11,10 @@ use harbor_app::{
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, Border, BorderRadius, BoxDecoration, ClipBehavior, Column,
-    ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
-    DecoratedBox, Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
-    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, PointerListener, Row,
-    ScrollView, Separator, SizedBox, Stack,
+    Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher,
+    Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
+    LayoutObserver, LucideIcon, PointerListener, Row, ScrollView, Separator, SizedBox, Stack,
     input::{
         event::{PointerButton, PointerPhase},
         event_ctx::EventHandled,
@@ -763,31 +762,18 @@ fn command_status_badge(
     status: CommandStatus,
     base_foreground: Color,
     tokens: &ProductTokens,
-) -> View {
+) -> Badge {
     let fg = command_status_color(status, base_foreground, tokens);
-    let mut decoration = BoxDecoration::new()
-        .try_color(Color { a: 0.14, ..fg })
-        .expect("valid status badge color")
-        .border_radius(BorderRadius::all(4.0).expect("valid status badge radius"));
-    if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
-        decoration = decoration
-            .border(Border::all(fg, 1.0).expect("valid high-contrast status badge border"));
-    }
-    let label = match status {
-        CommandStatus::Running => Some("…".to_owned()),
-        CommandStatus::Finished(Some(0)) => None,
-        CommandStatus::Finished(Some(code)) => Some(code.to_string()),
-        CommandStatus::Finished(None) => Some("•".to_owned()),
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
+    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid status badge style");
+    let badge = match status {
+        CommandStatus::Running => Badge::text("…"),
+        CommandStatus::Finished(Some(0)) => Badge::icon(LucideIcon::Check),
+        CommandStatus::Finished(Some(code)) => Badge::text(code.to_string()),
+        CommandStatus::Finished(None) => Badge::text("•"),
     };
-    harbor_widget::view! {
-        DecoratedBox::new(decoration) => {
-            Padding::new(Insets { top: 1.0, right: 4.0, bottom: 1.0, left: 4.0 }) => {
-                if let Some(text) = label {
-                    TextLabel::new(text).foreground(fg).expect("valid status badge color");
-                } else {
-                    Icon::new(LucideIcon::Check).size(12.0).expect("valid status icon size").foreground(fg).expect("valid status badge color");
-                }
-            }
-        }
-    }
+    badge
+        .decoration(decoration)
+        .foreground(fg)
+        .expect("valid status badge color")
 }

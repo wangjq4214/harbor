@@ -13,9 +13,8 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Column, ComponentExt as _, ConstrainedBox, ControlColors, CrossAxisAlignment, DecoratedBox,
-    Expanded, FocusScope, InteractiveRegion, KeyChord, LucideIcon, Portal, Row, ScrollView,
-    TextField,
+    Column, ComponentExt as _, ConstrainedBox, ControlColors, CrossAxisAlignment, Expanded,
+    FocusScope, InteractiveRegion, LucideIcon, Portal, Row, ScrollView, ShortcutBadge, TextField,
     decoration::{Border, BorderRadius, BoxDecoration},
     layout::{BoxConstraints, Rect, Size},
     scene::primitive::{Color, Primitive},
@@ -23,28 +22,6 @@ use harbor_widget::{
     view::{BuildCx, Component, PrimitiveLeaf, View},
     widgets::{align::Align, padding::Padding, text_label::TextLabel},
 };
-
-fn chord_keys(chord: KeyChord) -> Vec<String> {
-    // KeyChord guarantees normalized keys independently of the binding resolver.
-    let mut parts = Vec::new();
-    if chord.modifiers().ctrl {
-        parts.push("Ctrl".to_owned());
-    }
-    if chord.modifiers().shift {
-        parts.push("Shift".to_owned());
-    }
-    if chord.modifiers().alt {
-        parts.push("Alt".to_owned());
-    }
-    if chord.modifiers().meta {
-        parts.push("Win".to_owned());
-    }
-    parts.push(match chord.key() {
-        harbor_widget::input::event::Key::Character(ch) => ch.to_uppercase().to_string(),
-        key => format!("{key:?}"),
-    });
-    parts
-}
 
 // A zero-width sizing leaf keeps all rows equal without adding fake text lines.
 struct PaletteRowHeight {
@@ -95,22 +72,10 @@ fn shortcut_badges(
                     .expect("valid color");
             } else {
                 for chord in chords {
-                    Row::new().gap(4.0) => {
-                        for key in chord_keys(chord) {
-                            DecoratedBox::new(keycap.clone()) => {
-                                Padding::new(harbor_widget::Insets {
-                                    top: 1.0,
-                                    right: 2.0,
-                                    bottom: 1.0,
-                                    left: 2.0,
-                                }) => {
-                                    TextLabel::new(key)
-                                        .foreground(foreground)
-                                        .expect("valid color");
-                                }
-                            }
-                        }
-                    }
+                    ShortcutBadge::new(chord)
+                        .decoration(keycap.clone())
+                        .foreground(foreground)
+                        .expect("valid color");
                 }
             }
         }

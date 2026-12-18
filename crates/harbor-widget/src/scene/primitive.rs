@@ -59,6 +59,39 @@ impl Color {
     pub fn to_array(&self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a]
     }
+
+    /// Converts standard sRGB channels (`0.0..=1.0`) to linear-light [`Color`],
+    /// keeping `a` linear.
+    pub fn from_srgb(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self {
+            r: srgb_to_linear(r),
+            g: srgb_to_linear(g),
+            b: srgb_to_linear(b),
+            a,
+        }
+    }
+
+    /// Converts 8-bit sRGB channels (`0..=255`) to linear-light [`Color`],
+    /// keeping `a` linear.
+    pub fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self::from_srgb(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            f32::from(a) / 255.0,
+        )
+    }
+}
+
+fn srgb_to_linear(channel: f32) -> f32 {
+    if !channel.is_finite() {
+        return channel;
+    }
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 // ── Primitive ────────────────────────────────────────────────────────────────
@@ -813,5 +846,46 @@ mod tests {
             ExternalDrawMode::Retain
         );
         assert_ne!(ExternalDrawMode::Live, ExternalDrawMode::Retain);
+    }
+
+    #[test]
+    fn should_convert_srgb_and_srgb_u8_to_linear_light_preserving_alpha() {
+        assert_eq!(
+            Color::from_srgb(0.0, 0.0, 0.0, 0.25),
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.25
+            }
+        );
+        assert_eq!(
+            Color::from_srgb(1.0, 1.0, 1.0, 0.5),
+            Color {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.5
+            }
+        );
+        let mid = Color::from_srgb(0.5, 0.03, 0.8, 0.4);
+        assert!((mid.r - 0.214_041_14).abs() < 1e-5);
+        assert!((mid.g - (0.03 / 12.92)).abs() < 1e-6);
+        assert!((mid.b - 0.603_827_36).abs() < 1e-5);
+        assert_eq!(mid.a, 0.4);
+
+        let u8_black = Color::from_srgb_u8(0, 0, 0, 255);
+        assert_eq!(u8_black, Color::BLACK);
+        let u8_white = Color::from_srgb_u8(255, 255, 255, 0);
+        assert_eq!(
+            u8_white,
+            Color {
+                a: 0.0,
+                ..Color::WHITE
+            }
+        );
+        let u8_mid = Color::from_srgb_u8(128, 64, 192, 128);
+        assert!((u8_mid.r - ((128.0_f32 / 255.0 + 0.055) / 1.055).powf(2.4)).abs() < 1e-6);
+        assert!((u8_mid.a - (128.0 / 255.0)).abs() < 1e-6);
     }
 }
