@@ -227,6 +227,26 @@ fn default_launch_directory_with(home: Option<PathBuf>) -> std::io::Result<PathB
 
 const PORTABLE_MARKER: &str = "harbor.portable";
 const PORTABLE_CONFIG: &str = "config.toml";
+/// Dedicated local state filename for persisted vertical tab groups.
+pub const TAB_GROUPS_FILENAME: &str = "tab-groups.json";
+
+/// Resolves Harbor's tab-group state path (`<exe_dir>/tab-groups.json` in
+/// Portable Mode, otherwise `~/.harbor/tab-groups.json`) without creating files.
+pub fn default_tab_groups_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    tab_groups_path_with(executable.as_deref(), home.as_deref())
+}
+
+/// Resolves Harbor's tab-group state path from explicit executable and home paths.
+pub fn tab_groups_path_with(executable: Option<&Path>, home_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(directory) = executable.and_then(Path::parent)
+        && directory.join(PORTABLE_MARKER).is_file()
+    {
+        return Some(directory.join(TAB_GROUPS_FILENAME));
+    }
+    home_dir.map(|home| home.join(".harbor").join(TAB_GROUPS_FILENAME))
+}
 
 /// Returns whether Harbor is running in portable configuration mode
 /// (`harbor.portable` marker beside the executable).

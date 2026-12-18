@@ -1378,3 +1378,195 @@ fn server_tab_group_new_tab_inherits_directory_and_missing_dir_emits_error_notic
     drop(rx);
     server.join().expect("server join");
 }
+
+fn attach_with_snapshot(
+    pipe: &str,
+) -> (
+    std::sync::mpsc::Receiver<ServerMessage>,
+    PipeWriter,
+    WorkspaceTopologyDto,
+) {
+    let mut stream = PipeStream::connect(pipe, Duration::from_secs(3)).expect("connect");
+    let hello = client_handshake(&mut stream, ConnectMode::Attach).expect("attach handshake");
+    assert_eq!(hello.outcome, HandshakeOutcome::Accepted);
+    let (reader, mut writer) = stream.try_split().expect("split");
+    let rx = spawn_reader(reader);
+
+    let msg = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("read workspace snapshot");
+    let ServerMessage::WorkspaceSnapshot {
+        topology, sessions, ..
+    } = msg
+    else {
+        panic!("expected WorkspaceSnapshot, got {msg:?}");
+    };
+    for session in &sessions {
+        write_message(
+            &mut writer,
+            &ClientMessage::AcknowledgeUpdate {
+                session_id: session.session_id,
+                update_id: session.update_id,
+            },
+        )
+        .expect("ack snapshot");
+    }
+    (rx, writer, topology)
+}
+
+#[test]
+fn server_persists_only_persistent_groups_across_restart_without_relaunching_shells_or_mutating_config()
+ {
+    use harbor_ipc::protocol::GroupActionDto;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_path = temp.path().join("config.toml");
+    let group_dir = temp.path().join("saved_dir");
+    std::fs::create_dir_all(&group_dir).expect("create saved_dir");
+    let initial_config =
+        b"# Comment preserved byte-for-byte\n[shell]\nargs = [\"-NoLogo\", \"-NoProfile\"]\n";
+    std::fs::write(&config_path, initial_config).expect("write config");
+
+    // First server run: create Temp (persistent=false) and Saved (persistent=true, collapsed=true).
+    let pipe1 = unique_pipe("persist-restart-1");
+    let server1 = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe1.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .expect("spawn server 1");
+    let (rx1, mut writer1, _) = attach_with_snapshot(&pipe1);
+
+    write_message(
+        &mut writer1,
+        &ClientMessage::GroupAction(GroupActionDto::Create {
+            name: "Temp".to_owned(),
+            default_directory: None,
+            persistent: false,
+        }),
+    )
+    .expect("create temp");
+    let topo1 = wait_for_topology_match(&rx1, Duration::from_secs(5), |t| t.groups.len() == 1)
+        .expect("temp created");
+    let temp_gid = topo1.groups[0].id;
+
+    write_message(
+        &mut writer1,
+        &ClientMessage::GroupAction(GroupActionDto::Create {
+            name: "Saved".to_owned(),
+            default_directory: Some(group_dir.to_string_lossy().into_owned()),
+            persistent: true,
+        }),
+    )
+    .expect("create saved");
+    let topo1 = wait_for_topology_match(&rx1, Duration::from_secs(5), |t| t.groups.len() == 2)
+        .expect("saved created");
+    let saved_gid = topo1.groups[1].id;
+
+    write_message(
+        &mut writer1,
+        &ClientMessage::TabAction(TabActionDto::NewInGroup(temp_gid)),
+    )
+    .expect("tab in temp");
+    write_message(
+        &mut writer1,
+        &ClientMessage::TabAction(TabActionDto::NewInGroup(saved_gid)),
+    )
+    .expect("tab in saved");
+    let _ = wait_for_topology_match(&rx1, Duration::from_secs(5), |t| t.tabs.len() == 3)
+        .expect("tabs opened");
+
+    write_message(
+        &mut writer1,
+        &ClientMessage::GroupAction(GroupActionDto::SetCollapsed {
+            group_id: saved_gid,
+            collapsed: true,
+        }),
+    )
+    .expect("collapse saved");
+    let _ = wait_for_topology_match(&rx1, Duration::from_secs(5), |t| t.groups[1].collapsed)
+        .expect("saved collapsed");
+
+    write_message(&mut writer1, &ClientMessage::QuitServer).expect("quit 1");
+    writer1.close();
+    drop(writer1);
+    drop(rx1);
+    server1.join().expect("server 1 shutdown");
+
+    assert_eq!(std::fs::read(&config_path).unwrap(), initial_config);
+    assert!(
+        temp.path()
+            .join(harbor_config::TAB_GROUPS_FILENAME)
+            .is_file()
+    );
+
+    // Second server run: Saved restores as empty group with collapsed=true; Temp is absent; no shells auto-relaunch.
+    let pipe2 = unique_pipe("persist-restart-2");
+    let server2 = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe2.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .expect("spawn server 2");
+    let (rx2, mut writer2, topo2) = attach_with_snapshot(&pipe2);
+
+    assert_eq!(topo2.groups.len(), 1);
+    assert_eq!(topo2.groups[0].id, saved_gid);
+    assert_eq!(topo2.groups[0].name, "Saved");
+    assert_eq!(
+        topo2.groups[0].default_directory.as_deref(),
+        Some(group_dir.to_string_lossy().as_ref())
+    );
+    assert!(topo2.groups[0].collapsed);
+    assert!(topo2.groups[0].persistent);
+    assert_eq!(topo2.tabs.len(), 1, "only the attach default tab may exist");
+    assert_eq!(topo2.tabs[0].group_id, None);
+
+    // Open a tab in Saved, then toggle persistent off: live group and tab stay open,
+    // while tab-groups.json drops Saved so a third restart does not restore it.
+    write_message(
+        &mut writer2,
+        &ClientMessage::TabAction(TabActionDto::NewInGroup(saved_gid)),
+    )
+    .expect("open tab in restored saved");
+    let _ = wait_for_topology_match(&rx2, Duration::from_secs(5), |t| t.tabs.len() == 2)
+        .expect("tab in saved");
+
+    write_message(
+        &mut writer2,
+        &ClientMessage::GroupAction(GroupActionDto::SetPersistent {
+            group_id: saved_gid,
+            persistent: false,
+        }),
+    )
+    .expect("toggle persistent off");
+    let topo2_after =
+        wait_for_topology_match(&rx2, Duration::from_secs(5), |t| !t.groups[0].persistent)
+            .expect("persistent toggled off");
+    assert_eq!(topo2_after.groups.len(), 1);
+    assert_eq!(topo2_after.tabs.len(), 2);
+
+    write_message(&mut writer2, &ClientMessage::QuitServer).expect("quit 2");
+    writer2.close();
+    drop(writer2);
+    drop(rx2);
+    server2.join().expect("server 2 shutdown");
+
+    // Third server run: Saved is gone.
+    let pipe3 = unique_pipe("persist-restart-3");
+    let server3 = spawn_server_in_process(ServerOptions {
+        pipe_override: Some(pipe3.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .expect("spawn server 3");
+    let (rx3, mut writer3, topo3) = attach_with_snapshot(&pipe3);
+    assert!(topo3.groups.is_empty());
+    assert_eq!(std::fs::read(&config_path).unwrap(), initial_config);
+
+    write_message(&mut writer3, &ClientMessage::QuitServer).expect("quit 3");
+    writer3.close();
+    drop(writer3);
+    drop(rx3);
+    server3.join().expect("server 3 shutdown");
+}

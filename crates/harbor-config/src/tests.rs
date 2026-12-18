@@ -79,6 +79,36 @@ fn absent_portable_marker_preserves_home_path_selection() {
 }
 
 #[test]
+fn tab_groups_path_with_respects_portable_mode_and_home_fallback() {
+    let directory = test_directory();
+    let exe_dir = directory.join("app");
+    let home_dir = directory.join("home");
+    fs::create_dir_all(&exe_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    let exe_path = exe_dir.join("harbor-server.exe");
+
+    // Without harbor.portable, resolves to ~/.harbor/tab-groups.json.
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(home_dir.join(".harbor").join(TAB_GROUPS_FILENAME))
+    );
+    assert_eq!(tab_groups_path_with(Some(&exe_path), None), None);
+
+    // With harbor.portable beside the executable, resolves beside the executable without consulting home.
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(exe_dir.join(TAB_GROUPS_FILENAME))
+    );
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), None),
+        Some(exe_dir.join(TAB_GROUPS_FILENAME))
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn clipboard_policy_defaults_and_supported_values() {
     for source in ["", "[clipboard]"] {
         let loaded = parse(source);

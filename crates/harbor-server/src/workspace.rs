@@ -81,6 +81,7 @@ pub struct ServerWorkspace {
     next_session_id: u64,
     settings: Settings,
     config_path: Option<PathBuf>,
+    group_state_path: Option<PathBuf>,
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
     search_gate: LiteralSearch,
@@ -99,18 +100,41 @@ impl ServerWorkspace {
                 )
             })
             .collect();
+        let group_state_path = config_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join(harbor_config::TAB_GROUPS_FILENAME));
+        let restored = group_state_path
+            .as_deref()
+            .map(crate::group_state::load_persisted_groups)
+            .unwrap_or_default();
+        let mut groups = Vec::with_capacity(restored.len());
+        let mut rail_order = Vec::with_capacity(restored.len());
+        let mut max_group_id = 0u64;
+        for group in restored {
+            max_group_id = max_group_id.max(group.id.0);
+            rail_order.push(RailItemDto::Group(group.id));
+            groups.push(ServerTabGroup {
+                id: group.id,
+                name: group.name,
+                default_directory: group.default_directory,
+                collapsed: group.collapsed,
+                persistent: true,
+            });
+        }
         Self {
-            groups: Vec::new(),
-            rail_order: Vec::new(),
+            groups,
+            rail_order,
             tabs: Vec::new(),
             sessions: HashMap::new(),
             active_tab: None,
-            next_group_id: 1,
+            next_group_id: max_group_id.saturating_add(1).max(1),
             next_tab_id: 1,
             next_pane_id: 1,
             next_session_id: 1,
             settings: loaded.settings,
             config_path,
+            group_state_path,
             config_diagnostics,
             backdrop_available: false,
             search_gate: LiteralSearch::default(),
@@ -136,6 +160,26 @@ impl ServerWorkspace {
             raw_keybindings: self.settings.keybindings.clone(),
             profiles: self.settings.profiles.clone(),
             diagnostics: self.config_diagnostics.clone(),
+        }
+    }
+
+    pub(super) fn sync_persisted_groups(&self) {
+        let Some(path) = &self.group_state_path else {
+            return;
+        };
+        let persisted: Vec<crate::group_state::PersistedTabGroup> = self
+            .groups
+            .iter()
+            .filter(|group| group.persistent)
+            .map(|group| crate::group_state::PersistedTabGroup {
+                id: group.id,
+                name: group.name.clone(),
+                default_directory: group.default_directory.clone(),
+                collapsed: group.collapsed,
+            })
+            .collect();
+        if let Err(err) = crate::group_state::save_persisted_groups(path, &persisted) {
+            tracing::warn!(path = %path.display(), %err, "failed to persist tab groups");
         }
     }
 

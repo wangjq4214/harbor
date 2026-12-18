@@ -48,9 +48,13 @@ impl ServerWorkspace {
         let tab_id = self.alloc_tab_id();
         let pane_id = self.alloc_pane_id();
 
+        let mut expanded_persistent = false;
         if let Some(gid) = group_id {
-            if let Some(group) = self.groups.iter_mut().find(|g| g.id == gid) {
+            if let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+                && group.collapsed
+            {
                 group.collapsed = false;
+                expanded_persistent = group.persistent;
             }
         } else {
             self.rail_order.push(RailItemDto::Tab(tab_id));
@@ -71,6 +75,9 @@ impl ServerWorkspace {
             }],
         });
         self.normalize_tab_order();
+        if expanded_persistent {
+            self.sync_persisted_groups();
+        }
         self.active_tab = Some(tab_id);
         Ok((tab_id, session_id))
     }
@@ -302,6 +309,9 @@ impl ServerWorkspace {
                 });
                 self.rail_order.push(RailItemDto::Group(id));
                 self.normalize_tab_order();
+                if persistent {
+                    self.sync_persisted_groups();
+                }
                 Ok(true)
             }
             GroupActionDto::Update {
@@ -318,6 +328,10 @@ impl ServerWorkspace {
                     group.name != normalized_name || group.default_directory != normalized_dir;
                 group.name = normalized_name;
                 group.default_directory = normalized_dir;
+                let sync = changed && group.persistent;
+                if sync {
+                    self.sync_persisted_groups();
+                }
                 Ok(changed)
             }
             GroupActionDto::SetCollapsed {
@@ -331,6 +345,9 @@ impl ServerWorkspace {
                     return Ok(false);
                 }
                 group.collapsed = collapsed;
+                if group.persistent {
+                    self.sync_persisted_groups();
+                }
                 Ok(true)
             }
             GroupActionDto::SetPersistent {
@@ -344,13 +361,14 @@ impl ServerWorkspace {
                     return Ok(false);
                 }
                 group.persistent = persistent;
+                self.sync_persisted_groups();
                 Ok(true)
             }
             GroupActionDto::Delete { group_id } => {
                 let Some(pos) = self.groups.iter().position(|g| g.id == group_id) else {
                     return Err(anyhow!("tab group {} does not exist", group_id.0));
                 };
-                self.groups.remove(pos);
+                let removed = self.groups.remove(pos);
                 let mut member_ids = Vec::new();
                 for tab in &mut self.tabs {
                     if tab.group_id == Some(group_id) {
@@ -368,6 +386,9 @@ impl ServerWorkspace {
                 }
                 self.rail_order = next_rail;
                 self.normalize_tab_order();
+                if removed.persistent {
+                    self.sync_persisted_groups();
+                }
                 Ok(true)
             }
             GroupActionDto::MoveTab {

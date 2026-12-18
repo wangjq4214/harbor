@@ -879,3 +879,114 @@ fn group_move_tab_and_create_from_tabs_infer_osc7_and_basename() {
     assert_eq!(topo.tabs[0].group_id, None);
     assert_eq!(topo.tabs[1].group_id, Some(GroupIdDto(1)));
 }
+
+#[test]
+fn per_group_persistence_survives_restart_without_mutating_config_or_spawning_tabs() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    let config_bytes = b"# Keep exact config bytes\n[font]\nsize = 14\n";
+    std::fs::write(&config_path, config_bytes).unwrap();
+    let state_path = temp.path().join(harbor_config::TAB_GROUPS_FILENAME);
+
+    let loaded = harbor_config::load_from_path(&config_path);
+    let mut ws = ServerWorkspace::new(Some(config_path.clone()), loaded);
+
+    // Create transient group (id 1), saved group A (id 2), and saved group B (id 3).
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Temp".to_owned(),
+        default_directory: None,
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Saved A".to_owned(),
+        default_directory: Some("~/projects/a".to_owned()),
+        persistent: true,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Saved B".to_owned(),
+        default_directory: None,
+        persistent: true,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::SetCollapsed {
+        group_id: GroupIdDto(2),
+        collapsed: true,
+    })
+    .unwrap();
+
+    // Add live tabs to Saved A and Temp.
+    let (tab_temp, _) = add_headless_tab(&mut ws, Some(GroupIdDto(1)));
+    let (tab_saved, sid_saved) = add_headless_tab(&mut ws, Some(GroupIdDto(2)));
+    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(std::fs::read(&config_path).unwrap(), config_bytes);
+    assert!(state_path.is_file());
+
+    // Simulate server restart: only Saved A and Saved B restore as empty groups.
+    let ws2 = ServerWorkspace::new(
+        Some(config_path.clone()),
+        harbor_config::load_from_path(&config_path),
+    );
+    let topo2 = ws2.topology();
+    assert!(
+        topo2.tabs.is_empty(),
+        "restart must never auto-relaunch tabs"
+    );
+    assert_eq!(topo2.groups.len(), 2);
+    assert_eq!(topo2.groups[0].id, GroupIdDto(2));
+    assert_eq!(topo2.groups[0].name, "Saved A");
+    assert_eq!(
+        topo2.groups[0].default_directory.as_deref(),
+        Some("~/projects/a")
+    );
+    assert!(topo2.groups[0].collapsed);
+    assert!(topo2.groups[0].persistent);
+    assert_eq!(topo2.groups[1].id, GroupIdDto(3));
+    assert_eq!(topo2.groups[1].name, "Saved B");
+    assert!(!topo2.groups[1].collapsed);
+    assert!(topo2.groups[1].persistent);
+
+    // Newly created group after restart allocates strictly above max restored ID (3).
+    let mut ws2 = ws2;
+    ws2.execute_group_action(GroupActionDto::Create {
+        name: "After Restart".to_owned(),
+        default_directory: None,
+        persistent: false,
+    })
+    .unwrap();
+    assert_eq!(ws2.topology().groups[2].id, GroupIdDto(4));
+    drop(ws2);
+
+    // Toggling persistent off on Saved A keeps the live group & its tab intact,
+    // while immediately removing Saved A from tab-groups.json.
+    assert!(
+        ws.execute_group_action(GroupActionDto::SetPersistent {
+            group_id: GroupIdDto(2),
+            persistent: false,
+        })
+        .unwrap()
+    );
+    assert!(ws.tabs.iter().any(|t| t.id == tab_saved));
+    assert!(ws.tabs.iter().any(|t| t.id == tab_temp));
+    assert!(ws.sessions.contains_key(&sid_saved));
+    assert!(!ws.topology().groups[1].persistent);
+
+    let ws3 = ServerWorkspace::new(
+        Some(config_path.clone()),
+        harbor_config::load_from_path(&config_path),
+    );
+    let topo3 = ws3.topology();
+    assert_eq!(topo3.groups.len(), 1);
+    assert_eq!(topo3.groups[0].id, GroupIdDto(3));
+
+    // Corrupted tab-groups.json recovers cleanly without crashing or touching config.toml.
+    std::fs::write(&state_path, b"{corrupt json!!!").unwrap();
+    let ws_corrupt = ServerWorkspace::new(
+        Some(config_path.clone()),
+        harbor_config::load_from_path(&config_path),
+    );
+    assert!(ws_corrupt.topology().groups.is_empty());
+    assert!(ws_corrupt.topology().tabs.is_empty());
+    assert_eq!(std::fs::read(&config_path).unwrap(), config_bytes);
+}
