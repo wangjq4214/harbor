@@ -3,13 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use harbor_app::command::{
-    AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand,
+    AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
 use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
+use harbor_app::workspace::GroupEditorSubmission;
 use harbor_ipc::protocol::{
-    ClientMessage, PaneActionDto, ScrollActionDto, SearchStepDto, SessionIdDto, TabActionDto,
-    TabIdDto,
+    ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, ScrollActionDto, SearchStepDto,
+    SessionIdDto, TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -107,8 +108,14 @@ impl RemoteSessionCoordinator {
 
             match request.command {
                 AppCommand::Tab(cmd) => {
+                    if matches!(cmd, TabCommand::NewInGroup(_))
+                        && let CommandSource::Popup { generation } = request.source
+                    {
+                        self.workspace_ui.close_group_popup(generation);
+                    }
                     let action = match cmd {
                         TabCommand::New => TabActionDto::New,
+                        TabCommand::NewInGroup(gid) => TabActionDto::NewInGroup(GroupIdDto(gid.0)),
                         TabCommand::Close(id) => TabActionDto::Close(TabIdDto(id.0)),
                         TabCommand::CloseActive => TabActionDto::CloseActive,
                         TabCommand::Activate(id) => TabActionDto::Activate(TabIdDto(id.0)),
@@ -152,6 +159,182 @@ impl RemoteSessionCoordinator {
                     }
                     PaneCommand::Focus(_) => {}
                 },
+                AppCommand::Group(cmd) => match cmd {
+                    TabGroupCommand::OpenCreateEditor => {
+                        let focus = self.workspace_ui.open_create_group_editor();
+                        merge_wait(&mut result.wait, host.request_focus(&focus).wait);
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                        if from_palette {
+                            self.workspace_ui
+                                .report_palette_result(request.command, Ok(()));
+                        }
+                    }
+                    TabGroupCommand::OpenContextMenu { group_id, x, y } => {
+                        let focus = self
+                            .workspace_ui
+                            .open_group_context_menu(group_id, (x as f32, y as f32));
+                        merge_wait(&mut result.wait, host.request_focus(&focus).wait);
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                    TabGroupCommand::OpenEditEditor(gid) => {
+                        let target = gid.or_else(|| self.workspace_ui.active_tab_group_id());
+                        if let Some(focus) =
+                            target.and_then(|id| self.workspace_ui.open_edit_group_editor(id))
+                        {
+                            merge_wait(&mut result.wait, host.request_focus(&focus).wait);
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                            if from_palette {
+                                self.workspace_ui
+                                    .report_palette_result(request.command, Ok(()));
+                            }
+                        } else if from_palette {
+                            self.workspace_ui.report_palette_result(
+                                request.command,
+                                Err("Active tab is not in a tab group"),
+                            );
+                        }
+                    }
+                    TabGroupCommand::ToggleCollapse(gid) => {
+                        if let CommandSource::Popup { generation } = request.source {
+                            self.workspace_ui.close_group_popup(generation);
+                        }
+                        if let Some(id) = gid.or_else(|| self.workspace_ui.active_tab_group_id())
+                            && let Some(group) = self.workspace_ui.group_snapshot(id)
+                        {
+                            self.ipc.send(&ClientMessage::GroupAction(
+                                GroupActionDto::SetCollapsed {
+                                    group_id: GroupIdDto(id.0),
+                                    collapsed: !group.collapsed,
+                                },
+                            ));
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                            if from_palette {
+                                self.workspace_ui
+                                    .report_palette_result(request.command, Ok(()));
+                            }
+                        } else if from_palette {
+                            self.workspace_ui.report_palette_result(
+                                request.command,
+                                Err("Active tab is not in a tab group"),
+                            );
+                        }
+                    }
+                    TabGroupCommand::TogglePersistent(gid) => {
+                        if let CommandSource::Popup { generation } = request.source {
+                            self.workspace_ui.close_group_popup(generation);
+                        }
+                        if let Some(id) = gid.or_else(|| self.workspace_ui.active_tab_group_id())
+                            && let Some(group) = self.workspace_ui.group_snapshot(id)
+                        {
+                            self.ipc.send(&ClientMessage::GroupAction(
+                                GroupActionDto::SetPersistent {
+                                    group_id: GroupIdDto(id.0),
+                                    persistent: !group.persistent,
+                                },
+                            ));
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                            if from_palette {
+                                self.workspace_ui
+                                    .report_palette_result(request.command, Ok(()));
+                            }
+                        } else if from_palette {
+                            self.workspace_ui.report_palette_result(
+                                request.command,
+                                Err("Active tab is not in a tab group"),
+                            );
+                        }
+                    }
+                    TabGroupCommand::Delete(gid) => {
+                        if let CommandSource::Popup { generation } = request.source {
+                            self.workspace_ui.close_group_popup(generation);
+                        }
+                        if let Some(id) = gid.or_else(|| self.workspace_ui.active_tab_group_id()) {
+                            self.ipc
+                                .send(&ClientMessage::GroupAction(GroupActionDto::Delete {
+                                    group_id: GroupIdDto(id.0),
+                                }));
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                            if from_palette {
+                                self.workspace_ui
+                                    .report_palette_result(request.command, Ok(()));
+                            }
+                        } else if from_palette {
+                            self.workspace_ui.report_palette_result(
+                                request.command,
+                                Err("Active tab is not in a tab group"),
+                            );
+                        }
+                    }
+                    TabGroupCommand::MoveTab {
+                        tab_id,
+                        group_id,
+                        index,
+                    } => {
+                        self.ipc
+                            .send(&ClientMessage::GroupAction(GroupActionDto::MoveTab {
+                                tab_id: TabIdDto(tab_id.0),
+                                group_id: group_id.map(|id| GroupIdDto(id.0)),
+                                index,
+                            }));
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                    TabGroupCommand::CreateFromTabs {
+                        dragged_tab,
+                        target_tab,
+                    } => {
+                        self.ipc.send(&ClientMessage::GroupAction(
+                            GroupActionDto::CreateFromTabs {
+                                dragged_tab: TabIdDto(dragged_tab.0),
+                                target_tab: TabIdDto(target_tab.0),
+                            },
+                        ));
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                    TabGroupCommand::CommitEditor => {
+                        if let CommandSource::Popup { generation } = request.source
+                            && let Some(submission) =
+                                self.workspace_ui.take_group_editor_submission(generation)
+                        {
+                            let action = match submission {
+                                GroupEditorSubmission::Create {
+                                    name,
+                                    default_directory,
+                                    persistent,
+                                } => GroupActionDto::Create {
+                                    name,
+                                    default_directory,
+                                    persistent,
+                                },
+                                GroupEditorSubmission::Update {
+                                    group_id,
+                                    name,
+                                    default_directory,
+                                } => GroupActionDto::Update {
+                                    group_id: GroupIdDto(group_id.0),
+                                    name,
+                                    default_directory,
+                                },
+                            };
+                            self.ipc.send(&ClientMessage::GroupAction(action));
+                            merge_wait(
+                                &mut result.wait,
+                                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                            );
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                        }
+                    }
+                    TabGroupCommand::ClosePopup => {
+                        if let CommandSource::Popup { generation } = request.source
+                            && self.workspace_ui.close_group_popup(generation)
+                        {
+                            merge_wait(
+                                &mut result.wait,
+                                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                            );
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                        }
+                    }
+                },
                 AppCommand::OpenCommandPalette => {
                     let focus = self.workspace_ui.open_palette();
                     merge_wait(&mut result.wait, host.request_focus(&focus).wait);
@@ -182,6 +365,7 @@ impl RemoteSessionCoordinator {
                                 .source
                                 .map(|s| SessionIdDto(s.0))
                                 .or_else(|| self.panes.active_session_id()),
+                            target_group: None,
                         });
                         self.workspace_ui
                             .report_palette_result(request.command, Ok(()));

@@ -148,8 +148,17 @@ fn client_and_server_messages_round_trip_all_variants() {
         diagnostics: vec![(false, "minor notice".to_owned())],
     };
     let topology = WorkspaceTopologyDto {
+        groups: vec![TabGroupDto {
+            id: GroupIdDto(10),
+            name: "Repo".to_owned(),
+            default_directory: Some("~/projects/repo".to_owned()),
+            collapsed: false,
+            persistent: true,
+        }],
+        rail_order: vec![RailItemDto::Group(GroupIdDto(10))],
         tabs: vec![TabSummaryDto {
             id: TabIdDto(1),
+            group_id: Some(GroupIdDto(10)),
             title: "pwsh".to_owned(),
             focused_pane: PaneIdDto(1),
             maximized_pane: None,
@@ -215,11 +224,13 @@ fn client_and_server_messages_round_trip_all_variants() {
             session_id: SessionIdDto(1),
         },
         ClientMessage::TabAction(TabActionDto::Numeric(2)),
+        ClientMessage::TabAction(TabActionDto::NewInGroup(GroupIdDto(10))),
         ClientMessage::PaneAction(PaneActionDto::SplitHorizontal),
         ClientMessage::LaunchProfile {
             profile_id: "dev".to_owned(),
             in_new_tab: true,
             source_session: Some(SessionIdDto(1)),
+            target_group: Some(GroupIdDto(10)),
         },
         ClientMessage::CopySelection {
             session_id: SessionIdDto(1),
@@ -267,6 +278,41 @@ fn client_and_server_messages_round_trip_all_variants() {
             },
         },
         ClientMessage::CancelQuickSave,
+        ClientMessage::GroupAction(GroupActionDto::Create {
+            name: "Work".to_owned(),
+            default_directory: Some("~/work".to_owned()),
+            persistent: true,
+        }),
+        ClientMessage::GroupAction(GroupActionDto::Update {
+            group_id: GroupIdDto(10),
+            name: "Renamed".to_owned(),
+            default_directory: None,
+        }),
+        ClientMessage::GroupAction(GroupActionDto::SetCollapsed {
+            group_id: GroupIdDto(10),
+            collapsed: true,
+        }),
+        ClientMessage::GroupAction(GroupActionDto::SetPersistent {
+            group_id: GroupIdDto(10),
+            persistent: false,
+        }),
+        ClientMessage::GroupAction(GroupActionDto::Delete {
+            group_id: GroupIdDto(10),
+        }),
+        ClientMessage::GroupAction(GroupActionDto::MoveTab {
+            tab_id: TabIdDto(1),
+            group_id: Some(GroupIdDto(10)),
+            index: Some(0),
+        }),
+        ClientMessage::GroupAction(GroupActionDto::MoveTab {
+            tab_id: TabIdDto(1),
+            group_id: None,
+            index: None,
+        }),
+        ClientMessage::GroupAction(GroupActionDto::CreateFromTabs {
+            dragged_tab: TabIdDto(1),
+            target_tab: TabIdDto(2),
+        }),
     ];
 
     for msg in client_msgs {
@@ -395,7 +441,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 5);
+    assert_eq!(crate::PROTOCOL_VERSION, 6);
 
     for status in [
         CommandStatusDto::Running,

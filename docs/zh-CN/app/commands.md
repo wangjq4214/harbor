@@ -17,6 +17,11 @@
 | `app.export-diagnostics` | 无 | 导出脱敏诊断包（含 `summary.json` 及受限日志尾部） |
 | `app.new-tab` | Ctrl+T | 使用 `[shell]` 配置新建并激活标签页 |
 | `app.open-profile` | 无 | 打开共享的命名配置选择器 |
+| `app.tab-group-new` | 无 | 新建垂直标签组（可设置名称、可选默认目录与是否持久化） |
+| `app.tab-group-edit` | 无 | 编辑当前标签页所属标签组的名称与可选默认目录 |
+| `app.tab-group-toggle-collapse` | 无 | 在垂直标签栏中折叠或展开当前标签页所属标签组 |
+| `app.tab-group-toggle-persistent` | 无 | 切换当前标签页所属标签组是否持久化保存至 `tab-groups.json` |
+| `app.tab-group-delete` | 无 | 删除当前标签页所属标签组定义（成员标签页保留并转为未分组） |
 | `app.close-pane` | Ctrl+W | 关闭当前聚焦窗格；最后一个窗格关闭时关闭所属标签页 |
 | `app.close-active-tab` | Ctrl+Shift+W | 关闭整个当前标签页及其中全部会话；最后一个标签页关闭窗口 |
 | `app.split-horizontal` | Ctrl+Shift+D | 按当前源上下文左右分屏，或回退至默认 Shell |
@@ -61,7 +66,7 @@
 
 ## 命令面板
 
-按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除该会话覆盖并恢复 `[appearance]` 文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
+按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除该会话覆盖并恢复 `[appearance]` 文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
 
 输入显示名称或命令 ID 的**不区分大小写子串**即可过滤（非模糊匹配）。空查询会展示全部目录；无匹配时显示空状态且不可执行。使用上下方向键选中行，按 Enter 触发一次。每行会显示当前实际**生效的**快捷键（包含多个备选绑定或 `Unbound`），而非被覆盖前的默认值。热重载成功后会即时更新显示；重载失败则保持原有绑定。打开面板的命令 ID 为 `app.command-palette`，同样支持自定义绑定。
 

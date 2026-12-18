@@ -90,7 +90,8 @@ impl EventCtx {
         self.phase = phase;
     }
 
-    pub(crate) fn is_capture_phase(&self) -> bool {
+    /// Returns true while the event router is delivering this event in the capture phase.
+    pub fn is_capture_phase(&self) -> bool {
         self.phase == EventPhase::Capture
     }
 

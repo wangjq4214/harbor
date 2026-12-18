@@ -6,7 +6,8 @@ mod hit_test;
 use crate::effects::{CursorEffect, CursorShape};
 use crate::fiber::{FiberArena, FiberId};
 use crate::input::event::{
-    FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerPhase, UiEvent,
+    FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerButton, PointerEvent, PointerPhase,
+    UiEvent,
 };
 use crate::input::event_ctx::{EventCommand, EventCtx, EventHandled, EventPhase};
 use crate::input::state::InputState;
@@ -538,10 +539,31 @@ impl EventRouter {
         };
         // Retire the old focus's gesture before installing this event's new
         // capture. Its FocusLost release must not revoke the new press.
+        let mut cancel_needs_paint = false;
         for command in pointer_commands {
             match command {
                 EventCommand::CapturePointer { pointer_id, captor } => {
+                    let previous = self.input.captor(pointer_id);
                     self.input.capture_pointer(pointer_id, captor);
+                    if let Some(old) = previous
+                        && old != captor
+                        && arena.contains(old)
+                    {
+                        let mut cancel_ctx = EventCtx::new();
+                        cancel_ctx.set_phase(EventPhase::Target);
+                        Self::invoke_handler(
+                            arena,
+                            old,
+                            &UiEvent::Pointer(PointerEvent::new(
+                                Point::ZERO,
+                                PointerPhase::Cancel,
+                                PointerButton::Left,
+                                pointer_id,
+                            )),
+                            &mut cancel_ctx,
+                        );
+                        cancel_needs_paint |= cancel_ctx.needs_paint();
+                    }
                 }
                 EventCommand::ReleasePointer(pointer_id) => {
                     self.input.release_pointer(pointer_id);
@@ -551,7 +573,7 @@ impl EventRouter {
                 | EventCommand::NavigateFocus { .. } => {}
             }
         }
-        ctx.needs_paint() || focus_needs_paint
+        ctx.needs_paint() || focus_needs_paint || cancel_needs_paint
     }
 
     fn update_hover_path(

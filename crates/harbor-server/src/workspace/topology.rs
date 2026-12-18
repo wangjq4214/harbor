@@ -4,13 +4,14 @@ use std::sync::mpsc;
 
 use anyhow::{Result, anyhow};
 use harbor_ipc::protocol::{
-    CommandStatusDto, PaneActionDto, PaneIdDto, PaneNodeDto, SessionIdDto, SplitAxisDto,
-    TabActionDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    CommandStatusDto, GroupActionDto, GroupIdDto, PaneActionDto, PaneIdDto, PaneNodeDto,
+    RailItemDto, SessionIdDto, SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto,
+    WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
 
-use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerWorkspace};
+use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
 use crate::runtime::ServerControl;
 
 impl ServerWorkspace {
@@ -20,19 +21,48 @@ impl ServerWorkspace {
         override_command: Option<&ShellCommand>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, SessionIdDto)> {
+        self.create_tab_in_group(None, override_command, wake_tx)
+    }
+
+    /// Creates a new tab optionally belonging to `group_id`.
+    pub fn create_tab_in_group(
+        &mut self,
+        group_id: Option<GroupIdDto>,
+        override_command: Option<&ShellCommand>,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(TabIdDto, SessionIdDto)> {
+        if let Some(gid) = group_id
+            && !self.groups.iter().any(|g| g.id == gid)
+        {
+            return Err(anyhow!("tab group {} does not exist", gid.0));
+        }
         let size = self.active_tab_session_size().unwrap_or(TerminalSize {
             rows: DEFAULT_ROWS,
             cols: DEFAULT_COLS,
         });
-        let cmd = override_command
-            .cloned()
-            .unwrap_or_else(|| self.default_shell_command());
+        let cmd = match override_command {
+            Some(cmd) => cmd.clone(),
+            None => self.shell_command_for_group(group_id)?,
+        };
         let session_id = self.spawn_session(size, &cmd, wake_tx)?;
         let tab_id = self.alloc_tab_id();
         let pane_id = self.alloc_pane_id();
 
+        let mut expanded_persistent = false;
+        if let Some(gid) = group_id {
+            if let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+                && group.collapsed
+            {
+                group.collapsed = false;
+                expanded_persistent = group.persistent;
+            }
+        } else {
+            self.rail_order.push(RailItemDto::Tab(tab_id));
+        }
+
         self.tabs.push(ServerTab {
             id: tab_id,
+            group_id,
             focused_pane: pane_id,
             maximized_pane: None,
             tree: PaneNodeDto::Leaf {
@@ -44,8 +74,72 @@ impl ServerWorkspace {
                 session_id,
             }],
         });
+        self.normalize_tab_order();
+        if expanded_persistent {
+            self.sync_persisted_groups();
+        }
         self.active_tab = Some(tab_id);
         Ok((tab_id, session_id))
+    }
+
+    pub(super) fn normalize_tab_order(&mut self) {
+        let mut remaining_tabs = std::mem::take(&mut self.tabs);
+        let mut remaining_groups = std::mem::take(&mut self.groups);
+        let mut ordered_tabs = Vec::with_capacity(remaining_tabs.len());
+        let mut ordered_groups = Vec::with_capacity(remaining_groups.len());
+        let mut cleaned_rail = Vec::with_capacity(self.rail_order.len());
+
+        for item in std::mem::take(&mut self.rail_order) {
+            match item {
+                RailItemDto::Tab(tid) => {
+                    if let Some(pos) = remaining_tabs
+                        .iter()
+                        .position(|t| t.id == tid && t.group_id.is_none())
+                    {
+                        ordered_tabs.push(remaining_tabs.remove(pos));
+                        cleaned_rail.push(RailItemDto::Tab(tid));
+                    }
+                }
+                RailItemDto::Group(gid) => {
+                    if let Some(gpos) = remaining_groups.iter().position(|g| g.id == gid) {
+                        ordered_groups.push(remaining_groups.remove(gpos));
+                        cleaned_rail.push(RailItemDto::Group(gid));
+                        let mut i = 0;
+                        while i < remaining_tabs.len() {
+                            if remaining_tabs[i].group_id == Some(gid) {
+                                ordered_tabs.push(remaining_tabs.remove(i));
+                            } else {
+                                i += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for group in remaining_groups {
+            let gid = group.id;
+            ordered_groups.push(group);
+            cleaned_rail.push(RailItemDto::Group(gid));
+            let mut i = 0;
+            while i < remaining_tabs.len() {
+                if remaining_tabs[i].group_id == Some(gid) {
+                    ordered_tabs.push(remaining_tabs.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+        for mut tab in remaining_tabs {
+            tab.group_id = None;
+            cleaned_rail.push(RailItemDto::Tab(tab.id));
+            ordered_tabs.push(tab);
+        }
+
+        self.tabs = ordered_tabs;
+        self.groups = ordered_groups;
+        self.rail_order = cleaned_rail;
     }
 
     pub(super) fn active_tab_session_size(&self) -> Option<TerminalSize> {
@@ -74,6 +168,10 @@ impl ServerWorkspace {
             return self.tabs.is_empty();
         };
         let tab = self.tabs.remove(idx);
+        if tab.group_id.is_none() {
+            self.rail_order
+                .retain(|item| *item != RailItemDto::Tab(tab_id));
+        }
         for pane in tab.panes {
             if let Some(mut session) = self.sessions.remove(&pane.session_id) {
                 session.retire();
@@ -128,7 +226,15 @@ impl ServerWorkspace {
         // Returns (topology_changed, last_tab_closed)
         match action {
             TabActionDto::New => {
-                let _ = self.create_tab(None, wake_tx)?;
+                let active_group = self
+                    .active_tab
+                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+                    .and_then(|t| t.group_id);
+                let _ = self.create_tab_in_group(active_group, None, wake_tx)?;
+                Ok((true, false))
+            }
+            TabActionDto::NewInGroup(group_id) => {
+                let _ = self.create_tab_in_group(Some(group_id), None, wake_tx)?;
                 Ok((true, false))
             }
             TabActionDto::Close(id) => {
@@ -180,6 +286,243 @@ impl ServerWorkspace {
                 } else {
                     Ok((false, false))
                 }
+            }
+        }
+    }
+
+    pub fn execute_group_action(&mut self, action: GroupActionDto) -> Result<bool> {
+        match action {
+            GroupActionDto::Create {
+                name,
+                default_directory,
+                persistent,
+            } => {
+                let id = self.alloc_group_id();
+                let normalized_name = normalize_group_name(&name, id);
+                let normalized_dir = normalize_group_directory(default_directory);
+                self.groups.push(ServerTabGroup {
+                    id,
+                    name: normalized_name,
+                    default_directory: normalized_dir,
+                    collapsed: false,
+                    persistent,
+                });
+                self.rail_order.push(RailItemDto::Group(id));
+                self.normalize_tab_order();
+                if persistent {
+                    self.sync_persisted_groups();
+                }
+                Ok(true)
+            }
+            GroupActionDto::Update {
+                group_id,
+                name,
+                default_directory,
+            } => {
+                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Err(anyhow!("tab group {} does not exist", group_id.0));
+                };
+                let normalized_name = normalize_group_name(&name, group_id);
+                let normalized_dir = normalize_group_directory(default_directory);
+                let changed =
+                    group.name != normalized_name || group.default_directory != normalized_dir;
+                group.name = normalized_name;
+                group.default_directory = normalized_dir;
+                let sync = changed && group.persistent;
+                if sync {
+                    self.sync_persisted_groups();
+                }
+                Ok(changed)
+            }
+            GroupActionDto::SetCollapsed {
+                group_id,
+                collapsed,
+            } => {
+                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Err(anyhow!("tab group {} does not exist", group_id.0));
+                };
+                if group.collapsed == collapsed {
+                    return Ok(false);
+                }
+                group.collapsed = collapsed;
+                if group.persistent {
+                    self.sync_persisted_groups();
+                }
+                Ok(true)
+            }
+            GroupActionDto::SetPersistent {
+                group_id,
+                persistent,
+            } => {
+                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Err(anyhow!("tab group {} does not exist", group_id.0));
+                };
+                if group.persistent == persistent {
+                    return Ok(false);
+                }
+                group.persistent = persistent;
+                self.sync_persisted_groups();
+                Ok(true)
+            }
+            GroupActionDto::Delete { group_id } => {
+                let Some(pos) = self.groups.iter().position(|g| g.id == group_id) else {
+                    return Err(anyhow!("tab group {} does not exist", group_id.0));
+                };
+                let removed = self.groups.remove(pos);
+                let mut member_ids = Vec::new();
+                for tab in &mut self.tabs {
+                    if tab.group_id == Some(group_id) {
+                        tab.group_id = None;
+                        member_ids.push(tab.id);
+                    }
+                }
+                let mut next_rail = Vec::with_capacity(self.rail_order.len() + member_ids.len());
+                for item in std::mem::take(&mut self.rail_order) {
+                    if item == RailItemDto::Group(group_id) {
+                        next_rail.extend(member_ids.iter().copied().map(RailItemDto::Tab));
+                    } else {
+                        next_rail.push(item);
+                    }
+                }
+                self.rail_order = next_rail;
+                self.normalize_tab_order();
+                if removed.persistent {
+                    self.sync_persisted_groups();
+                }
+                Ok(true)
+            }
+            GroupActionDto::MoveTab {
+                tab_id,
+                group_id,
+                index,
+            } => {
+                let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+                    return Err(anyhow!("tab {} does not exist", tab_id.0));
+                };
+                if let Some(gid) = group_id
+                    && !self.groups.iter().any(|g| g.id == gid)
+                {
+                    return Err(anyhow!("tab group {} does not exist", gid.0));
+                }
+                let prev_group = self.tabs[tab_pos].group_id;
+                if prev_group.is_none() {
+                    self.rail_order
+                        .retain(|item| *item != RailItemDto::Tab(tab_id));
+                }
+                let mut tab = self.tabs.remove(tab_pos);
+                tab.group_id = group_id;
+
+                match group_id {
+                    Some(gid) => {
+                        let member_positions: Vec<usize> = self
+                            .tabs
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
+                            .collect();
+                        let offset = index
+                            .unwrap_or(member_positions.len())
+                            .min(member_positions.len());
+                        let insert_at = if offset < member_positions.len() {
+                            member_positions[offset]
+                        } else {
+                            member_positions
+                                .last()
+                                .map_or(self.tabs.len(), |&last| last + 1)
+                        };
+                        self.tabs.insert(insert_at, tab);
+                    }
+                    None => {
+                        self.tabs.push(tab);
+                        let insert_at = index
+                            .unwrap_or(self.rail_order.len())
+                            .min(self.rail_order.len());
+                        self.rail_order.insert(insert_at, RailItemDto::Tab(tab_id));
+                    }
+                }
+                self.normalize_tab_order();
+                Ok(true)
+            }
+            GroupActionDto::CreateFromTabs {
+                dragged_tab,
+                target_tab,
+            } => {
+                if dragged_tab == target_tab {
+                    return Err(anyhow!("cannot create a tab group from a single tab"));
+                }
+                let Some(dragged) = self.tabs.iter().find(|t| t.id == dragged_tab) else {
+                    return Err(anyhow!("tab {} does not exist", dragged_tab.0));
+                };
+                let Some(target) = self.tabs.iter().find(|t| t.id == target_tab) else {
+                    return Err(anyhow!("tab {} does not exist", target_tab.0));
+                };
+                if dragged.group_id.is_some() || target.group_id.is_some() {
+                    return Err(anyhow!("hover-merge requires two ungrouped tabs"));
+                }
+
+                let inferred_dir = target
+                    .panes
+                    .iter()
+                    .find(|p| p.id == target.focused_pane)
+                    .and_then(|p| self.sessions.get(&p.session_id))
+                    .and_then(|s| s.working_directory.as_ref())
+                    .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
+                    .and_then(|local| {
+                        let normalized: std::path::PathBuf = local.path().components().collect();
+                        normalized.to_str().map(str::to_owned)
+                    });
+
+                let gid = self.alloc_group_id();
+                let inferred_name = inferred_dir
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Group {}", gid.0));
+
+                self.groups.push(ServerTabGroup {
+                    id: gid,
+                    name: inferred_name,
+                    default_directory: inferred_dir,
+                    collapsed: false,
+                    persistent: false,
+                });
+
+                self.rail_order
+                    .retain(|item| *item != RailItemDto::Tab(dragged_tab));
+                let mut replaced = false;
+                for item in &mut self.rail_order {
+                    if *item == RailItemDto::Tab(target_tab) {
+                        *item = RailItemDto::Group(gid);
+                        replaced = true;
+                        break;
+                    }
+                }
+                if !replaced {
+                    self.rail_order.push(RailItemDto::Group(gid));
+                }
+
+                let target_pos = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.id == target_tab)
+                    .expect("target tab verified above");
+                let mut target_entry = self.tabs.remove(target_pos);
+                let dragged_pos = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.id == dragged_tab)
+                    .expect("dragged tab verified above");
+                let mut dragged_entry = self.tabs.remove(dragged_pos);
+
+                target_entry.group_id = Some(gid);
+                dragged_entry.group_id = Some(gid);
+                self.tabs.push(target_entry);
+                self.tabs.push(dragged_entry);
+                self.normalize_tab_order();
+                Ok(true)
             }
         }
     }
@@ -328,6 +671,22 @@ impl ServerWorkspace {
     }
 
     pub fn topology(&self) -> WorkspaceTopologyDto {
+        let groups = self
+            .groups
+            .iter()
+            .map(|group| TabGroupDto {
+                id: group.id,
+                name: group.name.clone(),
+                default_directory: group.default_directory.clone(),
+                collapsed: group.collapsed,
+                persistent: group.persistent,
+            })
+            .collect();
+        let rail_order = if self.rail_order.is_empty() && !self.tabs.is_empty() {
+            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
+        } else {
+            self.rail_order.clone()
+        };
         let tabs = self
             .tabs
             .iter()
@@ -354,6 +713,7 @@ impl ServerWorkspace {
                     .any(|p| self.sessions.get(&p.session_id).is_some_and(|s| s.unread));
                 TabSummaryDto {
                     id: tab.id,
+                    group_id: tab.group_id,
                     title,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
@@ -365,6 +725,8 @@ impl ServerWorkspace {
             })
             .collect();
         WorkspaceTopologyDto {
+            groups,
+            rail_order,
             tabs,
             active_tab: self.active_tab,
         }
@@ -432,4 +794,20 @@ fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto>
             (first, second) => first.or(second),
         },
     }
+}
+
+fn normalize_group_name(raw: &str, id: GroupIdDto) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        format!("Group {}", id.0)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn normalize_group_directory(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
 }

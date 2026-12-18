@@ -1,7 +1,8 @@
 //! Product-owned tab snapshots, responsive presentation and interaction handles.
 
 use crate::{
-    tab_manager::{TabId, TabIndex, TabSnapshot},
+    tab_drag::TabDragController,
+    tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabIndex, TabSnapshot},
     terminal_view::TerminalWidgetBridge,
 };
 use harbor_widget::{FocusHandle, ScrollController, signal::Signal};
@@ -39,6 +40,7 @@ impl RailPresentation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TabCommand {
     New,
+    NewInGroup(TabGroupId),
     Close(TabId),
     CloseActive,
     Activate(TabId),
@@ -58,6 +60,8 @@ pub enum TabFocusPolicy {
 #[derive(Clone)]
 pub struct TabUiState {
     pub snapshots: Vec<TabSnapshot>,
+    pub groups: Vec<TabGroupSnapshot>,
+    pub rail_order: Vec<RailItem>,
     pub active_bridge: Option<TerminalWidgetBridge>,
     pub layout: Option<crate::pane_layout::PaneLayout>,
     pub presentation: RailPresentation,
@@ -69,6 +73,8 @@ pub struct TabUiController {
     #[doc(hidden)]
     pub state: Signal<TabUiState>,
     tab_focus: Arc<Mutex<HashMap<TabId, FocusHandle>>>,
+    group_focus: Arc<Mutex<HashMap<TabGroupId, FocusHandle>>>,
+    drag: TabDragController,
     #[doc(hidden)]
     pub scroll: ScrollController,
 }
@@ -83,14 +89,19 @@ impl TabUiController {
             .iter()
             .map(|snapshot| (snapshot.id, FocusHandle::new()))
             .collect();
+        let rail_order = snapshots.iter().map(|s| RailItem::Tab(s.id)).collect();
         Self {
             state: Signal::new(TabUiState {
                 layout: None,
                 snapshots,
+                groups: Vec::new(),
+                rail_order,
                 active_bridge,
                 presentation: RailPresentation::for_logical_width(logical_width),
             }),
             tab_focus: Arc::new(Mutex::new(tab_focus)),
+            group_focus: Arc::new(Mutex::new(HashMap::new())),
+            drag: TabDragController::new(),
             scroll: ScrollController::new(),
         }
     }
@@ -111,15 +122,44 @@ impl TabUiController {
         layout: Option<crate::pane_layout::PaneLayout>,
         logical_width: f64,
     ) {
+        let rail_order = snapshots.iter().map(|s| RailItem::Tab(s.id)).collect();
+        self.sync_with_layout_and_groups(
+            snapshots,
+            Vec::new(),
+            rail_order,
+            active_bridge,
+            layout,
+            logical_width,
+        );
+    }
+
+    pub fn sync_with_layout_and_groups(
+        &self,
+        snapshots: Vec<TabSnapshot>,
+        groups: Vec<TabGroupSnapshot>,
+        rail_order: Vec<RailItem>,
+        active_bridge: Option<TerminalWidgetBridge>,
+        layout: Option<crate::pane_layout::PaneLayout>,
+        logical_width: f64,
+    ) {
         if let Ok(mut handles) = self.tab_focus.lock() {
             handles.retain(|id, _| snapshots.iter().any(|snapshot| snapshot.id == *id));
             for snapshot in &snapshots {
                 handles.entry(snapshot.id).or_insert_with(FocusHandle::new);
             }
         }
+        if let Ok(mut handles) = self.group_focus.lock() {
+            handles.retain(|id, _| groups.iter().any(|group| group.id == *id));
+            for group in &groups {
+                handles.entry(group.id).or_insert_with(FocusHandle::new);
+            }
+        }
+        self.drag.prune_rects(&snapshots, &groups);
         self.state.set(TabUiState {
             layout,
             snapshots,
+            groups,
+            rail_order,
             active_bridge,
             presentation: RailPresentation::for_logical_width(logical_width),
         });
@@ -147,8 +187,16 @@ impl TabUiController {
         self.tab_focus.lock().ok()?.get(&id).copied()
     }
 
+    pub fn group_focus(&self, id: TabGroupId) -> Option<FocusHandle> {
+        self.group_focus.lock().ok()?.get(&id).copied()
+    }
+
     pub fn state(&self) -> &Signal<TabUiState> {
         &self.state
+    }
+
+    pub fn drag(&self) -> &TabDragController {
+        &self.drag
     }
 
     pub fn scroll(&self) -> &ScrollController {

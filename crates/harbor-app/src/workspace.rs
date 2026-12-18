@@ -15,6 +15,7 @@ mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
 mod split_authentication;
+mod tab_groups;
 pub use palette::{
     PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState,
     availability as palette_availability, candidates as palette_candidates,
@@ -25,6 +26,9 @@ pub use quick_save::{
 pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
+pub use tab_groups::{
+    GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,
+};
 
 /// Resolved application chrome preset after applying config, session override, and system policy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -433,9 +437,12 @@ impl WorkspaceUiController {
     }
 
     /// Publishes remote server-driven tab snapshots and pane layout without a local `TabManager`.
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_remote_panes(
         &self,
         snapshots: Vec<TabSnapshot>,
+        groups: Vec<crate::tab_manager::TabGroupSnapshot>,
+        rail_order: Vec<crate::tab_manager::RailItem>,
         active_bridge: Option<TerminalWidgetBridge>,
         layout: Option<crate::pane_layout::PaneLayout>,
         live_sessions: &[crate::tab_manager::SessionId],
@@ -445,8 +452,14 @@ impl WorkspaceUiController {
             .borrow_mut()
             .retain(|session, _| live_sessions.contains(session));
         self.pane_allocations.publish(layout.as_ref());
-        self.tabs
-            .sync_with_layout(snapshots, active_bridge, layout, logical_width);
+        self.tabs.sync_with_layout_and_groups(
+            snapshots,
+            groups,
+            rail_order,
+            active_bridge,
+            layout,
+            logical_width,
+        );
     }
 
     /// Shows or clears the actionable server-disconnect modal overlay.
@@ -567,6 +580,9 @@ impl WorkspaceUiController {
     }
 
     pub fn set_window_active(&self, active: bool) {
+        if !active {
+            self.tabs.drag().cancel();
+        }
         self.update_state(|state| {
             if state.window_active == active {
                 return false;
@@ -574,6 +590,11 @@ impl WorkspaceUiController {
             state.window_active = active;
             true
         });
+    }
+
+    pub fn advance_tab_drag(&self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
+        let state = self.tabs.state().read().clone();
+        self.tabs.drag().advance_dwell(now, &state)
     }
 
     pub fn resolved_appearance(&self) -> ResolvedAppearance {

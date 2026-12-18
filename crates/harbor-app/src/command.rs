@@ -9,7 +9,7 @@ use harbor_widget::{
 };
 
 use crate::{
-    tab_manager::{SessionId, TabId, TabIndex},
+    tab_manager::{SessionId, TabGroupId, TabId, TabIndex},
     tab_view::{TabCommand, TabFocusPolicy},
 };
 
@@ -44,6 +44,7 @@ pub enum AppCommand {
     CloseCommandPalette(u64),
     Tab(TabCommand),
     Pane(PaneCommand),
+    Group(TabGroupCommand),
     Appearance(AppearanceCommand),
     CancelSplit(crate::tab_manager::PaneBinding),
     Copy,
@@ -99,6 +100,32 @@ pub enum PaneCommand {
     Maximize,
     Close,
     Focus(crate::tab_manager::PaneBinding),
+}
+
+/// Vertical tab group management commands from rail headers, context menu, or palette.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TabGroupCommand {
+    OpenCreateEditor,
+    OpenContextMenu {
+        group_id: TabGroupId,
+        x: i32,
+        y: i32,
+    },
+    OpenEditEditor(Option<TabGroupId>),
+    ToggleCollapse(Option<TabGroupId>),
+    TogglePersistent(Option<TabGroupId>),
+    Delete(Option<TabGroupId>),
+    MoveTab {
+        tab_id: TabId,
+        group_id: Option<TabGroupId>,
+        index: Option<usize>,
+    },
+    CreateFromTabs {
+        dragged_tab: TabId,
+        target_tab: TabId,
+    },
+    CommitEditor,
+    ClosePopup,
 }
 
 /// Invocation origin is independent of shortcut consumption and focus disposition.
@@ -329,6 +356,41 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
         default_chords: Vec::new(),
         palette_visible: true,
     });
+    for (id, label, command) in [
+        (
+            "app.tab-group-new",
+            "New tab group…",
+            TabGroupCommand::OpenCreateEditor,
+        ),
+        (
+            "app.tab-group-edit",
+            "Edit active tab group…",
+            TabGroupCommand::OpenEditEditor(None),
+        ),
+        (
+            "app.tab-group-toggle-collapse",
+            "Toggle active tab group collapse",
+            TabGroupCommand::ToggleCollapse(None),
+        ),
+        (
+            "app.tab-group-toggle-persistence",
+            "Toggle active tab group persistence",
+            TabGroupCommand::TogglePersistent(None),
+        ),
+        (
+            "app.tab-group-delete",
+            "Delete active tab group (ungroup tabs)",
+            TabGroupCommand::Delete(None),
+        ),
+    ] {
+        entries.push(CommandDescriptor {
+            id,
+            label,
+            command: AppCommand::Group(command),
+            default_chords: Vec::new(),
+            palette_visible: true,
+        });
+    }
     entries.push(CommandDescriptor {
         id: "app.save-current-session",
         label: "Save current session as preset…",
@@ -705,7 +767,7 @@ pub fn command_availability(
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
         | AppCommand::Appearance(_)
-        | AppCommand::Tab(TabCommand::New) => Ok(()),
+        | AppCommand::Tab(TabCommand::New | TabCommand::NewInGroup(_)) => Ok(()),
         AppCommand::Tab(TabCommand::Numeric(index)) => {
             let tab = snapshots
                 .get(index.to_zero_based())
@@ -747,6 +809,25 @@ pub fn command_availability(
             context.search_open.then_some(()).ok_or("Search is closed")
         }
         AppCommand::Pane(_) => active.map(|_| ()).ok_or("No active terminal"),
+        AppCommand::Group(cmd) => match cmd {
+            TabGroupCommand::OpenCreateEditor
+            | TabGroupCommand::OpenContextMenu { .. }
+            | TabGroupCommand::MoveTab { .. }
+            | TabGroupCommand::CreateFromTabs { .. }
+            | TabGroupCommand::CommitEditor
+            | TabGroupCommand::ClosePopup
+            | TabGroupCommand::OpenEditEditor(Some(_))
+            | TabGroupCommand::ToggleCollapse(Some(_))
+            | TabGroupCommand::TogglePersistent(Some(_))
+            | TabGroupCommand::Delete(Some(_)) => Ok(()),
+            TabGroupCommand::OpenEditEditor(None)
+            | TabGroupCommand::ToggleCollapse(None)
+            | TabGroupCommand::TogglePersistent(None)
+            | TabGroupCommand::Delete(None) => active
+                .and_then(|tab| tab.group_id)
+                .map(|_| ())
+                .ok_or("Active tab is not in a tab group"),
+        },
         AppCommand::SaveCurrentSession
         | AppCommand::Copy
         | AppCommand::Paste
@@ -854,7 +935,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 45);
+        assert_eq!(registry.len(), 50);
         assert_eq!(
             registry
                 .iter()

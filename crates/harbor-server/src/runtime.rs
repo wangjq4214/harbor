@@ -460,11 +460,13 @@ impl ServerState {
                 profile_id,
                 in_new_tab,
                 source_session,
+                target_group,
             } => {
                 if let Err(err) = self.workspace.launch_profile(
                     &profile_id,
                     in_new_tab,
                     source_session,
+                    target_group,
                     &self.control_tx,
                 ) {
                     self.send_error_notice(format!("Profile launch failed: {err:#}"));
@@ -583,6 +585,16 @@ impl ServerState {
             },
             ClientMessage::CancelQuickSave => {
                 self.workspace.cancel_quick_save();
+            }
+            ClientMessage::GroupAction(action) => {
+                match self.workspace.execute_group_action(action) {
+                    Ok(changed) => {
+                        self.broadcast_topology_or_close(changed, false);
+                    }
+                    Err(err) => {
+                        self.send_error_notice(format!("Group action failed: {err:#}"));
+                    }
+                }
             }
         }
     }

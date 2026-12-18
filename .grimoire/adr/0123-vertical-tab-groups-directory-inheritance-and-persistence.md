@@ -1,0 +1,33 @@
+# Vertical Tab Groups, Directory Inheritance, and Per-Group Persistence
+
+**Status:** Accepted
+**Date:** 2026-12-18
+**Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md).
+
+## Context
+
+Harbor's vertical `tab_rail` currently renders a flat list of tabs owned by a single `ServerWorkspace` in `harbor-server`. Users working across multiple repositories or task contexts want two related capabilities without turning Harbor into a heavyweight multi-workspace IDE:
+
+1. Visually grouping tabs inside the existing vertical tab rail, with lightweight Edge-style drag-and-drop and hover-to-group ergonomics.
+2. Ensuring new terminal tabs opened inside a group share a consistent optional default working directory, while giving future native Git UI a stable directory context to bind to.
+
+Two architectural approaches were considered:
+- **Multi-level Workspaces:** Separate workspace switcher hiding non-active workspaces' tabs and scoping shortcuts per workspace. Rejected for v1 because it fragments visibility across concurrent terminal/agent workflows, complicates `Compact` rail mode and `Ctrl+1..9` semantics, and adds unnecessary UI weight.
+- **Vertical Tab Groups (chosen):** Server-owned `TabGroup` containers inside the single vertical `tab_rail`, coexisting with top-level ungrouped tabs and carrying an optional `default_directory` plus an independent per-group `persistent` toggle.
+
+## Decision
+
+- **Server-authoritative `TabGroup` topology:** `harbor-server` owns tab groups (`id`, `name`, optional `default_directory`, `collapsed`, `persistent`, ordered membership) alongside ungrouped top-level tabs and synchronizes them to `harbor.exe` over `harbor-ipc` ([ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md)). Top-level ungrouped tabs remain supported with unchanged default behavior when no groups are created.
+- **Directory inheritance precedence:**
+  - Ordinary new tabs spawned in a group (via group `+` or `Ctrl+T` when a tab in that group is active) resolve their working directory in order: group `default_directory` → `[shell].directory` → user home `~` ([ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md)) → `harbor-server` inherited process `current_dir()`.
+  - Named Session Profile launches extend [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md) and [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md) to: explicit launch directory → profile `directory` → active/target group `default_directory` → usable local OSC 7 directory → user home `~` → process `current_dir()`.
+  - Group `default_directory` supports leading `~`, `~/...`, and `~\...` tilde expansion consistent with [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md).
+- **Per-group persistence isolated from `config.toml`:** Each group independently controls `persistent: bool` (default `false`, runtime-only). Groups with `persistent = true` serialize only their group definitions (`id`, `name`, `default_directory`, `collapsed`, relative persisted order) atomically to a dedicated local state file (`~/.harbor/tab-groups.json`, or beside `harbor.exe` when `Portable Distribution Mode` is active per [ADR 0057](./0057-windows-installation-and-portable-isolation.md)). Writing group state never mutates `config.toml`, never triggers configuration reload, and never auto-relaunches terminal processes on `harbor-server` restart (persisted groups restore as empty groups ready for `+`). Turning `persistent` off removes the group from the state file without deleting the live runtime group.
+- **Safe empty-group and deletion semantics:** Closing the last tab in a group retains the empty group until explicitly deleted. Deleting a non-empty group moves its member tabs to ungrouped rather than terminating running terminal sessions.
+- **UI & popup boundaries:** Group headers, context menus, and edit popups follow `Application UI Composition` ([ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md)) and participate in `PopupSlot` single-slot exclusivity ([ADR 0077](./0077-extensible-exclusive-application-popups.md)).
+
+## Consequences
+
+- Keeps Harbor's side rail single-level and lightweight while establishing a per-group directory anchor that future native Git UI can bind to (falling back to the active session's usable local OSC 7 directory for ungrouped tabs).
+- Avoids mixing mutable UI/session state with user-authored TOML settings in `config.toml`.
+- If multi-project isolation is ever required later, a group-focus/filter view can be layered on top of `TabGroup` without breaking the underlying server topology or persistence schema.

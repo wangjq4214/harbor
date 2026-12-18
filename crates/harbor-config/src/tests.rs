@@ -79,6 +79,36 @@ fn absent_portable_marker_preserves_home_path_selection() {
 }
 
 #[test]
+fn tab_groups_path_with_respects_portable_mode_and_home_fallback() {
+    let directory = test_directory();
+    let exe_dir = directory.join("app");
+    let home_dir = directory.join("home");
+    fs::create_dir_all(&exe_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    let exe_path = exe_dir.join("harbor-server.exe");
+
+    // Without harbor.portable, resolves to ~/.harbor/tab-groups.json.
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(home_dir.join(".harbor").join(TAB_GROUPS_FILENAME))
+    );
+    assert_eq!(tab_groups_path_with(Some(&exe_path), None), None);
+
+    // With harbor.portable beside the executable, resolves beside the executable without consulting home.
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(exe_dir.join(TAB_GROUPS_FILENAME))
+    );
+    assert_eq!(
+        tab_groups_path_with(Some(&exe_path), None),
+        Some(exe_dir.join(TAB_GROUPS_FILENAME))
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn clipboard_policy_defaults_and_supported_values() {
     for source in ["", "[clipboard]"] {
         let loaded = parse(source);
@@ -885,4 +915,25 @@ fn shell_and_profile_directories_expand_leading_tilde_only_for_non_project_entri
     );
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn expand_tilde_path_with_handles_tilde_subpaths_absolute_and_missing_home() {
+    let dir = test_directory();
+    let home = dir.join("home");
+    assert_eq!(expand_tilde_path_with("~", Some(&home)), Ok(home.clone()));
+    assert_eq!(
+        expand_tilde_path_with("~/projects", Some(&home)),
+        Ok(home.join("projects"))
+    );
+    assert_eq!(
+        expand_tilde_path_with(r"~\projects\repo", Some(&home)),
+        Ok(home.join("projects").join("repo"))
+    );
+    assert_eq!(
+        expand_tilde_path_with(r"D:\Code\harbor", Some(&home)),
+        Ok(PathBuf::from(r"D:\Code\harbor"))
+    );
+    assert!(expand_tilde_path_with("~", None).is_err());
+    assert!(expand_tilde_path_with("~/sub", None).is_err());
 }

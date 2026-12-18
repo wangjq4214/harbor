@@ -22,6 +22,7 @@ pub mod layout_observer;
 pub mod mouse_region;
 pub mod notification_card;
 pub mod padding;
+pub mod pointer_listener;
 pub mod portal;
 pub mod row;
 pub mod scroll_view;
@@ -53,6 +54,7 @@ pub use interactive_region::{CONTENT_SLOT_KEY, InteractionState, InteractiveRegi
 pub use layout_observer::{LayoutChangedCallback, LayoutObserver};
 pub use mouse_region::MouseRegion;
 pub use notification_card::NotificationCard;
+pub use pointer_listener::PointerListener;
 pub use portal::Portal;
 pub use row::Row;
 pub use scroll_view::{DEFAULT_SCROLL_LINE_STEP, ScrollController, ScrollMetrics, ScrollView};
