@@ -327,3 +327,59 @@ fn palette_tab_navigation_numeric_bounds_and_final_close_use_existing_model_sema
     );
     assert!(bytes.lock().unwrap().is_empty());
 }
+
+#[test]
+fn palette_appearance_switching_updates_ui_without_disk_writes_or_pty_leakage_and_resets_on_reload()
+{
+    let (tabs, controller, mut runtime, bytes) = fixture();
+    let dir = std::env::temp_dir().join(format!(
+        "harbor-palette-appearance-no-write-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let initial_toml = "[appearance]\nmode = \"dark\"\n";
+    std::fs::write(&config_path, initial_toml).unwrap();
+    let loaded = harbor_config::load_from_path(&config_path);
+    controller.publish_appearance_config(loaded.settings.appearance);
+    runtime.update(Instant::now());
+
+    open(&controller, &mut runtime);
+    replace(&mut runtime, "app.appearance-light");
+    assert!(painted(&runtime).contains("Appearance: Light"));
+    tap(&mut runtime, Key::Enter);
+    let request = take_one(&controller);
+    assert_eq!(
+        request.command,
+        AppCommand::Appearance(harbor_app::command::AppearanceCommand::Light)
+    );
+    controller
+        .take_palette_request(request, &tabs, false)
+        .unwrap();
+    controller.apply_appearance_command(harbor_app::command::AppearanceCommand::Light);
+    runtime.request_focus(&controller.terminal_focus());
+    runtime.update(Instant::now());
+
+    // Effective preset updated immediately and focus returned to terminal without PTY leakage.
+    assert_eq!(
+        controller.resolved_appearance().preset,
+        harbor_app::workspace::ResolvedAppearancePreset::Light
+    );
+    assert!(runtime.input().focused().is_some());
+    assert!(bytes.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        initial_toml,
+        "Command Palette appearance switch must never mutate config.toml on disk"
+    );
+
+    // Subsequent TOML config reload clears runtime override and restores config baseline.
+    let reloaded = harbor_config::load_from_path(&config_path);
+    controller.publish_appearance_config(reloaded.settings.appearance);
+    runtime.update(Instant::now());
+    assert_eq!(
+        controller.resolved_appearance().preset,
+        harbor_app::workspace::ResolvedAppearancePreset::Dark
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

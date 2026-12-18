@@ -1,15 +1,17 @@
 //! Tab rail presentation and tab-specific controls.
 
+use crate::appearance::design_system::{self as design, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     tab_manager::{CommandStatus, TabSnapshot},
     tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
+    workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, BorderRadius, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher,
-    Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
-    LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
+    Align, Alignment2D, Axis, Border, BorderRadius, BoxDecoration, ClipBehavior, Column,
+    ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
+    DecoratedBox, Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
+    InteractionState, InteractiveRegion, LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
     layout::Size,
     scene::primitive::Color,
     view::{BuildCx, Component, View},
@@ -21,7 +23,9 @@ pub(crate) fn tab_rail(
     state: &TabUiState,
     controller: &TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
+    appearance: ResolvedAppearance,
 ) -> View {
+    let tokens = ProductTokens::resolve(appearance);
     let compact = state.presentation == RailPresentation::Compact;
     let actions = [
         (
@@ -44,14 +48,13 @@ pub(crate) fn tab_rail(
         ),
     ]
     .map(|(icon, label, request, key)| {
-        rail_action(cx, icon, label, request, dispatcher.clone()).keyed(key)
+        rail_action(cx, icon, label, request, dispatcher.clone(), &tokens).keyed(key)
     });
     let action_options = FlexOptions {
         gap: 4.0,
         cross_axis_alignment: CrossAxisAlignment::Center,
         ..Default::default()
     };
-    let foreground = cx.theme().button.normal.foreground;
     harbor_widget::view! { SizedBox::width(state.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
@@ -59,14 +62,14 @@ pub(crate) fn tab_rail(
                     Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
                         Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
                             for snapshot in state.snapshots.iter() {
-                                tab_row(cx, snapshot, state.presentation, controller, dispatcher.clone());
+                                tab_row(cx, snapshot, state.presentation, controller, dispatcher.clone(), &tokens);
                             }
                         }
                     }
                 }
             }
             Padding::new(Insets { top: 0.0, right: 6.0, bottom: 0.0, left: 6.0 }) => {
-                Separator::horizontal().color(Color { a: 0.12, ..foreground }).expect("valid separator color");
+                Separator::horizontal().color(tokens.divider).expect("valid separator color");
             }
             Padding::all(6.0) => {
                 // Keep the same keyed controls mounted when only orientation changes.
@@ -84,6 +87,7 @@ fn tab_row(
     presentation: RailPresentation,
     controller: &TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
 ) -> impl Component + use<> {
     let id = snapshot.id;
     let title = snapshot.title.clone();
@@ -96,7 +100,8 @@ fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
-    let style = rail_style(cx, compact);
+    let style = rail_style(cx, compact, tokens);
+    let tokens_copy = *tokens;
     let region = InteractiveRegion::new()
         .style(style.clone()).expect("valid control style")
         .selected(snapshot.active)
@@ -119,7 +124,7 @@ fn tab_row(
                                 }
                                 if let Some(status) = command_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color)).expect("valid color");
+                                        Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color, &tokens_copy)).expect("valid color");
                                     }
                                 }
                             }
@@ -140,11 +145,11 @@ fn tab_row(
                                 }
                             }
                             if let Some(status) = command_status {
-                                command_status_badge(status, color);
+                                command_status_badge(status, color, &tokens_copy);
                             }
                         }
                     }
-                    close_tab_button(cx, id, state, dispatcher.clone());
+                    close_tab_button(cx, id, state, dispatcher.clone(), &tokens_copy);
                 }
             }
         });
@@ -153,25 +158,60 @@ fn tab_row(
         .keyed(format!("terminal-tab-{id}"))
 }
 
-fn rail_style(cx: &BuildCx, compact: bool) -> ControlStyle {
+fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {
     let mut style = cx.theme().button.clone();
-    let foreground = style.normal.foreground;
-    let colors = |alpha| ControlColors {
-        background: Color {
-            a: alpha,
-            ..foreground
+    let foreground = tokens.foreground;
+    let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
+    let tint = |alpha| Color {
+        a: alpha,
+        ..foreground
+    };
+    let colors = |alpha, border| ControlColors {
+        background: if is_hc && alpha > 0.0 {
+            Color {
+                a: alpha,
+                ..tokens.accent
+            }
+        } else {
+            tint(alpha)
         },
-        border: Color::TRANSPARENT,
+        border,
         foreground,
     };
     style.min_height = 34.0;
     style.horizontal_padding = if compact { 3.0 } else { 6.0 };
-    style.border_width = 0.0;
-    style.radius = 6.0;
-    style.normal = colors(0.0);
-    style.hovered = colors(0.06);
-    style.pressed = colors(0.12);
-    style.selected = colors(0.10);
+    style.border_width = if is_hc { 1.5 } else { 0.0 };
+    style.radius = design::RAIL_ROW_RADIUS;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style.normal = colors(0.0, Color::TRANSPARENT);
+    style.hovered = colors(
+        tokens.rail_hover_alpha,
+        if is_hc {
+            tokens.border_subtle
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.pressed = colors(
+        tokens.rail_pressed_alpha,
+        if is_hc {
+            tokens.border_strong
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.selected = colors(
+        tokens.rail_selected_alpha,
+        if is_hc {
+            tokens.border_strong
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.focus_ring = tokens.focus_ring;
+    style.pressed_feedback = !tokens.appearance.reduced_motion;
     style
 }
 
@@ -181,8 +221,9 @@ fn rail_action(
     label: &'static str,
     request: AppCommandRequest,
     dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
 ) -> impl Component + use<> {
-    let mut style = rail_style(cx, true);
+    let mut style = rail_style(cx, true, tokens);
     style.min_height = 32.0;
     style.horizontal_padding = 0.0;
     Tooltip::new(label).child(
@@ -204,8 +245,9 @@ fn close_tab_button(
     id: harbor_app::tab_manager::TabId,
     row_state: InteractionState,
     dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
 ) -> impl Component + use<> {
-    let mut style = rail_style(cx, true);
+    let mut style = rail_style(cx, true, tokens);
     style.min_height = 24.0;
     style.horizontal_padding = 0.0;
     style.radius = 4.0;
@@ -233,26 +275,15 @@ fn close_tab_button(
         )
 }
 
-fn command_status_color(status: CommandStatus, base_foreground: Color) -> Color {
+fn command_status_color(
+    status: CommandStatus,
+    base_foreground: Color,
+    tokens: &ProductTokens,
+) -> Color {
     match status {
-        CommandStatus::Running => Color {
-            r: 0.45,
-            g: 0.78,
-            b: 1.0,
-            a: 1.0,
-        },
-        CommandStatus::Finished(Some(0)) => Color {
-            r: 0.46,
-            g: 0.86,
-            b: 0.62,
-            a: 1.0,
-        },
-        CommandStatus::Finished(Some(_)) => Color {
-            r: 1.0,
-            g: 0.52,
-            b: 0.48,
-            a: 1.0,
-        },
+        CommandStatus::Running => tokens.status_running,
+        CommandStatus::Finished(Some(0)) => tokens.status_success,
+        CommandStatus::Finished(Some(_)) => tokens.status_error,
         CommandStatus::Finished(None) => Color {
             a: 0.72,
             ..base_foreground
@@ -260,12 +291,20 @@ fn command_status_color(status: CommandStatus, base_foreground: Color) -> Color 
     }
 }
 
-fn command_status_badge(status: CommandStatus, base_foreground: Color) -> View {
-    let fg = command_status_color(status, base_foreground);
-    let decoration = BoxDecoration::new()
+fn command_status_badge(
+    status: CommandStatus,
+    base_foreground: Color,
+    tokens: &ProductTokens,
+) -> View {
+    let fg = command_status_color(status, base_foreground, tokens);
+    let mut decoration = BoxDecoration::new()
         .try_color(Color { a: 0.14, ..fg })
         .expect("valid status badge color")
         .border_radius(BorderRadius::all(4.0).expect("valid status badge radius"));
+    if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
+        decoration = decoration
+            .border(Border::all(fg, 1.0).expect("valid high-contrast status badge border"));
+    }
     let label = match status {
         CommandStatus::Running => Some("…".to_owned()),
         CommandStatus::Finished(Some(0)) => None,

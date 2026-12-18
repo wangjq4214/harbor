@@ -1,4 +1,5 @@
 pub(crate) mod backdrop;
+pub(crate) mod external_composite;
 
 /// Destination for an encoder-level widget frame, including local filters.
 pub struct FrameTarget<'a> {

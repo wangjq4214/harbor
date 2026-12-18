@@ -44,6 +44,7 @@ pub struct Settings {
     /// Complete independent catalog, keyed by persistent TOML identity.
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub colors: Palette,
+    pub appearance: AppearanceSettings,
     pub keybindings: RawKeybindings,
     pub clipboard: ClipboardSettings,
 }
@@ -85,6 +86,34 @@ pub enum Osc52WritePolicy {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ClipboardSettings {
     pub osc52_write: Osc52WritePolicy,
+}
+
+/// Built-in application chrome appearance preset (`[appearance].mode`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AppearanceMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+    HighContrast,
+}
+
+/// Tri-state accessibility override (`"system"` or boolean `true`/`false`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AccessibilityOverride {
+    #[default]
+    System,
+    Enabled,
+    Disabled,
+}
+
+/// Application chrome appearance and accessibility fallback configuration (`[appearance]`).
+/// Intentionally excludes raw shader, blur, refraction, or rim parameters (ADR 0070).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AppearanceSettings {
+    pub mode: AppearanceMode,
+    pub reduced_transparency: AccessibilityOverride,
+    pub reduced_motion: AccessibilityOverride,
 }
 
 /// Raw structured bindings keyed by stable command ID. Command semantics are application-owned.
@@ -432,6 +461,7 @@ fn parse_document(document: Value) -> SettingsLoad {
             "shell",
             "profiles",
             "colors",
+            "appearance",
             "keybindings",
             "clipboard",
             "history",
@@ -448,6 +478,11 @@ fn parse_document(document: Value) -> SettingsLoad {
     parse_clipboard(
         root.get("clipboard"),
         &mut settings.clipboard,
+        &mut diagnostics,
+    );
+    parse_appearance(
+        root.get("appearance"),
+        &mut settings.appearance,
         &mut diagnostics,
     );
     parse_keybindings(
@@ -521,6 +556,66 @@ fn parse_clipboard(
                 "clipboard.osc52_write must be allow, deny, or confirm; using allow",
             )),
         }
+    }
+}
+
+fn parse_appearance(
+    value: Option<&Value>,
+    settings: &mut AppearanceSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error(
+            "appearance must be a table; using appearance defaults",
+        ));
+        return;
+    };
+    warn_unknown(
+        table,
+        &["mode", "reduced_transparency", "reduced_motion"],
+        "appearance",
+        diagnostics,
+    );
+
+    if let Some(value) = table.get("mode") {
+        match value.as_str() {
+            Some("system") => settings.mode = AppearanceMode::System,
+            Some("dark") => settings.mode = AppearanceMode::Dark,
+            Some("light") => settings.mode = AppearanceMode::Light,
+            Some("high-contrast") => settings.mode = AppearanceMode::HighContrast,
+            _ => diagnostics.push(error(
+                "appearance.mode must be system, dark, light, or high-contrast; using system",
+            )),
+        }
+    }
+
+    for (key, target) in [
+        ("reduced_transparency", &mut settings.reduced_transparency),
+        ("reduced_motion", &mut settings.reduced_motion),
+    ] {
+        if let Some(value) = table.get(key) {
+            match parse_accessibility_override(value) {
+                Some(parsed) => *target = parsed,
+                None => diagnostics.push(error(format!(
+                    "appearance.{key} must be \"system\", true, or false; using system"
+                ))),
+            }
+        }
+    }
+}
+
+fn parse_accessibility_override(value: &Value) -> Option<AccessibilityOverride> {
+    if let Some(enabled) = value.as_bool() {
+        return Some(if enabled {
+            AccessibilityOverride::Enabled
+        } else {
+            AccessibilityOverride::Disabled
+        });
+    }
+    match value.as_str() {
+        Some("system") => Some(AccessibilityOverride::System),
+        _ => None,
     }
 }
 

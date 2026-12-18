@@ -842,3 +842,257 @@ fn should_apply_later_mask_slot_when_unmasked_external_is_between() {
     assert_eq!(bgra(&pixels, 31, 0), [0, 0, 0, 0]);
     assert_eq!(bgra(&pixels, 27, 16), [0, 0, 255, 255]);
 }
+
+fn solid_external_rgba_for_format(
+    device: &wgpu::Device,
+    draw_id: u64,
+    rgba: [f32; 4],
+    format: wgpu::TextureFormat,
+) -> ExternalSurface {
+    let [r, g, b, a] = rgba;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("custom-paint rgba test shader"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                r#"
+                @vertex
+                fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                    var positions = array<vec2<f32>, 3>(
+                        vec2<f32>(-1.0, -1.0),
+                        vec2<f32>(3.0, -1.0),
+                        vec2<f32>(-1.0, 3.0),
+                    );
+                    return vec4<f32>(positions[index], 0.0, 1.0);
+                }}
+
+                @fragment
+                fn fs_main() -> @location(0) vec4<f32> {{
+                    return vec4<f32>({r}, {g}, {b}, {a});
+                }}
+            "#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = Arc::new(
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("custom-paint rgba test pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        }),
+    );
+    let handler: Arc<ExternalDrawFn<'static>> = Arc::new(move |_, _, _, pass, _| {
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    });
+    ExternalSurface::new(draw_id).on_draw(handler)
+}
+
+fn encode_frame_root_to_pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    root: impl harbor_widget::view::Component + 'static,
+    viewport: Viewport,
+    format: wgpu::TextureFormat,
+) -> Vec<u8> {
+    let mut runtime = Runtime::new();
+    runtime.init_renderer(device, format);
+    runtime.set_root(root);
+    runtime.set_viewport(viewport.clone());
+    runtime.update(Instant::now());
+    encode_filter_frame_format(device, queue, &mut runtime, viewport, format)
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn should_preserve_underlapping_shadow_and_background_in_rounded_external_corners_on_encode_frame()
+{
+    let (device, queue) = gpu_device();
+    let pixels = encode_frame_root_to_pixels(
+        &device,
+        &queue,
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(48.0, 48.0))
+                    .unwrap()
+                    .background(Color::RED)
+                    .expect("valid color"),
+            )
+            .push_child(clipped_external(&device, ClipBehavior::AntiAlias, 14.0)),
+        Viewport::new(48, 48, 1.0),
+        wgpu::TextureFormat::Bgra8Unorm,
+    );
+    // Pixels at (2, 2) / (45, 2) / (2, 45) / (45, 45) are completely outside
+    // the r=14 anti-aliased rounded arc and inside the 48x48 underlap quad.
+    assert_eq!(bgra(&pixels, 2, 2), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 45, 2), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 2, 45), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 45, 45), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 24, 24), [0, 255, 0, 255]);
+
+    let shadow_pixels = encode_frame_root_to_pixels(
+        &device,
+        &queue,
+        Padding::all(4.0).unwrap().child(
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .border_radius(BorderRadius::all(8.0).unwrap())
+                    .shadow(
+                        BoxShadow::new()
+                            .try_color(Color {
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.5,
+                            })
+                            .unwrap()
+                            .try_offset(Point::new(0.0, 1.0))
+                            .unwrap()
+                            .try_blur_radius(2.0)
+                            .unwrap(),
+                    ),
+            )
+            .clip_behavior(ClipBehavior::AntiAlias)
+            .child(solid_external(&device, 1)),
+        ),
+        Viewport::new(32, 32, 1.0),
+        wgpu::TextureFormat::Bgra8Unorm,
+    );
+    // Corner pocket inside the allocation bounding box (x=4, y=4) must keep
+    // the underlapping shadow alpha instead of being cleared to transparent.
+    let pocket = bgra(&shadow_pixels, 4, 4);
+    assert!(
+        pocket[3] > 0,
+        "corner pocket outside rounded arc must preserve box shadow, got {pocket:?}"
+    );
+    assert_eq!(bgra(&shadow_pixels, 16, 16), [0, 255, 0, 255]);
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn should_not_overshoot_backdrop_on_srgb_premultiplied_rounded_external_corners() {
+    let (device, queue) = gpu_device();
+    let pixels = encode_frame_root_to_pixels(
+        &device,
+        &queue,
+        DecoratedBox::new(BoxDecoration::new().border_radius(BorderRadius::all(8.0).unwrap()))
+            .clip_behavior(ClipBehavior::AntiAlias)
+            .child(solid_external_rgba_for_format(
+                &device,
+                1,
+                [0.013, 0.013, 0.028, 0.80],
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            )),
+        Viewport::new(32, 32, 1.0),
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    );
+
+    let interior = bgra(&pixels, 16, 16);
+    assert!(
+        (interior[3] as i32 - 204).abs() <= 1,
+        "expected interior alpha ~204, got {interior:?}"
+    );
+
+    // Simulate Windows DWM sRGB-space PreMultiplied compositing over a light backdrop.
+    let backdrop = [156.0_f32, 154.0_f32, 153.0_f32]; // BGR order
+    let inv_a_in = 1.0 - (interior[3] as f32 / 255.0);
+    let mut saw_fractional_edge = false;
+    for y in 0..32 {
+        for x in 0..32 {
+            let px = bgra(&pixels, x, y);
+            if px[3] > 0 && px[3] < interior[3] {
+                saw_fractional_edge = true;
+            }
+            let inv_a = 1.0 - (px[3] as f32 / 255.0);
+            for c in 0..3 {
+                let interior_comp = interior[c] as f32 + inv_a_in * backdrop[c];
+                let composited = px[c] as f32 + inv_a * backdrop[c];
+                let lo = backdrop[c].min(interior_comp) - 1.5;
+                let hi = backdrop[c].max(interior_comp) + 1.5;
+                assert!(
+                    composited >= lo && composited <= hi,
+                    "sRGB overshoot at ({x}, {y}) ch={c}: px={px:?}, composited={composited}, expected=[{lo}, {hi}]"
+                );
+            }
+        }
+    }
+    assert!(
+        saw_fractional_edge,
+        "expected anti-aliased corner pixels with fractional edge alpha"
+    );
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn should_composite_multiple_rounded_external_surfaces_independently_on_encode_frame() {
+    let (device, queue) = gpu_device();
+    let pixels = encode_frame_root_to_pixels(
+        &device,
+        &queue,
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(48.0, 48.0))
+                    .unwrap()
+                    .background(Color::RED)
+                    .expect("valid color"),
+            )
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 0.0,
+                    right: 24.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .unwrap()
+                .child(
+                    DecoratedBox::new(
+                        BoxDecoration::new().border_radius(BorderRadius::all(10.0).unwrap()),
+                    )
+                    .clip_behavior(ClipBehavior::AntiAlias)
+                    .child(solid_external(&device, 1)),
+                ),
+            )
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 24.0,
+                })
+                .unwrap()
+                .child(
+                    DecoratedBox::new(
+                        BoxDecoration::new().border_radius(BorderRadius::all(10.0).unwrap()),
+                    )
+                    .clip_behavior(ClipBehavior::AntiAlias)
+                    .child(solid_external_rgb(&device, 2, 0.0, 0.0, 1.0)),
+                ),
+            ),
+        Viewport::new(48, 48, 1.0),
+        wgpu::TextureFormat::Bgra8Unorm,
+    );
+    assert_eq!(bgra(&pixels, 1, 1), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 46, 1), [0, 0, 255, 255]);
+    assert_eq!(bgra(&pixels, 12, 24), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 36, 24), [255, 0, 0, 255]);
+}

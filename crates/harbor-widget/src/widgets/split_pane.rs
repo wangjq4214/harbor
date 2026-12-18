@@ -8,8 +8,10 @@ use crate::{
         event_ctx::{EventCtx, EventHandled},
     },
     layout::{BoxConstraints, ChildMeasurer, LayoutError, ParentLayout, Point, Rect, Size},
+    scene::primitive::Primitive,
     signal::Signal,
     text::TextMetrics,
+    theme::SplitDividerStyle,
     view::{AnyView, BuildCx, Component, View},
 };
 
@@ -61,6 +63,7 @@ pub struct SplitPane {
     axis: SplitAxis,
     controller: SplitController,
     children: [View; 2],
+    divider_style: SplitDividerStyle,
 }
 impl SplitPane {
     pub fn new(
@@ -73,6 +76,7 @@ impl SplitPane {
             axis,
             controller,
             children: [first.into_child_view(), second.into_child_view()],
+            divider_style: SplitDividerStyle::default(),
         }
     }
     fn coordinate(&self, point: Point) -> f32 {
@@ -112,7 +116,9 @@ impl SplitPane {
 impl Component for SplitPane {
     fn build(&self, cx: &mut BuildCx) -> View {
         cx.track(&self.controller.ratio);
-        View::new(self.clone(), self.children.to_vec(), None)
+        let mut built = self.clone();
+        built.divider_style = cx.theme().divider;
+        View::new(built, self.children.to_vec(), None)
     }
 }
 impl AnyView for SplitPane {
@@ -160,9 +166,12 @@ impl AnyView for SplitPane {
         let UiEvent::Pointer(pointer) = event else {
             return EventHandled::Ignored;
         };
-        self.controller
-            .hovered
-            .set(self.divider(rect).contains(pointer.position));
+        let hovered = self.divider(rect).contains(pointer.position);
+        if self.controller.hovered.replace(hovered) != hovered
+            && self.divider_style.hovered != self.divider_style.normal
+        {
+            ctx.invalidate_paint();
+        }
         if let Some((id, grab)) = self.controller.gesture.get() {
             if id != pointer.pointer_id {
                 return EventHandled::Ignored;
@@ -202,6 +211,44 @@ impl AnyView for SplitPane {
             return EventHandled::Handled;
         }
         EventHandled::Ignored
+    }
+    fn paint_primitives(&self, rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
+        let color = if self.controller.gesture.get().is_some() {
+            self.divider_style.active
+        } else if self.controller.hovered.get() {
+            self.divider_style.hovered
+        } else {
+            self.divider_style.normal
+        };
+        if color.a <= 0.0 || self.divider_style.thickness <= 0.0 {
+            return Vec::new();
+        }
+        let gutter = self.divider(rect);
+        let thickness = self.divider_style.thickness;
+        let line = match self.axis {
+            SplitAxis::Horizontal => {
+                let x = gutter.min.x + ((gutter.size().width - thickness).max(0.0)) * 0.5;
+                Rect::from_min_size(
+                    Point::new(x, gutter.min.y),
+                    Size::new(thickness.min(gutter.size().width), gutter.size().height),
+                )
+            }
+            SplitAxis::Vertical => {
+                let y = gutter.min.y + ((gutter.size().height - thickness).max(0.0)) * 0.5;
+                Rect::from_min_size(
+                    Point::new(gutter.min.x, y),
+                    Size::new(gutter.size().width, thickness.min(gutter.size().height)),
+                )
+            }
+        };
+        if line.size().width <= 0.0 || line.size().height <= 0.0 {
+            return Vec::new();
+        }
+        vec![Primitive::Quad {
+            rect: line,
+            color,
+            corner_radius: 0.0,
+        }]
     }
     fn unmount(&self) {
         self.controller.gesture.set(None);

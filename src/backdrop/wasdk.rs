@@ -20,9 +20,56 @@ use winit::window::Window;
 
 /// Resources that must stay alive while the acrylic controller is applied.
 pub(crate) struct AcrylicState {
-    _controller: generated::DesktopAcrylicController,
+    controller: generated::DesktopAcrylicController,
+    configuration: generated::SystemBackdropConfiguration,
     _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
     _container: windows::UI::Composition::ContainerVisual,
+}
+
+impl AcrylicState {
+    pub(crate) fn update(
+        &self,
+        style: &WindowBackdropStyle,
+        is_light: bool,
+        opaque: bool,
+        input_active: bool,
+    ) -> windows_core::Result<()> {
+        let to_byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let fallback = windows::UI::Color {
+            A: 0xFF,
+            R: to_byte(style.fallback[0]),
+            G: to_byte(style.fallback[1]),
+            B: to_byte(style.fallback[2]),
+        };
+        let tint = if opaque {
+            fallback
+        } else {
+            windows::UI::Color {
+                A: 0xFF,
+                R: to_byte(style.tint_rgb[0]),
+                G: to_byte(style.tint_rgb[1]),
+                B: to_byte(style.tint_rgb[2]),
+            }
+        };
+        let theme = if is_light {
+            generated::SystemBackdropTheme::Light
+        } else {
+            generated::SystemBackdropTheme::Dark
+        };
+        self.configuration.SetTheme(theme)?;
+        self.configuration.SetIsHighContrast(opaque)?;
+        self.configuration.SetIsInputActive(input_active)?;
+        self.controller.SetTintColor(tint)?;
+        self.controller.SetTintOpacity(if opaque {
+            1.0
+        } else {
+            style.tint_opacity.clamp(0.0, 1.0)
+        })?;
+        self.controller
+            .SetLuminosityOpacity(style.luminosity_opacity.clamp(0.0, 1.0))?;
+        self.controller.SetFallbackColor(fallback)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -176,7 +223,8 @@ pub(crate) fn apply_controller(
     }
 
     Ok(AcrylicState {
-        _controller: controller,
+        controller,
+        configuration,
         _target: target,
         _container: container,
     })

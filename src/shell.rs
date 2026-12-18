@@ -11,14 +11,17 @@ use winit::{
 };
 
 use crate::backdrop::{
-    MainWindowPlatformHooks, MainWindowPlatformState, os_build, select_backend, wasdk_available,
+    BackdropControllerHandle, MainWindowPlatformHooks, MainWindowPlatformState,
+    backdrop_style_for_appearance, os_build, select_backend, wasdk_available,
 };
 use crate::effects::{apply_control_flow, merge_wait};
 use crate::event::AppEvent;
 use crate::ipc_client::PendingIpcConnection;
 use crate::remote_session::RemoteSessionCoordinator;
 use crate::telemetry::{FrameState, HIDDEN_STARTUP_RETRY_DELAY};
-use crate::window_helpers::logical_window_width;
+use crate::window_helpers::{
+    install_setting_change_hook, logical_window_width, query_system_appearance,
+};
 use harbor_app::workspace::MainWindowRootInputs;
 #[cfg(not(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions)))]
 use harbor_app_ui::workspace::main_window_root;
@@ -35,6 +38,9 @@ pub(crate) struct ActiveSession {
     remote: RemoteSessionCoordinator,
     show_pending: bool,
     startup_retry_deadline: Option<Instant>,
+    backdrop_controller: BackdropControllerHandle,
+    #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
+    hmr_root_inputs: Rc<RefCell<Option<MainWindowRootInputs>>>,
     main_host: WinitWindowHost,
 }
 
@@ -171,6 +177,19 @@ impl ActiveSession {
         event_loop.exiting()
     }
 
+    fn sync_appearance(&mut self) {
+        let resolved = self.remote.workspace_ui.resolved_appearance();
+        let effective_backdrop = self
+            .backdrop_controller
+            .reconcile_appearance(self.main_host.window(), resolved);
+        self.remote.set_backdrop_available(effective_backdrop);
+        #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
+        if let Some(inputs) = self.hmr_root_inputs.borrow_mut().as_mut() {
+            inputs.backdrop_available = effective_backdrop;
+            inputs.backdrop_fallback = backdrop_style_for_appearance(resolved).fallback;
+        }
+    }
+
     fn handle_user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         if self.stop_for_gpu_fault(event_loop) {
             return;
@@ -178,6 +197,22 @@ impl ActiveSession {
         let mut wait = None;
         match event {
             AppEvent::GpuWake => {}
+            AppEvent::SystemAppearanceChanged => {
+                if self
+                    .remote
+                    .workspace_ui
+                    .publish_system_appearance(query_system_appearance())
+                {
+                    self.sync_appearance();
+                    merge_wait(
+                        &mut wait,
+                        self.main_host
+                            .invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
+                            .wait,
+                    );
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
+                }
+            }
             AppEvent::DiagnosticsExported(outcome) => {
                 let message = match outcome {
                     Ok(path) => format!("Diagnostics exported to {}", path.display()),
@@ -190,11 +225,19 @@ impl ActiveSession {
                 merge_wait(&mut wait, self.main_host.request_frame().wait);
             }
             AppEvent::ServerMessage(msg) => {
+                let is_config_message = matches!(
+                    &*msg,
+                    harbor_ipc::protocol::ServerMessage::WorkspaceSnapshot { .. }
+                        | harbor_ipc::protocol::ServerMessage::ConfigReloaded(_)
+                );
                 merge_wait(
                     &mut wait,
                     self.remote
                         .apply_server_message(*msg, &mut self.main_host, event_loop),
                 );
+                if is_config_message {
+                    self.sync_appearance();
+                }
                 if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
                     merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
                 }
@@ -277,7 +320,14 @@ impl ActiveSession {
             return;
         }
 
-        if self.remote.update_presentation(&self.main_host) {
+        let scale_changed = matches!(&event, WindowEvent::ScaleFactorChanged { .. });
+        let theme_changed = matches!(&event, WindowEvent::ThemeChanged(_));
+        let focus_changed = match &event {
+            WindowEvent::Focused(focused) => Some(*focused),
+            _ => None,
+        };
+
+        if self.remote.update_presentation(&self.main_host) || scale_changed {
             merge_wait(
                 &mut wait,
                 self.main_host
@@ -293,6 +343,20 @@ impl ActiveSession {
         }
         if self.stop_for_gpu_fault(event_loop) {
             return;
+        }
+        if let Some(focused) = focus_changed {
+            self.remote.workspace_ui.set_window_active(focused);
+            self.sync_appearance();
+            merge_wait(&mut wait, self.main_host.request_frame().wait);
+        }
+        if theme_changed
+            && self
+                .remote
+                .workspace_ui
+                .publish_system_appearance(query_system_appearance())
+        {
+            self.sync_appearance();
+            merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
         if matches!(&event, WindowEvent::Focused(false))
             && (self.remote.workspace_ui.cancel_palette()
@@ -310,10 +374,18 @@ impl ActiveSession {
             merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
         }
 
+        let before_appearance = self.remote.workspace_ui.resolved_appearance();
         let command_outcome = self
             .remote
             .drain_app_commands(&mut self.main_host, event_loop);
         merge_wait(&mut wait, command_outcome.wait);
+        if self.remote.workspace_ui.resolved_appearance() != before_appearance {
+            self.sync_appearance();
+            merge_wait(&mut wait, self.main_host.request_frame().wait);
+        }
+        if scale_changed {
+            merge_wait(&mut wait, self.main_host.request_frame().wait);
+        }
         if command_outcome.close_window {
             self.remote.detach_and_close();
             event_loop.exit();
@@ -396,12 +468,13 @@ impl Shell {
 
         tracing::info!("creating thin client window");
         let backdrop_style = harbor_config::WindowBackdropStyle::default();
-        let backdrop_fallback = backdrop_style.fallback;
         let platform = MainWindowPlatformHooks::new(
             select_backend(os_build(), wasdk_available()),
             backdrop_style,
         );
+        let backdrop_controller = platform.controller();
         let event_proxy = self.event_proxy.clone();
+        let hook_proxy = self.event_proxy.clone();
         let endpoint = self.endpoint.clone();
 
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
@@ -433,6 +506,7 @@ impl Shell {
         let builder = WinitWindowHostBuilder::new(
             Window::default_attributes(),
             move |context: HostInitContext<'_>, _platform_state: &MainWindowPlatformState| {
+                install_setting_change_hook(context.window(), hook_proxy);
                 let surface = context.surface();
                 let (remote, keybindings) = RemoteSessionCoordinator::from_initial_connection(
                     pending,
@@ -444,12 +518,19 @@ impl Shell {
                     logical_window_width(context.window()),
                     event_proxy,
                 )?;
+                remote
+                    .workspace_ui
+                    .publish_system_appearance(query_system_appearance());
                 context.window().set_title(&remote.active_window_title());
+                let resolved = remote.workspace_ui.resolved_appearance();
+                let effective_backdrop =
+                    context.backdrop_available() && !resolved.opaque_surfaces();
+                let effective_fallback = backdrop_style_for_appearance(resolved).fallback;
 
                 let root_inputs = MainWindowRootInputs::new(
                     remote.workspace_ui.clone(),
-                    context.backdrop_available(),
-                    backdrop_fallback,
+                    effective_backdrop,
+                    effective_fallback,
                     keybindings,
                 );
                 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
@@ -471,8 +552,12 @@ impl Shell {
             remote,
             show_pending: true,
             startup_retry_deadline: None,
+            backdrop_controller,
+            #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
+            hmr_root_inputs,
             main_host,
         };
+        session.sync_appearance();
 
         let mut wait = None;
         let focus = session.remote.workspace_ui.terminal_focus();

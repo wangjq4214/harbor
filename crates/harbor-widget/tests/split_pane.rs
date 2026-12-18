@@ -121,3 +121,69 @@ fn ratio_normalization_and_compression_do_not_rewrite_intent() {
     rt.update(Instant::now());
     assert_eq!(ratio.ratio(), 0.95);
 }
+
+#[test]
+fn split_divider_paints_theme_colors_across_normal_hover_and_drag_states() {
+    use harbor_widget::{
+        Theme, ThemeProvider,
+        scene::primitive::{Color, Primitive},
+    };
+
+    let ratio = SplitController::new(0.5);
+    let mut theme = Theme::default();
+    let normal = Color {
+        r: 0.2,
+        g: 0.2,
+        b: 0.2,
+        a: 1.0,
+    };
+    let hovered = Color {
+        r: 0.5,
+        g: 0.5,
+        b: 0.5,
+        a: 1.0,
+    };
+    let active = Color {
+        r: 0.1,
+        g: 0.6,
+        b: 1.0,
+        a: 1.0,
+    };
+    theme.divider.normal = normal;
+    theme.divider.hovered = hovered;
+    theme.divider.active = active;
+    theme.divider.thickness = 2.0;
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(400, 200, 1.0));
+    rt.set_root(ThemeProvider::new(theme).unwrap().child(SplitPane::new(
+        SplitAxis::Horizontal,
+        ratio,
+        ExternalSurface::new(1),
+        ExternalSurface::new(2),
+    )));
+    rt.update(Instant::now());
+
+    let divider_color = |rt: &Runtime| {
+        let delta = rt.pending_delta().unwrap();
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .find_map(|item| match item.primitive {
+                Primitive::Quad { rect, color, .. } if rect.size().width == 2.0 => Some(color),
+                _ => None,
+            })
+    };
+    assert_eq!(divider_color(&rt), Some(normal));
+
+    pointer(&mut rt, 200.0, 100.0, PointerPhase::Move);
+    assert_eq!(divider_color(&rt), Some(hovered));
+
+    pointer(&mut rt, 200.0, 100.0, PointerPhase::Down);
+    pointer(&mut rt, 210.0, 100.0, PointerPhase::Move);
+    assert_eq!(divider_color(&rt), Some(active));
+
+    pointer(&mut rt, 210.0, 100.0, PointerPhase::Up);
+    assert_eq!(divider_color(&rt), Some(hovered));
+}

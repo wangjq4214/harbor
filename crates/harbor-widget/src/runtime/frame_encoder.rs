@@ -5,6 +5,7 @@ use crate::layout::Rect;
 use crate::renderer::FrameTarget;
 use crate::renderer::Viewport;
 use crate::renderer::backdrop::{BackdropRenderer, begin_pass};
+use crate::renderer::external_composite::ExternalComposite;
 use crate::renderer::quad::{QuadRenderer, QuadRun};
 use crate::renderer::text_renderer::TextRenderer;
 use crate::renderer::widget_text_atlas::WidgetTextAtlas;
@@ -119,6 +120,7 @@ pub(crate) struct EncodeScene<'a> {
 pub(crate) struct FrameEncoder {
     renderer: Option<QuadRenderer>,
     backdrop: Option<BackdropRenderer>,
+    external_composite: Option<ExternalComposite>,
     text_renderer: Option<TextRenderer>,
     text_run_cache: TextRunCache,
     text_atlas: Option<Rc<RefCell<WidgetTextAtlas>>>,
@@ -132,6 +134,7 @@ impl FrameEncoder {
         Self {
             renderer: None,
             backdrop: None,
+            external_composite: None,
             text_renderer: None,
             text_run_cache: TextRunCache::new(),
             text_atlas: None,
@@ -144,6 +147,7 @@ impl FrameEncoder {
     pub(crate) fn init_renderer(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         self.renderer = Some(QuadRenderer::new(device, format));
         self.backdrop = None;
+        self.external_composite = None;
     }
 
     pub(crate) fn init_text_renderer(
@@ -356,7 +360,7 @@ impl FrameEncoder {
                 .any(|item| item.primitive.is_backdrop()),
             "BackdropFilter requires Runtime::encode_frame"
         );
-        let plan = self.prepare(gpu, &viewport, &mut scene);
+        let plan = self.prepare(gpu, &viewport, &mut scene, false);
         self.encode_items(
             gpu,
             pass,
@@ -378,7 +382,7 @@ impl FrameEncoder {
         if !viewport.is_drawable() {
             return;
         }
-        let plan = self.prepare(gpu, &viewport, &mut scene);
+        let plan = self.prepare(gpu, &viewport, &mut scene, true);
         let items = scene.scene_graph.items();
         if self.backdrop.is_none() && items.iter().any(|i| i.primitive.is_backdrop()) {
             self.backdrop = Some(BackdropRenderer::new(gpu.device(), gpu.target_format()));
@@ -393,33 +397,114 @@ impl FrameEncoder {
             .unwrap_or(target.view);
         let mut start = 0;
         let mut load = wgpu::LoadOp::Clear(target.clear_color);
+        let mut pending_composite: Option<(ScissorRect, u32)> = None;
         for (index, item) in items.iter().enumerate() {
-            if !item.primitive.is_backdrop() {
-                continue;
-            }
-            {
-                let mut pass = begin_pass(encoder, view, load);
-                self.encode_items(
+            if item.primitive.is_backdrop() {
+                self.flush_frame_slice(
                     gpu,
-                    &mut pass,
+                    encoder,
+                    view,
+                    &mut load,
                     &viewport,
                     &scene,
                     &items[start..index],
                     &plan,
+                    &mut pending_composite,
                 );
+                if let Some(backdrop) = &self.backdrop {
+                    backdrop.filter(encoder, item.id);
+                }
+                start = index + 1;
+            } else if let Primitive::External { draw, .. } = &item.primitive
+                && let (Some(invocation), Some(cb)) =
+                    (plan.get(&item.id), scene.external_draws.get(draw))
+                && invocation.apply_rounded_mask
+                && let Some(scratch_view) = self
+                    .external_composite
+                    .as_ref()
+                    .and_then(ExternalComposite::scratch_view)
+            {
+                self.flush_frame_slice(
+                    gpu,
+                    encoder,
+                    view,
+                    &mut load,
+                    &viewport,
+                    &scene,
+                    &items[start..index],
+                    &plan,
+                    &mut pending_composite,
+                );
+                {
+                    let mut ext_pass = begin_pass(
+                        encoder,
+                        scratch_view,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                    ext_pass.set_scissor_rect(
+                        invocation.scissor.x,
+                        invocation.scissor.y,
+                        invocation.scissor.width,
+                        invocation.scissor.height,
+                    );
+                    cb(
+                        invocation.id,
+                        &invocation.context,
+                        gpu,
+                        &mut ext_pass,
+                        invocation.mode,
+                    );
+                }
+                pending_composite = Some((invocation.scissor, invocation.mask_slot));
+                start = index + 1;
             }
-            if let Some(backdrop) = &self.backdrop {
-                backdrop.filter(encoder, item.id);
-            }
-            start = index + 1;
-            load = wgpu::LoadOp::Load;
         }
-        {
-            let mut pass = begin_pass(encoder, view, load);
-            self.encode_items(gpu, &mut pass, &viewport, &scene, &items[start..], &plan);
-        }
+        self.flush_frame_slice(
+            gpu,
+            encoder,
+            view,
+            &mut load,
+            &viewport,
+            &scene,
+            &items[start..],
+            &plan,
+            &mut pending_composite,
+        );
         if let Some(backdrop) = &self.backdrop {
             backdrop.present(encoder, target.view);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_frame_slice(
+        &self,
+        gpu: ExternalDrawGpu<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        load: &mut wgpu::LoadOp<wgpu::Color>,
+        viewport: &Viewport,
+        scene: &EncodeScene<'_>,
+        items: &[crate::scene::SceneItem],
+        plan: &HashMap<u64, ExternalDrawInvocation>,
+        pending_composite: &mut Option<(ScissorRect, u32)>,
+    ) {
+        if !matches!(*load, wgpu::LoadOp::Clear(_))
+            && pending_composite.is_none()
+            && items.is_empty()
+        {
+            return;
+        }
+        let mut pass = begin_pass(encoder, view, *load);
+        *load = wgpu::LoadOp::Load;
+        if let Some((scissor, mask_slot)) = pending_composite.take()
+            && let Some(external_composite) = &self.external_composite
+        {
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            external_composite.encode(&mut pass, mask_slot);
+            pass.set_scissor_rect(0, 0, viewport.physical_size.0, viewport.physical_size.1);
+        }
+        if !items.is_empty() {
+            self.encode_items(gpu, &mut pass, viewport, scene, items, plan);
         }
     }
 
@@ -428,6 +513,7 @@ impl FrameEncoder {
         gpu: ExternalDrawGpu<'_>,
         viewport: &Viewport,
         scene: &mut EncodeScene<'_>,
+        use_offscreen_external_masks: bool,
     ) -> HashMap<u64, ExternalDrawInvocation> {
         let Some(renderer) = &mut self.renderer else {
             return HashMap::new();
@@ -471,7 +557,16 @@ impl FrameEncoder {
             }
             external_invocations.insert(item.id, invocation);
         }
-        renderer.upload_clip_masks(queue, &clip_masks, viewport);
+        if use_offscreen_external_masks {
+            if !clip_masks.is_empty() {
+                let external_composite = self.external_composite.get_or_insert_with(|| {
+                    ExternalComposite::new(gpu.device(), gpu.target_format())
+                });
+                external_composite.prepare(queue, viewport, &clip_masks);
+            }
+        } else {
+            renderer.upload_clip_masks(queue, &clip_masks, viewport);
+        }
         external_invocations
     }
 

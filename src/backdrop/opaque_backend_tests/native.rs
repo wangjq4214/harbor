@@ -33,7 +33,7 @@ fn should_report_opaque_fallback_when_applied_to_a_real_hidden_window() {
     let hooks = MainWindowPlatformHooks::new(Box::new(OpaqueBackend), style);
     for backdrop_available in [false, true] {
         let mut setup = MainWindowPlatformState {
-            _backend: Box::new(OpaqueBackend),
+            controller: hooks.controller(),
             status: BackdropStatus {
                 tier: if backdrop_available {
                     BackdropTier::WasdkAcrylic

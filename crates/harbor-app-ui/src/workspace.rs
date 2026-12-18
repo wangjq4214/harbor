@@ -1,18 +1,22 @@
 //! Application workspace UI composition.
 
 pub use crate::appearance::TerminalDecorationPreset;
-use crate::{notifications::configuration_notification, tab_rail::tab_rail};
+use crate::{
+    appearance::design_system::{self as design, ProductTokens},
+    notifications::configuration_notification_with_appearance,
+    tab_rail::tab_rail,
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, ResolvedKeybindings},
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
     tab_view::TabFocusPolicy,
     terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
-    workspace::{MainWindowRootInputs, WorkspaceUiController},
+    workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, ComponentExt as _, Expanded, Focus, FocusScope, Row, ShortcutMap,
-    SplitPane,
+    SplitPane, ThemeProvider,
     scene::primitive::Color,
     view::{BuildCx, Component, View},
     widgets::{padding::Padding, stack::Stack},
@@ -55,10 +59,22 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let state = props.controller.watch_state(cx);
     cx.track(props.controller.tabs().state());
     let tab_state = props.controller.tabs().state().read().clone();
+    let resolved_appearance = state.resolved_appearance();
+    let tokens = ProductTokens::resolve(resolved_appearance);
+    let root_theme = design::theme_for(cx.theme(), resolved_appearance);
     let dispatcher = props.controller.dispatcher();
     let action_dispatcher = dispatcher.clone();
     let active_bridge = tab_state.active_bridge.clone();
-    let root = root_padding(props.backdrop_available, props.backdrop_fallback);
+    let effective_backdrop = props.backdrop_available && !resolved_appearance.opaque_surfaces();
+    let effective_fallback = if resolved_appearance.preset
+        == harbor_app::workspace::ResolvedAppearancePreset::Dark
+        && !resolved_appearance.opaque_surfaces()
+    {
+        props.backdrop_fallback
+    } else {
+        tokens.window_backdrop_fallback
+    };
+    let root = root_padding(effective_backdrop, effective_fallback);
     let bindings = state.keybindings.as_deref().unwrap_or(&props.keybindings);
     let shortcuts = if state.disconnect_reason.is_some()
         || state
@@ -83,55 +99,82 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
         outcome
     });
 
-    let dismiss_dispatcher = dispatcher.clone();
-    let notification = state.notices.message().map(|message| {
-        let revision = state.notices.revision;
-        let top_offset = state
-            .popups
-            .active()
-            .map_or(0.0, |popup| popup.notification_inset());
-        configuration_notification(state.notices.title(), message, top_offset, move || {
-            dismiss_dispatcher.dispatch(AppCommandRequest {
-                command: AppCommand::DismissNotification(revision),
-                focus: TabFocusPolicy::PreserveRail,
-                source: CommandSource::Direct,
-            })
-        })
-    });
-    let disconnect_overlay = state
-        .disconnect_reason
-        .as_ref()
-        .map(|reason| crate::disconnect::panel(cx, &props.controller, reason));
-    harbor_widget::view! { Stack::new() => {
-        root => {
-            FocusScope::new() => {
-                actions => {
-                    shortcuts => {
-                        Row::new() => {
-                            tab_rail(cx, &tab_state, props.controller.tabs(), dispatcher);
-                            terminal_panel(
-                                cx,
-                                &props.controller,
-                                active_bridge,
-                                tab_state.layout.as_ref(),
-                                &state.popups,
-                                bindings,
-                            );
+    let controller = props.controller.clone();
+    let disconnect_reason = state.disconnect_reason.clone();
+    let popups = state.popups.clone();
+    let notices = state.notices.clone();
+    let bindings_owned = bindings.clone();
+    harbor_widget::view! {
+        ThemeProvider::new(root_theme).expect("valid product root theme") => {
+            move |cx: &mut BuildCx| {
+                let dismiss_dispatcher = dispatcher.clone();
+                let notification = notices.message().map(|message| {
+                    let revision = notices.revision;
+                    let top_offset = popups
+                        .active()
+                        .map_or(0.0, |popup| popup.notification_inset());
+                    configuration_notification_with_appearance(
+                        notices.title(),
+                        message,
+                        top_offset,
+                        resolved_appearance,
+                        move || {
+                            dismiss_dispatcher.dispatch(AppCommandRequest {
+                                command: AppCommand::DismissNotification(revision),
+                                focus: TabFocusPolicy::PreserveRail,
+                                source: CommandSource::Direct,
+                            })
+                        },
+                    )
+                });
+                let disconnect_overlay = disconnect_reason.as_ref().map(|reason| {
+                    crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
+                });
+                harbor_widget::view! { Stack::new() => {
+                    root.clone() => {
+                        FocusScope::new() => {
+                            actions.clone() => {
+                                shortcuts.clone() => {
+                                    Row::new() => {
+                                        tab_rail(
+                                            cx,
+                                            &tab_state,
+                                            controller.tabs(),
+                                            dispatcher.clone(),
+                                            resolved_appearance,
+                                        );
+                                        terminal_panel(
+                                            cx,
+                                            &controller,
+                                            active_bridge.clone(),
+                                            tab_state.layout.as_ref(),
+                                            &popups,
+                                            &bindings_owned,
+                                            resolved_appearance,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
+                    if let Some(notification) = notification {
+                        notification.keyed(format!("configuration-notification-{}", notices.revision));
+                    }
+                    if let Some(disconnect_overlay) = disconnect_overlay {
+                        disconnect_overlay;
+                    }
+                } }
+            };
         }
-        if let Some(notification) = notification {
-            notification.keyed(format!("configuration-notification-{}", state.notices.revision));
-        }
-        if let Some(disconnect_overlay) = disconnect_overlay {
-            disconnect_overlay;
-        }
-    } }
+    }
 }
 
-fn build_pane_layout(cx: &mut BuildCx, layout: &PaneLayout, ui: &WorkspaceUiController) -> View {
+fn build_pane_layout(
+    cx: &mut BuildCx,
+    layout: &PaneLayout,
+    ui: &WorkspaceUiController,
+    appearance: ResolvedAppearance,
+) -> View {
     match layout {
         PaneLayout::Leaf { binding, bridge } => {
             let allocations = &ui.pane_allocations;
@@ -153,7 +196,7 @@ fn build_pane_layout(cx: &mut BuildCx, layout: &PaneLayout, ui: &WorkspaceUiCont
             let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
             harbor_widget::view! {
                 observer => {
-                    TerminalDecorationPreset::container() => {
+                    TerminalDecorationPreset::container_for(appearance) => {
                         focus => { leaf; }
                     }
                 }
@@ -165,8 +208,8 @@ fn build_pane_layout(cx: &mut BuildCx, layout: &PaneLayout, ui: &WorkspaceUiCont
             first,
             second,
         } => {
-            let first = build_pane_layout(cx, first, ui);
-            let second = build_pane_layout(cx, second, ui);
+            let first = build_pane_layout(cx, first, ui, appearance);
+            let second = build_pane_layout(cx, second, ui, appearance);
             SplitPane::new(*axis, ratio.clone(), first, second).build(cx)
         }
     }
@@ -179,15 +222,16 @@ fn terminal_panel(
     layout: Option<&PaneLayout>,
     popups: &PopupSlot,
     bindings: &ResolvedKeybindings,
+    appearance: ResolvedAppearance,
 ) -> View {
     harbor_widget::view! { Expanded::new() => {
         harbor_widget::Column::new() => {
             Expanded::new().keyed("terminal-surface") => {
                 controller.allocation_observer() => {
                     if let Some(layout) = layout {
-                        build_pane_layout(cx, layout, controller);
+                        build_pane_layout(cx, layout, controller, appearance);
                     } else if let Some(active_bridge) = active_bridge {
-                        TerminalDecorationPreset::container() => {
+                        TerminalDecorationPreset::container_for(appearance) => {
                             Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
                         }
                     } else {
@@ -196,12 +240,20 @@ fn terminal_panel(
                 }
             }
             if let Some(popup) = popups.active_ref() {
-                render_popup(cx, controller, popup, bindings, popups.generation().unwrap());
+                render_popup_with_appearance(
+                    cx,
+                    controller,
+                    popup,
+                    bindings,
+                    popups.generation().unwrap(),
+                    appearance,
+                );
             }
         }
     } }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_popup(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
@@ -209,18 +261,36 @@ fn render_popup(
     bindings: &ResolvedKeybindings,
     generation: u64,
 ) -> View {
+    render_popup_with_appearance(
+        cx,
+        controller,
+        popup,
+        bindings,
+        generation,
+        controller.resolved_appearance(),
+    )
+}
+
+fn render_popup_with_appearance(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    popup: ActivePopupRef<'_>,
+    bindings: &ResolvedKeybindings,
+    generation: u64,
+    appearance: ResolvedAppearance,
+) -> View {
     match popup {
-        ActivePopupRef::Search(search) => {
-            crate::search_bar::search_bar(cx, controller, search, generation)
-        }
-        ActivePopupRef::Confirmation(overlay) => {
-            crate::confirmation::render(cx, controller, overlay, generation)
-        }
+        ActivePopupRef::Search(search) => crate::search_bar::search_bar_with_appearance(
+            cx, controller, search, generation, appearance,
+        ),
+        ActivePopupRef::Confirmation(overlay) => crate::confirmation::render_with_appearance(
+            cx, controller, overlay, generation, appearance,
+        ),
         ActivePopupRef::Palette(palette) => {
-            crate::palette::render(cx, controller, bindings, palette)
+            crate::palette::render_with_appearance(cx, controller, bindings, palette, appearance)
         }
         ActivePopupRef::QuickSave(save) => {
-            crate::quick_save::render(cx, controller, save, generation)
+            crate::quick_save::render_with_appearance(cx, controller, save, generation, appearance)
         }
         ActivePopupRef::SplitAuthentication(auth) => {
             crate::split_authentication::render(cx, controller, auth, generation)

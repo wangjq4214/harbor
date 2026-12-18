@@ -1,5 +1,7 @@
 //! Product appearance recipes. Generic paint/filter mechanisms live in harbor-widget.
 pub(crate) mod design_system;
+use design_system::ProductTokens;
+use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
     Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
     BorderRadius, BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior,
@@ -32,9 +34,9 @@ pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> harbor_widget::theme::Con
     ] {
         colors.background = Color::TRANSPARENT;
     }
-    style.normal.foreground.a = 0.78;
-    style.hovered.foreground.a = 1.0;
-    style.pressed.foreground.a = 0.5;
+    style.normal.foreground.a *= 0.78;
+    style.hovered.foreground.a = style.hovered.foreground.a.max(0.92);
+    style.pressed.foreground.a *= 0.5;
     style
 }
 
@@ -124,6 +126,119 @@ impl Default for GlassAppearance {
 }
 
 impl GlassAppearance {
+    pub fn for_appearance(appearance: ResolvedAppearance, command_palette_style: bool) -> Self {
+        let tokens = ProductTokens::resolve(appearance);
+        if appearance.opaque_surfaces() {
+            let panel_border = Border::all(
+                if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                    tokens.border_strong
+                } else {
+                    tokens.border_subtle
+                },
+                if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                    2.0
+                } else {
+                    1.0
+                },
+            )
+            .expect("valid opaque panel border");
+            return Self {
+                blur_sigma: 0.0,
+                refraction: EdgeRefraction::default(),
+                material: None,
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                content_clip: ClipBehavior::AntiAlias,
+                panel_fill: Paint::Solid(if command_palette_style {
+                    tokens.surface_elevated
+                } else {
+                    tokens.surface_opaque_base
+                }),
+                panel_border,
+                input_fill: tokens.input_fill,
+                input_border: tokens.input_border,
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+            };
+        }
+
+        if appearance.preset == ResolvedAppearancePreset::Light {
+            let surface = LinearGradient::new(
+                Point::ZERO,
+                Point::new(0.0, 1.0),
+                &[
+                    GradientStop::new(
+                        0.0,
+                        Color {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.28,
+                        },
+                    ),
+                    GradientStop::new(
+                        0.5,
+                        Color {
+                            r: 0.96,
+                            g: 0.97,
+                            b: 0.99,
+                            a: 0.34,
+                        },
+                    ),
+                    GradientStop::new(
+                        1.0,
+                        Color {
+                            r: 0.92,
+                            g: 0.94,
+                            b: 0.97,
+                            a: 0.30,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+            return Self {
+                blur_sigma: 8.0,
+                refraction: EdgeRefraction::new(12.0, 10.0).unwrap(),
+                material: Some(
+                    BackdropMaterial::new(
+                        18.0,
+                        0.18,
+                        BackdropTone {
+                            offset: 0.06,
+                            slope: 0.96,
+                            quadratic: 0.0,
+                            saturation: 1.08,
+                        },
+                        BackdropRim {
+                            highlight: 0.42,
+                            shade: 0.14,
+                        },
+                    )
+                    .unwrap(),
+                ),
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                content_clip: ClipBehavior::AntiAlias,
+                panel_fill: surface.into(),
+                panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
+                input_fill: tokens.input_fill,
+                input_border: if command_palette_style {
+                    tokens.input_border
+                } else {
+                    Some(
+                        Border::all(tokens.border_subtle, 1.0)
+                            .expect("valid light search input border"),
+                    )
+                },
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+            };
+        }
+
+        if command_palette_style {
+            Self::command_palette()
+        } else {
+            Self::default()
+        }
+    }
+
     pub fn command_palette() -> Self {
         Self {
             // The larger palette needs a stronger inset editor surface. A fine
@@ -148,18 +263,103 @@ impl GlassAppearance {
 
     /// Row-local glass, lighter than the panel and absent on idle suggestions.
     pub fn command_palette_row(foreground: Color, state: InteractionState) -> Option<Self> {
+        Self::command_palette_row_for(ResolvedAppearance::default(), foreground, state)
+    }
+
+    /// Row-local surface treatment for both translucent glass and opaque/high-contrast modes.
+    pub fn command_palette_row_for(
+        appearance: ResolvedAppearance,
+        foreground: Color,
+        state: InteractionState,
+    ) -> Option<Self> {
+        let tokens = ProductTokens::resolve(appearance);
+        if appearance.opaque_surfaces() {
+            let is_hc = appearance.preset == ResolvedAppearancePreset::HighContrast;
+            let (fill, border) = if !state.disabled && state.pressed {
+                (
+                    if is_hc {
+                        Color {
+                            r: 0.08,
+                            g: 0.38,
+                            b: 0.78,
+                            a: 1.0,
+                        }
+                    } else {
+                        Color {
+                            a: 0.18,
+                            ..tokens.accent
+                        }
+                    },
+                    tokens.border_strong,
+                )
+            } else if state.selected {
+                (
+                    if is_hc {
+                        tokens.accent
+                    } else {
+                        Color {
+                            a: if !state.disabled && state.hovered {
+                                0.22
+                            } else {
+                                0.16
+                            },
+                            ..tokens.accent
+                        }
+                    },
+                    tokens.border_strong,
+                )
+            } else if !state.disabled && state.hovered {
+                (
+                    if is_hc {
+                        Color {
+                            r: 0.06,
+                            g: 0.06,
+                            b: 0.06,
+                            a: 1.0,
+                        }
+                    } else {
+                        Color {
+                            a: 0.10,
+                            ..foreground
+                        }
+                    },
+                    tokens.border_subtle,
+                )
+            } else {
+                return None;
+            };
+            return Some(Self {
+                blur_sigma: 0.0,
+                refraction: EdgeRefraction::default(),
+                material: None,
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                content_clip: ClipBehavior::None,
+                panel_fill: Paint::Solid(fill),
+                panel_border: Border::all(border, if is_hc { 1.5 } else { 1.0 }).unwrap(),
+                ..Self::for_appearance(appearance, true)
+            });
+        }
+
+        let is_light = appearance.preset == ResolvedAppearancePreset::Light;
         let alpha = if !state.disabled && state.pressed {
-            0.14
+            if is_light { 0.18 } else { 0.14 }
         } else if state.selected {
             if !state.disabled && state.hovered {
+                if is_light { 0.15 } else { 0.12 }
+            } else if is_light {
                 0.12
             } else {
                 0.10
             }
         } else if !state.disabled && state.hovered {
-            0.06
+            if is_light { 0.09 } else { 0.06 }
         } else {
             return None;
+        };
+        let row_tint = if is_light && state.selected {
+            tokens.accent
+        } else {
+            foreground
         };
         Some(Self {
             blur_sigma: 2.0,
@@ -187,7 +387,7 @@ impl GlassAppearance {
             content_clip: ClipBehavior::None,
             panel_fill: Paint::Solid(Color {
                 a: alpha,
-                ..foreground
+                ..row_tint
             }),
             ..Self::default()
         })
@@ -261,8 +461,10 @@ impl WithChildren for GlassPanel {
     }
 }
 
-/// Shared centered modal glass dialog shell (`Portal` + `ModalPointerBarrier` +
+/// Shared centered modal glass/opaque dialog shell (`Portal` + `ModalPointerBarrier` +
 /// `FocusScope::modal(true)` + `GlassPanel` + `Padding`).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn modal_glass_dialog(
     key: impl Into<String>,
     max_width: f32,
@@ -270,10 +472,29 @@ pub(crate) fn modal_glass_dialog(
     vertical_padding: f32,
     content: View,
 ) -> View {
+    modal_dialog_with_appearance(
+        key,
+        max_width,
+        max_height,
+        vertical_padding,
+        ResolvedAppearance::default(),
+        content,
+    )
+}
+
+pub(crate) fn modal_dialog_with_appearance(
+    key: impl Into<String>,
+    max_width: f32,
+    max_height: Option<f32>,
+    vertical_padding: f32,
+    appearance: ResolvedAppearance,
+    content: View,
+) -> View {
     let mut constraints = ConstrainedBox::new().max_width(max_width);
     if let Some(max_height) = max_height {
         constraints = constraints.max_height(max_height);
     }
+    let surface = GlassAppearance::for_appearance(appearance, true);
     harbor_widget::view! {
         Portal::new().keyed(key.into()) => {
             Stack::new() => {
@@ -281,7 +502,7 @@ pub(crate) fn modal_glass_dialog(
                 Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
                     constraints => {
                         FocusScope::new().modal(true) => {
-                            GlassAppearance::command_palette().glass_panel() => {
+                            surface.glass_panel() => {
                                 Padding::new(Insets {
                                     left: design_system::PANEL_PADDING,
                                     right: design_system::PANEL_PADDING,
@@ -304,27 +525,38 @@ pub struct TerminalDecorationPreset;
 
 impl TerminalDecorationPreset {
     pub fn decoration() -> BoxDecoration {
-        let shadow = BoxShadow::new()
-            .try_color(Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.10,
-            })
-            .expect("product shadow color is finite")
-            .try_offset(Point::new(0.0, 1.0))
-            .expect("product shadow offset is finite")
-            .try_blur_radius(1.0)
-            .expect("product shadow blur is finite and non-negative");
-        BoxDecoration::new()
-            .border_radius(
-                BorderRadius::all(8.0).expect("product radius is finite and non-negative"),
-            )
-            .shadow(shadow)
+        Self::decoration_for(ResolvedAppearance::default())
+    }
+
+    pub fn decoration_for(appearance: ResolvedAppearance) -> BoxDecoration {
+        let tokens = ProductTokens::resolve(appearance);
+        let radius = BorderRadius::all(design_system::TERMINAL_RADIUS)
+            .expect("product radius is finite and non-negative");
+        let mut decoration = BoxDecoration::new().border_radius(radius);
+        if appearance.preset == ResolvedAppearancePreset::HighContrast {
+            decoration = decoration.border(
+                Border::all(tokens.border_subtle, 1.0)
+                    .expect("high-contrast terminal border is valid"),
+            );
+        } else if tokens.terminal_shadow.a > 0.0 {
+            let shadow = BoxShadow::new()
+                .try_color(tokens.terminal_shadow)
+                .expect("product shadow color is finite")
+                .try_offset(Point::new(0.0, 1.0))
+                .expect("product shadow offset is finite")
+                .try_blur_radius(1.0)
+                .expect("product shadow blur is finite and non-negative");
+            decoration = decoration.shadow(shadow);
+        }
+        decoration
     }
 
     pub fn container() -> DecoratedBox {
-        DecoratedBox::new(Self::decoration()).clip_behavior(ClipBehavior::AntiAlias)
+        Self::container_for(ResolvedAppearance::default())
+    }
+
+    pub fn container_for(appearance: ResolvedAppearance) -> DecoratedBox {
+        DecoratedBox::new(Self::decoration_for(appearance)).clip_behavior(ClipBehavior::AntiAlias)
     }
 }
 

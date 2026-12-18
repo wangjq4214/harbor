@@ -270,12 +270,56 @@ impl ControlStyle {
     }
 }
 
+/// Semantic colors for two-pane split dividers. Transparent colors keep the
+/// gutter invisible (matching flat widget defaults) while opting into visible
+/// divider hairlines when provided by a `ThemeProvider`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitDividerStyle {
+    pub normal: Color,
+    pub hovered: Color,
+    pub active: Color,
+    pub thickness: f32,
+}
+
+impl Default for SplitDividerStyle {
+    fn default() -> Self {
+        Self {
+            normal: Color::TRANSPARENT,
+            hovered: Color::TRANSPARENT,
+            active: Color::TRANSPARENT,
+            thickness: 1.0,
+        }
+    }
+}
+
+impl SplitDividerStyle {
+    pub fn validate(&self) -> Result<(), AppearanceError> {
+        validate_scalar("thickness", self.thickness).map_err(|error| AppearanceError::Scalar {
+            scope: "SplitDividerStyle",
+            error,
+        })?;
+        for (field, color) in [
+            ("normal", self.normal),
+            ("hovered", self.hovered),
+            ("active", self.active),
+        ] {
+            validate_color(field, color).map_err(|error| AppearanceError::Color {
+                scope: "SplitDividerStyle",
+                error,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Theme values used by generic desktop controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub button: ControlStyle,
     pub icon_button: ControlStyle,
+    pub divider: SplitDividerStyle,
     pub spacing: f32,
+    pub reduced_motion: bool,
 }
 
 impl Theme {
@@ -287,6 +331,7 @@ impl Theme {
         self.icon_button
             .validate()
             .map_err(|error| error.in_scope("Theme.icon_button"))?;
+        self.divider.validate()?;
         validate_scalar("spacing", self.spacing).map_err(|error| AppearanceError::Scalar {
             scope: "Theme",
             error,
@@ -392,7 +437,14 @@ impl Default for Theme {
         Self {
             button,
             icon_button,
+            divider: SplitDividerStyle {
+                normal: Color::TRANSPARENT,
+                hovered: Color::TRANSPARENT,
+                active: Color::TRANSPARENT,
+                thickness: 1.0,
+            },
             spacing: 8.0,
+            reduced_motion: false,
         }
     }
 }

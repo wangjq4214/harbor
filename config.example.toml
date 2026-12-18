@@ -85,6 +85,13 @@ bindings = [{ modifiers = [], key = "pagedown" }]
 bindings = [{ modifiers = [], key = "home" }]
 [keybindings.terminal.scroll-to-bottom]
 bindings = [{ modifiers = [], key = "end" }]
+# Application chrome preset ("system", "dark", "light", or "high-contrast") and
+# accessibility fallbacks ("system", true, or false). Applies live without changing [colors].
+[appearance]
+mode = "system"
+reduced_transparency = "system"
+reduced_motion = "system"
+
 # Built-in default terminal theme: Catppuccin Mocha.
 # Terminal colors do not configure application day/night mode or Acrylic tint.
 # Default background opacity is 85%; cursor/selection transparency is unchanged.

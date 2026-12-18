@@ -1,0 +1,235 @@
+use super::*;
+use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+use harbor_app::notifications::ConfigurationNoticeSource;
+use harbor_app::tab_manager::{TabManager, TerminalTabResources};
+use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette};
+use harbor_widget::scene::primitive::Primitive;
+
+fn appearance_controller(
+    appearance: AppearanceSettings,
+    window_active: bool,
+) -> (TabManager, WorkspaceUiController, Runtime) {
+    let mut tabs = TabManager::new();
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    tabs.create_tab(|_, draw| {
+        #[allow(clippy::arc_with_non_send_sync)]
+        let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+            4,
+            20,
+            std::io::empty(),
+            Writer(bytes.clone()),
+            || true,
+        )));
+        let bridge =
+            TerminalWidgetBridge::new(draw, engine.clone(), Arc::new(AtomicBool::new(false)));
+        Ok(TerminalTabResources::new(engine, bridge, "test"))
+    })
+    .unwrap();
+    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
+    controller.publish_appearance_config(appearance);
+    controller.set_window_active(window_active);
+    let runtime = mount(controller.clone(), 1000, 640);
+    (tabs, controller, runtime)
+}
+
+#[test]
+fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety() {
+    for mode in [
+        AppearanceMode::HighContrast,
+        AppearanceMode::Dark,
+        AppearanceMode::Light,
+    ] {
+        let reduced_transparency = if mode == AppearanceMode::HighContrast {
+            AccessibilityOverride::System
+        } else {
+            AccessibilityOverride::Enabled
+        };
+        let (_tabs, controller, mut runtime) = appearance_controller(
+            AppearanceSettings {
+                mode,
+                reduced_transparency,
+                reduced_motion: AccessibilityOverride::Enabled,
+            },
+            true,
+        );
+
+        // Open Command Palette: must degrade to opaque solid surface without BackdropMaterial.
+        controller.open_palette();
+        runtime.update(Instant::now());
+        let delta = runtime.pending_delta().unwrap();
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. })),
+            "opaque/high-contrast mode ({mode:?}) must not emit BackdropMaterial on palette"
+        );
+        assert!(
+            delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::RoundedQuad { color, .. } if color.a == 1.0
+                )),
+            "opaque/high-contrast mode ({mode:?}) must paint solid opaque surfaces"
+        );
+        assert!(
+            delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::RoundedBorder { .. })),
+            "opaque/high-contrast mode ({mode:?}) must paint crisp borders"
+        );
+
+        // Open Confirmation overlay: must preserve safe Cancel default focus, Esc cancellation, and readability.
+        let (generation, cancel_focus) = controller.open_confirmation(ConfirmationRequest::paste(
+            3,
+            "echo hello\nline 2\nline 3".into(),
+        ));
+        runtime.request_focus(&cancel_focus);
+        runtime.update(Instant::now());
+        assert!(controller.confirmation_is_open());
+        let delta = runtime.pending_delta().unwrap();
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. })),
+            "opaque/high-contrast confirmation must not emit BackdropMaterial"
+        );
+        assert!(
+            delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(&item.primitive, Primitive::Text { text, .. } if text.contains("echo hello"))),
+            "confirmation preview must remain readable under {mode:?}"
+        );
+        // Pressing Esc dispatches CancelConfirmation, never ConfirmConfirmation.
+        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::Escape,
+            Modifiers::default(),
+        )));
+        let actions = controller.drain_actions();
+        assert_eq!(
+            actions,
+            [AppCommandRequest::popup(
+                AppCommand::CancelConfirmation,
+                generation,
+            )]
+        );
+        assert!(controller.close_confirmation(generation));
+    }
+}
+
+#[test]
+fn active_inactive_state_and_light_dark_presets_update_chrome_without_altering_terminal_palette() {
+    let (tabs, controller, mut runtime) = appearance_controller(
+        AppearanceSettings {
+            mode: AppearanceMode::Light,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        },
+        true,
+    );
+    let custom_palette = Palette::default();
+    controller.publish_configuration_notice(
+        ConfigurationNoticeSource::Reload,
+        Some("Theme check".into()),
+    );
+    runtime.update(Instant::now());
+
+    // Capture notification foreground color while window is active in Light mode.
+    let active_text_color = runtime
+        .pending_delta()
+        .unwrap()
+        .added
+        .iter()
+        .find_map(|item| match &item.primitive {
+            Primitive::Text { text, color, .. } if text.as_ref() == "Theme check" => Some(*color),
+            _ => None,
+        })
+        .expect("notification detail text");
+    assert!(active_text_color.r < 0.2, "light mode uses dark ink");
+
+    // Transition window to inactive: chrome ink dims noticeably while terminal palette stays untouched.
+    controller.set_window_active(false);
+    runtime.update(Instant::now());
+    let inactive_text_color = runtime
+        .pending_delta()
+        .unwrap()
+        .modified
+        .iter()
+        .chain(&runtime.pending_delta().unwrap().added)
+        .find_map(|item| match &item.primitive {
+            Primitive::Text { text, color, .. } if text.as_ref() == "Theme check" => Some(*color),
+            _ => None,
+        })
+        .expect("inactive notification detail text");
+    assert!(
+        inactive_text_color.a < active_text_color.a,
+        "inactive chrome must attenuate foreground contrast"
+    );
+
+    // Terminal engine palette remains strictly isolated (ADR 0058).
+    let active_session = tabs.active_session_id().unwrap();
+    let projection = tabs
+        .session_terminal(active_session)
+        .unwrap()
+        .lock()
+        .unwrap()
+        .read_update(Instant::now());
+    assert_eq!(projection.appearance.palette(), custom_palette);
+    let _ = ConfirmationOverlayState::kind;
+}
+
+#[test]
+fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdrops() {
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let (_tabs, controller, mut runtime) = appearance_controller(
+            AppearanceSettings {
+                mode,
+                reduced_transparency: AccessibilityOverride::Disabled,
+                reduced_motion: AccessibilityOverride::Disabled,
+            },
+            true,
+        );
+
+        controller.open_palette();
+        runtime.update(Instant::now());
+        let delta = runtime.pending_delta().unwrap();
+        let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+
+        let materials: Vec<[f32; 4]> = items
+            .iter()
+            .filter_map(|item| match item.primitive {
+                Primitive::BackdropMaterial { corner_radii, .. } => Some(corner_radii),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            materials.len(),
+            2,
+            "translucent {mode:?} command palette must emit only outer panel + single selected row glass (got {})",
+            materials.len()
+        );
+        for radii in materials {
+            assert_eq!(
+                radii, [12.0; 4],
+                "translucent {mode:?} BackdropMaterial corner radii must match 12dp panel radius"
+            );
+        }
+
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item.primitive, Primitive::BackdropBlur { .. })),
+            "translucent {mode:?} command palette uses BackdropMaterial rather than bare BackdropBlur"
+        );
+    }
+}

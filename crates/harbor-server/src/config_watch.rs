@@ -103,6 +103,7 @@ pub fn config_dto_from_load(loaded: &SettingsLoad) -> ConfigUpdateDto {
         font_family: loaded.settings.font.family.clone(),
         font_size: loaded.settings.font.size,
         palette: loaded.settings.colors,
+        appearance: loaded.settings.appearance,
         osc52_write: loaded.settings.clipboard.osc52_write,
         raw_keybindings: loaded.settings.keybindings.clone(),
         profiles: loaded.settings.profiles.clone(),

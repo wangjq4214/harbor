@@ -1,9 +1,12 @@
 //! In-window session search bar popup presentation and shared translucent popup icon button.
 
-use crate::appearance::{GlassAppearance, glass_icon_button_style};
+use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
-    workspace::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState, WorkspaceUiController},
+    workspace::{
+        ResolvedAppearance, SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState,
+        WorkspaceUiController,
+    },
 };
 use harbor_widget::{
     Align, Alignment2D, BorderRadius, ComponentExt as _, CrossAxisAlignment, Expanded, FlexOptions,
@@ -13,19 +16,39 @@ use harbor_widget::{
     widgets::padding::Padding,
 };
 
+#[cfg(test)]
 pub(crate) fn search_bar(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     search: &SearchUiState,
     generation: u64,
 ) -> View {
-    let appearance = GlassAppearance::default();
+    search_bar_with_appearance(
+        cx,
+        controller,
+        search,
+        generation,
+        controller.resolved_appearance(),
+    )
+}
+
+pub(crate) fn search_bar_with_appearance(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    search: &SearchUiState,
+    generation: u64,
+    resolved_appearance: ResolvedAppearance,
+) -> View {
+    let tokens = ProductTokens::resolve(resolved_appearance);
+    let appearance = GlassAppearance::for_appearance(resolved_appearance, false);
     let input = search.input.clone();
     let changed_ui = controller.clone();
     let submit = controller.dispatcher();
     let close = controller.dispatcher();
     let entry = TextField::new(input)
         .decoration(appearance.input())
+        .foreground(tokens.foreground)
+        .expect("valid search input foreground")
         .padding(6.0)
         .expect("valid field padding")
         .placeholder("Find…")
@@ -59,12 +82,12 @@ pub(crate) fn search_bar(
     let style = glass_icon_button_style(cx);
     let button = |icon, command| {
         let dispatcher = controller.dispatcher();
-        popup_icon_button(icon, style.clone()).on_activate(move |_| {
+        popup_icon_button_for(icon, style.clone(), resolved_appearance).on_activate(move |_| {
             dispatcher.dispatch(AppCommandRequest::popup(command, generation))
         })
     };
     let status = search.status.clone();
-    let status_foreground = cx.theme().button.normal.foreground;
+    let status_foreground = tokens.foreground;
     harbor_widget::view! {
         Portal::new().keyed(format!("session-search-{generation}")) => {
             Align::new(Alignment2D::TOP_RIGHT).insets(Insets::all(SEARCH_PANEL_INSET)) => {
@@ -98,13 +121,25 @@ pub(crate) fn search_bar(
 
 // Keep the IconButton hit box and focus behavior, but include its padding inside
 // the material so hover feedback covers the entire control, not just the glyph.
+#[cfg(test)]
 pub(crate) fn popup_icon_button(
     icon: LucideIcon,
+    style: harbor_widget::theme::ControlStyle,
+) -> InteractiveRegion {
+    popup_icon_button_for(icon, style, ResolvedAppearance::default())
+}
+
+pub(crate) fn popup_icon_button_for(
+    icon: LucideIcon,
     mut style: harbor_widget::theme::ControlStyle,
+    resolved_appearance: ResolvedAppearance,
 ) -> InteractiveRegion {
     let width = style.icon_size + style.horizontal_padding * 2.0;
     style.horizontal_padding = 0.0;
     style.radius = 12.0; // Match the search panel's outer corners.
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
     InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")
@@ -128,7 +163,8 @@ pub(crate) fn popup_icon_button(
             }
             // Use the palette's selected-row treatment rather than its faint
             // hover-only tint. This is a visual state, not a selected command.
-            let glass = GlassAppearance::command_palette_row(
+            let glass = GlassAppearance::command_palette_row_for(
+                resolved_appearance,
                 style.normal.foreground,
                 InteractionState {
                     selected: true,

@@ -1,6 +1,9 @@
 use std::time::Instant;
 
-use harbor_config::{Color, Osc52WritePolicy, Palette, RawKeybinding, RawKeybindings};
+use harbor_config::{
+    AccessibilityOverride, AppearanceMode, AppearanceSettings, Color, Osc52WritePolicy, Palette,
+    RawKeybinding, RawKeybindings,
+};
 use harbor_terminal::{
     Terminal, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
     TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
@@ -131,6 +134,11 @@ fn client_and_server_messages_round_trip_all_variants() {
         font_family: Some("Cascadia Mono".to_owned()),
         font_size: 16.0,
         palette: Palette::default(),
+        appearance: AppearanceSettings {
+            mode: AppearanceMode::Light,
+            reduced_transparency: AccessibilityOverride::Enabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        },
         osc52_write: Osc52WritePolicy::Confirm,
         raw_keybindings: RawKeybindings {
             entries,

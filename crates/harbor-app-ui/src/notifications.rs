@@ -1,6 +1,7 @@
 //! Harbor's floating configuration-notice presentation.
 
-use crate::appearance::{GlassAppearance, glass_icon_button_style};
+use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
+use harbor_app::workspace::ResolvedAppearance;
 use harbor_widget::{
     BorderRadius, NotificationCard, Portal, PositionAlignment,
     scene::primitive::Color,
@@ -8,10 +9,27 @@ use harbor_widget::{
 };
 
 /// Harbor's root escape, top-right placement and product presentation preset.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn configuration_notification(
     title: &'static str,
     message: String,
     top_offset: f32,
+    on_dismiss: impl Fn() + 'static,
+) -> impl Component {
+    configuration_notification_with_appearance(
+        title,
+        message,
+        top_offset,
+        ResolvedAppearance::default(),
+        on_dismiss,
+    )
+}
+
+pub(crate) fn configuration_notification_with_appearance(
+    title: &'static str,
+    message: String,
+    top_offset: f32,
+    resolved_appearance: ResolvedAppearance,
     on_dismiss: impl Fn() + 'static,
 ) -> impl Component {
     let notification = NotificationCard::new(message, on_dismiss)
@@ -19,20 +37,18 @@ pub(crate) fn configuration_notification(
         .max_lines(4)
         .close_alignment(PositionAlignment::Start);
     move |cx: &mut BuildCx| {
+        let tokens = ProductTokens::resolve(resolved_appearance);
         let appearance = GlassAppearance {
             radius: BorderRadius::all(6.0).unwrap(),
-            ..GlassAppearance::default()
+            ..GlassAppearance::for_appearance(resolved_appearance, false)
         };
         let card = notification
             .clone()
-            .detail_foreground(Color {
-                a: cx.theme().button.normal.foreground.a * 0.82,
-                ..cx.theme().button.normal.foreground
-            })
+            .detail_foreground(tokens.secondary)
             .expect("valid detail foreground")
             .style(
                 harbor_widget::widgets::notification_card::NotificationCardStyle {
-                    foreground: Some(cx.theme().button.normal.foreground),
+                    foreground: Some(tokens.foreground),
                     // The shared material owns the fill; an opaque card would hide its filter.
                     background: Some(Color::TRANSPARENT),
                     ..Default::default()

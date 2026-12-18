@@ -138,6 +138,8 @@ impl RemoteSessionCoordinator {
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui.publish_keybindings(resolved.keybindings);
         self.workspace_ui.publish_profiles(config.profiles.clone());
+        self.workspace_ui
+            .publish_appearance_config(config.appearance);
         self.config_diagnostics = map_config_diagnostics(&config.diagnostics);
         if notify && !config.diagnostics.is_empty() {
             let text = config
@@ -161,6 +163,13 @@ impl RemoteSessionCoordinator {
         self.workspace_ui
             .tabs()
             .update_presentation(logical_window_width(host.window()))
+    }
+
+    pub(crate) fn set_backdrop_available(&mut self, available: bool) {
+        if self.panes.set_backdrop_available(available) {
+            self.ipc
+                .send(&ClientMessage::SetBackdropAvailable(available));
+        }
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {

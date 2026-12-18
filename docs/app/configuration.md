@@ -34,7 +34,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 
 | Options | Accepted effect |
 | --- | --- |
-| `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
+| `appearance.*`, `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
 | `shell.program`, `shell.args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
@@ -106,9 +106,25 @@ OSC 7 interpretation is explicit Host policy, not parser-driven `chdir`. The Hos
 
 `Terminal::launch_provenance()` exposes the successful selected program, arguments and initial directory for the later save-flow implementation, including real legacy fallback facts rather than a display title. It remains unchanged after reloads, OSC updates and commands in the child. This is not a snapshot of the running shell's current process state.
 
+## Application appearance
+
+| Option | Type / values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `appearance.mode` | String: `"system"`, `"dark"`, `"light"`, `"high-contrast"` | `"system"` | `"system"` |
+| `appearance.reduced_transparency` | String `"system"` or boolean (`true` / `false`) | `"system"` | `"system"` |
+| `appearance.reduced_motion` | String `"system"` or boolean (`true` / `false`) | `"system"` | `"system"` |
+
+`[appearance]` controls built-in application chrome presets (`system` following Windows app mode and High Contrast, `dark` Glacier dark glass, `light` day-mode glass, and `high-contrast` opaque chrome) and accessibility fallbacks across the tab rail, command palette, search bar, confirmations, and window backdrop. `[appearance]` never accepts raw blur, refraction, or rim parameters, and it stays isolated from terminal palettes under [`[colors]`](#terminal-colors).
+
+When `mode`, `reduced_transparency`, or `reduced_motion` is `"system"`, Harbor reads the corresponding Windows preferences at startup and responds live to Windows `WM_SETTINGCHANGE` notifications (`AppsUseLightTheme`, `EnableTransparency`, `SPI_GETHIGHCONTRAST`, and `SPI_GETCLIENTAREAANIMATION`). When `high-contrast` or `reduced_transparency` is active, both the window compositor backdrop and in-window glass overlays fall back to opaque solid surfaces with clear borders and focus rings; when `reduced_motion` is active, decorative motion and caret blink transitions are suppressed.
+
+Effective appearance follows the precedence: Command Palette in-memory session override → `[appearance]` in `config.toml` → Windows system setting. Switching presets or toggles from the [Command Palette](commands.md#command-palette) updates the running window immediately without writing `config.toml`; reloading `config.toml` or restarting Harbor clears the temporary session override back to the persisted baseline.
+
+Invalid recognized `[appearance]` field values recover independently to `"system"` at startup and reject the entire candidate atomically on reload. Unknown keys inside `[appearance]` emit warnings and are ignored; a non-table `appearance` recovers all `[appearance]` defaults at startup and rejects live reloads.
+
 ## Terminal colors
 
-All color strings accept exactly `#RRGGBB` or `#RRGGBBAA`; six digits mean opaque. Omitted fields retain their built-in defaults. Colors configure terminal content, **not** application light/dark mode, tab chrome, search glass, or whole-window Acrylic tint.
+All color strings accept exactly `#RRGGBB` or `#RRGGBBAA`; six digits mean opaque. Omitted fields retain their built-in defaults. Colors configure terminal content, **not** application chrome light/dark presets (configured under [`[appearance]`](#application-appearance)).
 
 | Option | Type / range | Built-in default |
 | --- | --- | --- |

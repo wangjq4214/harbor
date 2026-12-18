@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harbor_config::{
-    Color, Osc52WritePolicy, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
-    ShellSettings,
+    AppearanceSettings, Color, Osc52WritePolicy, Palette, ProfileId, ProjectRecipe, RawKeybindings,
+    SessionProfile, ShellSettings,
 };
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
@@ -696,6 +696,7 @@ pub struct ConfigUpdateDto {
     pub font_family: Option<String>,
     pub font_size: f32,
     pub palette: Palette,
+    pub appearance: AppearanceSettings,
     pub osc52_write: Osc52WritePolicy,
     pub raw_keybindings: RawKeybindings,
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
