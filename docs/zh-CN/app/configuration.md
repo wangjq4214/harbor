@@ -34,7 +34,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 
 | 配置项 | 生效方式 |
 | --- | --- |
-| `history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
+| `appearance.*`、`history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
 | `shell.program`、`shell.args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
@@ -100,9 +100,25 @@ HARBOR_EXAMPLE = "literal value"
 
 关于 OSC 7：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），拒绝远程主机、UNC/设备路径、网络映射驱动器及重解析点（reparse point），也不对已完成解码的路径做二次百分号解码。
 
+## 应用外观
+
+| 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `appearance.mode` | 字符串：`"system"`、`"dark"`、`"light"`、`"high-contrast"` | `"system"` | `"system"` |
+| `appearance.reduced_transparency` | 字符串 `"system"` 或布尔值（`true` / `false`） | `"system"` | `"system"` |
+| `appearance.reduced_motion` | 字符串 `"system"` 或布尔值（`true` / `false`） | `"system"` | `"system"` |
+
+`[appearance]` 用于配置内置应用界面外观预设（`system` 跟随 Windows 浅/深色应用模式与高对比度、`dark` 冰川深色玻璃、`light` 浅色日间玻璃、`high-contrast` 不透明高对比度）以及标签栏、命令面板、搜索栏、确认浮层和窗口背景的无障碍回退策略。`[appearance]` 不暴露模糊半径、折射率或边缘着色器等底层参数，且与[`[colors]`](#终端配色) 终端内容配色保持独立。
+
+当 `mode`、`reduced_transparency` 或 `reduced_motion` 设为 `"system"` 时，Harbor 在启动时查询 Windows 系统设置并在收到 `WM_SETTINGCHANGE` 通知时即时响应变化（`AppsUseLightTheme`、`EnableTransparency`、`SPI_GETHIGHCONTRAST` 与 `SPI_GETCLIENTAREAANIMATION`）。当启用 `high-contrast` 或 `reduced_transparency` 时，整窗系统合成器背景与窗口内玻璃浮层均会降级为高对比/不透明纯色表面并保留清晰边框与焦点环；当启用 `reduced_motion` 时，抑制装饰性动效与光标闪烁等视觉过渡。
+
+生效外观按以下优先级解析：[命令面板](commands.md#命令面板)会话级内存覆盖 → `config.toml` 中的 `[appearance]` 配置 → Windows 系统偏好。通过命令面板切换外观或无障碍开关仅立即作用于当前运行窗口，**不会改写 `config.toml`**；触发配置热重载或重启客户端后会清除临时覆盖并恢复配置文件基准。
+
+已识别的 `[appearance]` 字段出现无效值时，启动阶段按字段独立恢复为 `"system"`，热重载阶段整份拒绝候选配置。`[appearance]` 内部的未知键会发出警告并被忽略；若 `appearance` 本身不是表结构，则在启动阶段恢复整节默认值，在热重载阶段整份拒绝。
+
 ## 终端配色
 
-所有颜色字符串均须为 `#RRGGBB` 或 `#RRGGBBAA`（6 位默认不透明）。省略的字段保持内置默认。终端配色仅作用于终端内容区，**不改变**应用浅/深色外观、标签栏、搜索玻璃面板或整窗 Acrylic 底色。
+所有颜色字符串均须为 `#RRGGBB` 或 `#RRGGBBAA`（6 位默认不透明）。省略的字段保持内置默认。终端配色仅作用于终端内容区，**不改变**应用界面浅/深色预设（应用预设请通过 [`[appearance]`](#应用外观) 配置）。
 
 | 选项 | 类型 / 范围 | 内置默认值 |
 | --- | --- | --- |

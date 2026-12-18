@@ -1,6 +1,6 @@
 # Application Appearance Presets and Accessibility Fallbacks
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-18
 **Related:** [ADR 0026](./0026-unified-window-backdrop-tint-chain.md), [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md)
 

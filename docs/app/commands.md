@@ -40,6 +40,13 @@ other layouts.
 | `app.select-tab-7` | Ctrl+7 | Select position 7 if present |
 | `app.select-tab-8` | Ctrl+8 | Select position 8 if present |
 | `app.select-tab-9` | Ctrl+9 | Select position 9, not last |
+| `app.appearance-system` | None | Use system appearance preset as a temporary session override |
+| `app.appearance-dark` | None | Switch application appearance to Dark preset (session override) |
+| `app.appearance-light` | None | Switch application appearance to Light preset (session override) |
+| `app.appearance-high-contrast` | None | Switch application appearance to High contrast preset (session override) |
+| `app.appearance-toggle-reduced-transparency` | None | Toggle reduced-transparency solid-surface fallback for the running session |
+| `app.appearance-toggle-reduced-motion` | None | Toggle reduced-motion fallback for the running session |
+| `app.appearance-reset` | None | Clear any session appearance override and restore the `[appearance]` config baseline |
 | `terminal.copy` | Ctrl+Shift+C | Copy selection, or empty text without one; clear selection |
 | `terminal.copy-or-interrupt` | Ctrl+C | Copy nonempty selection; otherwise pass through to child |
 | `terminal.paste` | Ctrl+V | Host clipboard paste and applicable multiline confirmation |
@@ -59,7 +66,7 @@ Search commands consume their shortcuts even if no search or match is available;
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Application appearance switching is not delivered. See [pane workspaces](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Appearance commands apply an immediate **in-memory session override** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears the session override back to `[appearance]`. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
 
 Type a **case-insensitive substring** of a display label or stable command ID (not fuzzy matching). An empty query exposes the catalog; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 

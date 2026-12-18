@@ -845,15 +845,9 @@ fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_wid
     let _pixels = render(&device, &queue, &mut runtime, viewport, format);
 }
 
-fn capture_quick_save(
-    stage: &str,
-    scale: f32,
-    format: wgpu::TextureFormat,
-    viewport: &Viewport,
-    pixels: &[u8],
-) {
+fn capture_ppm(env_var: &str, filename: String, viewport: &Viewport, pixels: &[u8]) {
     // Opt-in, synthetic visual evidence; no captured terminal/user content.
-    let Some(directory) = std::env::var_os("HARBOR_QUICK_SAVE_CAPTURE_DIR") else {
+    let Some(directory) = std::env::var_os(env_var) else {
         return;
     };
     let directory = std::path::PathBuf::from(directory);
@@ -863,11 +857,22 @@ fn capture_quick_save(
     for bgra in pixels.as_chunks::<4>().0 {
         ppm.extend_from_slice(&[bgra[2], bgra[1], bgra[0]]);
     }
-    std::fs::write(
-        directory.join(format!("{stage}-{scale}-{format:?}.ppm")),
-        ppm,
-    )
-    .unwrap();
+    std::fs::write(directory.join(filename), ppm).unwrap();
+}
+
+fn capture_quick_save(
+    stage: &str,
+    scale: f32,
+    format: wgpu::TextureFormat,
+    viewport: &Viewport,
+    pixels: &[u8],
+) {
+    capture_ppm(
+        "HARBOR_QUICK_SAVE_CAPTURE_DIR",
+        format!("{stage}-{scale}-{format:?}.ppm"),
+        viewport,
+        pixels,
+    );
 }
 
 #[test]
@@ -922,28 +927,46 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
             let (generation, focus) = controller
                 .open_confirmation(ConfirmationRequest::paste(2, "echo hello\nworld".into()));
             runtime.request_focus(&focus);
-            runtime.update(Instant::now());
 
-            let delta = runtime.pending_delta().unwrap();
-            let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-            let has_glass = items
-                .iter()
-                .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. }));
-            if matches!(label, "dark" | "light") {
-                assert!(
-                    has_glass,
-                    "{label} at {scale}x should render glass material"
+            let mut captured_states = Vec::new();
+            for (state_label, active) in [("active", true), ("inactive", false)] {
+                controller.set_window_active(active);
+                runtime.update(Instant::now());
+
+                let delta = runtime.pending_delta().unwrap();
+                let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+                let has_glass = items
+                    .iter()
+                    .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. }));
+                if active {
+                    if matches!(label, "dark" | "light") {
+                        assert!(
+                            has_glass,
+                            "{label} ({state_label}) at {scale}x should render glass material"
+                        );
+                    } else {
+                        assert!(
+                            !has_glass,
+                            "{label} ({state_label}) at {scale}x should degrade glass to opaque solid surface"
+                        );
+                    }
+                }
+                let pixels = render(&device, &queue, &mut runtime, viewport.clone(), format);
+                assert_eq!(
+                    pixels.len(),
+                    (viewport.physical_size.0 * viewport.physical_size.1 * 4) as usize
                 );
-            } else {
-                assert!(
-                    !has_glass,
-                    "{label} at {scale}x should degrade glass to opaque solid surface"
+                capture_ppm(
+                    "HARBOR_APPEARANCE_CAPTURE_DIR",
+                    format!("{label}-{state_label}-{scale}x.ppm"),
+                    &viewport,
+                    &pixels,
                 );
+                captured_states.push(pixels);
             }
-            let pixels = render(&device, &queue, &mut runtime, viewport.clone(), format);
-            assert_eq!(
-                pixels.len(),
-                (viewport.physical_size.0 * viewport.physical_size.1 * 4) as usize
+            assert_ne!(
+                captured_states[0], captured_states[1],
+                "{label} at {scale}x active vs inactive chrome should be visually distinguishable"
             );
             assert!(controller.close_confirmation(generation));
         }
