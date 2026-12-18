@@ -39,18 +39,8 @@ const fn neutral_white(a: f32) -> Color {
     Color { a, ..Color::WHITE }
 }
 
-const fn srgb_channel(c: f32) -> f32 {
-    // Kept as a compile-time approximation where const is needed; runtime helpers use exact srgb.
-    c
-}
-
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
-    Color {
-        r: srgb_channel(r),
-        g: srgb_channel(g),
-        b: srgb_channel(b),
-        a: 1.0,
-    }
+    Color { r, g, b, a: 1.0 }
 }
 
 const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
@@ -334,6 +324,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         theme.button.normal_backdrop = None;
         theme.button.selected_backdrop = None;
         theme.button.hovered_backdrop = None;
+        theme.button.pressed_backdrop = None;
         theme.button.disabled = colors(
             if is_light {
                 rgb(0.78, 0.80, 0.84)
@@ -396,6 +387,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             normal_backdrop: None,
             selected_backdrop: None,
             hovered_backdrop: None,
+            pressed_backdrop: None,
             focus_ring: tokens.focus_ring,
             pressed_feedback: !appearance.reduced_motion,
             ..theme.icon_button

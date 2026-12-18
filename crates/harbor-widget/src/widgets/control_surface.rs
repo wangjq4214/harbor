@@ -72,6 +72,14 @@ impl ControlSurface {
             self.style.selected_backdrop
         } else if state.disabled {
             None
+        } else if state.pressed && self.style.pressed_feedback {
+            self.style.pressed_backdrop.or_else(|| {
+                if state.hovered {
+                    self.style.hovered_backdrop.or(self.style.normal_backdrop)
+                } else {
+                    self.style.normal_backdrop
+                }
+            })
         } else if state.hovered {
             self.style.hovered_backdrop.or(self.style.normal_backdrop)
         } else {
@@ -270,6 +278,72 @@ mod tests {
             })
             .collect();
         assert_eq!(hovered_sigmas, vec![1.5]);
+    }
+
+    #[test]
+    fn pressed_backdrop_overrides_hover_and_respects_pressed_feedback() {
+        use crate::{BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction};
+        let material = BackdropMaterial::new(
+            4.0,
+            -0.1,
+            BackdropTone {
+                offset: 0.0,
+                slope: 1.0,
+                quadratic: 0.0,
+                saturation: 1.02,
+            },
+            BackdropRim {
+                highlight: 0.3,
+                shade: 0.22,
+            },
+        )
+        .unwrap();
+        let hover = ControlBackdrop::new(2.0, EdgeRefraction::default(), material).unwrap();
+        let pressed = ControlBackdrop::new(6.0, EdgeRefraction::default(), material).unwrap();
+        let mut style = crate::Theme::default().button;
+        style.hovered_backdrop = Some(hover);
+        style.pressed_backdrop = Some(pressed);
+        let rect = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(40.0, 32.0));
+        let runtime = crate::runtime::Runtime::new();
+        let metrics = runtime.text_metrics();
+
+        let sigma_for = |style: ControlStyle, state: InteractionState| {
+            ControlSurface {
+                style,
+                centered: true,
+            }
+            .paint(PaintPhase::BeforeChildren, rect, state, metrics)
+            .into_iter()
+            .find_map(|p| match p {
+                Primitive::BackdropMaterial { sigma, .. } => Some(sigma),
+                _ => None,
+            })
+        };
+
+        assert_eq!(
+            sigma_for(
+                style.clone(),
+                InteractionState {
+                    hovered: true,
+                    pressed: true,
+                    ..Default::default()
+                }
+            ),
+            Some(6.0)
+        );
+        let mut reduced = style;
+        reduced.pressed_feedback = false;
+        assert_eq!(
+            sigma_for(
+                reduced,
+                InteractionState {
+                    hovered: true,
+                    pressed: true,
+                    ..Default::default()
+                }
+            ),
+            Some(2.0)
+        );
     }
 
     #[test]

@@ -5,21 +5,17 @@ use std::time::Instant;
 use crate::appearance::design_system::{self as design, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
-    tab_drag::{TabDragVisual, TabDropTarget},
+    tab_drag::{TAB_DRAG_THRESHOLD_DP, TabDragVisual, TabDropTarget},
     tab_manager::{CommandStatus, RailItem, TabGroupId, TabGroupSnapshot, TabSnapshot},
     tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, Border, BorderRadius, BoxDecoration, ClipBehavior, Column,
-    ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
-    DecoratedBox, Dispatcher, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
-    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, PointerListener, Row,
-    ScrollView, Separator, SizedBox, Stack,
-    input::{
-        event::{PointerButton, PointerPhase},
-        event_ctx::EventHandled,
-    },
+    Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
+    Dispatcher, DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
+    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, Row, ScrollView, Separator,
+    SizedBox, Stack,
     layout::{Point, Rect, Size},
     scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
@@ -221,37 +217,43 @@ fn group_section(
     let compact = presentation == RailPresentation::Compact;
     let indent = if compact { 4.0 } else { 10.0 };
 
+    let header = group_header_row(
+        cx,
+        group,
+        any_unread,
+        any_active,
+        rolled_status,
+        presentation,
+        drag_visual,
+        controller,
+        dispatcher.clone(),
+        tokens,
+    );
     harbor_widget::view! {
-        Column::with_options(FlexOptions {
-            gap: 2.0,
-            cross_axis_alignment: CrossAxisAlignment::Stretch,
-            ..Default::default()
-        })
-        .expect("valid group column")
-        .keyed(format!("tab-group-section-{}", group.id)) => {
-            group_header_row(
-                cx,
-                group,
-                any_unread,
-                any_active,
-                rolled_status,
-                presentation,
-                drag_visual,
-                controller,
-                dispatcher.clone(),
-                tokens,
-            );
-            if !group.collapsed {
-                for member in members {
-                    Padding::new(Insets {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: indent,
-                    })
-                    .expect("valid indent")
-                    .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
-                        tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
+        Disclosure::new("")
+            .header(header)
+            .open(!group.collapsed)
+            .gap(2.0)
+            .expect("valid group column gap")
+            .keyed(format!("tab-group-section-{}", group.id)) => {
+            if !members.is_empty() {
+                Column::with_options(FlexOptions {
+                    gap: 2.0,
+                    cross_axis_alignment: CrossAxisAlignment::Stretch,
+                    ..Default::default()
+                })
+                .expect("valid group members column") => {
+                    for member in members {
+                        Padding::new(Insets {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: indent,
+                        })
+                        .expect("valid indent")
+                        .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
+                            tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
+                        }
                     }
                 }
             }
@@ -501,108 +503,49 @@ fn rail_drag_listener(
     controller: TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     accent_color: Color,
-) -> PointerListener {
-    let pointer_controller = controller.clone();
+) -> DragRecognizer {
+    let press_controller = controller.clone();
+    let move_controller = controller.clone();
+    let end_controller = controller.clone();
+    let cancel_controller = controller.clone();
     let paint_controller = controller;
-    PointerListener::new()
-        .on_pointer(move |pointer, ctx, _rect| {
-            let drag = pointer_controller.drag();
-            match pointer.phase {
-                PointerPhase::Down
-                    if pointer.button == PointerButton::Left && !ctx.is_capture_phase() =>
-                {
-                    if drag.take_captured_pointer(pointer.pointer_id) {
-                        ctx.release_pointer(pointer.pointer_id);
-                    }
-                    EventHandled::Ignored
+    DragRecognizer::new()
+        .threshold(TAB_DRAG_THRESHOLD_DP)
+        .expect("valid tab drag threshold")
+        .on_press(move |origin| {
+            let state = press_controller.state().read().clone();
+            let drag = press_controller.drag();
+            if let Some((tab_id, tab_rect, is_ungrouped)) = drag.tab_at_point(origin, &state) {
+                let in_close_zone = state.presentation == RailPresentation::Expanded
+                    && origin.x >= tab_rect.max.x - 28.0;
+                if !in_close_zone {
+                    drag.begin_press(0, tab_id, is_ungrouped, origin);
+                    return true;
                 }
-                PointerPhase::Down
-                    if pointer.button == PointerButton::Left && ctx.is_capture_phase() =>
-                {
-                    let state = pointer_controller.state().read().clone();
-                    if let Some((tab_id, tab_rect, is_ungrouped)) =
-                        drag.tab_at_point(pointer.position, &state)
-                    {
-                        let in_close_zone = state.presentation == RailPresentation::Expanded
-                            && pointer.position.x >= tab_rect.max.x - 28.0;
-                        if !in_close_zone {
-                            drag.begin_press(
-                                pointer.pointer_id,
-                                tab_id,
-                                is_ungrouped,
-                                pointer.position,
-                            );
-                        }
-                    }
-                    EventHandled::Ignored
-                }
-                PointerPhase::Move => {
-                    if drag.has_press(pointer.pointer_id) {
-                        let state = pointer_controller.state().read().clone();
-                        let was_dragging = drag.is_dragging();
-                        let _ = drag.update_move(
-                            pointer.pointer_id,
-                            pointer.position,
-                            &state,
-                            Instant::now(),
-                        );
-                        if drag.is_dragging() {
-                            if !was_dragging {
-                                drag.set_captured_pointer(pointer.pointer_id);
-                                ctx.capture_pointer(pointer.pointer_id);
-                            }
-                            ctx.invalidate_paint();
-                            return EventHandled::Handled;
-                        }
-                    }
-                    EventHandled::Ignored
-                }
-                PointerPhase::Up if pointer.button == PointerButton::Left => {
-                    if drag.is_dragging_pointer(pointer.pointer_id) {
-                        let state = pointer_controller.state().read().clone();
-                        let cmd = drag.finish_release(
-                            pointer.pointer_id,
-                            pointer.position,
-                            &state,
-                            Instant::now(),
-                        );
-                        ctx.release_pointer(pointer.pointer_id);
-                        ctx.invalidate_paint();
-                        if let Some(cmd) = cmd {
-                            dispatcher.dispatch(AppCommandRequest {
-                                command: AppCommand::Group(cmd),
-                                focus: TabFocusPolicy::PreserveRail,
-                                source: CommandSource::Direct,
-                            });
-                        }
-                        EventHandled::Handled
-                    } else {
-                        if drag.has_press(pointer.pointer_id) {
-                            drag.cancel();
-                        }
-                        if drag.take_captured_pointer(pointer.pointer_id) {
-                            ctx.release_pointer(pointer.pointer_id);
-                            ctx.invalidate_paint();
-                            return EventHandled::Handled;
-                        }
-                        EventHandled::Ignored
-                    }
-                }
-                PointerPhase::Cancel => {
-                    let captured = drag.take_captured_pointer(pointer.pointer_id);
-                    if drag.has_press(pointer.pointer_id) || captured {
-                        let was_active = drag.cancel();
-                        ctx.release_pointer(pointer.pointer_id);
-                        if was_active || captured {
-                            ctx.invalidate_paint();
-                        }
-                        EventHandled::Handled
-                    } else {
-                        EventHandled::Ignored
-                    }
-                }
-                _ => EventHandled::Ignored,
             }
+            false
+        })
+        .on_move(move |pos| {
+            let state = move_controller.state().read().clone();
+            let _ = move_controller
+                .drag()
+                .update_move(0, pos, &state, Instant::now());
+        })
+        .on_end(move |pos| {
+            let state = end_controller.state().read().clone();
+            if let Some(cmd) = end_controller
+                .drag()
+                .finish_release(0, pos, &state, Instant::now())
+            {
+                dispatcher.dispatch(AppCommandRequest {
+                    command: AppCommand::Group(cmd),
+                    focus: TabFocusPolicy::PreserveRail,
+                    source: CommandSource::Direct,
+                });
+            }
+        })
+        .on_cancel(move || {
+            cancel_controller.drag().cancel();
         })
         .paint_after_children(move |rect, _metrics| {
             let Some(visual) = *paint_controller.drag().visual().read() else {
@@ -763,31 +706,18 @@ fn command_status_badge(
     status: CommandStatus,
     base_foreground: Color,
     tokens: &ProductTokens,
-) -> View {
+) -> Badge {
     let fg = command_status_color(status, base_foreground, tokens);
-    let mut decoration = BoxDecoration::new()
-        .try_color(Color { a: 0.14, ..fg })
-        .expect("valid status badge color")
-        .border_radius(BorderRadius::all(4.0).expect("valid status badge radius"));
-    if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
-        decoration = decoration
-            .border(Border::all(fg, 1.0).expect("valid high-contrast status badge border"));
-    }
-    let label = match status {
-        CommandStatus::Running => Some("…".to_owned()),
-        CommandStatus::Finished(Some(0)) => None,
-        CommandStatus::Finished(Some(code)) => Some(code.to_string()),
-        CommandStatus::Finished(None) => Some("•".to_owned()),
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
+    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid status badge style");
+    let badge = match status {
+        CommandStatus::Running => Badge::text("…"),
+        CommandStatus::Finished(Some(0)) => Badge::icon(LucideIcon::Check),
+        CommandStatus::Finished(Some(code)) => Badge::text(code.to_string()),
+        CommandStatus::Finished(None) => Badge::text("•"),
     };
-    harbor_widget::view! {
-        DecoratedBox::new(decoration) => {
-            Padding::new(Insets { top: 1.0, right: 4.0, bottom: 1.0, left: 4.0 }) => {
-                if let Some(text) = label {
-                    TextLabel::new(text).foreground(fg).expect("valid status badge color");
-                } else {
-                    Icon::new(LucideIcon::Check).size(12.0).expect("valid status icon size").foreground(fg).expect("valid status badge color");
-                }
-            }
-        }
-    }
+    badge
+        .decoration(decoration)
+        .foreground(fg)
+        .expect("valid status badge color")
 }

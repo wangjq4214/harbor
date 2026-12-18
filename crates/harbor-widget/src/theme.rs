@@ -132,6 +132,9 @@ pub struct ControlStyle {
     pub selected_backdrop: Option<ControlBackdrop>,
     /// Optional native glass behind an enabled, hovered, unselected surface.
     pub hovered_backdrop: Option<ControlBackdrop>,
+    /// Optional native glass behind an enabled, pressed, unselected surface.
+    /// Falls back to `hovered_backdrop` when hovered, or `normal_backdrop` otherwise.
+    pub pressed_backdrop: Option<ControlBackdrop>,
     /// When false, state resolution retains selection/hover/idle colors while pressed.
     /// This changes appearance only, not activation, capture, focus or disabled behavior.
     pub pressed_feedback: bool,
@@ -366,6 +369,7 @@ impl Default for Theme {
             normal_backdrop: None,
             selected_backdrop: None,
             hovered_backdrop: None,
+            pressed_backdrop: None,
             pressed_feedback: true,
             hovered: ControlColors {
                 background: Color {

@@ -323,25 +323,17 @@ fn render_popup_with_appearance(
 
 /// Main-window root styling without attaching widget children by hand.
 pub fn root_padding(backdrop_available: bool, fallback_rgb: [f32; 3]) -> Padding {
-    // Product/native colors are sRGB; widget colors feed a linear-light shader.
-    let fallback = fallback_rgb.map(|channel| {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    });
     if backdrop_available {
         Padding::all(4.0).unwrap()
     } else {
         Padding::all(4.0)
             .unwrap()
-            .background(Color {
-                r: fallback[0],
-                g: fallback[1],
-                b: fallback[2],
-                a: 1.0,
-            })
+            .background(Color::from_srgb(
+                fallback_rgb[0],
+                fallback_rgb[1],
+                fallback_rgb[2],
+                1.0,
+            ))
             .expect("finite background")
     }
 }

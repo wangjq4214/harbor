@@ -34,6 +34,29 @@ impl KeyChord {
     pub const fn modifiers(&self) -> Modifiers {
         self.modifiers
     }
+
+    /// Formats this chord into ordered display parts (`Ctrl`, `Shift`, `Alt`, `Win`, key).
+    pub fn display_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.modifiers.ctrl {
+            parts.push("Ctrl".to_owned());
+        }
+        if self.modifiers.shift {
+            parts.push("Shift".to_owned());
+        }
+        if self.modifiers.alt {
+            parts.push("Alt".to_owned());
+        }
+        if self.modifiers.meta {
+            parts.push("Win".to_owned());
+        }
+        parts.push(match self.key {
+            Key::Character(ch) => ch.to_uppercase().to_string(),
+            Key::NumpadCharacter(ch) => format!("Num {}", ch.to_uppercase()),
+            key => format!("{key:?}"),
+        });
+        parts
+    }
 }
 
 /// Maps key chords to typed action values for one descendant subtree.
@@ -111,5 +134,35 @@ impl<A: Clone + 'static> ActionProviderView for ShortcutMap<A> {
             .iter()
             .find(|(binding, _)| *binding == chord)
             .map(|(_, action)| Box::new(action.clone()) as Box<dyn Any>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_chord_display_parts_formats_modifiers_and_normalized_key() {
+        let chord = KeyChord::new(
+            Key::Character('p'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                alt: false,
+                meta: false,
+            },
+        );
+        assert_eq!(chord.display_parts(), vec!["Ctrl", "Shift", "P"]);
+
+        let win_enter = KeyChord::new(
+            Key::Enter,
+            Modifiers {
+                ctrl: false,
+                shift: false,
+                alt: true,
+                meta: true,
+            },
+        );
+        assert_eq!(win_enter.display_parts(), vec!["Alt", "Win", "Enter"]);
     }
 }

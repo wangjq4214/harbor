@@ -1,6 +1,6 @@
-//! In-window session search bar popup presentation and shared translucent popup icon button.
+//! In-window session search bar popup presentation.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
+use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     workspace::{
@@ -9,9 +9,8 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Align, Alignment2D, BorderRadius, ComponentExt as _, CrossAxisAlignment, Expanded, FlexOptions,
-    Icon, Insets, InteractionState, InteractiveRegion, LucideIcon, Portal, Row, SizedBox,
-    TextField,
+    Align, Alignment2D, ComponentExt as _, CrossAxisAlignment, Expanded, FlexOptions, IconButton,
+    Insets, LucideIcon, Portal, Row, SizedBox, TextField,
     view::{BuildCx, View},
     widgets::padding::Padding,
 };
@@ -79,12 +78,13 @@ pub(crate) fn search_bar_with_appearance(
                 generation,
             ))
         });
-    let style = glass_icon_button_style(cx);
-    let button = |icon, command| {
+    let style = popup_icon_button_style(cx, resolved_appearance);
+    let button = |icon, label, command| {
         let dispatcher = controller.dispatcher();
-        popup_icon_button_for(icon, style.clone(), resolved_appearance).on_activate(move |_| {
-            dispatcher.dispatch(AppCommandRequest::popup(command, generation))
-        })
+        IconButton::new(icon, label)
+            .style(style.clone())
+            .expect("valid popup icon button style")
+            .on_click(move |_| dispatcher.dispatch(AppCommandRequest::popup(command, generation)))
     };
     let status = search.status.clone();
     let status_foreground = tokens.foreground;
@@ -107,9 +107,9 @@ pub(crate) fn search_bar_with_appearance(
                                         .expect("valid color")
                                         .ellipsis();
                                 }
-                                button(LucideIcon::ChevronUp, AppCommand::SearchPrevious);
-                                button(LucideIcon::ChevronDown, AppCommand::SearchNext);
-                                button(LucideIcon::X, AppCommand::SearchClose);
+                                button(LucideIcon::ChevronUp, "Previous match", AppCommand::SearchPrevious);
+                                button(LucideIcon::ChevronDown, "Next match", AppCommand::SearchNext);
+                                button(LucideIcon::X, "Close search", AppCommand::SearchClose);
                             }
                         }
                     }
@@ -117,68 +117,4 @@ pub(crate) fn search_bar_with_appearance(
             }
         }
     }
-}
-
-// Keep the IconButton hit box and focus behavior, but include its padding inside
-// the material so hover feedback covers the entire control, not just the glyph.
-#[cfg(test)]
-pub(crate) fn popup_icon_button(
-    icon: LucideIcon,
-    style: harbor_widget::theme::ControlStyle,
-) -> InteractiveRegion {
-    popup_icon_button_for(icon, style, ResolvedAppearance::default())
-}
-
-pub(crate) fn popup_icon_button_for(
-    icon: LucideIcon,
-    mut style: harbor_widget::theme::ControlStyle,
-    resolved_appearance: ResolvedAppearance,
-) -> InteractiveRegion {
-    let width = style.icon_size + style.horizontal_padding * 2.0;
-    style.horizontal_padding = 0.0;
-    style.radius = 12.0; // Match the search panel's outer corners.
-    style.normal_backdrop = None;
-    style.selected_backdrop = None;
-    style.hovered_backdrop = None;
-    InteractiveRegion::new()
-        .style(style.clone())
-        .expect("valid control style")
-        .child_with(move |_cx, state| {
-            // Center Icon's fixed-size artwork in the actual control allocation.
-            // A shorter parent (e.g. a palette field) must not squeeze the glyph
-            // with padding computed from the search button's 32dp minimum.
-            let content = harbor_widget::view! {
-                SizedBox::width(width) => {
-                    harbor_widget::ConstrainedBox::new().min_height(style.min_height) => {
-                        Icon::new(icon)
-                            .size(style.icon_size)
-                            .expect("valid icon size")
-                            .foreground(style.resolve_state(&state).foreground)
-                            .expect("valid color");
-                    }
-                }
-            };
-            if state.disabled || !(state.hovered || state.pressed) {
-                return content;
-            }
-            // Use the palette's selected-row treatment rather than its faint
-            // hover-only tint. This is a visual state, not a selected command.
-            let glass = GlassAppearance::command_palette_row_for(
-                resolved_appearance,
-                style.normal.foreground,
-                InteractionState {
-                    selected: true,
-                    ..state
-                },
-            )
-            .unwrap();
-            let panel = GlassAppearance {
-                radius: BorderRadius::all(style.radius).unwrap(),
-                ..glass
-            }
-            .glass_panel();
-            harbor_widget::view! {
-                panel => { content; }
-            }
-        })
 }

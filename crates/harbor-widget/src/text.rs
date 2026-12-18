@@ -208,6 +208,137 @@ pub(crate) fn text_metrics_equal(left: &TextMetrics, right: &TextMetrics) -> boo
         && left.strikethrough_thickness.to_bits() == right.strikethrough_thickness.to_bits()
 }
 
+// ── Shared Glyph Advance & Line Wrapping Helpers ────────────────────────────
+
+/// One visual row produced by width-constrained line wrapping.
+///
+/// Wrapped continuation rows keep `line_number == None` so a gutter stays
+/// blank without incrementing the 1-based logical line counter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrappedLineRow {
+    pub line_number: Option<usize>,
+    pub text: String,
+}
+
+/// Cached per-character horizontal glyph advances measured from the UI font.
+#[derive(Clone, Debug)]
+pub struct GlyphAdvanceTable {
+    ascii: [Option<f32>; 128],
+    non_ascii: std::collections::HashMap<char, f32>,
+    fallback: f32,
+    max_digit_width: f32,
+}
+
+impl GlyphAdvanceTable {
+    /// Measures unique characters across `lines`, sanitizing non-finite or
+    /// negative advances to `fallback`.
+    pub fn measure(lines: &[String], fallback: f32, advance: &mut dyn FnMut(char) -> f32) -> Self {
+        let fallback = if fallback.is_finite() && fallback > 0.0 {
+            fallback
+        } else {
+            1.0
+        };
+        let sanitize = |value: f32| {
+            if value.is_finite() && value >= 0.0 {
+                value
+            } else {
+                fallback
+            }
+        };
+        let mut ascii = [None; 128];
+        let mut max_digit_width = 0.0f32;
+        for digit in '0'..='9' {
+            let width = sanitize(advance(digit));
+            ascii[digit as usize] = Some(width);
+            max_digit_width = max_digit_width.max(width);
+        }
+        if max_digit_width <= 0.0 {
+            max_digit_width = fallback;
+        }
+        let mut non_ascii = std::collections::HashMap::new();
+        for line in lines {
+            for ch in line.chars() {
+                if ch.is_ascii() {
+                    let slot = &mut ascii[ch as usize];
+                    if slot.is_none() {
+                        *slot = Some(sanitize(advance(ch)));
+                    }
+                } else {
+                    non_ascii.entry(ch).or_insert_with(|| sanitize(advance(ch)));
+                }
+            }
+        }
+        Self {
+            ascii,
+            non_ascii,
+            fallback,
+            max_digit_width,
+        }
+    }
+
+    pub fn max_digit_width(&self) -> f32 {
+        self.max_digit_width
+    }
+
+    pub fn width_of(&self, ch: char) -> f32 {
+        if ch.is_ascii() {
+            self.ascii[ch as usize].unwrap_or(self.fallback)
+        } else {
+            self.non_ascii.get(&ch).copied().unwrap_or(self.fallback)
+        }
+    }
+
+    pub fn text_width(&self, text: &str) -> f32 {
+        text.chars().map(|ch| self.width_of(ch)).sum()
+    }
+}
+
+/// Soft-wraps logical `lines` into visual [`WrappedLineRow`] entries bounded by
+/// `max_width` using measured character advances. Zero-width combining marks
+/// remain attached to their base glyph, and oversized single glyphs do not
+/// produce empty continuation rows.
+pub fn wrap_lines_to_width(
+    lines: &[String],
+    max_width: f32,
+    mut char_width: impl FnMut(char) -> f32,
+) -> Vec<WrappedLineRow> {
+    let max_width = if max_width.is_finite() {
+        max_width.max(0.0)
+    } else {
+        f32::INFINITY
+    };
+    let mut rows = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let logical_line = index + 1;
+        let mut is_first = true;
+        let mut current_line = String::new();
+        let mut current_width = 0.0f32;
+        for ch in line.chars() {
+            let measured = char_width(ch);
+            let ch_width = if measured.is_finite() && measured > 0.0 {
+                measured
+            } else {
+                0.0
+            };
+            if ch_width > 0.0 && current_width + ch_width > max_width && !current_line.is_empty() {
+                rows.push(WrappedLineRow {
+                    line_number: is_first.then_some(logical_line),
+                    text: std::mem::take(&mut current_line),
+                });
+                is_first = false;
+                current_width = 0.0;
+            }
+            current_line.push(ch);
+            current_width += ch_width;
+        }
+        rows.push(WrappedLineRow {
+            line_number: is_first.then_some(logical_line),
+            text: current_line,
+        });
+    }
+    rows
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

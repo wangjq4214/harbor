@@ -13,8 +13,8 @@ pub(super) fn ctrl() -> Modifiers {
     }
 }
 use super::*;
-use crate::appearance::{GlassAppearance, glass_icon_button_style};
-use crate::search_bar::{popup_icon_button, search_bar};
+use crate::appearance::{GlassAppearance, popup_icon_button_style};
+use crate::search_bar::search_bar;
 use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
 use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
@@ -197,11 +197,16 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
                 let alpha = items
                     .iter()
                     .find_map(|item| match item.primitive {
-                        Primitive::RoundedQuad {
+                        Primitive::Quad {
                             rect: surface,
                             color,
                             ..
-                        } if surface == rect => Some(color.a),
+                        }
+                        | Primitive::RoundedQuad {
+                            rect: surface,
+                            color,
+                            ..
+                        } if surface == rect && color.a > 0.0 => Some(color.a),
                         _ => None,
                     })
                     .expect("glass has a translucent surface");

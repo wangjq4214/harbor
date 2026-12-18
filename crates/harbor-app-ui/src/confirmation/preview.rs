@@ -1,163 +1,32 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
-use harbor_widget::ScrollController;
-use harbor_widget::layout::{BoxConstraints, Point, Rect, Size};
+#[cfg(test)]
+use harbor_widget::layout::Point;
+use harbor_widget::layout::{BoxConstraints, Rect, Size};
 use harbor_widget::scene::primitive::{Color, Primitive};
-use harbor_widget::text::TextMetrics;
+#[cfg(test)]
+use harbor_widget::text::wrap_lines_to_width;
+use harbor_widget::text::{TextMetrics, WrappedLineRow};
 use harbor_widget::view::{BuildCx, Component, PrimitiveLeaf, View};
+use harbor_widget::{LineNumberedTextView, ScrollController};
 
 /// One visual row inside the in-window confirmation preview.
-///
-/// Wrapped continuation rows keep `line_number == None` so the left gutter
-/// stays blank without incrementing the 1-based logical line counter.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreviewRow {
-    pub line_number: Option<usize>,
-    pub text: String,
-}
+#[cfg_attr(not(test), allow(dead_code))]
+pub type PreviewRow = WrappedLineRow;
 
+#[cfg(test)]
 pub(crate) fn wrap_escaped_lines_to_width(
     escaped_lines: &[String],
     max_width: f32,
-    mut char_width: impl FnMut(char) -> f32,
+    char_width: impl FnMut(char) -> f32,
 ) -> Vec<PreviewRow> {
-    let max_width = if max_width.is_finite() {
-        max_width.max(0.0)
-    } else {
-        f32::INFINITY
-    };
-    let mut rows = Vec::with_capacity(escaped_lines.len());
-    for (index, escaped) in escaped_lines.iter().enumerate() {
-        let logical_line = index + 1;
-        let mut is_first = true;
-        let mut current_line = String::new();
-        let mut current_width = 0.0f32;
-        for ch in escaped.chars() {
-            let measured = char_width(ch);
-            let ch_width = if measured.is_finite() && measured > 0.0 {
-                measured
-            } else {
-                0.0
-            };
-            // Keep zero-width combining marks attached to their base glyph even at the edge,
-            // and never emit an empty continuation row for an oversized single glyph.
-            if ch_width > 0.0 && current_width + ch_width > max_width && !current_line.is_empty() {
-                rows.push(PreviewRow {
-                    line_number: is_first.then_some(logical_line),
-                    text: std::mem::take(&mut current_line),
-                });
-                is_first = false;
-                current_width = 0.0;
-            }
-            current_line.push(ch);
-            current_width += ch_width;
-        }
-        rows.push(PreviewRow {
-            line_number: is_first.then_some(logical_line),
-            text: current_line,
-        });
-    }
-    rows
+    wrap_lines_to_width(escaped_lines, max_width, char_width)
 }
 
-const OUTER_VERTICAL_PADDING: f32 = 2.0;
-const ROW_VERTICAL_PADDING: f32 = 2.0;
-const GUTTER_LEFT_PADDING: f32 = 10.0;
-const GUTTER_RIGHT_PADDING: f32 = 10.0;
-const TEXT_LEFT_GAP: f32 = 10.0;
-const SCROLLBAR_RESERVED: f32 = 14.0;
-const DEFAULT_WRAP_COLUMNS: usize = 60;
-
-#[derive(Clone)]
-struct AdvanceTable {
-    ascii: [Option<f32>; 128],
-    non_ascii: HashMap<char, f32>,
-    fallback: f32,
-    max_digit_width: f32,
-}
-
-impl AdvanceTable {
-    fn measure(
-        escaped_lines: &[String],
-        fallback: f32,
-        advance: &mut dyn FnMut(char) -> f32,
-    ) -> Self {
-        let fallback = if fallback.is_finite() && fallback > 0.0 {
-            fallback
-        } else {
-            1.0
-        };
-        let sanitize = |value: f32| {
-            if value.is_finite() && value >= 0.0 {
-                value
-            } else {
-                fallback
-            }
-        };
-        let mut ascii = [None; 128];
-        let mut max_digit_width = 0.0f32;
-        for digit in '0'..='9' {
-            let width = sanitize(advance(digit));
-            ascii[digit as usize] = Some(width);
-            max_digit_width = max_digit_width.max(width);
-        }
-        if max_digit_width <= 0.0 {
-            max_digit_width = fallback;
-        }
-        let mut non_ascii = HashMap::new();
-        for line in escaped_lines {
-            for ch in line.chars() {
-                if ch.is_ascii() {
-                    let slot = &mut ascii[ch as usize];
-                    if slot.is_none() {
-                        *slot = Some(sanitize(advance(ch)));
-                    }
-                } else {
-                    non_ascii.entry(ch).or_insert_with(|| sanitize(advance(ch)));
-                }
-            }
-        }
-        Self {
-            ascii,
-            non_ascii,
-            fallback,
-            max_digit_width,
-        }
-    }
-
-    fn width_of(&self, ch: char) -> f32 {
-        if ch.is_ascii() {
-            self.ascii[ch as usize].unwrap_or(self.fallback)
-        } else {
-            self.non_ascii.get(&ch).copied().unwrap_or(self.fallback)
-        }
-    }
-
-    fn text_width(&self, text: &str) -> f32 {
-        text.chars().map(|ch| self.width_of(ch)).sum()
-    }
-}
-
-/// Scrollable confirmation preview content rendered inside `ScrollView`.
-///
-/// Draws a logical line-number gutter, subtle vertical divider, alternating row
-/// tinting, and escaped preview lines wrapped by measured glyph advance without
-/// altering raw payloads.
-type WrapCache = Rc<RefCell<Option<(u32, u32, Vec<PreviewRow>)>>>;
-
+/// Scrollable confirmation preview content backed by [`LineNumberedTextView`].
 #[derive(Clone)]
 pub struct PreviewContent {
-    escaped_lines: Arc<Vec<String>>,
-    scroll: ScrollController,
-    row_tint: Color,
-    gutter_color: Color,
-    text_color: Color,
-    gutter_divider: Color,
-    advances: Rc<RefCell<Option<AdvanceTable>>>,
-    cache: WrapCache,
+    inner: LineNumberedTextView,
 }
 
 impl PreviewContent {
@@ -170,98 +39,19 @@ impl PreviewContent {
         row_tint: Color,
     ) -> Self {
         Self {
-            escaped_lines,
-            scroll,
-            row_tint,
-            gutter_color,
-            text_color,
-            gutter_divider,
-            advances: Rc::new(RefCell::new(None)),
-            cache: Rc::new(RefCell::new(None)),
+            inner: LineNumberedTextView::new(
+                escaped_lines,
+                scroll,
+                text_color,
+                gutter_color,
+                gutter_divider,
+                row_tint,
+            ),
         }
     }
 
     pub fn row_height(metrics: &TextMetrics) -> f32 {
-        metrics.line_height + ROW_VERTICAL_PADDING * 2.0
-    }
-
-    fn fallback_width(metrics: &TextMetrics) -> f32 {
-        if metrics.cell_width.is_finite() && metrics.cell_width > 0.0 {
-            metrics.cell_width
-        } else {
-            1.0
-        }
-    }
-
-    fn gutter_digits(&self) -> usize {
-        let count = self.escaped_lines.len().max(1);
-        ((count.ilog10() as usize) + 1).max(2)
-    }
-
-    fn digit_width(&self, metrics: &TextMetrics) -> f32 {
-        self.advances
-            .borrow()
-            .as_ref()
-            .map_or_else(|| Self::fallback_width(metrics), |t| t.max_digit_width)
-    }
-
-    fn gutter_width(&self, metrics: &TextMetrics) -> f32 {
-        GUTTER_LEFT_PADDING
-            + self.gutter_digits() as f32 * self.digit_width(metrics)
-            + GUTTER_RIGHT_PADDING
-    }
-
-    fn text_width(&self, text: &str, metrics: &TextMetrics) -> f32 {
-        if let Some(table) = self.advances.borrow().as_ref() {
-            table.text_width(text)
-        } else {
-            text.chars().count() as f32 * Self::fallback_width(metrics)
-        }
-    }
-
-    fn available_text_width(&self, width: f32, metrics: &TextMetrics) -> f32 {
-        if !width.is_finite() {
-            return DEFAULT_WRAP_COLUMNS as f32 * Self::fallback_width(metrics);
-        }
-        (width - self.gutter_width(metrics) - TEXT_LEFT_GAP - SCROLLBAR_RESERVED).max(0.0)
-    }
-
-    fn rows_for_width(
-        &self,
-        max_text_width: f32,
-        metrics: &TextMetrics,
-    ) -> std::cell::Ref<'_, Vec<PreviewRow>> {
-        let max_width = if max_text_width.is_finite() {
-            max_text_width.max(0.0)
-        } else {
-            f32::INFINITY
-        };
-        let fallback = Self::fallback_width(metrics);
-        let width_bits = max_width.to_bits();
-        let fallback_bits = fallback.to_bits();
-        {
-            let mut cache = self.cache.borrow_mut();
-            let needs_update = cache.as_ref().is_none_or(|(cached_w, cached_fb, _)| {
-                *cached_w != width_bits || *cached_fb != fallback_bits
-            });
-            if needs_update {
-                let advances = self.advances.borrow();
-                let rows = match advances.as_ref() {
-                    Some(table) => {
-                        wrap_escaped_lines_to_width(&self.escaped_lines, max_width, |ch| {
-                            table.width_of(ch)
-                        })
-                    }
-                    None => {
-                        wrap_escaped_lines_to_width(&self.escaped_lines, max_width, |_| fallback)
-                    }
-                };
-                *cache = Some((width_bits, fallback_bits, rows));
-            }
-        }
-        std::cell::Ref::map(self.cache.borrow(), |entry| {
-            &entry.as_ref().expect("populated wrap cache").2
-        })
+        LineNumberedTextView::row_height(metrics)
     }
 }
 
@@ -273,98 +63,15 @@ impl Component for PreviewContent {
 
 impl PrimitiveLeaf for PreviewContent {
     fn prepare_text_geometry(&self, metrics: &TextMetrics, advance: &mut dyn FnMut(char) -> f32) {
-        *self.advances.borrow_mut() = Some(AdvanceTable::measure(
-            &self.escaped_lines,
-            metrics.cell_width,
-            advance,
-        ));
-        *self.cache.borrow_mut() = None;
+        self.inner.prepare_text_geometry(metrics, advance);
     }
 
     fn intrinsic_size(&self, constraints: BoxConstraints, metrics: &TextMetrics) -> Size {
-        let max_text_width = self.available_text_width(constraints.max.width, metrics);
-        let rows = self.rows_for_width(max_text_width, metrics);
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            let max_line_width = rows
-                .iter()
-                .map(|row| self.text_width(&row.text, metrics))
-                .fold(0.0f32, f32::max);
-            self.gutter_width(metrics) + TEXT_LEFT_GAP + max_line_width + SCROLLBAR_RESERVED
-        };
-        let row_count = rows.len().max(1);
-        let height = row_count as f32 * Self::row_height(metrics) + OUTER_VERTICAL_PADDING * 2.0;
-        constraints.constrain(Size::new(width, height))
+        self.inner.intrinsic_size(constraints, metrics)
     }
 
     fn paint_primitives(&self, rect: Rect, metrics: &TextMetrics) -> Vec<Primitive> {
-        let size = rect.size();
-        if !size.is_valid() || size.width <= 0.0 || size.height <= 0.0 {
-            return Vec::new();
-        }
-        let max_text_width = self.available_text_width(size.width, metrics);
-        let rows = self.rows_for_width(max_text_width, metrics);
-        let row_h = Self::row_height(metrics);
-        let gutter_w = self.gutter_width(metrics);
-        let text_x = rect.min.x + gutter_w + TEXT_LEFT_GAP;
-
-        let scroll_metrics = self.scroll.metrics();
-        let (start_idx, end_idx) = if scroll_metrics.viewport_extent() > 0.0 {
-            let offset = scroll_metrics.offset();
-            let vis_end = offset + scroll_metrics.viewport_extent();
-            let start = ((offset - OUTER_VERTICAL_PADDING) / row_h).floor().max(0.0) as usize;
-            let end = (((vis_end - OUTER_VERTICAL_PADDING) / row_h).ceil().max(0.0) as usize + 1)
-                .min(rows.len());
-            (start.min(rows.len()), end)
-        } else {
-            (0, rows.len())
-        };
-
-        let mut prims = Vec::with_capacity((end_idx.saturating_sub(start_idx)) * 3 + 1);
-        if self.gutter_divider.a > 0.0 {
-            prims.push(Primitive::Quad {
-                rect: Rect::from_min_size(
-                    Point::new(rect.min.x + gutter_w, rect.min.y),
-                    Size::new(1.0, size.height),
-                ),
-                color: self.gutter_divider,
-                corner_radius: 0.0,
-            });
-        }
-
-        for (i, row) in rows.iter().enumerate().take(end_idx).skip(start_idx) {
-            let row_y = rect.min.y + OUTER_VERTICAL_PADDING + i as f32 * row_h;
-            if i % 2 == 1 && self.row_tint.a > 0.0 {
-                prims.push(Primitive::Quad {
-                    rect: Rect::from_min_size(
-                        Point::new(rect.min.x, row_y),
-                        Size::new(size.width, row_h),
-                    ),
-                    color: self.row_tint,
-                    corner_radius: 0.0,
-                });
-            }
-            if let Some(line_number) = row.line_number {
-                let label = line_number.to_string();
-                let label_width = self.text_width(&label, metrics);
-                let num_x = (rect.min.x + gutter_w - GUTTER_RIGHT_PADDING - label_width)
-                    .max(rect.min.x + 2.0);
-                prims.push(Primitive::Text {
-                    text: Arc::from(label),
-                    origin: Point::new(num_x, row_y + ROW_VERTICAL_PADDING),
-                    color: self.gutter_color,
-                });
-            }
-            if !row.text.is_empty() {
-                prims.push(Primitive::Text {
-                    text: Arc::from(row.text.as_str()),
-                    origin: Point::new(text_x, row_y + ROW_VERTICAL_PADDING),
-                    color: self.text_color,
-                });
-            }
-        }
-        prims
+        self.inner.paint_primitives(rect, metrics)
     }
 }
 

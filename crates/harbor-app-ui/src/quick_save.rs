@@ -2,13 +2,10 @@
 
 mod project_review;
 
-use crate::{
-    appearance::{
-        GlassAppearance,
-        design_system::{self as design, ControlRole, ProductTokens, TextRole},
-        glass_icon_button_style,
-    },
-    search_bar::popup_icon_button_for,
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self as design, ControlRole, ProductTokens, TextRole},
+    popup_icon_button_style,
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
@@ -17,10 +14,11 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, CrossAxisAlignment, Expanded, Focus, FocusScope, Insets, KeyChord, LucideIcon,
-    Padding, Portal, Row, ScrollView, ShortcutMap, TextEditingController, TextField,
+    ConstrainedBox, CrossAxisAlignment, Disclosure, Expanded, Focus, FocusScope, FormField,
+    IconButton, Insets, KeyChord, LucideIcon, Padding, Portal, Row, ScrollView, SelectableText,
+    ShortcutMap, TextField,
     input::event::{Key, Modifiers},
-    view::{BuildCx, Component, View},
+    view::{BuildCx, View},
     widgets::text_label::TextLabel,
 };
 
@@ -65,20 +63,11 @@ pub(super) fn display_value(value: &str) -> String {
 
 /// Borderless, selectable text keeps long captured values accessible by keyboard.
 pub(super) fn review_line(text: String, key: &'static str, tokens: &ProductTokens) -> View {
-    let foreground = tokens.foreground;
     View::deferred(
-        (move |cx: &mut BuildCx| {
-            let input = cx.use_state(|| TextEditingController::new(text.clone()));
-            if input.read().text() != text {
-                input.read().set_text(text.clone());
-            }
-            harbor_widget::EditableText::new(input.read().clone())
-                .read_only(true)
-                .foreground(foreground)
-                .unwrap()
-                .build(cx)
-        })
-        .keyed(key),
+        SelectableText::new(text)
+            .foreground(tokens.foreground)
+            .expect("valid selectable text foreground")
+            .keyed(key),
     )
 }
 
@@ -123,13 +112,11 @@ pub(super) fn review_field(
     tokens: &ProductTokens,
 ) -> View {
     harbor_widget::view! {
-        Column::new()
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        FormField::new(review_label(label, tokens))
             .gap(design::LABEL_GAP)
-            .unwrap()
+            .expect("valid label gap")
             // Conditional target fields must not retire the neighboring directory editor.
             .keyed(format!("review-field-{label}")) => {
-            review_label(label, tokens);
             field;
         }
     }
@@ -276,40 +263,40 @@ fn source_details_section(
     let suspicious_source = harbor_config::project::suspected_credentials(&save.draft.launch.args);
     let change = ui.clone();
     let quiet_style = design::control_with_tokens(cx, ControlRole::Quiet, tokens);
-    let details_icon = if save.details_open {
-        LucideIcon::ChevronUp
+    let arguments = if suspicious_source {
+        "[hidden: suspected credentials]".into()
+    } else if save.draft.launch.args.is_empty() {
+        "None".into()
     } else {
-        LucideIcon::ChevronDown
-    };
-    let details = save.details_open.then(|| {
-        let arguments = if suspicious_source {
-            "[hidden: suspected credentials]".into()
-        } else if save.draft.launch.args.is_empty() {
-            "None".into()
-        } else {
-            save.draft
-                .launch
-                .args
-                .iter()
-                .map(|arg| {
-                    if arg.is_empty() || arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
-                        format!("{arg:?}")
-                    } else {
-                        display_value(arg)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let directory = save
-            .draft
+        save.draft
             .launch
-            .directory
-            .as_ref()
-            .map(|path| display_value(&path.to_string_lossy()))
-            .unwrap_or_else(|| "Unknown".into());
-        (arguments, directory)
-    });
+            .args
+            .iter()
+            .map(|arg| {
+                if arg.is_empty() || arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
+                    format!("{arg:?}")
+                } else {
+                    display_value(arg)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let directory = save
+        .draft
+        .launch
+        .directory
+        .as_ref()
+        .map(|path| display_value(&path.to_string_lossy()))
+        .unwrap_or_else(|| "Unknown".into());
+    let program = display_value(
+        save.draft
+            .launch
+            .program
+            .as_deref()
+            .unwrap_or("Default shell"),
+    );
+
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -322,49 +309,44 @@ fn source_details_section(
                     tokens,
                 );
             }
-            Row::new() => {
-                Button::icon(details_icon, "Source details")
-                    .style(quiet_style)
-                    .unwrap()
-                    .disabled(save.pending())
-                    .on_click(move |_| {
-                        change.update_quick_save(generation, |save| {
-                            save.details_open = !save.details_open
-                        })
+            Disclosure::new("Source details")
+                .header_key("quick-save-details")
+                .header_style(quiet_style)
+                .expect("valid disclosure style")
+                .open(save.details_open)
+                .disabled(save.pending())
+                .gap(design::FIELD_GAP)
+                .expect("valid disclosure gap")
+                .on_toggle(move |open| {
+                    change.update_quick_save(generation, |save| {
+                        save.details_open = open;
                     })
-                    .keyed("quick-save-details");
-            }
-            if let Some((arguments, directory)) = details {
-                review_line(
-                    format!(
-                        "Source program (provenance): {}",
-                        display_value(
-                            save.draft
-                                .launch
-                                .program
-                                .as_deref()
-                                .unwrap_or("Default shell")
-                        )
-                    ),
-                    "review-program",
-                    tokens,
-                );
-                review_line(
-                    format!("Source arguments (not replayed): {arguments}"),
-                    "review-args",
-                    tokens,
-                );
-                review_line(
-                    format!("Initial directory (not current-directory evidence): {directory}"),
-                    "review-directory",
-                    tokens,
-                );
-                review_message(
-                    "The preset uses its selected environment, project directory and included agent, not the source shell's startup arguments. History, nested environments and virtual-environment activation are not restored.",
-                    "project-limitations",
-                    false,
-                    tokens,
-                );
+                }) => {
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .gap(design::FIELD_GAP) => {
+                    review_line(
+                        format!("Source program (provenance): {program}"),
+                        "review-program",
+                        tokens,
+                    );
+                    review_line(
+                        format!("Source arguments (not replayed): {arguments}"),
+                        "review-args",
+                        tokens,
+                    );
+                    review_line(
+                        format!("Initial directory (not current-directory evidence): {directory}"),
+                        "review-directory",
+                        tokens,
+                    );
+                    review_message(
+                        "The preset uses its selected environment, project directory and included agent, not the source shell's startup arguments. History, nested environments and virtual-environment activation are not restored.",
+                        "project-limitations",
+                        false,
+                        tokens,
+                    );
+                }
             }
         }
     }
@@ -454,18 +436,16 @@ fn naming_step(
             ))
         });
     let advance = dispatch.clone();
-    let button = popup_icon_button_for(
-        LucideIcon::Check,
-        glass_icon_button_style(cx),
-        tokens.appearance,
-    )
-    .disabled(save.pending())
-    .on_activate(move |_| {
-        advance.dispatch(AppCommandRequest::popup(
-            AppCommand::AdvanceQuickSave,
-            generation,
-        ))
-    });
+    let button = IconButton::new(LucideIcon::Check, "Continue to review")
+        .style(popup_icon_button_style(cx, tokens.appearance))
+        .expect("valid popup icon button style")
+        .disabled(save.pending())
+        .on_click(move |_| {
+            advance.dispatch(AppCommandRequest::popup(
+                AppCommand::AdvanceQuickSave,
+                generation,
+            ))
+        });
     harbor_widget::view! {
         ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
             Row::new()

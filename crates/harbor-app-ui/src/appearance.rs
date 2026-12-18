@@ -3,23 +3,17 @@ pub(crate) mod design_system;
 use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
-    Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
-    BorderRadius, BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior,
-    ComponentExt as _, ConstrainedBox, DecoratedBox, EdgeRefraction, FocusScope, GradientStop,
-    Insets, InteractionState, LinearGradient, Padding, Paint, Portal, SingleChild, Stack,
-    WithChildren,
-    input::{
-        event::UiEvent,
-        event_ctx::{EventCtx, EventHandled},
-    },
-    layout::{BoxConstraints, Point, Rect, Size},
-    scene::primitive::{Color, Primitive},
-    text::TextMetrics,
-    view::{BuildCx, Component, PrimitiveLeaf, View},
+    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
+    BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior, ComponentExt as _,
+    ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction, GradientStop, Insets,
+    InteractionState, LinearGradient, ModalOverlay, Padding, Paint, SingleChild, WithChildren,
+    layout::Point,
+    scene::primitive::Color,
+    view::{BuildCx, Component, View},
 };
 
 /// Transparent overlay controls share the search panel's hover/press feedback.
-pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> harbor_widget::theme::ControlStyle {
+pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> ControlStyle {
     let mut style = cx.theme().icon_button.clone();
     style.min_height = 32.0;
     style.icon_size = 18.0;
@@ -37,6 +31,59 @@ pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> harbor_widget::theme::Con
     style.normal.foreground.a *= 0.78;
     style.hovered.foreground.a = style.hovered.foreground.a.max(0.92);
     style.pressed.foreground.a *= 0.5;
+    style
+}
+
+/// Icon-button style for floating popups (search, palette, quick save) with
+/// full-hitbox hover and pressed glass material feedback.
+pub(crate) fn popup_icon_button_style(
+    cx: &BuildCx,
+    appearance: ResolvedAppearance,
+) -> ControlStyle {
+    let mut style = glass_icon_button_style(cx);
+    style.radius = 12.0;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style.pressed_backdrop = None;
+
+    let apply_state = |interaction: InteractionState| {
+        GlassAppearance::command_palette_row_for(
+            appearance,
+            style.normal.foreground,
+            InteractionState {
+                selected: true,
+                ..interaction
+            },
+        )
+        .map(|row| {
+            let fill = match row.panel_fill {
+                Paint::Solid(color) => color,
+                _ => Color::TRANSPARENT,
+            };
+            let backdrop = row.material.map(|material| {
+                ControlBackdrop::new(row.blur_sigma, row.refraction, material)
+                    .expect("valid popup icon button backdrop")
+            });
+            (fill, backdrop)
+        })
+    };
+
+    if let Some((fill, backdrop)) = apply_state(InteractionState {
+        hovered: true,
+        ..Default::default()
+    }) {
+        style.hovered.background = fill;
+        style.hovered_backdrop = backdrop;
+    }
+    if let Some((fill, backdrop)) = apply_state(InteractionState {
+        hovered: true,
+        pressed: true,
+        ..Default::default()
+    }) {
+        style.pressed.background = fill;
+        style.pressed_backdrop = backdrop;
+    }
     style
 }
 
@@ -461,8 +508,7 @@ impl WithChildren for GlassPanel {
     }
 }
 
-/// Shared centered modal glass/opaque dialog shell (`Portal` + `ModalPointerBarrier` +
-/// `FocusScope::modal(true)` + `GlassPanel` + `Padding`).
+/// Shared centered modal glass/opaque dialog shell (`ModalOverlay` + `GlassPanel` + `Padding`).
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) fn modal_glass_dialog(
@@ -490,30 +536,21 @@ pub(crate) fn modal_dialog_with_appearance(
     appearance: ResolvedAppearance,
     content: View,
 ) -> View {
-    let mut constraints = ConstrainedBox::new().max_width(max_width);
+    let mut overlay = ModalOverlay::new().max_width(max_width);
     if let Some(max_height) = max_height {
-        constraints = constraints.max_height(max_height);
+        overlay = overlay.max_height(max_height);
     }
     let surface = GlassAppearance::for_appearance(appearance, true);
     harbor_widget::view! {
-        Portal::new().keyed(key.into()) => {
-            Stack::new() => {
-                View::leaf(ModalPointerBarrier);
-                Align::new(Alignment2D::CENTER).insets(Insets::all(12.0)) => {
-                    constraints => {
-                        FocusScope::new().modal(true) => {
-                            surface.glass_panel() => {
-                                Padding::new(Insets {
-                                    left: design_system::PANEL_PADDING,
-                                    right: design_system::PANEL_PADDING,
-                                    top: vertical_padding,
-                                    bottom: vertical_padding,
-                                }) => {
-                                    content;
-                                }
-                            }
-                        }
-                    }
+        overlay.keyed(key.into()) => {
+            surface.glass_panel() => {
+                Padding::new(Insets {
+                    left: design_system::PANEL_PADDING,
+                    right: design_system::PANEL_PADDING,
+                    top: vertical_padding,
+                    bottom: vertical_padding,
+                }) => {
+                    content;
                 }
             }
         }
@@ -557,38 +594,6 @@ impl TerminalDecorationPreset {
 
     pub fn container_for(appearance: ResolvedAppearance) -> DecoratedBox {
         DecoratedBox::new(Self::decoration_for(appearance)).clip_behavior(ClipBehavior::AntiAlias)
-    }
-}
-
-/// Transparent modal pointer barrier: leaves the terminal backdrop undimmed while
-/// preventing outside clicks/scrolls from activating background panes or rails.
-#[derive(Clone)]
-pub(crate) struct ModalPointerBarrier;
-
-impl PrimitiveLeaf for ModalPointerBarrier {
-    fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            0.0
-        };
-        let height = if constraints.max.height.is_finite() {
-            constraints.max.height
-        } else {
-            0.0
-        };
-        constraints.constrain(Size::new(width, height))
-    }
-
-    fn paint_primitives(&self, _rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
-        Vec::new()
-    }
-
-    fn handle_event(&self, event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
-        match event {
-            UiEvent::Pointer(_) | UiEvent::PointerBoundary(_) => EventHandled::Handled,
-            _ => EventHandled::Ignored,
-        }
     }
 }
 
