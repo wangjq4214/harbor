@@ -21,6 +21,9 @@ import publish_performance_comment as publisher
 
 
 def measurement_output(stage, value=100):
+    if stage == "memory":
+        return "\n".join(report.PREFIX + json.dumps({"case": case, "bytes": value})
+                         for case in report.MEMORY)
     count = 101 if stage == "prepare" else 11
     return "\n".join(report.PREFIX + json.dumps({"case": case, "samples_ns": [value] * count})
                      for case in report.STAGES[stage])
@@ -28,7 +31,7 @@ def measurement_output(stage, value=100):
 
 def sample_report():
     return {
-        "schema": 1, "pr": 7, "run_id": 91, "run_number": 5, "attempt": 1,
+        "schema": report.SCHEMA, "pr": 7, "run_id": 91, "run_number": 5, "attempt": 1,
         "base_sha": "1" * 40, "head_sha": "2" * 40, "merge_sha": "3" * 40,
         "probe_sha256": "a" * 64, "rounds": 2,
         "environment": {"os": "Windows", "cpu": "CPU", "rustc": "rustc 1.99"},
@@ -37,6 +40,11 @@ def sample_report():
                                                      for _ in range(2)]}
                    for label, value in (("base", 100), ("candidate", 120))}
             for case in report.CASES
+        },
+        "memory": {
+            case: {label: {"error": None, "bytes": value}
+                   for label, value in (("base", 100), ("candidate", 120))}
+            for case in report.MEMORY
         },
     }
 
@@ -159,7 +167,7 @@ class ReportTests(unittest.TestCase):
         text = report.render_report(sample_report())
         self.assertIn("+20.0%", text)
         self.assertIn("do not block merging", text)
-        self.assertIn("Positive time change = slower", text)
+        self.assertIn("Positive time/size change = slower/larger", text)
         self.assertIn("not confirmed regressions", text)
         self.assertIn("not input/frame tail latency", text)
         self.assertIn("Between-process median ranges", text)
@@ -190,6 +198,54 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("[link]", text)
         self.assertNotIn("<script>", text)
         self.assertNotIn("supplied Markdown", text)
+
+    def test_parse_memory_output_and_validation(self):
+        parsed = report.parse_memory_output("diag\n" + measurement_output("memory", 64))
+        self.assertEqual(parsed, {case: 64 for case in report.MEMORY})
+
+        valid = measurement_output("memory", 64)
+        first = valid.splitlines()[0]
+        for bad in ("", "noise", first, valid + "\n" + first,
+                    valid.replace("cell_size_bytes", "unknown"), report.PREFIX + "[]"):
+            with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
+                report.parse_memory_output(bad)
+        for bad_bytes in (True, 0, -8, 1.5, "64", None, 10**13):
+            row = {"case": "cell_size_bytes", "bytes": bad_bytes}
+            rest = "\n".join(valid.splitlines()[1:])
+            with self.subTest(bad_bytes=bad_bytes), self.assertRaises(ValueError):
+                report.parse_memory_output(report.PREFIX + json.dumps(row) + "\n" + rest)
+
+        data = sample_report()
+        del data["memory"]["cell_size_bytes"]
+        with self.assertRaises(ValueError):
+            report.validate_report(data)
+        for bad_bytes in (True, 0, -1, 32.5, "32"):
+            data = sample_report()
+            data["memory"]["cell_size_bytes"]["base"]["bytes"] = bad_bytes
+            with self.assertRaises(ValueError):
+                report.validate_report(data)
+        data = sample_report()
+        data["memory"]["cell_size_bytes"]["candidate"] = {"error": "measurement failed", "bytes": 32}
+        with self.assertRaises(ValueError):
+            report.validate_report(data)
+
+    def test_render_report_includes_memory_footprint_and_unavailable_states(self):
+        data = sample_report()
+        data["memory"]["cell_size_bytes"]["base"]["bytes"] = 56
+        data["memory"]["cell_size_bytes"]["candidate"]["bytes"] = 32
+        data["memory"]["grid_4024x80_bytes"]["base"]["bytes"] = 18027520
+        data["memory"]["grid_4024x80_bytes"]["candidate"]["bytes"] = 10301440
+        text = report.render_report(data)
+        self.assertIn("### Memory footprint", text)
+        self.assertIn("56 B", text)
+        self.assertIn("32 B", text)
+        self.assertIn("-42.9%", text)
+        self.assertIn("17.19 MiB (18,027,520 B)", text)
+        self.assertIn("9.82 MiB (10,301,440 B)", text)
+
+        data["memory"]["grid_16024x160_bytes"]["candidate"] = {"error": "measurement failed", "bytes": None}
+        partial = report.render_report(data)
+        self.assertIn("Unavailable (candidate: measurement failed)", partial)
 
     def test_build_copies_identical_probe_and_restores_source(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -287,6 +343,16 @@ class ReportTests(unittest.TestCase):
             self.assertIsNone(result["results"]["ingest_ascii"]["candidate"]["error"])
             self.assertEqual(result["results"]["prepare_emoji_local"]["candidate"]["error"],
                              "measurement failed")
+            self.assertIsNone(result["memory"]["cell_size_bytes"]["candidate"]["error"])
+
+    def test_memory_stage_failure_does_not_discard_timing_stages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self.run_measure(directory, fail=("candidate", "memory"))
+            self.assertIsNone(result["results"]["ingest_ascii"]["candidate"]["error"])
+            self.assertIsNone(result["results"]["prepare_emoji_local"]["candidate"]["error"])
+            self.assertEqual(result["memory"]["cell_size_bytes"]["candidate"]["error"],
+                             "measurement failed")
+            self.assertIsNone(result["memory"]["cell_size_bytes"]["base"]["error"])
 
     def test_interrupted_report_retains_only_completed_stages(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -369,7 +435,7 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(api.writes[0][1], "POST")
 
     def test_missing_or_invalid_artifact_reports_unavailable_not_zero_change(self):
-        for raw in (None, b"not a zip", archive({}), archive({"schema": 1})):
+        for raw in (None, b"not a zip", archive({}), archive({"schema": report.SCHEMA})):
             api = FakeGitHub()
             if raw is None:
                 api.no_artifact = True
