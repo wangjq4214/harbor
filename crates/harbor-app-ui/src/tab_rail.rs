@@ -2,9 +2,9 @@
 
 use crate::appearance::design_system::{self as design, ProductTokens};
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest},
-    tab_manager::{CommandStatus, TabSnapshot},
-    tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
+    command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
+    tab_manager::{CommandStatus, RailItem, TabGroupId, TabGroupSnapshot, TabSnapshot},
+    tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
 use harbor_widget::{
@@ -61,8 +61,19 @@ pub(crate) fn tab_rail(
                 ScrollView::new().controller(controller.scroll().clone()) => {
                     Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
                         Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
-                            for snapshot in state.snapshots.iter() {
-                                tab_row(cx, snapshot, state.presentation, controller, dispatcher.clone(), &tokens);
+                            for item in state.rail_order.iter() {
+                                match *item {
+                                    RailItem::Tab(tab_id) => {
+                                        if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
+                                            tab_row(cx, snapshot, state.presentation, controller, dispatcher.clone(), &tokens);
+                                        }
+                                    }
+                                    RailItem::Group(group_id) => {
+                                        if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
+                                            group_section(cx, group, &state.snapshots, state.presentation, controller, dispatcher.clone(), &tokens);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -156,6 +167,278 @@ fn tab_row(
     Tooltip::new(snapshot.title.clone())
         .child(region)
         .keyed(format!("terminal-tab-{id}"))
+}
+
+fn group_section(
+    cx: &mut BuildCx,
+    group: &TabGroupSnapshot,
+    snapshots: &[TabSnapshot],
+    presentation: RailPresentation,
+    controller: &TabUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> View {
+    let members: Vec<&TabSnapshot> = snapshots
+        .iter()
+        .filter(|s| s.group_id == Some(group.id))
+        .collect();
+    let any_unread = members.iter().any(|s| s.unread);
+    let any_active = members.iter().any(|s| s.active);
+    let rolled_status = roll_up_command_status(&members);
+    let compact = presentation == RailPresentation::Compact;
+    let indent = if compact { 4.0 } else { 10.0 };
+
+    harbor_widget::view! {
+        Column::with_options(FlexOptions {
+            gap: 2.0,
+            cross_axis_alignment: CrossAxisAlignment::Stretch,
+            ..Default::default()
+        })
+        .expect("valid group column")
+        .keyed(format!("tab-group-section-{}", group.id)) => {
+            group_header_row(
+                cx,
+                group,
+                any_unread,
+                any_active,
+                rolled_status,
+                presentation,
+                controller,
+                dispatcher.clone(),
+                tokens,
+            );
+            if !group.collapsed {
+                for member in members {
+                    Padding::new(Insets {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: indent,
+                    })
+                    .expect("valid indent")
+                    .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
+                        tab_row(cx, member, presentation, controller, dispatcher.clone(), tokens);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_header_row(
+    cx: &mut BuildCx,
+    group: &TabGroupSnapshot,
+    any_unread: bool,
+    any_active: bool,
+    rolled_status: Option<CommandStatus>,
+    presentation: RailPresentation,
+    controller: &TabUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> impl Component + use<> {
+    let gid = group.id;
+    let name = group.name.clone();
+    let compact = presentation == RailPresentation::Compact;
+    let collapsed = group.collapsed;
+    let persistent = group.persistent;
+    let has_dir = group.default_directory.is_some();
+
+    let mut tooltip = name.clone();
+    if let Some(dir) = &group.default_directory {
+        tooltip.push_str(&format!(" — {dir}"));
+    }
+    if persistent {
+        tooltip.push_str(" (persisted)");
+    }
+
+    let style = group_header_style(cx, compact, tokens);
+    let tokens_copy = *tokens;
+    let toggle_dispatcher = dispatcher.clone();
+    let menu_dispatcher = dispatcher.clone();
+    let add_dispatcher = dispatcher;
+
+    let mut region = InteractiveRegion::new()
+        .style(style.clone())
+        .expect("valid group header style")
+        .selected(collapsed && any_active)
+        .on_activate(move |_| {
+            toggle_dispatcher.dispatch(AppCommandRequest {
+                command: AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            });
+        })
+        .on_secondary_click(move |_, pos| {
+            menu_dispatcher.dispatch(AppCommandRequest {
+                command: AppCommand::Group(TabGroupCommand::OpenContextMenu {
+                    group_id: gid,
+                    x: pos.x.round() as i32,
+                    y: pos.y.round() as i32,
+                }),
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            });
+        });
+    if let Some(handle) = controller.group_focus(gid) {
+        region = region.focus_handle(handle);
+    }
+
+    let region = region.child_with(move |cx, _state| {
+        let chevron = if collapsed {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ChevronDown
+        };
+        let fg = tokens_copy.foreground;
+        let muted = tokens_copy.secondary;
+        if compact {
+            let initial = compact_group_initial(&name);
+            return harbor_widget::view! {
+                Align::new(Alignment2D::CENTER) => {
+                    Row::with_options(FlexOptions {
+                        gap: 2.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(chevron).size(12.0).expect("valid icon size").foreground(muted).expect("valid color");
+                        TextLabel::new(initial).foreground(fg).expect("valid color");
+                        if collapsed && (any_unread || rolled_status.is_some()) {
+                            Icon::new(LucideIcon::Dot)
+                                .size(10.0)
+                                .expect("valid icon size")
+                                .foreground(
+                                    rolled_status
+                                        .map(|s| command_status_color(s, fg, &tokens_copy))
+                                        .unwrap_or(tokens_copy.accent),
+                                )
+                                .expect("valid color");
+                        }
+                    }
+                }
+            };
+        }
+
+        harbor_widget::view! {
+            Row::with_options(FlexOptions {
+                gap: 6.0,
+                cross_axis_alignment: CrossAxisAlignment::Center,
+                ..Default::default()
+            }) => {
+                Icon::new(chevron).size(16.0).expect("valid icon size").foreground(muted).expect("valid color");
+                Expanded::new() => {
+                    Row::with_options(FlexOptions {
+                        gap: 4.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Expanded::new() => {
+                            DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
+                                TextLabel::new(name.clone()).foreground(fg).expect("valid color").ellipsis();
+                            }
+                        }
+                        if persistent || has_dir {
+                            Icon::new(LucideIcon::Dot)
+                                .size(8.0)
+                                .expect("valid icon size")
+                                .foreground(if persistent { tokens_copy.accent } else { tokens_copy.muted })
+                                .expect("valid color");
+                        }
+                        if collapsed && any_unread {
+                            Icon::new(LucideIcon::Dot)
+                                .size(12.0)
+                                .expect("valid icon size")
+                                .foreground(fg)
+                                .expect("valid color");
+                        }
+                        if collapsed && let Some(status) = rolled_status {
+                            command_status_badge(status, fg, &tokens_copy);
+                        }
+                    }
+                }
+                group_add_button(cx, gid, add_dispatcher.clone(), &tokens_copy)
+                    .keyed(format!("tab-group-add-{gid}"));
+            }
+        }
+    });
+
+    Tooltip::new(tooltip)
+        .child(region)
+        .keyed(format!("tab-group-header-{gid}"))
+}
+
+fn group_add_button(
+    cx: &BuildCx,
+    gid: TabGroupId,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> impl Component + use<> {
+    let mut style = rail_style(cx, true, tokens);
+    style.min_height = 24.0;
+    style.horizontal_padding = 0.0;
+    style.radius = 4.0;
+    ConstrainedBox::new()
+        .min_width(20.0)
+        .max_width(20.0)
+        .max_height(24.0)
+        .child(
+            IconButton::new(LucideIcon::Plus, "New tab in group")
+                .style(style)
+                .expect("valid control style")
+                .icon_size(14.0)
+                .expect("valid size")
+                .on_click(move |_| {
+                    dispatcher.dispatch(AppCommandRequest::rail(TabCommand::NewInGroup(gid)));
+                }),
+        )
+}
+
+fn group_header_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {
+    let mut style = rail_style(cx, compact, tokens);
+    style.min_height = 30.0;
+    if tokens.appearance.preset != ResolvedAppearancePreset::HighContrast {
+        style.normal.background = Color {
+            a: tokens.rail_hover_alpha * 0.55,
+            ..tokens.foreground
+        };
+    } else {
+        style.normal.border = tokens.border_subtle;
+    }
+    style
+}
+
+fn compact_group_initial(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().collect())
+        .unwrap_or_else(|| "G".to_owned())
+}
+
+fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
+    let mut has_running = false;
+    let mut finished_ok = false;
+    let mut finished_none = false;
+    for member in members {
+        match member.command_status {
+            Some(CommandStatus::Finished(Some(0))) => finished_ok = true,
+            Some(CommandStatus::Finished(Some(code))) => {
+                return Some(CommandStatus::Finished(Some(code)));
+            }
+            Some(CommandStatus::Running) => has_running = true,
+            Some(CommandStatus::Finished(None)) => finished_none = true,
+            None => {}
+        }
+    }
+    if has_running {
+        Some(CommandStatus::Running)
+    } else if finished_ok {
+        Some(CommandStatus::Finished(Some(0)))
+    } else if finished_none {
+        Some(CommandStatus::Finished(None))
+    } else {
+        None
+    }
 }
 
 fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {

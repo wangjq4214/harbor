@@ -295,6 +295,12 @@ fn render_popup_with_appearance(
         ActivePopupRef::SplitAuthentication(auth) => {
             crate::split_authentication::render(cx, controller, auth, generation)
         }
+        ActivePopupRef::GroupContextMenu(menu) => {
+            crate::group_popup::render_context_menu(cx, controller, menu, generation, appearance)
+        }
+        ActivePopupRef::GroupEditor(editor) => {
+            crate::group_popup::render_group_editor(cx, controller, editor, generation, appearance)
+        }
         ActivePopupRef::Custom(custom) => custom.build(cx, controller, bindings, generation),
     }
 }

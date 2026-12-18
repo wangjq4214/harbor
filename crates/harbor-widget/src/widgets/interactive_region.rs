@@ -29,9 +29,11 @@ pub struct InteractionState {
 struct InteractionRuntimeState {
     visual: InteractionState,
     active_pointer: Option<u64>,
+    active_secondary_pointer: Option<u64>,
 }
 
 type ActivateCallback = Rc<dyn Fn(&mut EventCtx)>;
+type SecondaryClickCallback = Rc<dyn Fn(&mut EventCtx, crate::layout::Point)>;
 type ContentBuilder = Rc<dyn Fn(&mut BuildCx, InteractionState) -> View>;
 
 /// Reconciliation key carried by every content-slot fiber
@@ -74,6 +76,7 @@ pub struct InteractiveRegion {
     cursor: Option<CursorShape>,
     centered: bool,
     on_activate: Option<ActivateCallback>,
+    on_secondary_click: Option<SecondaryClickCallback>,
     child: Option<View>,
     content: Option<ContentBuilder>,
     style: Option<ControlStyle>,
@@ -89,6 +92,7 @@ impl InteractiveRegion {
             cursor: Some(CursorShape::Default),
             centered: false,
             on_activate: None,
+            on_secondary_click: None,
             child: None,
             content: None,
             style: None,
@@ -154,6 +158,15 @@ impl InteractiveRegion {
         self
     }
 
+    /// Runs on the UI thread when a secondary (right) pointer click completes inside the region.
+    pub fn on_secondary_click(
+        mut self,
+        callback: impl Fn(&mut EventCtx, crate::layout::Point) + 'static,
+    ) -> Self {
+        self.on_secondary_click = Some(Rc::new(callback));
+        self
+    }
+
     pub(super) fn resolved_style(&self, cx: &BuildCx) -> ControlStyle {
         self.style
             .clone()
@@ -182,6 +195,7 @@ impl Component for InteractiveRegion {
                 ..InteractionState::default()
             },
             active_pointer: None,
+            active_secondary_pointer: None,
         });
         let previous = runtime.read().clone();
         if previous.visual.disabled != self.disabled || previous.visual.selected != self.selected {
@@ -190,6 +204,7 @@ impl Component for InteractiveRegion {
             next.visual.selected = self.selected;
             if self.disabled {
                 next.active_pointer = None;
+                next.active_secondary_pointer = None;
                 next.visual.pressed = false;
                 next.visual.cancelled = false;
                 // Focus admission is revoked during reconciliation. Do not
@@ -219,6 +234,7 @@ impl Component for InteractiveRegion {
                 },
                 cursor: self.cursor,
                 on_activate: self.on_activate.clone(),
+                on_secondary_click: self.on_secondary_click.clone(),
                 focus_handle: self.focus_handle,
                 focusable: self.focusable,
             },
@@ -246,6 +262,7 @@ struct InteractiveRegionView {
     surface: ControlSurface,
     cursor: Option<CursorShape>,
     on_activate: Option<ActivateCallback>,
+    on_secondary_click: Option<SecondaryClickCallback>,
     focus_handle: Option<FocusHandle>,
     focusable: bool,
 }
@@ -342,6 +359,18 @@ impl AnyView for InteractiveRegionView {
                     ctx.capture_pointer(pointer.pointer_id);
                     EventHandled::Handled
                 }
+                PointerPhase::Down
+                    if pointer.button == PointerButton::Right
+                        && !self.runtime.read().visual.disabled
+                        && self.on_secondary_click.is_some()
+                        && self.runtime.read().active_secondary_pointer.is_none() =>
+                {
+                    self.update(ctx, |state| {
+                        state.active_secondary_pointer = Some(pointer.pointer_id);
+                    });
+                    ctx.capture_pointer(pointer.pointer_id);
+                    EventHandled::Handled
+                }
                 PointerPhase::Move => {
                     let active = self.runtime.read().active_pointer;
                     if active == Some(pointer.pointer_id) {
@@ -374,14 +403,39 @@ impl AnyView for InteractiveRegionView {
                     }
                     EventHandled::Handled
                 }
+                PointerPhase::Up if pointer.button == PointerButton::Right => {
+                    let active = self.runtime.read().active_secondary_pointer;
+                    if active != Some(pointer.pointer_id) {
+                        return EventHandled::Ignored;
+                    }
+                    let inside =
+                        !self.runtime.read().visual.disabled && rect.contains(pointer.position);
+                    self.update(ctx, |state| {
+                        state.active_secondary_pointer = None;
+                    });
+                    ctx.release_pointer(pointer.pointer_id);
+                    if inside && let Some(callback) = &self.on_secondary_click {
+                        callback(ctx, pointer.position);
+                    }
+                    EventHandled::Handled
+                }
                 PointerPhase::Cancel => {
-                    if self.runtime.read().active_pointer != Some(pointer.pointer_id) {
+                    let runtime = self.runtime.read().clone();
+                    let primary_match = runtime.active_pointer == Some(pointer.pointer_id);
+                    let secondary_match =
+                        runtime.active_secondary_pointer == Some(pointer.pointer_id);
+                    if !primary_match && !secondary_match {
                         return EventHandled::Ignored;
                     }
                     self.update(ctx, |state| {
-                        state.active_pointer = None;
-                        state.visual.pressed = false;
-                        state.visual.cancelled = false;
+                        if primary_match {
+                            state.active_pointer = None;
+                            state.visual.pressed = false;
+                            state.visual.cancelled = false;
+                        }
+                        if secondary_match {
+                            state.active_secondary_pointer = None;
+                        }
                     });
                     ctx.release_pointer(pointer.pointer_id);
                     EventHandled::Handled
@@ -703,5 +757,79 @@ mod content_slot_tests {
                     .contains(&ExternalDrawId::new(7_035))
             );
         }
+    }
+
+    #[test]
+    fn secondary_click_fires_inside_and_ignores_outside_or_disabled() {
+        use crate::input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent};
+        use crate::layout::Point;
+        use crate::renderer::Viewport;
+        use std::cell::Cell;
+
+        #[derive(Clone)]
+        struct SecondaryHost {
+            disabled: bool,
+            clicks: Rc<RefCell<Vec<Point>>>,
+            left_clicks: Rc<Cell<usize>>,
+        }
+
+        impl Component for SecondaryHost {
+            fn build(&self, _cx: &mut BuildCx) -> View {
+                let clicks = self.clicks.clone();
+                let left_clicks = self.left_clicks.clone();
+                let region = InteractiveRegion::new()
+                    .disabled(self.disabled)
+                    .on_activate(move |_| {
+                        left_clicks.set(left_clicks.get() + 1);
+                    })
+                    .on_secondary_click(move |_, pos| {
+                        clicks.borrow_mut().push(pos);
+                    })
+                    .child(SizedBox::new(Size::new(60.0, 30.0)).unwrap());
+                crate::view! { Column::new() => { region; } }
+            }
+        }
+
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let left_clicks = Rc::new(Cell::new(0));
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(200, 100, 1.0));
+        runtime.set_root(SecondaryHost {
+            disabled: false,
+            clicks: clicks.clone(),
+            left_clicks: left_clicks.clone(),
+        });
+        runtime.update(Instant::now());
+
+        let send_ptr = |rt: &mut Runtime, phase: PointerPhase, x: f32, y: f32| {
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                Point::new(x, y),
+                phase,
+                PointerButton::Right,
+                1,
+            )));
+        };
+
+        // Right-click inside fires callback and does not trigger left-click on_activate.
+        send_ptr(&mut runtime, PointerPhase::Down, 20.0, 15.0);
+        send_ptr(&mut runtime, PointerPhase::Up, 22.0, 16.0);
+        assert_eq!(*clicks.borrow(), vec![Point::new(22.0, 16.0)]);
+        assert_eq!(left_clicks.get(), 0);
+
+        // Right-click released outside rect does not fire.
+        send_ptr(&mut runtime, PointerPhase::Down, 20.0, 15.0);
+        send_ptr(&mut runtime, PointerPhase::Up, 150.0, 80.0);
+        assert_eq!(clicks.borrow().len(), 1);
+
+        // Disabled region ignores right-click.
+        runtime.set_root(SecondaryHost {
+            disabled: true,
+            clicks: clicks.clone(),
+            left_clicks,
+        });
+        runtime.update(Instant::now());
+        send_ptr(&mut runtime, PointerPhase::Down, 20.0, 15.0);
+        send_ptr(&mut runtime, PointerPhase::Up, 20.0, 15.0);
+        assert_eq!(clicks.borrow().len(), 1);
     }
 }

@@ -72,6 +72,7 @@ pub struct TabUiController {
     #[doc(hidden)]
     pub state: Signal<TabUiState>,
     tab_focus: Arc<Mutex<HashMap<TabId, FocusHandle>>>,
+    group_focus: Arc<Mutex<HashMap<TabGroupId, FocusHandle>>>,
     #[doc(hidden)]
     pub scroll: ScrollController,
 }
@@ -97,6 +98,7 @@ impl TabUiController {
                 presentation: RailPresentation::for_logical_width(logical_width),
             }),
             tab_focus: Arc::new(Mutex::new(tab_focus)),
+            group_focus: Arc::new(Mutex::new(HashMap::new())),
             scroll: ScrollController::new(),
         }
     }
@@ -143,6 +145,12 @@ impl TabUiController {
                 handles.entry(snapshot.id).or_insert_with(FocusHandle::new);
             }
         }
+        if let Ok(mut handles) = self.group_focus.lock() {
+            handles.retain(|id, _| groups.iter().any(|group| group.id == *id));
+            for group in &groups {
+                handles.entry(group.id).or_insert_with(FocusHandle::new);
+            }
+        }
         self.state.set(TabUiState {
             layout,
             snapshots,
@@ -173,6 +181,10 @@ impl TabUiController {
 
     pub fn tab_focus(&self, id: TabId) -> Option<FocusHandle> {
         self.tab_focus.lock().ok()?.get(&id).copied()
+    }
+
+    pub fn group_focus(&self, id: TabGroupId) -> Option<FocusHandle> {
+        self.group_focus.lock().ok()?.get(&id).copied()
     }
 
     pub fn state(&self) -> &Signal<TabUiState> {

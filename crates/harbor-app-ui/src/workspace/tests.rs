@@ -2,6 +2,7 @@
 mod input;
 mod notifications;
 mod search;
+mod tab_groups;
 mod tabs;
 
 #[cfg(test)]

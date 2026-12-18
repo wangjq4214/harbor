@@ -15,6 +15,7 @@ mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
 mod split_authentication;
+mod tab_groups;
 pub use palette::{
     PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState,
     availability as palette_availability, candidates as palette_candidates,
@@ -25,6 +26,9 @@ pub use quick_save::{
 pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
+pub use tab_groups::{
+    GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,
+};
 
 /// Resolved application chrome preset after applying config, session override, and system policy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
