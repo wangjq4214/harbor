@@ -91,6 +91,35 @@ try {
     if ($ReleaseTag -and $ReleaseTag -cne "v$version") {
         throw "Release tag '$ReleaseTag' must exactly match stable Cargo version 'v$version'."
     }
+    $renamedFixtureManifest = Join-Path $repoRoot 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/Cargo.toml'
+    if (Test-Path -LiteralPath $renamedFixtureManifest -PathType Leaf) {
+        $renamedFixtureLock = Join-Path $repoRoot 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/Cargo.lock'
+        if (-not (Test-Path -LiteralPath $renamedFixtureLock -PathType Leaf)) {
+            throw 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/Cargo.lock is missing.'
+        }
+        $workspaceVersions = @{}
+        foreach ($pkg in $metadata.packages) {
+            $workspaceVersions[$pkg.name] = $pkg.version
+        }
+        $lockText = [IO.File]::ReadAllText($renamedFixtureLock)
+        $matchedWorkspacePackages = 0
+        foreach ($section in [regex]::Split($lockText, '(?m)^\[\[package\]\]\r?\n')) {
+            if ($section -match '(?m)^source\s*=') { continue }
+            if ($section -match '(?m)^name\s*=\s*"([^"]+)"' -and $section -match '(?m)^version\s*=\s*"([^"]+)"') {
+                $pkgName = ([regex]::Match($section, '(?m)^name\s*=\s*"([^"]+)"')).Groups[1].Value
+                $pkgVersion = ([regex]::Match($section, '(?m)^version\s*=\s*"([^"]+)"')).Groups[1].Value
+                if ($workspaceVersions.ContainsKey($pkgName)) {
+                    $matchedWorkspacePackages++
+                    if ($pkgVersion -cne $workspaceVersions[$pkgName]) {
+                        throw "crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/Cargo.lock is out of sync for $pkgName (lockfile: $pkgVersion, workspace: $($workspaceVersions[$pkgName]))."
+                    }
+                }
+            }
+        }
+        if ($matchedWorkspacePackages -eq 0) {
+            throw 'crates/harbor-widget-macros/tests/fixtures/view-macro-renamed/Cargo.lock is out of sync: no workspace packages matched.'
+        }
+    }
     if ($ValidateVersionOnly) {
         Write-Output "Validated Windows release version $version"
         return
