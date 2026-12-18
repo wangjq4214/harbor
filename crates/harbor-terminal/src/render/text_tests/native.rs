@@ -115,7 +115,7 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
     let (mut layer, viewport) = text(gpu, &snap);
     assert!(layer.sequences.tile_cells.contains(&0));
     // A mark on a tile-represented cell must not be painted a second time.
-    snap.cells[0].suffix.push('\u{301}');
+    snap.cells[0].push_suffix('\u{301}');
     // Keep the already resolved tile outcome: extending this synthetic source
     // and rerunning native shaping could legitimately select scalar fallback.
     layer.cell_overlays.prepare(

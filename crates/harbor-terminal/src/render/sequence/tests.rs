@@ -35,10 +35,10 @@ fn classification_uses_complete_source_not_wide_cells() {
     assert!(!emoji_candidate(&c));
     c.ch = '♥';
     assert!(!emoji_candidate(&c));
-    c.suffix = "\u{fe0f}".into();
+    c.set_suffix("\u{fe0f}".into());
     assert!(emoji_candidate(&c));
     c.ch = '👩';
-    c.suffix = "\u{200d}💻".into();
+    c.set_suffix("\u{200d}💻".into());
     assert!(emoji_candidate(&c));
     c.wide_continuation = true;
     assert!(!emoji_candidate(&c));

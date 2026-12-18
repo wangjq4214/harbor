@@ -721,12 +721,12 @@ fn primary_and_alternate_screens_resolve_overlapping_ids_in_their_own_registries
     let mut screen = Screen::new(2, 4);
     screen.open_hyperlink("https://primary.test".to_owned(), None);
     screen.write_char('p');
-    let primary_id = screen.cell(0, 0).hyperlink.unwrap();
+    let primary_id = screen.cell(0, 0).hyperlink().unwrap();
 
     screen.enter_alt(false);
     screen.open_hyperlink("https://alternate.test".to_owned(), None);
     screen.write_char('a');
-    let alternate_id = screen.cell(0, 0).hyperlink.unwrap();
+    let alternate_id = screen.cell(0, 0).hyperlink().unwrap();
     assert_eq!(
         primary_id, alternate_id,
         "screen-local ID spaces may overlap"

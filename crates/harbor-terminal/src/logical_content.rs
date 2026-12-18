@@ -433,7 +433,7 @@ mod tests {
             ch: 'a',
             ..Cell::default()
         };
-        cell.suffix = "\u{301}".into();
+        cell.set_suffix("\u{301}".into());
         normal.write_meaningful_cell(0, 0, cell);
         normal.write_meaningful_cell(0, 1, Cell::default());
         let source = normal.live_row_metadata(0);
@@ -496,14 +496,14 @@ mod tests {
         let mut attrs = CellAttrs::default();
         attrs.set(CellAttrs::BOLD);
         let hyperlink = HyperlinkId::from_nonzero(NonZeroU32::new(7).unwrap());
-        let styled = Cell {
+        let mut styled = Cell {
             ch: 'A',
             fg: Color::Named(1),
             attrs,
             protected: true,
-            hyperlink: Some(hyperlink),
             ..Cell::default()
         };
+        styled.set_hyperlink(Some(hyperlink));
         normal.write_meaningful_cell(0, 0, styled.clone());
         normal.write_meaningful_cell(0, 1, Cell::default());
         let source = normal.live_row_metadata(0);
@@ -657,15 +657,12 @@ mod tests {
                     ..Cell::default()
                 },
             );
-            normal.write_meaningful_cell(
-                1,
-                0,
-                Cell {
-                    ch: 'a',
-                    suffix: suffix.into(),
-                    ..Cell::default()
-                },
-            );
+            let mut cell = Cell {
+                ch: 'a',
+                ..Cell::default()
+            };
+            cell.set_suffix(suffix.into());
+            normal.write_meaningful_cell(1, 0, cell);
             let bounds = SelectionBounds {
                 start_row: 0,
                 start_col: 0,

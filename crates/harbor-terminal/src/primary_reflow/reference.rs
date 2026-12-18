@@ -369,9 +369,9 @@ pub(super) fn pack_line(
                 logical.source_span.generation < top
                     || last_source_row.is_some_and(|last| logical.source_span.generation < last)
                     || cell.ch != ' '
-                    || !cell.suffix.is_empty()
+                    || !cell.suffix().is_empty()
                     || cell.protected
-                    || cell.hyperlink.is_some()
+                    || cell.hyperlink().is_some()
             })
             .map_or(0, |index| index + 1);
         geometry_end.max(cursor_floor)

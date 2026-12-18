@@ -39,21 +39,21 @@ fn style_compatibility_ordering_and_independent_color() {
     for off in ["24", "4:0"] {
         let cell = cell_after(&format!("4:3;58;5;123;{off}"));
         assert_eq!(cell.attrs.underline_style(), Off);
-        assert_eq!(cell.underline_color, Color::Indexed(123));
+        assert_eq!(cell.underline_color(), Color::Indexed(123));
         assert_eq!(
-            cell_after(&format!("58;5;123;{off};4:5")).underline_color,
+            cell_after(&format!("58;5;123;{off};4:5")).underline_color(),
             Color::Indexed(123)
         );
     }
     assert_eq!(cell_after("58;5;123").attrs.underline_style(), Off);
     assert_eq!(
-        cell_after("4:3;58;5;123;59").underline_color,
+        cell_after("4:3;58;5;123;59").underline_color(),
         Color::Default
     );
     for reset in ["0", ""] {
         let cell = cell_after(&format!("4:5;58;5;123;{reset}"));
         assert_eq!(cell.attrs.underline_style(), Off);
-        assert_eq!(cell.underline_color, Color::Default);
+        assert_eq!(cell.underline_color(), Color::Default);
     }
 }
 
@@ -68,7 +68,7 @@ fn selected_color_forms_and_invalid_candidates_do_not_leak() {
         ("58:2:0:17:255", Color::Rgb(0, 17, 255)),
         ("58:2::0:17:255", Color::Rgb(0, 17, 255)),
     ] {
-        assert_eq!(cell_after(form).underline_color, expected, "{form}");
+        assert_eq!(cell_after(form).underline_color(), expected, "{form}");
         let stream = format!("\x1b[{form}mX");
         for split in 0..=stream.len() {
             let mut screen = Screen::new(2, 20);
@@ -76,7 +76,7 @@ fn selected_color_forms_and_invalid_candidates_do_not_leak() {
             feed(&mut parser, &mut screen, &stream.as_bytes()[..split]);
             feed(&mut parser, &mut screen, &stream.as_bytes()[split..]);
             assert_eq!(
-                screen.cell(0, 0).underline_color,
+                screen.cell(0, 0).underline_color(),
                 expected,
                 "{form} split {split}"
             );
@@ -105,7 +105,7 @@ fn selected_color_forms_and_invalid_candidates_do_not_leak() {
         "58;5;1:4",
     ] {
         let cell = cell_after(&format!("4:3;58;5;42;{invalid}"));
-        assert_eq!(cell.underline_color, Color::Indexed(42), "{invalid}");
+        assert_eq!(cell.underline_color(), Color::Indexed(42), "{invalid}");
         assert_eq!(
             cell.attrs.underline_style(),
             UnderlineStyle::Curly,
@@ -121,7 +121,7 @@ fn selected_color_forms_and_invalid_candidates_do_not_leak() {
         }
     }
     let mixed = cell_after("4:3;58:2::1:2:3;1;24;4:5;58;5;256;31");
-    assert_eq!(mixed.underline_color, Color::Rgb(1, 2, 3));
+    assert_eq!(mixed.underline_color(), Color::Rgb(1, 2, 3));
     assert_eq!(mixed.attrs.underline_style(), UnderlineStyle::Dashed);
     assert!(mixed.attrs.contains(CellAttrs::BOLD));
     assert_eq!(mixed.fg, Color::Named(1));
@@ -181,7 +181,7 @@ fn fragmentation_cancellation_bounds_and_recovery() {
             screen.cell(0, 0).attrs.underline_style(),
             UnderlineStyle::Curly
         );
-        assert_eq!(screen.cell(0, 0).underline_color, Color::Indexed(42));
+        assert_eq!(screen.cell(0, 0).underline_color(), Color::Indexed(42));
     }
 }
 
@@ -210,7 +210,7 @@ fn decrqss_exact_round_trip_and_cancelled_requests() {
         let original = screen.cell(0, 0);
         let rebuilt = cell_after(status.trim_end_matches('m'));
         assert_eq!(rebuilt.attrs, original.attrs);
-        assert_eq!(rebuilt.underline_color, original.underline_color);
+        assert_eq!(rebuilt.underline_color(), original.underline_color());
         assert_eq!((rebuilt.fg, rebuilt.bg), (original.fg, original.bg));
     }
     let mut screen = Screen::new(2, 20);
@@ -244,7 +244,7 @@ fn saved_pen_wide_edits_history_and_reset_lifetimes() {
             screen.cell(0, col).attrs.underline_style(),
             UnderlineStyle::Curly
         );
-        assert_eq!(screen.cell(0, col).underline_color, Color::Rgb(1, 2, 3));
+        assert_eq!(screen.cell(0, col).underline_color(), Color::Rgb(1, 2, 3));
     }
     for save_restore in ["\x1b7\x1b[0m\x1b8", "\x1b[s\x1b[0m\x1b[u"] {
         feed(
@@ -253,14 +253,14 @@ fn saved_pen_wide_edits_history_and_reset_lifetimes() {
             format!("{save_restore}X").as_bytes(),
         );
         assert_eq!(
-            screen.cell(0, screen.cursor_x() - 1).underline_color,
+            screen.cell(0, screen.cursor_x() - 1).underline_color(),
             Color::Rgb(1, 2, 3)
         );
     }
     // Move a complete wide unit right, then delete the inserted prefix.
     feed(&mut parser, &mut screen, b"\x1b[1;1H\x1b[@");
     assert_eq!(screen.cell(0, 1).ch, '界');
-    assert_eq!(screen.cell(0, 2).underline_color, Color::Rgb(1, 2, 3));
+    assert_eq!(screen.cell(0, 2).underline_color(), Color::Rgb(1, 2, 3));
     feed(&mut parser, &mut screen, b"\x1b[P");
     assert_eq!(screen.cell(0, 0).ch, '界');
     assert_eq!(
@@ -269,7 +269,7 @@ fn saved_pen_wide_edits_history_and_reset_lifetimes() {
     );
     feed(&mut parser, &mut screen, b"\x1b[0m\x1b[4;1H\n");
     screen.scroll_up(1);
-    assert_eq!(screen.cell(0, 0).underline_color, Color::Rgb(1, 2, 3));
+    assert_eq!(screen.cell(0, 0).underline_color(), Color::Rgb(1, 2, 3));
     screen.scroll_to_bottom();
     for reset in ["\x1b[0m", "\x1b[m", "\x1b[!p", "\x1bc"] {
         let mut screen = Screen::new(2, 20);
@@ -282,7 +282,7 @@ fn saved_pen_wide_edits_history_and_reset_lifetimes() {
             screen.cell(0, 0).attrs.underline_style(),
             UnderlineStyle::Off
         );
-        assert_eq!(screen.cell(0, 0).underline_color, Color::Default);
+        assert_eq!(screen.cell(0, 0).underline_color(), Color::Default);
     }
 }
 
@@ -300,12 +300,12 @@ fn decorated_written_and_erase_tails_survive_reflow_without_retaining_capacity()
             screen.resize(4, 3);
             for (row, col) in [(0, 2), (1, 0), (1, 1), (1, 2)] {
                 assert_eq!(screen.cell(row, col).attrs.underline_style() as u8, style);
-                assert_eq!(screen.cell(row, col).underline_color, Color::Indexed(42));
+                assert_eq!(screen.cell(row, col).underline_color(), Color::Indexed(42));
             }
             screen.resize(4, 6);
             assert_eq!(screen.row_text(0), "AB    ");
             for col in 2..6 {
-                assert_eq!(screen.cell(0, col).underline_color, Color::Indexed(42));
+                assert_eq!(screen.cell(0, col).underline_color(), Color::Indexed(42));
             }
             // Fresh capacity never inherits the erase pen.
             assert_eq!(screen.cell(2, 0), &Cell::default());
@@ -323,8 +323,8 @@ fn alternate_resize_is_rectangular_and_saved_primary_reflows_without_leaks() {
         b"AB\x1b[4:3;58;5;42m    \x1b[1;1H\x1b[?1049h",
     );
     assert_eq!(
-        cell_after("0").underline_color,
-        screen.cell(0, 0).underline_color
+        cell_after("0").underline_color(),
+        screen.cell(0, 0).underline_color()
     );
     feed(
         &mut parser,
@@ -333,7 +333,7 @@ fn alternate_resize_is_rectangular_and_saved_primary_reflows_without_leaks() {
     );
     screen.resize(4, 3);
     assert_eq!(screen.row_text(0), "XYZ");
-    assert_eq!(screen.cell(0, 2).underline_color, Color::Indexed(123));
+    assert_eq!(screen.cell(0, 2).underline_color(), Color::Indexed(123));
     assert_eq!(screen.cell(1, 0), &Cell::default());
     screen.resize(4, 6);
     feed(&mut parser, &mut screen, b"\x1b[?1049l");
@@ -343,10 +343,10 @@ fn alternate_resize_is_rectangular_and_saved_primary_reflows_without_leaks() {
             screen.cell(0, col).attrs.underline_style(),
             UnderlineStyle::Curly
         );
-        assert_eq!(screen.cell(0, col).underline_color, Color::Indexed(42));
+        assert_eq!(screen.cell(0, col).underline_color(), Color::Indexed(42));
     }
     feed(&mut parser, &mut screen, b"X");
-    assert_eq!(screen.cell(0, 0).underline_color, Color::Indexed(42));
+    assert_eq!(screen.cell(0, 0).underline_color(), Color::Indexed(42));
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn wide_reflow_preserves_style_color_and_original_copy_text() {
                 screen.cell(row, col).attrs.underline_style(),
                 UnderlineStyle::Dashed
             );
-            assert_eq!(screen.cell(row, col).underline_color, Color::Rgb(1, 2, 3));
+            assert_eq!(screen.cell(row, col).underline_color(), Color::Rgb(1, 2, 3));
         }
         assert!(screen.cell(row, 1).wide_continuation);
     }
@@ -381,7 +381,7 @@ fn wide_reflow_preserves_style_color_and_original_copy_text() {
         "界界  "
     );
     for col in 0..6 {
-        assert_eq!(screen.cell(0, col).underline_color, Color::Rgb(1, 2, 3));
+        assert_eq!(screen.cell(0, col).underline_color(), Color::Rgb(1, 2, 3));
     }
 }
 

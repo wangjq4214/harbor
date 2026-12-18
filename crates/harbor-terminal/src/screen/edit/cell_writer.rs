@@ -33,6 +33,28 @@ impl CellWriter {
         cursor: &mut CursorEngine,
         ch: char,
     ) -> WriteOutcome {
+        if (0x20..=0x7e).contains(&(ch as u32)) && pen_state.charsets.single_shift.is_none() {
+            let active_set = if pen_state.charsets.active == 0 {
+                pen_state.charsets.g0
+            } else {
+                pen_state.charsets.g1
+            };
+            if active_set != b'0' {
+                let (left_limit, right_limit) = cursor.margins.active_bounds(normal.cols());
+                let changed =
+                    Self::prepare_position(normal, cursor, pen_state, 1, (left_limit, right_limit));
+                if changed {
+                    Self::commit_cell(pen_state, normal, cursor, ch, 1, (left_limit, right_limit));
+                    Self::advance_cursor(cursor, 1, right_limit);
+                    pen_state.charsets.last_char = Some(ch);
+                }
+                return WriteOutcome {
+                    changed,
+                    width: 1,
+                    promotion: None,
+                };
+            }
+        }
         // Decode even suppressed input so single-shift invocation stays correct.
         let (ch, width) = Self::decode_char(pen_state, ch);
         let (_, right_limit) = cursor.margins.active_bounds(normal.cols());
@@ -137,7 +159,7 @@ impl CellWriter {
     fn promotes_width(base: &crate::Cell, ch: char) -> bool {
         base.grid_width() == 1
             && ((ch == '\u{fe0f}' && Self::is_emoji(base.ch))
-                || (base.suffix.ends_with('\u{200d}') && Self::is_emoji(ch)))
+                || (base.suffix().ends_with('\u{200d}') && Self::is_emoji(ch)))
     }
 
     /// The lead cell a mark or sequence member can extend at the insertion boundary.
@@ -174,13 +196,13 @@ impl CellWriter {
             if Self::promotes_width(normal.cell(row, base_col), ch) {
                 if !Self::promote_unit(pen_state, normal, cursor, row, base_col) {
                     // Preserve source text when active margins prevent a valid pair.
-                    normal.mutate_cell_semantics(row, base_col, |cell| cell.suffix.push(ch));
+                    normal.mutate_cell_semantics(row, base_col, |cell| cell.push_suffix(ch));
                     return true;
                 }
                 let (row, col) = Self::combining_base(normal, cursor).expect("promoted unit");
-                normal.mutate_cell_semantics(row, col, |cell| cell.suffix.push(ch));
+                normal.mutate_cell_semantics(row, col, |cell| cell.push_suffix(ch));
             } else {
-                normal.mutate_cell_semantics(row, base_col, |cell| cell.suffix.push(ch));
+                normal.mutate_cell_semantics(row, base_col, |cell| cell.push_suffix(ch));
             }
             return true;
         }
@@ -304,7 +326,11 @@ impl CellWriter {
         } else {
             ch
         };
-        let width = UnicodeWidthChar::width(ch).unwrap_or(0).min(2);
+        let width = if (0x20..=0x7e).contains(&(ch as u32)) {
+            1
+        } else {
+            UnicodeWidthChar::width(ch).unwrap_or(0).min(2)
+        };
         (ch, width)
     }
 
@@ -391,36 +417,56 @@ impl CellWriter {
         let end_col = (start_x + width + 1).min(right_limit + 1);
         normal.mark_range_dirty(cursor.cursor.y, start_col, end_col);
 
-        Self::clear_cell_for_write(
-            normal,
-            cursor.cursor.y,
-            cursor.cursor.x,
-            left_limit,
-            right_limit,
-        );
-        if width == 2 && cursor.cursor.x < right_limit {
+        let existing = normal.cell(cursor.cursor.y, cursor.cursor.x);
+        if existing.wide_continuation
+            || existing.width == 2
+            || (!existing.ch.is_ascii() && existing.grid_width() == 2)
+        {
             Self::clear_cell_for_write(
                 normal,
                 cursor.cursor.y,
-                cursor.cursor.x + 1,
+                cursor.cursor.x,
                 left_limit,
                 right_limit,
             );
         }
+        if width == 2 && cursor.cursor.x < right_limit {
+            let next_existing = normal.cell(cursor.cursor.y, cursor.cursor.x + 1);
+            if next_existing.wide_continuation
+                || next_existing.width == 2
+                || (!next_existing.ch.is_ascii() && next_existing.grid_width() == 2)
+            {
+                Self::clear_cell_for_write(
+                    normal,
+                    cursor.cursor.y,
+                    cursor.cursor.x + 1,
+                    left_limit,
+                    right_limit,
+                );
+            }
+        }
 
+        let extra = if pen_state.pen.underline_color != harbor_config::Color::Default
+            || pen_state.active_hyperlink.is_some()
+        {
+            Some(Box::new(crate::CellExtra {
+                underline_color: pen_state.pen.underline_color,
+                hyperlink: pen_state.active_hyperlink,
+                ..crate::CellExtra::default()
+            }))
+        } else {
+            None
+        };
         let cell = crate::Cell {
             ch,
-            suffix: String::new(),
-            text_overflow: Default::default(),
             width: width as u8,
             isolated_mark: false,
             wide_continuation: false,
             fg: pen_state.pen.fg,
             bg: pen_state.pen.bg,
             attrs: pen_state.pen.attrs,
-            underline_color: pen_state.pen.underline_color,
             protected: pen_state.pen.protected,
-            hyperlink: pen_state.active_hyperlink,
+            extra,
         };
         let continuation = (width == 2 && cursor.cursor.x < right_limit)
             .then(|| crate::Cell::wide_continuation_of(&cell));

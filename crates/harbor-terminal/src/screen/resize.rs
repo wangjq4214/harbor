@@ -462,7 +462,7 @@ impl BufferState {
         let reachable_cells = normal
             .retained_rows()
             .flat_map(|row| row.cells.iter())
-            .filter(|cell| cell.hyperlink.is_some())
+            .filter(|cell| cell.hyperlink().is_some())
             .count();
         reachable
             .try_reserve(
@@ -475,7 +475,7 @@ impl BufferState {
             normal
                 .retained_rows()
                 .flat_map(|row| row.cells.iter())
-                .filter_map(|cell| cell.hyperlink),
+                .filter_map(|cell| cell.hyperlink()),
         );
         reachable.extend(pen_state.hyperlink_ids());
         let hyperlinks = self.hyperlinks.prepare_retained(&reachable)?;

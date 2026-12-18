@@ -43,6 +43,31 @@ impl SnapshotCells {
     pub fn get(&self, index: usize) -> Option<&Cell> {
         (index < self.len).then(|| &self.rows[index / self.cols][index % self.cols])
     }
+
+    #[inline]
+    pub fn row(&self, row: usize) -> &[Cell] {
+        &self.rows[row]
+    }
+
+    #[inline]
+    pub fn row_slice(&self, row: usize, cols: usize) -> &[Cell] {
+        if self.cols == cols {
+            &self.rows[row]
+        } else {
+            let start = row * cols;
+            &self.rows[0][start..start + cols]
+        }
+    }
+
+    #[inline]
+    pub fn row_mut(&mut self, row: usize, cols: usize) -> &mut [Cell] {
+        if self.cols == cols {
+            Arc::make_mut(&mut Arc::make_mut(&mut self.rows)[row])
+        } else {
+            let start = row * cols;
+            &mut Arc::make_mut(&mut Arc::make_mut(&mut self.rows)[0])[start..start + cols]
+        }
+    }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Cell> {
         self.rows.iter().flat_map(|row| row.iter())
     }
@@ -197,7 +222,7 @@ mod tests {
             assert_eq!(cache.copied_cells, rows * cols);
             assert_eq!(original.shared_rows_with(&repeated), rows);
             normal.cell_mut(0, 0).ch = 'A';
-            normal.cell_mut(0, 1).suffix = "\u{301}".into();
+            normal.cell_mut(0, 1).set_suffix("\u{301}".into());
             normal.clear_dirty();
             let changed = cache.project(&normal);
             assert_eq!(cache.copied_cells, rows * cols + cols);

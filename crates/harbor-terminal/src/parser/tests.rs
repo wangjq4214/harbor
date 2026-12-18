@@ -237,7 +237,7 @@ fn no_wrap_edge_promotion_preserves_anchor_metadata_damage_and_reflow() {
         Some(GenPos::new(1, 0))
     );
     assert_eq!(screen.cell(1, 0).fg, original.fg);
-    assert_eq!(screen.cell(1, 0).hyperlink, original.hyperlink);
+    assert_eq!(screen.cell(1, 0).hyperlink(), original.hyperlink());
     assert!(screen.cell(1, 0).protected);
     for (row, col) in [(0, 3), (1, 0), (1, 1)] {
         assert!(
@@ -410,7 +410,7 @@ fn emoji_units_keep_metadata_across_insert_and_alternate_resize() {
     assert_eq!(screen.cell(0, 2).raw_text(), "♥️");
     assert_eq!(screen.cell(0, 2).grid_width(), 2);
     assert!(screen.cell(0, 2).protected);
-    assert!(screen.cell(0, 2).hyperlink.is_some());
+    assert!(screen.cell(0, 2).hyperlink().is_some());
     assert_eq!(screen.cell(0, 4).raw_text(), "👩‍💻");
     feed_with_alt_transitions(&mut parser, &mut screen, b"\x1b[?1049h");
     parser.put_bytes(&mut screen, "♥️".as_bytes());
@@ -2720,23 +2720,23 @@ fn osc8_applies_cell_state_and_obeys_close_reset_and_invalid_preservation() {
         &mut screen,
         b"\x1b]8;id=one;https://example.test\x1b\\a\x1b[0mb",
     );
-    let link = screen.cell(0, 0).hyperlink.expect("opened hyperlink");
-    assert_eq!(screen.cell(0, 1).hyperlink, Some(link));
+    let link = screen.cell(0, 0).hyperlink().expect("opened hyperlink");
+    assert_eq!(screen.cell(0, 1).hyperlink(), Some(link));
 
     parser.put_bytes(&mut screen, b"\x1b]8;id=bad:id=dup;https://bad\x07c");
-    assert_eq!(screen.cell(0, 2).hyperlink, Some(link));
+    assert_eq!(screen.cell(0, 2).hyperlink(), Some(link));
 
     parser.put_bytes(&mut screen, b"\x1b]8;;\x1b\\d");
-    assert_eq!(screen.cell(0, 3).hyperlink, None);
+    assert_eq!(screen.cell(0, 3).hyperlink(), None);
 
     parser.put_bytes(&mut screen, b"\x1b]8;;https://again\x1b\\\x1b[!pe");
     assert!(
-        screen.cell(0, 0).hyperlink.is_some(),
+        screen.cell(0, 0).hyperlink().is_some(),
         "DECSTR keeps active hyperlink"
     );
     parser.put_bytes(&mut screen, b"\x1bcf");
     assert_eq!(
-        screen.cell(0, 0).hyperlink,
+        screen.cell(0, 0).hyperlink(),
         None,
         "RIS clears cells and registry state"
     );
@@ -2753,8 +2753,8 @@ fn osc8_fragmented_st_completion_preserves_wide_cell_identity() {
     ] {
         parser.put_bytes(&mut screen, chunk);
     }
-    let link = screen.cell(0, 0).hyperlink.expect("base half linked");
-    assert_eq!(screen.cell(0, 1).hyperlink, Some(link));
+    let link = screen.cell(0, 0).hyperlink().expect("base half linked");
+    assert_eq!(screen.cell(0, 1).hyperlink(), Some(link));
     assert!(screen.cell(0, 1).wide_continuation);
 }
 
@@ -2763,21 +2763,21 @@ fn osc8_cancel_overflow_and_incomplete_input_preserve_state_and_recover() {
     let mut screen = Screen::new(2, 12);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, b"\x1b]8;;https://original.test\x1b\\a");
-    let original = screen.cell(0, 0).hyperlink.unwrap();
+    let original = screen.cell(0, 0).hyperlink().unwrap();
 
     parser.put_bytes(&mut screen, b"\x1b]8;;https://cancelled.test\x18b");
-    assert_eq!(screen.cell(0, 1).hyperlink, Some(original));
+    assert_eq!(screen.cell(0, 1).hyperlink(), Some(original));
 
     let mut overflow = b"\x1b]8;;".to_vec();
     overflow.extend(std::iter::repeat_n(b'x', 5000));
     overflow.extend_from_slice(b"\x07c");
     parser.put_bytes(&mut screen, &overflow);
-    assert_eq!(screen.cell(0, 2).hyperlink, Some(original));
+    assert_eq!(screen.cell(0, 2).hyperlink(), Some(original));
 
     let cursor_before = screen.cursor_x();
     parser.put_bytes(&mut screen, b"\x1b]8;;https://fragmented.test\x1b");
     assert_eq!(screen.cursor_x(), cursor_before);
     parser.put_bytes(&mut screen, b"\\d");
-    assert_ne!(screen.cell(0, 3).hyperlink, Some(original));
-    assert!(screen.cell(0, 3).hyperlink.is_some());
+    assert_ne!(screen.cell(0, 3).hyperlink(), Some(original));
+    assert!(screen.cell(0, 3).hyperlink().is_some());
 }

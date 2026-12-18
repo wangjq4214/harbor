@@ -21,11 +21,14 @@ fn fixture(kind: &str) -> NormalBuf {
                     cell.attrs.set(crate::model::CellAttrs::BOLD);
                     cell
                 }
-                _ => Cell {
-                    ch: 'e',
-                    suffix: "\u{301}".to_owned(),
-                    ..Cell::default()
-                },
+                _ => {
+                    let mut cell = Cell {
+                        ch: 'e',
+                        ..Cell::default()
+                    };
+                    cell.set_suffix("\u{301}".to_owned());
+                    cell
+                }
             };
             normal.write_meaningful_cell(23, col, cell);
             col += 1;

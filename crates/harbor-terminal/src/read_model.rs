@@ -622,9 +622,11 @@ impl Terminal {
                 let width = crate::logical_content::row_glyph_width(row, cursor.col)
                     .map_err(|_| ReadError::InvalidContent)?;
                 let cell = &row.cells[cursor.col];
-                let link = cell.hyperlink.and_then(|id| self.screen.read_hyperlink(id));
+                let link = cell
+                    .hyperlink()
+                    .and_then(|id| self.screen.read_hyperlink(id));
                 let bytes = cell.ch.len_utf8()
-                    + cell.suffix.len()
+                    + cell.suffix().len()
                     + link.map_or(0, |(uri, id)| uri.len() + id.map_or(0, str::len));
                 if page.copied_units == budget.units
                     || bytes > budget.payload_bytes - page.copied_payload_bytes
@@ -646,12 +648,12 @@ impl Terminal {
                     text: cell.raw_text(),
                     cell_width: width,
                     meaningful_blank: cell.ch == ' '
-                        && cell.suffix.is_empty()
+                        && cell.suffix().is_empty()
                         && row.cell_state[cursor.col].is_meaningful(),
                     style: TextStyle {
                         foreground: cell.fg,
                         background: cell.bg,
-                        underline_color: cell.underline_color,
+                        underline_color: cell.underline_color(),
                         attrs: cell.attrs,
                         protected: cell.protected,
                     },

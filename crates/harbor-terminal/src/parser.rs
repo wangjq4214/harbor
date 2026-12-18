@@ -62,7 +62,20 @@ impl TerminalParser {
     /// Returns a `PutResult` indicating how many bytes were consumed and whether an
     /// alternate-screen switch was triggered.
     pub fn put_bytes(&mut self, screen: &mut Screen, bytes: &[u8]) -> PutResult {
-        for (i, &byte) in bytes.iter().enumerate() {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.inner.is_ground_ascii_ready() {
+                let ascii_start = i;
+                while i < bytes.len() && (0x20..=0x7e).contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i > ascii_start {
+                    screen.write_ascii_bytes(&bytes[ascii_start..i]);
+                    continue;
+                }
+            }
+            let byte = bytes[i];
+            i += 1;
             self.inner.advance(
                 &mut ScreenHandler {
                     screen,
@@ -75,7 +88,7 @@ impl TerminalParser {
             );
             if let Some(alt_request) = screen.take_alt_request() {
                 return PutResult {
-                    consumed: i + 1,
+                    consumed: i,
                     alt_request: Some(alt_request),
                 };
             }

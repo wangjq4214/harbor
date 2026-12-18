@@ -165,8 +165,8 @@ impl Background {
     ) {
         verts.reserve((end_col - start_col) * 6);
         let (surf_w, surf_h) = viewport.surface_dimensions();
-        for col in start_col..end_col {
-            let cell = snap.cell(row, col);
+        let row_cells = snap.row(row);
+        for (col, cell) in (start_col..end_col).zip(&row_cells[start_col..end_col]) {
             let inverse = cell.attrs.contains(CellAttrs::INVERSE);
             if cell.bg != Color::Default || inverse {
                 let (left, top, right, bottom) = viewport.cell_bounds(row, col);

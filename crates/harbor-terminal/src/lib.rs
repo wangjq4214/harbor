@@ -50,7 +50,7 @@ pub use harbor_text::{AtlasGlyph, FontBook, TextMetrics, load_system_fonts, load
 use io::TerminalIo;
 pub use layout::RenderViewport;
 pub use model::should_confirm_multiline;
-pub use model::{DirtyRange, HyperlinkId, TextUnitOverflow, UnderlineStyle};
+pub use model::{CellExtra, DirtyRange, HyperlinkId, TextUnitOverflow, UnderlineStyle};
 pub use model::{
     IMPLEMENTED_KITTY_KEYBOARD_FLAGS, InputModes, KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
     KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS, KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,

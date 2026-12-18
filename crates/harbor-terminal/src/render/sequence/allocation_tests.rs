@@ -26,7 +26,7 @@ fn hot_path_sequence_allocation_measurements() {
         );
         let mut snap = terminal.snapshot();
         snap.cells[0].ch = '1';
-        snap.cells[0].suffix = "\u{fe0f}\u{20e3}".into();
+        snap.cells[0].set_suffix("\u{fe0f}\u{20e3}".into());
         snap.cells[0].width = 2;
         snap.cells[cols].ch = '🚀';
         snap.cells[cols].width = 2;

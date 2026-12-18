@@ -24,12 +24,13 @@ fn blank(rows: usize, cols: usize) -> TerminalSnapshot {
 }
 fn cell(source: &str) -> Cell {
     let mut chars = source.chars();
-    Cell {
+    let mut cell = Cell {
         ch: chars.next().unwrap_or(' '),
-        suffix: chars.collect::<String>(),
         width: 2,
         ..Cell::default()
-    }
+    };
+    cell.set_suffix(chars.collect::<String>());
+    cell
 }
 fn dirty(row: usize, cols: usize) -> [DirtyRange; 1] {
     [DirtyRange {

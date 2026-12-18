@@ -26,7 +26,7 @@ fn mixed_source(data: &[u8], cols: usize, scrolls: usize) -> NormalBuf {
                 2 => cell.attrs.set(CellAttrs::BOLD),
                 3 => {
                     cell.ch = 'e';
-                    cell.suffix = "\u{301}".to_owned();
+                    cell.set_suffix("\u{301}".to_owned());
                 }
                 4 if col + 1 < cols => {
                     cell.ch = '界';
@@ -34,10 +34,12 @@ fn mixed_source(data: &[u8], cols: usize, scrolls: usize) -> NormalBuf {
                 }
                 5 if col + 1 < cols => {
                     cell.ch = '👩';
-                    cell.suffix = "\u{200d}💻".to_owned();
+                    cell.set_suffix("\u{200d}💻".to_owned());
                     cell.width = 2;
                 }
-                6 => cell.hyperlink = Some(HyperlinkId::from_nonzero(NonZeroU32::new(1).unwrap())),
+                6 => {
+                    cell.set_hyperlink(Some(HyperlinkId::from_nonzero(NonZeroU32::new(1).unwrap())))
+                }
                 7 => cell.protected = true,
                 8 => {
                     cell.ch = '\u{301}';
@@ -338,9 +340,9 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
             match location {
                 ProjectedCell::Source(source) => {
                     assert_eq!(cell, *source);
-                    if !source.suffix.is_empty() {
+                    if !source.suffix().is_empty() {
                         suffixes += 1;
-                        assert_ne!(cell.suffix.as_ptr(), source.suffix.as_ptr());
+                        assert_ne!(cell.suffix().as_ptr(), source.suffix().as_ptr());
                     }
                 }
                 ProjectedCell::Continuation(lead) => {
@@ -358,7 +360,7 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
         detached
             .retained_rows()
             .flat_map(|row| row.cells)
-            .filter(|cell| !cell.suffix.is_empty())
+            .filter(|cell| !cell.suffix().is_empty())
             .count(),
         suffixes
     );

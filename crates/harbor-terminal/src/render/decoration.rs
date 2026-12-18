@@ -112,7 +112,7 @@ fn effective_underline(
     // A continuation has a space scalar but belongs to its non-space wide lead.
     let non_space =
         cell.ch != ' ' || (cell.wide_continuation && col > 0 && snap.cell(row, col - 1).ch != ' ');
-    if cell.hyperlink.is_some() && non_space {
+    if cell.hyperlink().is_some() && non_space {
         UnderlineStyle::Single
     } else {
         UnderlineStyle::Off
@@ -135,10 +135,11 @@ fn underline_cell_vertices(
     if style == UnderlineStyle::Off {
         return out;
     }
-    let color = if cell.underline_color == Color::Default {
+    let underline_color = cell.underline_color();
+    let color = if underline_color == Color::Default {
         glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs)
     } else {
-        palette.resolve(cell.underline_color)
+        palette.resolve(underline_color)
     };
     let Some(projection) = DecorationCell::new(metrics, viewport, row, col) else {
         return out;

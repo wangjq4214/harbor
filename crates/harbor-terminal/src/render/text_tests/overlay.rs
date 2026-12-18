@@ -11,7 +11,7 @@ fn blank(rows: usize, cols: usize) -> TerminalSnapshot {
 fn mark(snap: &mut TerminalSnapshot, row: usize, col: usize, suffix: &str) {
     let cell = &mut snap.cells[row * snap.cols + col];
     cell.ch = 'e';
-    cell.suffix = suffix.into();
+    cell.set_suffix(suffix.into());
 }
 
 fn prepare(
@@ -145,7 +145,7 @@ fn local_mark_churn_uploads_only_changed_row_and_clears_removed_paint() {
         end_col: 1,
     }];
     for suffix in ["\u{301}\u{327}", "\u{327}", ""] {
-        snap.cells[0].suffix = suffix.into();
+        snap.cells[0].set_suffix(suffix.into());
         prepare(&mut layer, gpu, &snap, &dirty, &viewport, None);
         let work = cell_overlay_work();
         assert_eq!(work.inspected_cells, 16);
@@ -353,7 +353,7 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
         let cell = &mut snap.cells[row * 16];
         cell.ch = '😀';
         cell.width = 2;
-        cell.suffix = "\u{301}".into();
+        cell.set_suffix("\u{301}".into());
     }
     snap.cells[16].fg = Color::Rgb(255, 0, 0);
     mark(&mut snap, 2, 0, "\u{327}");

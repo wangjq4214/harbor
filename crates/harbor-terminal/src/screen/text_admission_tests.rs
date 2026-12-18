@@ -58,13 +58,13 @@ fn resize(t: &mut Terminal, rows: usize, cols: usize) {
 #[test]
 fn text_admission_exact_limit_and_sticky_scalar_aligned_prefix() {
     assert_eq!(MAX_TEXT_UNIT_BYTES, 1024, "ADR 0075 contract");
-    assert_eq!(std::mem::size_of::<Cell>(), 56, "calibrated cell backing");
+    assert_eq!(std::mem::size_of::<Cell>(), 32, "calibrated cell backing");
     let exact = format!("a{}\u{fe0f}", "\u{301}".repeat(510));
     let short = format!("a{}", "\u{301}".repeat(511));
     for prefix in [exact, short] {
         let mut t = Terminal::new_headless(2, 8);
         t.put_str(&prefix);
-        let capacity = t.screen.cell(0, 0).suffix.capacity();
+        let capacity = t.screen.cell(0, 0).suffix_capacity();
         let cursor = (t.screen.cursor_x(), t.screen.cursor_y());
         // The 4-byte selector does not fit. A subsequent smaller scalar must
         // still be dropped, rather than filling the remaining prefix space.
@@ -72,7 +72,7 @@ fn text_admission_exact_limit_and_sticky_scalar_aligned_prefix() {
             t.put_str("\u{e0100}\u{301}\u{fe0f}");
         }
         assert_eq!(t.screen.cell(0, 0).raw_text(), prefix);
-        assert_eq!(t.screen.cell(0, 0).suffix.capacity(), capacity);
+        assert_eq!(t.screen.cell(0, 0).suffix_capacity(), capacity);
         assert!(capacity <= MAX_TEXT_UNIT_BYTES);
         assert_eq!((t.screen.cursor_x(), t.screen.cursor_y()), cursor);
         t.put_str("B\u{302}");
@@ -145,7 +145,7 @@ fn text_admission_long_joined_growth_is_bounded_before_history() {
             }
             assert_eq!(t.screen.scroll_count(), 0);
             assert_eq!(t.screen.cell(0, 0).raw_text(), prefix);
-            assert!(t.screen.cell(0, 0).suffix.capacity() <= MAX_TEXT_UNIT_BYTES);
+            assert!(t.screen.cell(0, 0).suffix_capacity() <= MAX_TEXT_UNIT_BYTES);
             assert_eq!(t.screen.cursor_x(), 2);
             t.put_str("💡");
             assert_eq!(t.screen.cell(0, 2).raw_text(), "💡");
