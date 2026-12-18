@@ -26,16 +26,98 @@ pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Default)]
+/// Resolved application chrome preset after applying config, session override, and system policy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ResolvedAppearancePreset {
+    #[default]
+    Dark,
+    Light,
+    HighContrast,
+}
+
+/// Effective runtime appearance inputs consumed by `harbor-app-ui`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResolvedAppearance {
+    pub preset: ResolvedAppearancePreset,
+    pub reduced_transparency: bool,
+    pub reduced_motion: bool,
+    pub window_active: bool,
+}
+
+impl Default for ResolvedAppearance {
+    fn default() -> Self {
+        Self {
+            preset: ResolvedAppearancePreset::Dark,
+            reduced_transparency: false,
+            reduced_motion: false,
+            window_active: true,
+        }
+    }
+}
+
+impl ResolvedAppearance {
+    pub fn opaque_surfaces(self) -> bool {
+        self.reduced_transparency || self.preset == ResolvedAppearancePreset::HighContrast
+    }
+}
+
+#[derive(Clone)]
 pub struct WorkspaceUiState {
     pub keybindings: Option<Arc<ResolvedKeybindings>>,
     pub(crate) profiles:
         Arc<std::collections::BTreeMap<harbor_config::ProfileId, harbor_config::SessionProfile>>,
     pub(crate) profiles_revision: u64,
     pub appearance_config: harbor_config::AppearanceSettings,
+    pub window_active: bool,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
+}
+
+impl Default for WorkspaceUiState {
+    fn default() -> Self {
+        Self {
+            keybindings: None,
+            profiles: Arc::default(),
+            profiles_revision: 0,
+            appearance_config: harbor_config::AppearanceSettings::default(),
+            window_active: true,
+            notices: ConfigurationNotices::default(),
+            popups: crate::popups::PopupSlot::default(),
+            disconnect_reason: None,
+        }
+    }
+}
+
+impl WorkspaceUiState {
+    pub fn resolved_appearance(&self) -> ResolvedAppearance {
+        let preset = match self.appearance_config.mode {
+            harbor_config::AppearanceMode::System | harbor_config::AppearanceMode::Dark => {
+                ResolvedAppearancePreset::Dark
+            }
+            harbor_config::AppearanceMode::Light => ResolvedAppearancePreset::Light,
+            harbor_config::AppearanceMode::HighContrast => ResolvedAppearancePreset::HighContrast,
+        };
+        let reduced_transparency = match self.appearance_config.reduced_transparency {
+            harbor_config::AccessibilityOverride::System => {
+                preset == ResolvedAppearancePreset::HighContrast
+            }
+            harbor_config::AccessibilityOverride::Enabled => true,
+            harbor_config::AccessibilityOverride::Disabled => false,
+        };
+        let reduced_motion = match self.appearance_config.reduced_motion {
+            harbor_config::AccessibilityOverride::System => false,
+            harbor_config::AccessibilityOverride::Enabled => true,
+            harbor_config::AccessibilityOverride::Disabled => false,
+        };
+        ResolvedAppearance {
+            preset,
+            reduced_transparency: reduced_transparency
+                || preset == ResolvedAppearancePreset::HighContrast,
+            reduced_motion,
+            window_active: self.window_active,
+        }
+    }
 }
 
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
@@ -374,6 +456,20 @@ impl WorkspaceUiController {
 
     pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
         self.store.state().read().appearance_config
+    }
+
+    pub fn set_window_active(&self, active: bool) {
+        self.update_state(|state| {
+            if state.window_active == active {
+                return false;
+            }
+            state.window_active = active;
+            true
+        });
+    }
+
+    pub fn resolved_appearance(&self) -> ResolvedAppearance {
+        self.store.state().read().resolved_appearance()
     }
 
     pub fn report_configuration_result(&self, message: String) {

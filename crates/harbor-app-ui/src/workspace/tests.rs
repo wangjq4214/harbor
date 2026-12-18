@@ -222,6 +222,7 @@ mod palette_render;
 mod palette_scroll;
 mod popups;
 mod terminal_actions;
+mod theme_surfaces;
 
 #[test]
 fn disconnect_overlay_mounts_with_restart_and_exit_buttons_and_blocks_shortcuts() {

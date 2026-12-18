@@ -1,9 +1,9 @@
 //! Actionable server-disconnect recovery overlay.
 
-use crate::appearance::design_system::{self as design, ControlRole, TextRole};
+use crate::appearance::design_system::{self as design, ControlRole, ProductTokens, TextRole};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
-    workspace::WorkspaceUiController,
+    workspace::{ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
     Button, Column, ComponentExt as _, CrossAxisAlignment, Icon, LucideIcon, MainAxisAlignment,
@@ -11,12 +11,18 @@ use harbor_widget::{
     view::{BuildCx, View},
 };
 
-pub(crate) fn panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason: &str) -> View {
+pub(crate) fn panel(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    reason: &str,
+    appearance: ResolvedAppearance,
+) -> View {
     let restart_dispatch = controller.dispatcher();
     let exit_dispatch = controller.dispatcher();
-    let theme = design::theme(cx.theme());
-    let secondary = design::control(cx, ControlRole::Secondary);
-    let primary = design::control(cx, ControlRole::Primary);
+    let tokens = ProductTokens::resolve(appearance);
+    let theme = design::theme_for(cx.theme(), appearance);
+    let secondary = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
+    let primary = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
     let content = harbor_widget::view! {
         Column::new()
             .shrink_wrap(true)
@@ -28,17 +34,18 @@ pub(crate) fn panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason
                 Icon::new(LucideIcon::TriangleAlert)
                     .size(20.0)
                     .expect("valid icon size")
-                    .foreground(design::WARNING)
+                    .foreground(tokens.warning)
                     .expect("valid warning color");
-                design::text("Disconnected from Harbor Server", TextRole::Title);
+                design::text_with_tokens("Disconnected from Harbor Server", TextRole::Title, &tokens);
             }
-            design::text(
+            design::text_with_tokens(
                 format!(
                     "The background Harbor server connection was lost ({reason}). You can restart the server or exit."
                 ),
                 TextRole::Supporting,
+                &tokens,
             );
-            Separator::horizontal().color(design::DIVIDER);
+            Separator::horizontal().color(tokens.divider);
             Row::new()
                 .main_axis_alignment(MainAxisAlignment::End)
                 .gap(10.0) => {
@@ -64,8 +71,14 @@ pub(crate) fn panel(cx: &mut BuildCx, controller: &WorkspaceUiController, reason
             }
         }
     };
-    let dialog =
-        crate::appearance::modal_glass_dialog("disconnect-overlay", 480.0, None, 16.0, content);
+    let dialog = crate::appearance::modal_dialog_with_appearance(
+        "disconnect-overlay",
+        480.0,
+        None,
+        16.0,
+        appearance,
+        content,
+    );
     harbor_widget::view! {
         ThemeProvider::new(theme).expect("valid application theme") => {
             dialog;

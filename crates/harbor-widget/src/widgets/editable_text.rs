@@ -39,6 +39,7 @@ pub struct EditableText {
     controller: TextEditingController,
     enabled: bool,
     read_only: bool,
+    reduced_motion: bool,
     focus: Option<FocusHandle>,
     color: Color,
     placeholder: String,
@@ -54,6 +55,7 @@ impl EditableText {
             controller,
             enabled: true,
             read_only: false,
+            reduced_motion: false,
             focus: None,
             color: Color::WHITE,
             placeholder: String::new(),
@@ -161,10 +163,21 @@ impl EditingRuntime {
         self.blink_revision = self.controller.revision();
     }
 
-    fn tick_blink(&mut self, now: Instant, enabled: bool) -> (bool, Option<Instant>) {
+    fn tick_blink(
+        &mut self,
+        now: Instant,
+        enabled: bool,
+        reduced_motion: bool,
+    ) -> (bool, Option<Instant>) {
         if !enabled || !self.focused || !self.caret_visible {
             self.blink_deadline = None;
             return (false, None);
+        }
+        if reduced_motion {
+            let changed = !self.blink_visible;
+            self.blink_visible = true;
+            self.blink_deadline = None;
+            return (changed, None);
         }
         let was_visible = self.blink_visible;
         if self.blink_revision != self.controller.revision() {
@@ -223,14 +236,9 @@ impl Component for EditableText {
                 state.pointer = None;
             }
         }
-        let leaf = View::new(
-            EditorView {
-                config: self.clone(),
-                runtime,
-            },
-            vec![],
-            None,
-        );
+        let mut config = self.clone();
+        config.reduced_motion = cx.theme().reduced_motion;
+        let leaf = View::new(EditorView { config, runtime }, vec![], None);
         DecoratedBox::new(BoxDecoration::new())
             .clip_behavior(ClipBehavior::HardEdge)
             .child(leaf)
@@ -466,7 +474,7 @@ impl AnyView for EditorView {
     fn focused_animation(&self, now: Instant) -> (bool, Option<Instant>) {
         self.runtime
             .borrow_mut()
-            .tick_blink(now, self.config.enabled)
+            .tick_blink(now, self.config.enabled, self.config.reduced_motion)
     }
 
     fn focused_ime(&self, rect: Rect) -> Option<ImeEffect> {

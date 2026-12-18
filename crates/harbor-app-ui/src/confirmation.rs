@@ -2,17 +2,16 @@
 
 use crate::appearance::{
     GlassAppearance,
-    design_system::{self as design, ControlRole, TextRole},
+    design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::confirmation::ConfirmationOverlayState;
-use harbor_app::workspace::WorkspaceUiController;
+use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::{
     ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _,
     CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, Insets, KeyChord, LucideIcon,
     MainAxisAlignment, Padding, Row, ScrollView, Separator, ShortcutMap, ThemeProvider,
     input::event::{Key, Modifiers},
-    scene::primitive::Color,
     view::{BuildCx, View},
 };
 #[cfg(test)]
@@ -26,18 +25,29 @@ use std::sync::Arc;
 pub mod preview;
 use preview::PreviewContent;
 
+#[allow(dead_code)]
 pub(crate) fn render(
     cx: &mut BuildCx,
     ui: &WorkspaceUiController,
     overlay: &ConfirmationOverlayState,
     generation: u64,
 ) -> View {
+    render_with_appearance(cx, ui, overlay, generation, ui.resolved_appearance())
+}
+
+pub(crate) fn render_with_appearance(
+    cx: &mut BuildCx,
+    ui: &WorkspaceUiController,
+    overlay: &ConfirmationOverlayState,
+    generation: u64,
+    appearance: ResolvedAppearance,
+) -> View {
     let overlay = overlay.clone();
     let ui = ui.clone();
-    let theme = design::theme(cx.theme());
+    let theme = design::theme_for(cx.theme(), appearance);
     harbor_widget::view! {
         ThemeProvider::new(theme).expect("valid application theme") => {
-            (move |cx: &mut BuildCx| panel(&overlay, cx, &ui, generation))
+            (move |cx: &mut BuildCx| panel(&overlay, cx, &ui, generation, appearance))
                 .keyed(format!("confirmation-owner-{generation}"));
         }
     }
@@ -48,29 +58,24 @@ fn panel(
     cx: &mut BuildCx,
     ui: &WorkspaceUiController,
     generation: u64,
+    resolved_appearance: ResolvedAppearance,
 ) -> View {
     let dispatcher = ui.dispatcher();
     let cancel_dispatch = dispatcher.clone();
     let confirm_dispatch = dispatcher.clone();
+    let tokens = ProductTokens::resolve(resolved_appearance);
+    let glass = GlassAppearance::for_appearance(resolved_appearance, true);
     let row_height = PreviewContent::row_height(&harbor_widget::runtime::DEFAULT_TEXT_METRICS);
-    let cancel_style = design::control(cx, ControlRole::Secondary);
-    let confirm_style = design::control(cx, ControlRole::Primary);
+    let cancel_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
+    let confirm_style = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
 
     let preview_content = PreviewContent::new(
         Arc::clone(overlay.escaped_lines()),
         overlay.scroll_controller(),
-        design::FOREGROUND,
-        Color {
-            a: 0.55,
-            ..design::SECONDARY
-        },
-        design::DIVIDER,
-        Color {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.04,
-        },
+        tokens.foreground,
+        tokens.preview_gutter,
+        tokens.divider,
+        tokens.preview_row_alt,
     );
 
     let scroll = overlay.scroll_controller();
@@ -162,13 +167,14 @@ fn panel(
                         Icon::new(LucideIcon::TriangleAlert)
                             .size(20.0)
                             .expect("valid warning icon size")
-                            .foreground(design::WARNING)
+                            .foreground(tokens.warning)
                             .expect("valid warning color")
                             .keyed("confirmation-warning-icon");
                         Expanded::new() => {
-                            design::text(
+                            design::text_with_tokens(
                                 overlay.title().to_owned(),
                                 TextRole::Title,
+                                &tokens,
                             )
                             .keyed("confirmation-title");
                         }
@@ -176,7 +182,7 @@ fn panel(
                     Flexible::new() => {
                         // Keep `ClipBehavior::None` on the outer border box so the glass panel
                         // (clip 0) and `ScrollView` (clip 1) stay within the 2-clip exact GPU budget.
-                        DecoratedBox::new(GlassAppearance::command_palette().input())
+                        DecoratedBox::new(glass.input())
                             .clip_behavior(ClipBehavior::None)
                             .keyed("confirmation-preview-frame") => {
                             Padding::new(Insets {
@@ -200,7 +206,7 @@ fn panel(
                         .gap(10.0)
                         .unwrap()
                         .keyed("confirmation-footer") => {
-                        Separator::horizontal().color(design::DIVIDER);
+                        Separator::horizontal().color(tokens.divider);
                         Row::new()
                             .wrap(true)
                             .main_axis_alignment(MainAxisAlignment::End)
@@ -233,11 +239,12 @@ fn panel(
             }
         }
     };
-    crate::appearance::modal_glass_dialog(
+    crate::appearance::modal_dialog_with_appearance(
         format!("confirmation-{generation}"),
         600.0,
         Some(520.0),
         12.0,
+        resolved_appearance,
         content,
     )
 }

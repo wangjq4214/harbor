@@ -1,15 +1,15 @@
 //! Command palette and profile chooser presentation.
 
 use crate::{
-    appearance::{GlassAppearance, glass_icon_button_style},
-    search_bar::popup_icon_button,
+    appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style},
+    search_bar::popup_icon_button_for,
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandContext, ResolvedKeybindings},
     tab_manager::TabSnapshot,
     workspace::{
-        PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, WorkspaceUiController,
-        palette_availability,
+        PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, ResolvedAppearance,
+        WorkspaceUiController, palette_availability,
     },
 };
 use harbor_widget::{
@@ -69,23 +69,16 @@ impl PrimitiveLeaf for PaletteRowHeight {
     }
 }
 
-fn shortcut_badges(bindings: &ResolvedKeybindings, command: AppCommand, foreground: Color) -> View {
+fn shortcut_badges(
+    bindings: &ResolvedKeybindings,
+    command: AppCommand,
+    foreground: Color,
+    tokens: &ProductTokens,
+) -> View {
     let keycap = BoxDecoration::new()
-        .try_color(Color {
-            a: 0.04,
-            ..foreground
-        })
+        .try_color(tokens.keycap_fill)
         .unwrap()
-        .border(
-            Border::all(
-                Color {
-                    a: 0.25,
-                    ..foreground
-                },
-                1.0,
-            )
-            .unwrap(),
-        )
+        .border(Border::all(tokens.keycap_border, 1.0).unwrap())
         .border_radius(BorderRadius::all(4.0).unwrap());
     let chords: Vec<_> = bindings
         .bindings()
@@ -124,11 +117,28 @@ fn shortcut_badges(bindings: &ResolvedKeybindings, command: AppCommand, foregrou
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn render(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     bindings: &ResolvedKeybindings,
     palette: &PaletteState,
+) -> View {
+    render_with_appearance(
+        cx,
+        controller,
+        bindings,
+        palette,
+        controller.resolved_appearance(),
+    )
+}
+
+pub(crate) fn render_with_appearance(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    bindings: &ResolvedKeybindings,
+    palette: &PaletteState,
+    resolved_appearance: ResolvedAppearance,
 ) -> View {
     let generation = palette.generation;
     let changed = controller.clone();
@@ -136,9 +146,12 @@ pub(crate) fn render(
     let submit = controller.clone();
     let close = controller.dispatcher();
     let profiles_level = palette.level == PaletteLevel::Profiles;
-    let appearance = GlassAppearance::command_palette();
+    let tokens = ProductTokens::resolve(resolved_appearance);
+    let appearance = GlassAppearance::for_appearance(resolved_appearance, true);
     let input = TextField::new(palette.input.clone())
         .decoration(appearance.input())
+        .foreground(tokens.foreground)
+        .expect("valid input foreground")
         .padding(6.0)
         .expect("valid field padding")
         .placeholder(if palette.level == PaletteLevel::Profiles {
@@ -169,7 +182,7 @@ pub(crate) fn render(
     };
     let (entries, profiles_revision, snapshots, context) =
         controller.palette_view_snapshot(palette);
-    let foreground = cx.theme().button.normal.foreground;
+    let foreground = tokens.foreground;
     let mut counts: Vec<(AppCommand, usize)> = Vec::new();
     for (_, command) in bindings.bindings() {
         if let Some((_, count)) = counts.iter_mut().find(|(cmd, _)| *cmd == command) {
@@ -222,7 +235,7 @@ pub(crate) fn render(
                                     Column::new()
                                         .cross_axis_alignment(CrossAxisAlignment::Stretch)
                                         .gap(4.0) => {
-                                        if profiles_level {
+                                            if profiles_level {
                                             profile_input_row(
                                                 cx,
                                                 controller,
@@ -232,6 +245,7 @@ pub(crate) fn render(
                                                 context,
                                                 profiles_revision,
                                                 input,
+                                                resolved_appearance,
                                             )
                                             .keyed(format!("profile-input-row-{generation}"));
                                         } else {
@@ -293,7 +307,7 @@ pub(crate) fn render(
                                                                         profiles_revision,
                                                                         &snapshots,
                                                                         context.expect("non-empty entries computed command context"),
-                                                                        foreground,
+                                                                        &tokens,
                                                                     );
                                                                 }
                                                             }
@@ -306,7 +320,7 @@ pub(crate) fn render(
                                                 palette.selected,
                                                 entries.len(),
                                                 profiles_level,
-                                                foreground,
+                                                tokens.secondary,
                                             );
                                         }
                                     }
@@ -330,6 +344,7 @@ fn profile_input_row<I: Component + Clone + 'static>(
     context: Option<CommandContext>,
     revision: u64,
     input: I,
+    _resolved_appearance: ResolvedAppearance,
 ) -> impl Component + use<I> {
     let generation = palette.generation;
     let back = controller.dispatcher();
@@ -355,16 +370,17 @@ fn profile_input_row<I: Component + Clone + 'static>(
     move |_cx: &mut BuildCx| {
         let back = back.clone();
         let confirm = confirm.clone();
-        let back = popup_icon_button(LucideIcon::ArrowLeft, style.clone())
-            .focusable(false)
-            .disabled(pending)
-            .on_activate(move |_| {
-                back.dispatch(AppCommandRequest::popup(
-                    AppCommand::BackToCommands(generation),
-                    generation,
-                ))
-            });
-        let confirm = popup_icon_button(LucideIcon::Check, style.clone())
+        let back =
+            popup_icon_button_for(LucideIcon::ArrowLeft, style.clone(), _resolved_appearance)
+                .focusable(false)
+                .disabled(pending)
+                .on_activate(move |_| {
+                    back.dispatch(AppCommandRequest::popup(
+                        AppCommand::BackToCommands(generation),
+                        generation,
+                    ))
+                });
+        let confirm = popup_icon_button_for(LucideIcon::Check, style.clone(), _resolved_appearance)
             .focusable(false)
             .disabled(confirm_disabled)
             .on_activate(move |_| confirm.palette_submit(generation));
@@ -397,7 +413,7 @@ fn palette_entry_row(
     profiles_revision: u64,
     snapshots: &[TabSnapshot],
     context: CommandContext,
-    foreground: Color,
+    tokens: &ProductTokens,
 ) -> impl Component + use<> {
     let generation = palette.generation;
     let profiles_level = palette.level == PaletteLevel::Profiles;
@@ -405,8 +421,12 @@ fn palette_entry_row(
         || palette_availability(entry.command, palette.target, snapshots, context).is_err();
     let foreground = if disabled {
         cx.theme().button.disabled.foreground
+    } else if index == palette.selected
+        && tokens.appearance.preset == harbor_app::workspace::ResolvedAppearancePreset::HighContrast
+    {
+        Color::WHITE
     } else {
-        foreground
+        tokens.foreground
     };
     let label = TextLabel::new(entry.label.clone())
         .foreground(foreground)
@@ -417,7 +437,8 @@ fn palette_entry_row(
             .foreground(foreground)
             .expect("valid color")
     });
-    let shortcuts = (!profiles_level).then(|| shortcut_badges(bindings, entry.command, foreground));
+    let shortcuts =
+        (!profiles_level).then(|| shortcut_badges(bindings, entry.command, foreground, tokens));
     let row = harbor_widget::view! {
         Row::new().cross_axis_alignment(CrossAxisAlignment::Center) => {
             View::leaf(PaletteRowHeight { shortcut_rows });
@@ -452,6 +473,7 @@ fn palette_entry_row(
     style.pressed = transparent;
     style.selected = transparent;
     style.disabled = transparent;
+    let resolved_appearance = tokens.appearance;
     let region = InteractiveRegion::new()
         .style(style)
         .expect("valid control style")
@@ -470,7 +492,7 @@ fn palette_entry_row(
                     row.clone();
                 }
             };
-            match GlassAppearance::command_palette_row(foreground, state) {
+            match GlassAppearance::command_palette_row_for(resolved_appearance, foreground, state) {
                 Some(glass) => harbor_widget::view! {
                     glass.glass_panel() => { content; }
                 },

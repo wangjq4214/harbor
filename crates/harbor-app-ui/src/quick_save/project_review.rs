@@ -3,7 +3,7 @@
 use super::{display_value, review_field, review_heading, review_line, review_message};
 use crate::appearance::{
     GlassAppearance,
-    design_system::{self as design, ControlRole, TextRole},
+    design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::workspace::{ProjectReview, WorkspaceUiController};
 use harbor_config::{ProjectEnvironment, project::suspected_credentials};
@@ -19,8 +19,9 @@ fn correction_fields(
     ui: &WorkspaceUiController,
     generation: u64,
     pending: bool,
+    tokens: &ProductTokens,
 ) -> View {
-    let appearance = GlassAppearance::command_palette();
+    let appearance = GlassAppearance::for_appearance(tokens.appearance, true);
     let change = ui.clone();
     let environment = SegmentedControl::new(
         [
@@ -32,7 +33,11 @@ fn correction_fields(
     )
     .gap(design::LABEL_GAP)
     .unwrap()
-    .style(design::control(cx, ControlRole::Selection))
+    .style(design::control_with_tokens(
+        cx,
+        ControlRole::Selection,
+        tokens,
+    ))
     .unwrap()
     .disabled(pending)
     .on_change(move |kind| {
@@ -63,13 +68,13 @@ fn correction_fields(
             .decoration(appearance.input())
             .padding(design::INPUT_PADDING)
             .unwrap()
-            .foreground(design::FOREGROUND)
+            .foreground(tokens.foreground)
             .unwrap()
             .disabled(pending)
             .placeholder(example)
             .on_change(move |_| target_change.update_quick_save(generation, |_| {}))
             .keyed("project-target");
-        review_field(label, target)
+        review_field(label, target, tokens)
     });
     let directory_change = ui.clone();
     let directory = harbor_widget::view! {
@@ -80,7 +85,7 @@ fn correction_fields(
                 .decoration(appearance.input())
                 .padding(design::INPUT_PADDING)
                 .unwrap()
-                .foreground(design::FOREGROUND)
+                .foreground(tokens.foreground)
                 .unwrap()
                 .disabled(pending)
                 .placeholder(if project.kind == "pwsh" {
@@ -98,20 +103,21 @@ fn correction_fields(
                 },
                 "project-directory-help",
                 false,
+                tokens,
             );
         }
     };
     let change = ui.clone();
-    let secondary_style = design::control(cx, ControlRole::Secondary);
+    let secondary_style = design::control_with_tokens(cx, ControlRole::Secondary, tokens);
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .gap(design::FIELD_GAP) => {
-            review_field("Execution environment", environment);
+            review_field("Execution environment", environment, tokens);
             if let Some(target_field) = target_field {
                 target_field;
             }
-            review_field("Project directory", directory);
+            review_field("Project directory", directory, tokens);
             Row::new() => {
                 Button::text("Confirm launch location")
                     .style(secondary_style)
@@ -125,7 +131,7 @@ fn correction_fields(
                     .keyed("project-apply");
             }
             if let Some(error) = &project.correction_error {
-                review_message(error.clone(), "context-error", true);
+                review_message(error.clone(), "context-error", true, tokens);
             }
         }
     }
@@ -138,6 +144,7 @@ pub(super) fn panel(
     generation: u64,
     pending: bool,
     recipe_error: Option<&'static str>,
+    tokens: &ProductTokens,
 ) -> View {
     let context_blocked = project_review.pending_correction()
         || project_review
@@ -146,8 +153,8 @@ pub(super) fn panel(
             .is_some_and(|project| !ProjectReview::location_valid(project))
         || project_review.target.value().composition.is_some()
         || project_review.directory.value().composition.is_some();
-    let quiet_style = design::control(cx, ControlRole::Quiet);
-    let checkbox_style = design::control(cx, ControlRole::Checkbox);
+    let quiet_style = design::control_with_tokens(cx, ControlRole::Quiet, tokens);
+    let checkbox_style = design::control_with_tokens(cx, ControlRole::Checkbox, tokens);
     let edit_ui = ui.clone();
     let applied_environment =
         project_review
@@ -167,7 +174,7 @@ pub(super) fn panel(
             });
     let correction_view = project_review
         .editing
-        .then(|| correction_fields(project_review, cx, ui, generation, pending));
+        .then(|| correction_fields(project_review, cx, ui, generation, pending, tokens));
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -181,7 +188,7 @@ pub(super) fn panel(
                     .unwrap()
                     .keyed("project-heading") => {
                     Expanded::new() => {
-                        design::text("Launch location", TextRole::Section);
+                        design::text_with_tokens("Launch location", TextRole::Section, tokens);
                     }
                     if !project_review.editing {
                         Button::text("Edit")
@@ -205,21 +212,23 @@ pub(super) fn panel(
                         },
                         "project-status",
                         project_review.applied.is_none(),
+                        tokens,
                     );
                     correction_view;
                 } else if let Some(project) = &project_review.applied {
                     review_line(
                         applied_environment.unwrap_or_default(),
                         "project-location",
+                        tokens,
                     );
-                    review_line(display_value(&project.directory), "project-recipe");
+                    review_line(display_value(&project.directory), "project-recipe", tokens);
                     if project_review.changed {
-                        review_message("Context explicitly corrected.", "project-status", false);
+                        review_message("Context explicitly corrected.", "project-status", false, tokens);
                     }
                 }
                 if context_blocked {
                     if let Some(error) = recipe_error {
-                        review_message(error, "project-error", true);
+                        review_message(error, "project-error", true, tokens);
                     }
                 }
             }
@@ -227,13 +236,14 @@ pub(super) fn panel(
                 Column::new()
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .gap(design::FIELD_GAP) => {
-                    review_heading("Launch contents", "launch-heading");
+                    review_heading("Launch contents", "launch-heading", tokens);
                     if let Some(agent) = &project.agent {
                         if suspected_credentials(&agent.args) {
                             review_message(
                                 "Agent arguments are hidden: suspected credentials. Omit this invocation to save; credentials cannot be persisted.",
                                 "agent-secret-warning",
                                 true,
+                                tokens,
                             );
                         } else {
                             review_line(
@@ -248,6 +258,7 @@ pub(super) fn panel(
                                         .join(" ")
                                 ),
                                 "project-agent",
+                                tokens,
                             );
                         }
                         {
@@ -275,6 +286,7 @@ pub(super) fn panel(
                             },
                             "agent-inclusion",
                             false,
+                            tokens,
                         );
                         if project_review.include_agent && !suspected_credentials(&agent.args) {
                             {
@@ -299,11 +311,12 @@ pub(super) fn panel(
                             "Project shell only — no recognized agent in this environment.",
                             "project-no-agent",
                             false,
+                            tokens,
                         );
                     }
                     if !context_blocked {
                         if let Some(error) = recipe_error {
-                            review_message(error, "project-error", true);
+                            review_message(error, "project-error", true, tokens);
                         }
                     }
                 }
