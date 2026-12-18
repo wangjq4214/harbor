@@ -2,6 +2,7 @@
 
 **Source:** [Spec 0063](../../spec/0063-promote-generic-widget-primitives-and-composites.md), [ADR 0064](../../adr/0064-widget-and-application-component-ownership.md), [ADR 0070](../../adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0080](../../adr/0080-unify-child-cardinality-and-replacement-semantics.md), [ADR 0116](../../adr/0116-prefer-view-macro-for-application-ui-composition.md)
 **Ticket folder:** `.grimoire/ticket/0003-generic-widget-promotion/`
+**Status:** Done
 
 ## Overview
 

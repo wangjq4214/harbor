@@ -1,7 +1,7 @@
 # Promote Generic Widget Primitives and Composites into `harbor-widget`
 
 **Spec ID:** 0063
-**Status:** Draft
+**Status:** Implemented
 **Date:** 2026-12-18
 **Sources:** Conversation refinement (2026-12-18), [ADR 0063](../adr/0063-root-composable-escape-and-quiet-configuration-notices.md), [ADR 0064](../adr/0064-widget-and-application-component-ownership.md), [ADR 0070](../adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0080](../adr/0080-unify-child-cardinality-and-replacement-semantics.md), [ADR 0111](../adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0116](../adr/0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0123](../adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md).
 
