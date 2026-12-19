@@ -46,6 +46,45 @@ struct ServerTab {
     panes: Vec<ServerPane>,
 }
 
+impl ServerTab {
+    fn focused_session_id(&self) -> Option<SessionIdDto> {
+        self.panes
+            .iter()
+            .find(|p| p.id == self.focused_pane)
+            .map(|p| p.session_id)
+    }
+
+    fn split_focused(
+        &mut self,
+        new_pane: PaneIdDto,
+        new_session: SessionIdDto,
+        axis: harbor_ipc::protocol::SplitAxisDto,
+    ) -> bool {
+        if !topology::split_tree(
+            &mut self.tree,
+            self.focused_pane,
+            new_pane,
+            new_session,
+            axis,
+        ) {
+            return false;
+        }
+        self.panes.push(ServerPane {
+            id: new_pane,
+            session_id: new_session,
+        });
+        self.focused_pane = new_pane;
+        self.maximized_pane = None;
+        true
+    }
+
+    fn clear_broadcast_if_single_or_maximized(&mut self) {
+        if self.panes.len() <= 1 || self.maximized_pane.is_some() {
+            self.broadcast_input = false;
+        }
+    }
+}
+
 struct ServerSession {
     id: SessionIdDto,
     terminal: Terminal,
@@ -263,25 +302,8 @@ fn resolve_group_directory_with(
     raw: &str,
     expand: impl FnOnce(&str) -> Result<PathBuf, &'static str>,
 ) -> anyhow::Result<PathBuf> {
-    let trimmed = raw.trim();
-    anyhow::ensure!(!trimmed.is_empty(), "group default directory is empty");
-    anyhow::ensure!(
-        !trimmed.contains('\0'),
-        "group default directory contains NUL"
-    );
-    let expanded =
-        expand(trimmed).map_err(|msg| anyhow::anyhow!("group default directory error: {msg}"))?;
-    anyhow::ensure!(
-        expanded.is_absolute(),
-        "group default directory '{}' must be an absolute path or start with '~'",
-        trimmed
-    );
-    anyhow::ensure!(
-        expanded.is_dir(),
-        "group default directory '{}' does not exist or is not a directory",
-        expanded.display()
-    );
-    Ok(expanded)
+    harbor_config::validate_directory_string(raw, expand)
+        .map_err(|msg| anyhow::anyhow!("group default directory invalid: {msg}"))
 }
 
 #[cfg(test)]

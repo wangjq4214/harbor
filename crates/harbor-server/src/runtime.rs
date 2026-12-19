@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use harbor_ipc::PROTOCOL_VERSION;
 use harbor_ipc::codec::{read_message, write_message};
-use harbor_ipc::endpoint::{InstallMode, resolve_pipe_name};
+use harbor_ipc::endpoint::{InstallMode, normalize_pipe_name, resolve_pipe_name};
 use harbor_ipc::protocol::{
-    ClientMessage, ConnectMode, HandshakeOutcome, HostEffectDto, ServerMessage, ServerStatusDto,
-    SessionIdDto,
+    ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, HostEffectDto, ServerMessage,
+    ServerStatusDto, SessionIdDto,
 };
 use harbor_ipc::transport::{
     PipeListener, PipeStream, PipeWriter, server_read_hello, server_send_hello,
@@ -173,11 +173,7 @@ pub fn run_server(options: ServerOptions) -> Result<()> {
 fn resolve_endpoint(options: &ServerOptions) -> harbor_ipc::endpoint::PipeEndpoint {
     let mut endpoint = resolve_pipe_name();
     if let Some(pipe) = &options.pipe_override {
-        endpoint.pipe_name = if pipe.starts_with(r"\\.\pipe\") {
-            pipe.clone()
-        } else {
-            format!(r"\\.\pipe\{pipe}")
-        };
+        endpoint.pipe_name = normalize_pipe_name(pipe);
     }
     endpoint
 }
@@ -213,6 +209,38 @@ impl ServerState {
         }));
     }
 
+    fn send_all(&mut self, messages: &[ServerMessage]) -> bool {
+        for msg in messages {
+            if !self.send(msg) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn send_effects(&mut self, effects: Vec<HostEffectDto>) -> bool {
+        for eff in effects {
+            if !self.send(&ServerMessage::HostEffect(eff)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn detach_client(&mut self) {
+        self.workspace.reset_client_image_sync();
+        self.workspace.cancel_quick_save();
+        if let Some(client) = self.attached.take() {
+            client.close();
+        }
+    }
+
+    fn broadcast_config_reload(&mut self, cfg: ConfigUpdateDto, updates: Vec<ServerMessage>) {
+        if self.send(&ServerMessage::ConfigReloaded(cfg)) {
+            self.send_all(&updates);
+        }
+    }
+
     fn broadcast_topology_or_close(&mut self, changed: bool, last_closed: bool) {
         if last_closed {
             if let Some(mut client) = self.attached.take() {
@@ -232,15 +260,7 @@ impl ServerState {
 
     fn handle_config_reload(&mut self, now: Instant, warn_on_error: bool) {
         match self.workspace.reload_config_from_disk(now) {
-            Ok((cfg, updates)) => {
-                if self.send(&ServerMessage::ConfigReloaded(cfg)) {
-                    for msg in updates {
-                        if !self.send(&msg) {
-                            break;
-                        }
-                    }
-                }
-            }
+            Ok((cfg, updates)) => self.broadcast_config_reload(cfg, updates),
             Err(err) => {
                 if warn_on_error {
                     tracing::warn!(%err, "ignored invalid config.toml reload");
@@ -355,10 +375,9 @@ impl ServerState {
                 let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
                 if client.send(&snapshot) {
                     self.attached = Some(client);
-                    for msg in self.workspace.collect_all_image_sync_messages() {
-                        if !self.send(&msg) {
-                            return;
-                        }
+                    let images = self.workspace.collect_all_image_sync_messages();
+                    if !self.send_all(&images) {
+                        return;
                     }
                     let title = self.workspace.active_window_title();
                     self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
@@ -376,28 +395,15 @@ impl ServerState {
             return;
         }
         match message {
-            ClientMessage::Detach => {
-                self.workspace.reset_client_image_sync();
-                self.workspace.cancel_quick_save();
-                if let Some(client) = self.attached.take() {
-                    client.close();
-                }
-            }
+            ClientMessage::Detach => self.detach_client(),
             ClientMessage::QuitServer => {
                 let _ = self.control_tx.send(ServerControl::TrayQuit);
             }
             ClientMessage::TerminalInput { session_id, event } => {
                 match self.workspace.handle_terminal_input(session_id, event, now) {
                     Ok((updates, effects)) => {
-                        for msg in updates {
-                            if !self.send(&msg) {
-                                return;
-                            }
-                        }
-                        for eff in effects {
-                            if !self.send(&ServerMessage::HostEffect(eff)) {
-                                break;
-                            }
+                        if self.send_all(&updates) {
+                            self.send_effects(effects);
                         }
                     }
                     Err(err) => {
@@ -411,11 +417,8 @@ impl ServerState {
                 }
             }
             ClientMessage::ResizePanes(resizes) => {
-                for msg in self.workspace.resize_panes(resizes, now) {
-                    if !self.send(&msg) {
-                        break;
-                    }
-                }
+                let msgs = self.workspace.resize_panes(resizes, now);
+                self.send_all(&msgs);
             }
             ClientMessage::AcknowledgeUpdate {
                 session_id,
@@ -424,13 +427,11 @@ impl ServerState {
                 self.workspace.acknowledge_update(session_id, update_id);
             }
             ClientMessage::RequestFullSync { session_id } => {
-                for msg in self
+                let images = self
                     .workspace
-                    .collect_session_image_sync_messages(session_id)
-                {
-                    if !self.send(&msg) {
-                        return;
-                    }
+                    .collect_session_image_sync_messages(session_id);
+                if !self.send_all(&images) {
+                    return;
                 }
                 if let Some(msg) = self.workspace.request_full_sync(session_id, now) {
                     self.send(&msg);
@@ -505,11 +506,8 @@ impl ServerState {
             ClientMessage::ReloadConfiguration => self.handle_config_reload(now, false),
             ClientMessage::ClipboardReadResponse { .. } => {}
             ClientMessage::SetBackdropAvailable(available) => {
-                for msg in self.workspace.set_backdrop_available(available, now) {
-                    if !self.send(&msg) {
-                        break;
-                    }
-                }
+                let msgs = self.workspace.set_backdrop_available(available, now);
+                self.send_all(&msgs);
             }
             ClientMessage::Ping { seq } => {
                 self.send(&ServerMessage::Pong { seq });
@@ -546,11 +544,7 @@ impl ServerState {
                 {
                     return;
                 }
-                for eff in effects {
-                    if !self.send(&ServerMessage::HostEffect(eff)) {
-                        break;
-                    }
-                }
+                self.send_effects(effects);
             }
             ClientMessage::CaptureQuickSave { session_id } => {
                 let result = self.workspace.capture_quick_save(session_id);
@@ -564,13 +558,7 @@ impl ServerState {
                 profile,
             } => match self.workspace.commit_quick_save(&profile, now) {
                 Ok((cfg, updates)) => {
-                    if self.send(&ServerMessage::ConfigReloaded(cfg)) {
-                        for msg in updates {
-                            if !self.send(&msg) {
-                                break;
-                            }
-                        }
-                    }
+                    self.broadcast_config_reload(cfg, updates);
                     self.send(&ServerMessage::QuickSaveFinished {
                         generation,
                         result: Ok(()),
@@ -633,25 +621,15 @@ impl ServerState {
     }
 
     fn flush_drain_outcome(&mut self, outcome: crate::workspace::DrainOutcome) -> bool {
-        let mut send_ok = true;
-        for img_msg in outcome.image_messages {
-            if !self.send(&img_msg) {
-                send_ok = false;
-                break;
-            }
+        if !self.send_all(&outcome.image_messages) {
+            return false;
         }
-        if send_ok && let Some(msg) = outcome.terminal_update {
-            send_ok = self.send(&msg);
+        if let Some(msg) = outcome.terminal_update
+            && !self.send(&msg)
+        {
+            return false;
         }
-        if send_ok {
-            for eff in outcome.host_effects {
-                if !self.send(&ServerMessage::HostEffect(eff)) {
-                    send_ok = false;
-                    break;
-                }
-            }
-        }
-        send_ok
+        self.send_effects(outcome.host_effects)
     }
 
     fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
@@ -863,11 +841,7 @@ fn run_server_loop(
             }
             ServerControl::ClientDisconnected { client_id } => {
                 if state.attached.as_ref().is_some_and(|c| c.id == client_id) {
-                    state.workspace.reset_client_image_sync();
-                    state.workspace.cancel_quick_save();
-                    if let Some(client) = state.attached.take() {
-                        client.close();
-                    }
+                    state.detach_client();
                 }
             }
             ServerControl::PtyOutput(session_id) => state.handle_pty_output(session_id, now),

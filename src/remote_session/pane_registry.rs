@@ -14,7 +14,7 @@ use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
 use harbor_app::workspace::WorkspaceUiController;
-use harbor_config::FontSettings;
+use harbor_config::{FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings};
 use harbor_ipc::protocol::{
     ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, RailItemDto,
     SessionIdDto, SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
@@ -33,8 +33,6 @@ use crate::window_helpers::format_window_title;
 
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(65);
 const FONT_ZOOM_STEP: f32 = 2.0;
-const FONT_SIZE_MIN: f32 = 6.0;
-const FONT_SIZE_MAX: f32 = 144.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FontZoomAction {

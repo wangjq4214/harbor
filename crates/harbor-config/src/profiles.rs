@@ -2,7 +2,7 @@ use std::{borrow::Borrow, collections::BTreeMap};
 
 use toml::Value;
 
-use crate::{Diagnostic, DiagnosticLevel, ShellSettings, error, parse_shell};
+use crate::{Diagnostic, DiagnosticLevel, ShellSettings, error, parse::parse_shell_table};
 
 /// Persistent identity: the TOML table key, independent of its editable display name.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
@@ -67,19 +67,17 @@ pub(super) fn parse(
         if name.is_some_and(|name| profiles.values().any(|p: &SessionProfile| p.name == name)) {
             diagnostics.push(error("profiles.name must be unique (case-sensitive)"));
         }
-        let mut launch_table = table.clone();
-        launch_table.remove("name");
-        let project = launch_table.remove("project").and_then(|value| {
-            let recipe = crate::ProjectRecipe::parse(&value);
+        let project = table.get("project").and_then(|value| {
+            let recipe = crate::ProjectRecipe::parse(value);
             if recipe.is_none() {
                 diagnostics.push(error("profiles.project is invalid (values omitted)"));
             }
             recipe
         });
-        if launch_table.keys().any(|key| {
+        if table.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "program" | "args" | "directory" | "environment"
+                "name" | "project" | "program" | "args" | "directory" | "environment"
             )
         }) {
             diagnostics.push(error(
@@ -87,7 +85,7 @@ pub(super) fn parse(
             ));
         }
         let mut launch = ShellSettings::default();
-        parse_shell(Some(&Value::Table(launch_table)), &mut launch, diagnostics);
+        parse_shell_table(table, "profiles", false, &mut launch, diagnostics);
         if launch.program.is_none() {
             diagnostics.push(error("profiles.program is required; profile unavailable"));
         }
@@ -97,17 +95,6 @@ pub(super) fn parse(
                 || launch.directory.is_some())
         {
             diagnostics.push(error("project profiles require the environment launcher, empty args and no native directory"));
-        }
-        for diagnostic in &mut diagnostics[start..] {
-            diagnostic.message = diagnostic.message.replace("shell.", "profiles.");
-            if diagnostic.level == DiagnosticLevel::Error {
-                diagnostic.message = diagnostic
-                    .message
-                    .split("; using")
-                    .next()
-                    .unwrap()
-                    .to_owned();
-            }
         }
         if diagnostics[start..]
             .iter()

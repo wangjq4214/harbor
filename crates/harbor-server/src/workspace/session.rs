@@ -16,10 +16,8 @@ use harbor_terminal::{
     Terminal, TerminalAppearance, TerminalOutputEvent, TerminalSize, TerminalUpdate, UpdateDamage,
 };
 
-use super::topology::split_tree;
 use super::{
-    DEFAULT_COLS, DEFAULT_ROWS, DrainOutcome, MAX_PENDING_UPDATES, ServerPane, ServerSession,
-    ServerWorkspace,
+    DEFAULT_COLS, DEFAULT_ROWS, DrainOutcome, MAX_PENDING_UPDATES, ServerSession, ServerWorkspace,
 };
 use crate::runtime::ServerControl;
 
@@ -295,29 +293,7 @@ impl ServerWorkspace {
                 rows: DEFAULT_ROWS,
                 cols: DEFAULT_COLS,
             });
-            let new_session = self.spawn_session(size, &command, wake_tx)?;
-            let new_pane = self.alloc_pane_id();
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
-                let source = tab.focused_pane;
-                if !split_tree(
-                    &mut tab.tree,
-                    source,
-                    new_pane,
-                    new_session,
-                    SplitAxisDto::Vertical,
-                ) {
-                    if let Some(mut session) = self.sessions.remove(&new_session) {
-                        session.retire();
-                    }
-                    return Err(anyhow!("failed to split focused pane for profile"));
-                }
-                tab.panes.push(ServerPane {
-                    id: new_pane,
-                    session_id: new_session,
-                });
-                tab.focused_pane = new_pane;
-                tab.maximized_pane = None;
-            }
+            self.split_active_pane(active_id, SplitAxisDto::Vertical, &command, size, wake_tx)?;
         }
         Ok(())
     }
@@ -426,11 +402,7 @@ impl ServerWorkspace {
             .active_tab
             .and_then(|active| self.tabs.iter().find(|t| t.id == active))
             .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
-        let is_focused_pane = self
-            .active_tab
-            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
-            .and_then(|tab| tab.panes.iter().find(|p| p.id == tab.focused_pane))
-            .is_some_and(|pane| pane.session_id == session_id);
+        let is_focused_pane = self.active_session_id() == Some(session_id);
         let osc52_policy = self.settings.clipboard.osc52_write;
 
         let Some(session) = self.sessions.get_mut(&session_id) else {

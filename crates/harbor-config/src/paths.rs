@@ -1,0 +1,151 @@
+//! Portable-mode detection, configuration path resolution, and directory validation.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(crate) const PORTABLE_MARKER: &str = "harbor.portable";
+pub(crate) const PORTABLE_CONFIG: &str = "config.toml";
+/// Dedicated local state filename for persisted vertical tab groups.
+pub const TAB_GROUPS_FILENAME: &str = "tab-groups.json";
+
+/// Resolves Harbor's configuration path without creating directories or files.
+pub fn default_config_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".harbor").join("config.toml"))
+}
+
+/// Resolves the default session launch directory: the user's home directory
+/// when available and accessible, otherwise the inherited process directory.
+pub fn default_launch_directory() -> std::io::Result<PathBuf> {
+    default_launch_directory_with(dirs::home_dir())
+}
+
+pub(crate) fn default_launch_directory_with(home: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    if let Some(home) = home.filter(|path| path.is_absolute() && path.is_dir()) {
+        return Ok(home);
+    }
+    std::env::current_dir()
+}
+
+/// Returns the executable's parent directory when `harbor.portable` sits beside it.
+pub fn portable_dir_for(executable: Option<&Path>) -> Option<&Path> {
+    executable
+        .and_then(Path::parent)
+        .filter(|directory| directory.join(PORTABLE_MARKER).is_file())
+}
+
+/// Resolves Harbor's tab-group state path (`<exe_dir>/tab-groups.json` in
+/// Portable Mode, otherwise `~/.harbor/tab-groups.json`) without creating files.
+pub fn default_tab_groups_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    tab_groups_path_with(executable.as_deref(), home.as_deref())
+}
+
+/// Resolves Harbor's tab-group state path from explicit executable and home paths.
+pub fn tab_groups_path_with(executable: Option<&Path>, home_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(directory) = portable_dir_for(executable) {
+        return Some(directory.join(TAB_GROUPS_FILENAME));
+    }
+    home_dir.map(|home| home.join(".harbor").join(TAB_GROUPS_FILENAME))
+}
+
+/// Returns whether Harbor is running in portable configuration mode
+/// (`harbor.portable` marker beside the executable).
+pub fn is_portable_mode() -> bool {
+    let executable = std::env::current_exe().ok();
+    portable_dir_for(executable.as_deref()).is_some()
+}
+
+pub(crate) fn config_path(
+    executable: Option<&Path>,
+    home_path: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(directory) = portable_dir_for(executable) {
+        return Some(directory.join(PORTABLE_CONFIG));
+    }
+    home_path()
+}
+
+/// Expands a leading `~`, `~/...`, or `~\...` path segment against the user's home directory.
+pub fn expand_tilde_path(raw: &str) -> Result<PathBuf, &'static str> {
+    expand_tilde_path_with(raw, dirs::home_dir().as_deref())
+}
+
+/// Expands a leading `~`, `~/...`, or `~\...` path segment against an explicit home directory.
+pub fn expand_tilde_path_with(raw: &str, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    expand_tilde(PathBuf::from(raw), home)
+}
+
+/// Validates and expands a user-supplied absolute or `~`-prefixed directory string.
+pub fn validate_directory_string(
+    raw: &str,
+    expand: impl FnOnce(&str) -> Result<PathBuf, &'static str>,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("directory is empty");
+    }
+    if trimmed.contains('\0') {
+        return Err("directory contains NUL");
+    }
+    let expanded = expand(trimmed)?;
+    if !expanded.is_absolute() {
+        return Err("must be an absolute path or start with '~'");
+    }
+    if !expanded.is_dir() {
+        return Err("does not exist or is not a directory");
+    }
+    Ok(expanded)
+}
+
+fn expand_tilde(directory: PathBuf, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let Some(raw) = directory.to_str() else {
+        return Ok(directory);
+    };
+    if raw == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .ok_or("could not resolve the user home directory");
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let home = home.ok_or("could not resolve the user home directory")?;
+        let rest = rest.trim_start_matches(['/', '\\']);
+        return Ok(if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        });
+    }
+    Ok(directory)
+}
+
+pub(crate) fn resolve_directory_with_tilde(
+    directory: PathBuf,
+    path: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, &'static str> {
+    let expanded = expand_tilde(directory, home)?;
+    resolve_directory(expanded, path)
+}
+
+pub(crate) fn resolve_directory(directory: PathBuf, path: &Path) -> Result<PathBuf, &'static str> {
+    let base = std::path::absolute(path).map_err(|_| "could not resolve configuration path")?;
+    let directory = if directory.is_absolute() {
+        directory
+    } else {
+        base.parent()
+            .ok_or("configuration path has no parent")?
+            .join(directory)
+    };
+    if !directory.is_absolute() {
+        return Err("must resolve to an absolute path");
+    }
+    let metadata = fs::metadata(&directory)
+        .map_err(|_| "could not inspect directory (missing, invalid or inaccessible)")?;
+    if !metadata.is_dir() {
+        return Err("is not a directory");
+    }
+    Ok(directory)
+}

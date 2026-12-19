@@ -1,4 +1,7 @@
+use std::fs;
+
 use super::*;
+use toml::Value;
 
 fn parse(source: &str) -> SettingsLoad {
     parse_document(toml::from_str(source).expect("test TOML must parse"))
@@ -984,4 +987,25 @@ fn expand_tilde_path_with_handles_tilde_subpaths_absolute_and_missing_home() {
     );
     assert!(expand_tilde_path_with("~", None).is_err());
     assert!(expand_tilde_path_with("~/sub", None).is_err());
+}
+
+#[test]
+fn live_reload_rejection_strips_profile_unavailable_and_fallback_suffixes() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+    let source = r#"
+[profiles.work]
+name = "Work"
+program = "pwsh.exe"
+directory = "Z:/definitely/missing/dir/for/harbor"
+"#;
+    let err = candidate_from_source(&config_path, source).expect_err("must reject invalid profile");
+    assert!(
+        err.diagnostics
+            .iter()
+            .all(|d| !d.message.contains("profile unavailable") && !d.message.contains("; using")),
+        "live rejection diagnostics must not leak startup recovery suffixes: {:?}",
+        err.diagnostics
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

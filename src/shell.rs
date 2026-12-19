@@ -22,7 +22,7 @@ use crate::telemetry::{FrameState, HIDDEN_STARTUP_RETRY_DELAY};
 use crate::window_helpers::{
     install_setting_change_hook, logical_window_width, query_system_appearance,
 };
-use harbor_app::workspace::MainWindowRootInputs;
+use harbor_app::workspace::{MainWindowRootInputs, ResolvedAppearance};
 #[cfg(not(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions)))]
 use harbor_app_ui::workspace::main_window_root;
 use harbor_ipc::endpoint::PipeEndpoint;
@@ -39,6 +39,7 @@ pub(crate) struct ActiveSession {
     show_pending: bool,
     startup_retry_deadline: Option<Instant>,
     backdrop_controller: BackdropControllerHandle,
+    last_reconciled_appearance: Option<ResolvedAppearance>,
     #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
     hmr_root_inputs: Rc<RefCell<Option<MainWindowRootInputs>>>,
     main_host: WinitWindowHost,
@@ -183,10 +184,43 @@ impl ActiveSession {
             .backdrop_controller
             .reconcile_appearance(self.main_host.window(), resolved);
         self.remote.set_backdrop_available(effective_backdrop);
+        self.last_reconciled_appearance = Some(resolved);
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
         if let Some(inputs) = self.hmr_root_inputs.borrow_mut().as_mut() {
             inputs.backdrop_available = effective_backdrop;
             inputs.backdrop_fallback = backdrop_style_for_appearance(resolved).fallback;
+        }
+    }
+
+    fn reconcile_appearance_if_changed(&mut self) -> bool {
+        let resolved = self.remote.workspace_ui.resolved_appearance();
+        if self.last_reconciled_appearance == Some(resolved) {
+            return false;
+        }
+        self.sync_appearance();
+        true
+    }
+
+    fn handle_system_appearance_change(
+        &mut self,
+        wait: &mut Option<ControlFlowEffect>,
+        invalidate_external: bool,
+    ) {
+        if self
+            .remote
+            .workspace_ui
+            .publish_system_appearance(query_system_appearance())
+        {
+            let _ = self.reconcile_appearance_if_changed();
+            if invalidate_external {
+                merge_wait(
+                    wait,
+                    self.main_host
+                        .invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
+                        .wait,
+                );
+            }
+            merge_wait(wait, self.main_host.request_frame().wait);
         }
     }
 
@@ -198,20 +232,7 @@ impl ActiveSession {
         match event {
             AppEvent::GpuWake => {}
             AppEvent::SystemAppearanceChanged => {
-                if self
-                    .remote
-                    .workspace_ui
-                    .publish_system_appearance(query_system_appearance())
-                {
-                    self.sync_appearance();
-                    merge_wait(
-                        &mut wait,
-                        self.main_host
-                            .invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
-                            .wait,
-                    );
-                    merge_wait(&mut wait, self.main_host.request_frame().wait);
-                }
+                self.handle_system_appearance_change(&mut wait, true);
             }
             AppEvent::DiagnosticsExported(outcome) => {
                 let message = match outcome {
@@ -225,18 +246,13 @@ impl ActiveSession {
                 merge_wait(&mut wait, self.main_host.request_frame().wait);
             }
             AppEvent::ServerMessage(msg) => {
-                let is_config_message = matches!(
-                    &*msg,
-                    harbor_ipc::protocol::ServerMessage::WorkspaceSnapshot { .. }
-                        | harbor_ipc::protocol::ServerMessage::ConfigReloaded(_)
-                );
                 merge_wait(
                     &mut wait,
                     self.remote
                         .apply_server_message(*msg, &mut self.main_host, event_loop),
                 );
-                if is_config_message {
-                    self.sync_appearance();
+                if self.reconcile_appearance_if_changed() {
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
                 if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
                     merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
@@ -357,14 +373,8 @@ impl ActiveSession {
             self.sync_appearance();
             merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
-        if theme_changed
-            && self
-                .remote
-                .workspace_ui
-                .publish_system_appearance(query_system_appearance())
-        {
-            self.sync_appearance();
-            merge_wait(&mut wait, self.main_host.request_frame().wait);
+        if theme_changed {
+            self.handle_system_appearance_change(&mut wait, false);
         }
         if matches!(&event, WindowEvent::Focused(false))
             && (self.remote.workspace_ui.cancel_palette()
@@ -382,13 +392,11 @@ impl ActiveSession {
             merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
         }
 
-        let before_appearance = self.remote.workspace_ui.resolved_appearance();
         let command_outcome = self
             .remote
             .drain_app_commands(&mut self.main_host, event_loop);
         merge_wait(&mut wait, command_outcome.wait);
-        if self.remote.workspace_ui.resolved_appearance() != before_appearance {
-            self.sync_appearance();
+        if self.reconcile_appearance_if_changed() {
             merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
         if scale_changed {
@@ -561,6 +569,7 @@ impl Shell {
             show_pending: true,
             startup_retry_deadline: None,
             backdrop_controller,
+            last_reconciled_appearance: None,
             #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
             hmr_root_inputs,
             main_host,

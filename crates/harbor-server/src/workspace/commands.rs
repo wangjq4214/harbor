@@ -207,11 +207,7 @@ impl ServerWorkspace {
         bool,
         Vec<HostEffectDto>,
     ) {
-        let is_focused_pane = self
-            .active_tab
-            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
-            .and_then(|tab| tab.panes.iter().find(|p| p.id == tab.focused_pane))
-            .is_some_and(|pane| pane.session_id == session_id);
+        let is_focused_pane = self.active_session_id() == Some(session_id);
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return (None, Vec::new(), false, Vec::new());
         };
