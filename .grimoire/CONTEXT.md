@@ -200,6 +200,13 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Portable Distribution Mode
   - references Application UI Composition
 
+### Broadcast Input
+- **Definition:** Opt-in per-tab mode (`ServerTab.broadcast_input`, default `false`) in `harbor-server` mirroring keyboard input, committed IME text, and confirmed paste across all panes of the active multi-pane tab while isolating preedit, pointer/selection, scroll, search, and other tabs; automatically clears on single-pane transition or maximize and requires visible high-contrast pane warning borders, a persistent `BROADCAST` badge with one-click disable, and a tab-rail indicator ([ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md)).
+- **Synonyms:** Pane Sync
+- **Relationships:**
+  - belongs to Harbor Server
+  - references Application UI Composition
+
 ### Session Profile Save
 - **Definition:** User-confirmed preset snapshot (`Quick Save`) recognizing local `pwsh`, WSL `bash`, or direct-SSH `bash` via guided shell integration and remembering the last recognized `pi`/Codex/Claude Code/OpenCode invocation with original arguments (venv deferred). Unknown directory/context is shown for correction, suspected secrets require user action, and writes preserve unrelated settings/comments and reject conflicts ([ADR 0110](./adr/0110-last-recognized-agent-launch-with-original-arguments.md)).
 - **Synonyms:** Quick Save
