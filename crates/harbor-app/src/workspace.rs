@@ -176,6 +176,8 @@ impl WorkspaceUiState {
     }
 }
 
+type SplitRatioQueue = std::rc::Rc<std::cell::RefCell<Vec<(Vec<bool>, f32)>>>;
+
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
 #[derive(Clone)]
 pub struct WorkspaceUiController {
@@ -193,7 +195,7 @@ pub struct WorkspaceUiController {
     allocation: TerminalAllocationMailbox,
     #[doc(hidden)]
     pub pane_allocations: crate::pane_layout::PaneAllocations,
-    pending_split_ratios: std::rc::Rc<std::cell::RefCell<Vec<(Vec<bool>, f32)>>>,
+    pending_split_ratios: SplitRatioQueue,
 }
 
 impl WorkspaceUiController {

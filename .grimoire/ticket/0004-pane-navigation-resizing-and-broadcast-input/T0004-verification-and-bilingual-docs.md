@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0065](../../spec/0065-pane-navigation-resizing-and-broadcast-input.md) (`R6`, `E1`–`E6`), [GitHub Issue #267](https://github.com/wangjq4214/harbor/issues/267)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -32,9 +32,9 @@ Verify spatial pane focus, keyboard/mouse divider resizing, and broadcast input 
 
 ## Acceptance
 
-- [ ] Client-server E2E and `dx12-warp` UI tests covering `E1`–`E6` pass.
-- [ ] `docs/app/panes.md`, `docs/zh-CN/app/panes.md`, `docs/app/commands.md`, and `docs/zh-CN/app/commands.md` accurately document all delivered commands, bindings, and broadcast safety behavior.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace`, and `dx12-warp` GPU tests pass after final edits.
+- [x] Client-server E2E and `dx12-warp` UI tests covering `E1`–`E6` pass.
+- [x] `docs/app/panes.md`, `docs/zh-CN/app/panes.md`, `docs/app/commands.md`, and `docs/zh-CN/app/commands.md` accurately document all delivered commands, bindings, and broadcast safety behavior.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace`, and `dx12-warp` GPU tests pass after final edits.
 
 ## Out of Scope
 

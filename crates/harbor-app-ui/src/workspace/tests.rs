@@ -469,3 +469,143 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     assert_eq!(actions[0].focus, TabFocusPolicy::Terminal);
     assert_eq!(actions[0].source, CommandSource::Direct);
 }
+
+#[cfg(test)]
+mod gpu {
+    use super::*;
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{
+        SplitAxis, SplitController,
+        renderer::{FrameTarget, Viewport},
+        scene::primitive::ExternalDrawGpu,
+    };
+
+    #[test]
+    #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn broadcast_warning_chrome_renders_across_appearance_presets() {
+        let (device, queue) = crate::test_gpu::device();
+        let viewport = Viewport::new(1000, 700, 1.0);
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+
+        for mode in [
+            AppearanceMode::Dark,
+            AppearanceMode::Light,
+            AppearanceMode::HighContrast,
+        ] {
+            let mut snap = snapshot(1, true, false);
+            snap.pane_count = 2;
+            snap.broadcast_input = true;
+
+            let b1 = bridge(1);
+            let b2 = bridge(2);
+            let layout = PaneLayout::Split {
+                path: Vec::new(),
+                axis: SplitAxis::Horizontal,
+                ratio: SplitController::new(0.5),
+                first: Box::new(PaneLayout::Leaf {
+                    binding: PaneBinding {
+                        workspace: TabId(1),
+                        pane: PaneId(1),
+                        session: SessionId(1),
+                    },
+                    bridge: b1.clone(),
+                }),
+                second: Box::new(PaneLayout::Leaf {
+                    binding: PaneBinding {
+                        workspace: TabId(1),
+                        pane: PaneId(2),
+                        session: SessionId(2),
+                    },
+                    bridge: b2,
+                }),
+            };
+
+            let ui = WorkspaceUiController::new(vec![snap.clone()], Some(b1.clone()), 1000.0);
+            ui.publish_appearance_config(AppearanceSettings {
+                mode,
+                reduced_transparency: AccessibilityOverride::Enabled,
+                reduced_motion: AccessibilityOverride::Enabled,
+            });
+            ui.set_window_active(true);
+            ui.sync_remote_panes(
+                vec![snap],
+                Vec::new(),
+                vec![RailItem::Tab(TabId(1))],
+                Some(b1),
+                Some(layout),
+                &[SessionId(1), SessionId(2)],
+                1000.0,
+            );
+
+            let mut rt = Runtime::new();
+            rt.set_viewport(viewport.clone());
+            rt.init_renderer(&device, format);
+            rt.set_root(tab_workspace(ui.clone(), false));
+            rt.update(Instant::now());
+
+            let banner_rect = fiber_ids(&rt)
+                .into_iter()
+                .find_map(|id| {
+                    let f = rt.arena().get(id)?;
+                    f.key()
+                        .is_some_and(|k| k.text() == "broadcast-warning-banner")
+                        .then(|| f.layout_rect())
+                        .flatten()
+                })
+                .expect("broadcast-warning-banner rect");
+
+            let target = crate::test_gpu::readback::target(
+                &device,
+                "broadcast warning chrome",
+                1000,
+                700,
+                format,
+            );
+            let view = target.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            rt.prepare_text(&queue);
+            rt.encode_frame(
+                ExternalDrawGpu::new(&device, &queue, format),
+                &mut encoder,
+                FrameTarget {
+                    view: &view,
+                    clear_color: wgpu::Color::BLACK,
+                },
+                viewport.clone(),
+                false,
+            );
+            let pixels = crate::test_gpu::readback::read(
+                &device,
+                &queue,
+                encoder,
+                &target,
+                crate::test_gpu::readback::Rows::Tight,
+            );
+
+            let min_x = (banner_rect.min.x.max(0.0) as u32) + 4;
+            let max_x = (banner_rect.max.x as u32).min(996);
+            let min_y = (banner_rect.min.y.max(0.0) as u32) + 4;
+            let max_y = (banner_rect.max.y as u32).min(696);
+            let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+                let idx = ((y * 1000 + x) * 4) as usize;
+                [
+                    pixels[idx],
+                    pixels[idx + 1],
+                    pixels[idx + 2],
+                    pixels[idx + 3],
+                ]
+            };
+            let first = pixel_at(min_x, min_y);
+            let has_variance = (min_y..=max_y)
+                .step_by(2)
+                .any(|y| (min_x..=max_x).step_by(3).any(|x| pixel_at(x, y) != first));
+            assert!(
+                has_variance,
+                "expected visible broadcast warning banner pixels in {mode:?}"
+            );
+        }
+    }
+}

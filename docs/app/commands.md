@@ -33,6 +33,15 @@ other layouts.
 | `app.split-vertical` | Ctrl+Shift+E | Independent top/bottom split |
 | `app.next-pane` | Ctrl+Shift+] | Next pane in creation order, wrapping |
 | `app.previous-pane` | Ctrl+Shift+[ | Previous pane in creation order, wrapping |
+| `app.focus-pane-left` | Alt+Left | Focus nearest geometric pane to the left (multi-pane, unmaximized) |
+| `app.focus-pane-right` | Alt+Right | Focus nearest geometric pane to the right (multi-pane, unmaximized) |
+| `app.focus-pane-up` | Alt+Up | Focus nearest geometric pane above (multi-pane, unmaximized) |
+| `app.focus-pane-down` | Alt+Down | Focus nearest geometric pane below (multi-pane, unmaximized) |
+| `app.resize-pane-left` | Alt+Shift+Left | Step nearest horizontal ancestor split `-0.05` (multi-pane, unmaximized) |
+| `app.resize-pane-right` | Alt+Shift+Right | Step nearest horizontal ancestor split `+0.05` (multi-pane, unmaximized) |
+| `app.resize-pane-up` | Alt+Shift+Up | Step nearest vertical ancestor split `-0.05` (multi-pane, unmaximized) |
+| `app.resize-pane-down` | Alt+Shift+Down | Step nearest vertical ancestor split `+0.05` (multi-pane, unmaximized) |
+| `app.toggle-broadcast-input` | None | Toggle per-tab keyboard/IME/paste broadcast across panes (multi-pane, unmaximized) |
 | `app.maximize-pane` | Ctrl+Shift+M | Maximize/restore the focused pane |
 | `app.next-tab` | Ctrl+Tab | Next tab, wrapping |
 | `app.previous-tab` | Ctrl+Shift+Tab | Previous tab, wrapping |
@@ -76,7 +85,7 @@ Search commands consume their shortcuts even if no search or match is available;
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); runtime terminal font zoom (`terminal.zoom-in`, `terminal.zoom-out`, `terminal.zoom-reset`), scrollback clearing (`terminal.clear-scrollback`), and safe hard reset (`terminal.reset`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Appearance commands and terminal font zoom apply immediate **in-memory session overrides** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears session overrides back to the file baseline. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing, directional focus (`app.focus-pane-*`), divider resizing (`app.resize-pane-*`), broadcast input toggling (`app.toggle-broadcast-input`), and creation-order navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); runtime terminal font zoom (`terminal.zoom-in`, `terminal.zoom-out`, `terminal.zoom-reset`), scrollback clearing (`terminal.clear-scrollback`), and safe hard reset (`terminal.reset`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Appearance commands and terminal font zoom apply immediate **in-memory session overrides** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears session overrides back to the file baseline. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
 
 Type a **case-insensitive substring** of a display label or stable command ID (not fuzzy matching). An empty query exposes the catalog; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 

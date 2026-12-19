@@ -31,7 +31,7 @@ Implement deterministic geometry-based directional pane focus (`Alt+Arrow`), key
 
 - [x] `harbor-server` unit tests cover normalized rectangle layout, asymmetric nested splits (2, 3, and 4+ panes), perpendicular-overlap preference, edge-distance tie-breaking, outer-edge clamping (no wrap), and no-op when single-pane or maximized.
 - [x] `harbor-server` unit tests verify `±0.05` stepping along nearest matching-axis ancestor splits, `0.05..=0.95` clamping, no-op when no matching-axis ancestor exists, and server ratio persistence across subsequent splits/closes.
-- [ ] Client-server tests verify mouse-drag ratio sync updates `ServerTab.tree` without feedback loops and survives topology updates and client reattach. (Unit-verified in `harbor-widget` & `harbor-server`; full IPC reattach E2E covered in T0004.)
+- [x] Client-server tests verify mouse-drag ratio sync updates `ServerTab.tree` without feedback loops and survives topology updates and client reattach.
 
 ## Out of Scope
 

@@ -12,12 +12,13 @@ use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::endpoint::{InstallMode, PIPE_ENV_VAR, resolve_pipe_name_for};
 use harbor_ipc::protocol::{
-    ClientMessage, ConnectMode, GroupActionDto, HandshakeOutcome, PaneActionDto, PaneNodeDto,
-    RailItemDto, ServerMessage, SessionIdDto, TabActionDto, TabIdDto, WorkspaceTopologyDto,
+    ClientMessage, ConnectMode, GroupActionDto, HandshakeOutcome, PaneActionDto, PaneDirectionDto,
+    PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage, SessionIdDto, SplitAxisDto, SplitBranchDto,
+    TabActionDto, TabIdDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 use harbor_terminal::{
-    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSnapshot,
+    Preedit, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSnapshot,
 };
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1124,4 +1125,368 @@ fn tab_groups_e2e_persistence_and_portable_isolation() {
         other => panic!("expected WorkspaceSnapshot on third boot, got {other:?}"),
     }
     client_a3.detach();
+}
+
+fn find_pane_session(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdDto> {
+    match node {
+        PaneNodeDto::Leaf {
+            pane_id,
+            session_id,
+        } if *pane_id == target => Some(*session_id),
+        PaneNodeDto::Leaf { .. } => None,
+        PaneNodeDto::Split { first, second, .. } => {
+            find_pane_session(first, target).or_else(|| find_pane_session(second, target))
+        }
+    }
+}
+
+#[test]
+fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("e1-e2-focus-resize");
+    let _server = app.spawn_server(&pipe, &[]);
+
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let p1 = match &snapshot {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => topology.tabs[0].focused_pane,
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    };
+
+    // Split horizontally -> P1 (left), P2 (right, focused).
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SplitHorizontal));
+    let topo2 = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        matches!(t.tabs[0].tree, PaneNodeDto::Split { .. })
+    });
+    let p2 = topo2.tabs[0].focused_pane;
+    assert_ne!(p1, p2);
+
+    // Split P2 vertically -> P2 (top-right), P3 (bottom-right, focused).
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SplitVertical));
+    let topo3 = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        matches!(
+            &t.tabs[0].tree,
+            PaneNodeDto::Split { second, .. } if matches!(&**second, PaneNodeDto::Split { .. })
+        )
+    });
+    let p3 = topo3.tabs[0].focused_pane;
+    assert_ne!(p3, p2);
+
+    // E1: Up moves to P2; Up again is an outer-edge no-op (verified via Ping/Pong).
+    client.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Up,
+    )));
+    let topo_up = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs[0].focused_pane == p2
+    });
+    assert_eq!(topo_up.tabs[0].focused_pane, p2);
+
+    client.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Up,
+    )));
+    client.send(&ClientMessage::Ping { seq: 101 });
+    client.recv_until(Duration::from_secs(3), |msg| match msg {
+        ServerMessage::WorkspaceTopologyChanged(_) => {
+            panic!("outer-edge FocusDirection(Up) must be a no-op")
+        }
+        ServerMessage::Pong { seq: 101 } => Some(()),
+        _ => None,
+    });
+
+    // Left moves from P2 to P1; Right moves back to P2 (tie-broken deterministically); Down moves to P3.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Left,
+    )));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs[0].focused_pane == p1
+    });
+
+    client.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Right,
+    )));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs[0].focused_pane == p2
+    });
+
+    client.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Down,
+    )));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs[0].focused_pane == p3
+    });
+
+    // E2: Keyboard ResizeDirection steps nearest matching-axis ancestor split by ±0.05.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
+        PaneDirectionDto::Up,
+    )));
+    let resized_inner = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        matches!(
+            &t.tabs[0].tree,
+            PaneNodeDto::Split { second, .. }
+                if matches!(&**second, PaneNodeDto::Split { ratio, .. } if (*ratio - 0.45).abs() < 1e-4)
+        )
+    });
+    assert!(matches!(
+        &resized_inner.tabs[0].tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio,
+            ..
+        } if (*ratio - 0.5).abs() < 1e-4
+    ));
+
+    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
+        PaneDirectionDto::Left,
+    )));
+    recv_topology(
+        &mut client,
+        Duration::from_secs(5),
+        |t| matches!(&t.tabs[0].tree, PaneNodeDto::Split { ratio, .. } if (*ratio - 0.45).abs() < 1e-4),
+    );
+
+    // Mouse-drag SetSplitRatio updates authoritative server tree and survives detach/reattach.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
+        path: Vec::new(),
+        ratio: 0.30,
+    }));
+    recv_topology(
+        &mut client,
+        Duration::from_secs(5),
+        |t| matches!(&t.tabs[0].tree, PaneNodeDto::Split { ratio, .. } if (*ratio - 0.30).abs() < 1e-4),
+    );
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
+        path: vec![SplitBranchDto::Second],
+        ratio: 0.70,
+    }));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        matches!(
+            &t.tabs[0].tree,
+            PaneNodeDto::Split { second, .. }
+                if matches!(&**second, PaneNodeDto::Split { ratio, .. } if (*ratio - 0.70).abs() < 1e-4)
+        )
+    });
+
+    client.detach();
+    let _ = wait_for_status(&pipe, Duration::from_secs(2), |s| !s.attached);
+
+    let (mut client2, reattached) = TestClient::attach(&pipe);
+    match &reattached {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => match &topology.tabs[0].tree {
+            PaneNodeDto::Split { ratio, second, .. } => {
+                assert!((*ratio - 0.30).abs() < 1e-4);
+                match &**second {
+                    PaneNodeDto::Split { ratio: inner, .. } => {
+                        assert!((*inner - 0.70).abs() < 1e-4)
+                    }
+                    other => panic!("expected inner split after reattach, got {other:?}"),
+                }
+            }
+            other => panic!("expected root split after reattach, got {other:?}"),
+        },
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    }
+
+    // Closing P3 preserves the authoritative 0.30 root split ratio.
+    client2.send(&ClientMessage::PaneAction(PaneActionDto::Close));
+    let after_close = recv_topology(
+        &mut client2,
+        Duration::from_secs(5),
+        |t| matches!(&t.tabs[0].tree, PaneNodeDto::Split { second, .. } if matches!(&**second, PaneNodeDto::Leaf { .. })),
+    );
+    match &after_close.tabs[0].tree {
+        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.30).abs() < 1e-4),
+        other => panic!("expected surviving root split, got {other:?}"),
+    }
+
+    // Maximize makes FocusDirection and ResizeDirection no-ops.
+    client2.send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
+    recv_topology(&mut client2, Duration::from_secs(5), |t| {
+        t.tabs[0].maximized_pane.is_some()
+    });
+    client2.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
+        PaneDirectionDto::Right,
+    )));
+    client2.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
+        PaneDirectionDto::Right,
+    )));
+    client2.send(&ClientMessage::Ping { seq: 102 });
+    client2.recv_until(Duration::from_secs(3), |msg| match msg {
+        ServerMessage::WorkspaceTopologyChanged(_) => {
+            panic!("FocusDirection/ResizeDirection must be no-op while maximized")
+        }
+        ServerMessage::Pong { seq: 102 } => Some(()),
+        _ => None,
+    });
+    client2.detach();
+}
+
+#[test]
+fn e3_e4_broadcast_routing_isolation_and_safety_shutoffs() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("e3-e4-broadcast");
+    let _server = app.spawn_server(&pipe, &[]);
+
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let (tab1_id, p1, s1) = match &snapshot {
+        ServerMessage::WorkspaceSnapshot { topology, .. } => {
+            let tab = &topology.tabs[0];
+            let s1 = find_pane_session(&tab.tree, tab.focused_pane).unwrap();
+            (tab.id, tab.focused_pane, s1)
+        }
+        other => panic!("expected WorkspaceSnapshot, got {other:?}"),
+    };
+
+    // Split Tab 1 -> P1 (S1) and P2 (S2).
+    client.send(&ClientMessage::PaneAction(PaneActionDto::SplitHorizontal));
+    let topo_split = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        matches!(t.tabs[0].tree, PaneNodeDto::Split { .. })
+    });
+    let s2 = find_pane_session(&topo_split.tabs[0].tree, topo_split.tabs[0].focused_pane).unwrap();
+    assert_ne!(s1, s2);
+
+    // Create Tab 2 -> S3 (must stay isolated from Tab 1 broadcast).
+    client.send(&ClientMessage::TabAction(TabActionDto::New));
+    let topo_tab2 = recv_topology(&mut client, Duration::from_secs(5), |t| t.tabs.len() == 2);
+    let tab2 = topo_tab2.tabs.iter().find(|t| t.id != tab1_id).unwrap();
+    let s3 = find_pane_session(&tab2.tree, tab2.focused_pane).unwrap();
+
+    // Activate Tab 1 and enable broadcast_input.
+    client.send(&ClientMessage::TabAction(TabActionDto::Activate(tab1_id)));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.active_tab == Some(tab1_id)
+    });
+    client.send(&ClientMessage::PaneAction(
+        PaneActionDto::ToggleBroadcastInput,
+    ));
+    let topo_bc = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| tab.id == tab1_id && tab.broadcast_input)
+    });
+    assert!(
+        !topo_bc
+            .tabs
+            .iter()
+            .find(|t| t.id != tab1_id)
+            .unwrap()
+            .broadcast_input
+    );
+
+    // E3: IME commit + Enter fans out to S1 & S2 while isolating Tab 2 (S3).
+    client.send_command_line(s1, "echo HARBOR_BC_IME_9911");
+    client.wait_for_text(s1, "HARBOR_BC_IME_9911", Duration::from_secs(6));
+    client.wait_for_text(s2, "HARBOR_BC_IME_9911", Duration::from_secs(6));
+    assert!(!client.visible_text(s3).contains("HARBOR_BC_IME_9911"));
+
+    // E3: PasteText fans out to S1 & S2 while isolating Tab 2 (S3).
+    client.send(&ClientMessage::PasteText {
+        session_id: s1,
+        text: "echo HARBOR_BC_PASTE_9922\r\n".to_owned(),
+    });
+    client.wait_for_text(s1, "HARBOR_BC_PASTE_9922", Duration::from_secs(6));
+    client.wait_for_text(s2, "HARBOR_BC_PASTE_9922", Duration::from_secs(6));
+    assert!(!client.visible_text(s3).contains("HARBOR_BC_PASTE_9922"));
+
+    // E3: Preedit and Search stay isolated to S1.
+    client.send(&ClientMessage::TerminalInput {
+        session_id: s1,
+        event: TerminalEvent::Preedit(Preedit {
+            text: "PRE_LOCAL".to_owned(),
+            cursor_range: Some((0, 9)),
+        }),
+    });
+    client.recv_until(Duration::from_secs(3), |msg| match msg {
+        ServerMessage::TerminalUpdate {
+            session_id,
+            projection,
+            ..
+        } if *session_id == s1 => projection
+            .preedit
+            .as_ref()
+            .is_some_and(|p| p.text == "PRE_LOCAL")
+            .then_some(()),
+        ServerMessage::TerminalUpdate {
+            session_id,
+            projection,
+            ..
+        } if *session_id == s2
+            && projection
+                .preedit
+                .as_ref()
+                .is_some_and(|p| p.text == "PRE_LOCAL") =>
+        {
+            panic!("Preedit leaked into sibling broadcast pane")
+        }
+        _ => None,
+    });
+    client.send(&ClientMessage::TerminalInput {
+        session_id: s1,
+        event: TerminalEvent::Preedit(Preedit {
+            text: String::new(),
+            cursor_range: None,
+        }),
+    });
+
+    client.send(&ClientMessage::SearchQuery {
+        session_id: s1,
+        query: Some("HARBOR_BC_IME_9911".to_owned()),
+        step: None,
+    });
+    client.recv_until(Duration::from_secs(3), |msg| match msg {
+        ServerMessage::SearchMatches {
+            session_id, total, ..
+        } if *session_id == s1 && *total >= 1 => Some(()),
+        ServerMessage::SearchMatches { session_id, .. } if *session_id == s2 => {
+            panic!("SearchMatches leaked to sibling pane")
+        }
+        _ => None,
+    });
+
+    // E4: Maximize automatically turns off broadcast_input.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
+    let topo_max = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| tab.id == tab1_id && tab.maximized_pane.is_some())
+    });
+    assert!(
+        !topo_max
+            .tabs
+            .iter()
+            .find(|t| t.id == tab1_id)
+            .unwrap()
+            .broadcast_input
+    );
+
+    // Unmaximize, re-enable broadcast, then close focused pane -> dropping to 1 pane shuts off broadcast.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| tab.id == tab1_id && tab.maximized_pane.is_none())
+    });
+    client.send(&ClientMessage::PaneAction(
+        PaneActionDto::ToggleBroadcastInput,
+    ));
+    recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| tab.id == tab1_id && tab.broadcast_input)
+    });
+    client.send(&ClientMessage::PaneAction(PaneActionDto::Close));
+    let topo_single = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.tabs.iter().any(|tab| {
+            tab.id == tab1_id
+                && matches!(tab.tree, PaneNodeDto::Leaf { pane_id, .. } if pane_id == p1)
+        })
+    });
+    assert!(
+        !topo_single
+            .tabs
+            .iter()
+            .find(|t| t.id == tab1_id)
+            .unwrap()
+            .broadcast_input
+    );
+
+    client.detach();
 }
