@@ -132,7 +132,8 @@ All color strings accept exactly `#RRGGBB` or `#RRGGBBAA`; six digits mean opaqu
 | `colors.background` | Color string | RGB `#1E1E2E`, alpha **0.85** |
 | `colors.background_opacity` | Finite integer/float, **0–1** inclusive | Omitted: retain effective background alpha |
 | `colors.cursor` | Color string | `#F5E0DCCC` (alpha 0.8) |
-| `colors.selection` | Color string | `#F5E0DC66` (alpha 0.4) |
+| `colors.selection` | Color string | `#89B4FA38` (alpha ~0.22) |
+| `colors.selection_foreground` | Color string (optional) | Omitted: preserve syntax colors with automatic contrast protection |
 | `colors.normal.<name>` | Color string; names below | ANSI slots 0–7 |
 | `colors.bright.<name>` | Color string; names below | ANSI slots 8–15 |
 

@@ -217,8 +217,56 @@ fn valid_fields_override_defaults() {
     assert_eq!(loaded.settings.colors.foreground, defaults.foreground);
     assert_eq!(loaded.settings.colors.cursor, defaults.cursor);
     assert_eq!(loaded.settings.colors.selection, defaults.selection);
+    assert_eq!(
+        loaded.settings.colors.selection_foreground,
+        defaults.selection_foreground
+    );
     assert_eq!(loaded.settings.colors.normal[2..], defaults.normal[2..]);
     assert_eq!(loaded.settings.colors.bright, defaults.bright);
+}
+
+#[test]
+fn selection_foreground_parses_optional_hex_and_rejects_invalid_atomically() {
+    let omitted = parse("[colors]\nselection = '#89B4FA38'");
+    assert!(omitted.diagnostics.is_empty(), "{:?}", omitted.diagnostics);
+    assert_eq!(omitted.settings.colors.selection_foreground, None);
+
+    let six_digit = parse("[colors]\nselection_foreground = '#1E1E2E'");
+    assert!(
+        six_digit.diagnostics.is_empty(),
+        "{:?}",
+        six_digit.diagnostics
+    );
+    assert_eq!(
+        six_digit.settings.colors.selection_foreground,
+        Some(Rgba::from_rgb8(0x1e, 0x1e, 0x2e))
+    );
+
+    let eight_digit = parse("[colors]\nselection_foreground = '#CDD6F4CC'");
+    assert!(
+        eight_digit.diagnostics.is_empty(),
+        "{:?}",
+        eight_digit.diagnostics
+    );
+    assert_eq!(
+        eight_digit.settings.colors.selection_foreground,
+        Some(Rgba::from_rgba8(0xcd, 0xd6, 0xf4, 0xcc))
+    );
+
+    for bad in ["'not-a-color'", "123", "true"] {
+        let loaded = parse(&format!(
+            "[colors]\nforeground = '#123456'\nselection_foreground = {bad}"
+        ));
+        assert_eq!(loaded.settings.colors, Palette::default(), "{bad}");
+        assert!(
+            loaded.diagnostics.iter().any(|d| {
+                d.level == DiagnosticLevel::Error
+                    && d.message.contains("colors.selection_foreground")
+            }),
+            "{bad}: {:?}",
+            loaded.diagnostics
+        );
+    }
 }
 
 #[test]

@@ -540,7 +540,9 @@ impl Terminal {
             {
                 return Ok(outcome);
             }
-            TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, .. }) => {
+            TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, .. })
+                if !key.is_modifier_or_lock() =>
+            {
                 outcome = if *key == TerminalKey::Escape {
                     self.pointer.clear_selection_outcome()
                 } else {

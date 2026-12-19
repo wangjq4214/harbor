@@ -82,6 +82,7 @@ pub struct Palette {
     pub background: Rgba,
     pub cursor: Rgba,
     pub selection: Rgba,
+    pub selection_foreground: Option<Rgba>,
     pub normal: [Rgba; 8],
     pub bright: [Rgba; 8],
     /// Indexed slots 16-255; ANSI slots live only in `normal`/`bright`.
@@ -98,6 +99,7 @@ impl Default for Palette {
             background: Rgba(crate::BACKGROUND),
             cursor: Rgba::from_rgba8(0xf5, 0xe0, 0xdc, 204),
             selection: Rgba(crate::SELECTION_COLOR),
+            selection_foreground: None,
             normal: [
                 Rgba::from_rgb8(0x45, 0x47, 0x5a),
                 Rgba::from_rgb8(0xf3, 0x8b, 0xa8),

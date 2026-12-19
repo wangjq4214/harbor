@@ -105,7 +105,10 @@ background = "#1E1E2E"
 # Without a compositor backdrop, the existing opaque fallback still applies.
 background_opacity = 0.85
 cursor = "#F5E0DCCC"
-selection = "#F5E0DC66"
+selection = "#89B4FA38"
+# Optional fixed foreground for selected text; omit to preserve syntax colors
+# with automatic contrast protection.
+# selection_foreground = "#1E1E2E"
 
 [colors.normal]
 black = "#45475A"

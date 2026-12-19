@@ -666,6 +666,7 @@ impl Encode for Palette {
         self.background.encode(out)?;
         self.cursor.encode(out)?;
         self.selection.encode(out)?;
+        self.selection_foreground.encode(out)?;
         for c in self.normal {
             c.encode(out)?;
         }
@@ -684,6 +685,7 @@ impl Decode for Palette {
         let background = Rgba::decode(input)?;
         let cursor = Rgba::decode(input)?;
         let selection = Rgba::decode(input)?;
+        let selection_foreground = Option::<Rgba>::decode(input)?;
         let mut normal = [Rgba::new(0.0, 0.0, 0.0, 1.0); 8];
         for slot in &mut normal {
             *slot = Rgba::decode(input)?;
@@ -701,6 +703,7 @@ impl Decode for Palette {
             background,
             cursor,
             selection,
+            selection_foreground,
             normal,
             bright,
             extended,

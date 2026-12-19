@@ -87,12 +87,13 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     } else {
         shortcuts(bindings)
     };
+    let search_open = matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)));
     let command_bridge = active_bridge.clone();
     let actions = ActionHandler::new(move |command| {
         let outcome = command_bridge
             .as_ref()
             .map_or(ActionOutcome::Consumed, |bridge| {
-                command_outcome(command, bridge)
+                command_outcome(command, bridge, search_open)
             });
         if outcome == ActionOutcome::Consumed {
             action_dispatcher.dispatch(AppCommandRequest::shortcut(command));
@@ -346,9 +347,16 @@ fn shortcuts(keybindings: &ResolvedKeybindings) -> ShortcutMap<AppCommand> {
         })
 }
 
-fn command_outcome(command: AppCommand, bridge: &TerminalWidgetBridge) -> ActionOutcome {
+fn command_outcome(
+    command: AppCommand,
+    bridge: &TerminalWidgetBridge,
+    search_open: bool,
+) -> ActionOutcome {
     match command {
         AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
+            ActionOutcome::PassThrough
+        }
+        AppCommand::SearchNext | AppCommand::SearchPrevious if !search_open => {
             ActionOutcome::PassThrough
         }
         cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {

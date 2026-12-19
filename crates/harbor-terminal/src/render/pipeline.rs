@@ -1,5 +1,6 @@
 use super::box_drawing::BoxDrawing;
 use super::image::ImageLayer;
+use super::selection::VisibleSelection;
 use crate::TerminalProjection;
 use crate::damage::DirtyRange;
 use crate::graphics::{DecodedImage, ImagePlacementDescriptor};
@@ -29,6 +30,7 @@ pub struct TerminalRenderPipeline {
     highlights: super::highlight::Highlights,
     images: ImageLayer,
     selection: Selection,
+    last_visible_selection: Option<VisibleSelection>,
     cursor: Cursor,
     scrollbar: Scrollbar,
     palette: Palette,
@@ -136,6 +138,7 @@ impl TerminalRenderPipeline {
             highlights: super::highlight::Highlights::new(gpu, colored_quad_pipeline),
             images,
             selection,
+            last_visible_selection: None,
             cursor,
             scrollbar,
             palette,
@@ -327,18 +330,45 @@ impl TerminalRenderPipeline {
         self.sync_palette(update.appearance.palette());
         let viewport = self.viewport;
         let dirty_ranges = update_dirty_ranges(update);
+        let visible_selection = update
+            .selection
+            .and_then(|bounds| VisibleSelection::from_snapshot(snap, bounds));
+        let foreground_dirty_ranges = if visible_selection != self.last_visible_selection
+            && matches!(update.damage, UpdateDamage::Ranges(_))
+        {
+            let mut merged = dirty_ranges.to_vec();
+            VisibleSelection::push_delta_dirty_ranges(
+                self.last_visible_selection,
+                visible_selection,
+                snap.rows,
+                snap.cols,
+                &mut merged,
+            );
+            std::borrow::Cow::Owned(merged)
+        } else {
+            std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
+        };
         let tint = update.appearance.clear_rgba(update.backdrop_available);
         self.background
             .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport, tint);
         self.highlights.reproject_if_needed(gpu, viewport);
-        self.boxes
-            .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport);
-        self.text
-            .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport, update.preedit.as_ref());
-        self.decoration
-            .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport);
         self.selection.set_bounds(update.selection);
         self.selection.prepare(gpu, Some(snap), &viewport);
+        self.boxes.set_selection(visible_selection);
+        self.boxes
+            .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
+        self.text.set_selection(visible_selection);
+        self.text.prepare_with_dirty(
+            gpu,
+            snap,
+            &foreground_dirty_ranges,
+            &viewport,
+            update.preedit.as_ref(),
+        );
+        self.decoration.set_selection(visible_selection);
+        self.decoration
+            .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
+        self.last_visible_selection = visible_selection;
         self.cursor.prepare(
             gpu,
             Some(snap),
@@ -354,11 +384,11 @@ impl TerminalRenderPipeline {
         self.background.draw(pass);
         self.images.draw_below_text(pass);
         self.highlights.draw(pass);
+        self.selection.draw(pass);
         self.boxes.draw(pass);
         self.text.draw(pass);
         self.decoration.draw(pass);
         self.images.draw_above_text(pass);
-        self.selection.draw(pass);
         self.cursor.draw(pass);
         self.scrollbar.draw(pass);
     }

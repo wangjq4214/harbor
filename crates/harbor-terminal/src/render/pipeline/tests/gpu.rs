@@ -604,3 +604,184 @@ fn gpu_srgb_target_preserves_default_background_and_ansi_colors_without_double_g
         );
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_override() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        family: Some("Consolas".into()),
+        size: 16.0,
+    })
+    .unwrap();
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+
+    // Col 0: space (shows blended selection background).
+    // Col 1: box-drawing full block in Mocha Red (#F38BA8) — must stay unwashed above selection.
+    // Col 2: ASCII 'M' in Mocha Green (#A6E3A1) — Text layer must also stay unwashed above selection.
+    // Col 3: box-drawing full block with default fg on white SGR bg — must flip to dark bg (#1E1E2E).
+    let mut terminal = Terminal::new_headless(2, 6);
+    terminal.set_backdrop_available(false);
+    terminal
+        .put_str(" \x1b[38;2;243;139;168m\u{2588}\x1b[38;2;166;227;161mM\x1b[0;47m\u{2588}\x1b[0m");
+
+    let initial = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, (160, 96), fonts, metrics, &initial).unwrap();
+    let viewport = pipeline.viewport();
+    terminal.pointer.set_viewport(viewport);
+
+    let pad = harbor_config::TEXT_PADDING;
+    let y = pad + viewport.line_height * 0.5;
+    let x_col = |col: usize| pad + (col as f32 + 0.5) * viewport.cell_width;
+    for (phase, col) in [
+        (crate::TerminalPointerPhase::Down, 0),
+        (crate::TerminalPointerPhase::Move, 3),
+        (crate::TerminalPointerPhase::Up, 3),
+    ] {
+        terminal
+            .handle_event(crate::TerminalEvent::Pointer(
+                crate::TerminalPointerEvent::new(
+                    (x_col(col), y),
+                    phase,
+                    crate::TerminalPointerButton::Left,
+                    1,
+                ),
+            ))
+            .unwrap();
+    }
+    let selected_update = terminal.read_update(Instant::now());
+    assert_eq!(
+        selected_update.selection,
+        Some(crate::model::SelectionBounds {
+            start_row: 0,
+            start_col: 0,
+            end_row: 0,
+            end_col: 3,
+        })
+    );
+    assert!(pipeline.prepare(gpu, &selected_update, false));
+    assert!(terminal.acknowledge_update(&selected_update));
+
+    let target = crate::test_gpu::readback::target(&device, "selection-layer", 160, 96, format);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let render_and_read = |pipeline: &TerminalRenderPipeline| -> Vec<u8> {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("selection gpu test pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        )
+    };
+    let sample = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * 160 + x) * 4) as usize;
+        [
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        ]
+    };
+
+    let pixels = render_and_read(&pipeline);
+    let mid_y = y as u32;
+    // Col 0: #89B4FA38 blended in linear light over #1E1E2E -> sRGB ~(72, 93, 132).
+    let sel_bg = sample(&pixels, x_col(0) as u32, mid_y);
+    assert!(
+        sel_bg[0].abs_diff(72) <= 3 && sel_bg[1].abs_diff(93) <= 3 && sel_bg[2].abs_diff(132) <= 3,
+        "expected linear-blended Mocha Blue selection background ~(72, 93, 132), got {sel_bg:?}"
+    );
+    // Col 1: Mocha Red full block must stay exact (243, 139, 168), unwashed by selection.
+    let col1 = sample(&pixels, x_col(1) as u32, mid_y);
+    assert!(
+        col1[0].abs_diff(243) <= 2 && col1[1].abs_diff(139) <= 2 && col1[2].abs_diff(168) <= 2,
+        "expected unwashed Mocha Red #F38BA8 above selection, got {col1:?}"
+    );
+    // Col 2: ASCII 'M' in Mocha Green (#A6E3A1) should contain a green-dominant glyph pixel
+    // (confirming Text layer renders above Selection, not washed out beneath it).
+    let c2_left = (pad + 2.0 * viewport.cell_width) as u32;
+    let c2_right = (pad + 3.0 * viewport.cell_width).ceil() as u32;
+    let c2_top = pad as u32;
+    let c2_bottom = (pad + viewport.line_height).ceil() as u32;
+    let mut best_green = [0u8; 4];
+    let mut best_dist = 0i32;
+    for py in c2_top..c2_bottom {
+        for px in c2_left..c2_right {
+            let p = sample(&pixels, px, py);
+            let dist = (p[0] as i32 - sel_bg[0] as i32).abs()
+                + (p[1] as i32 - sel_bg[1] as i32).abs()
+                + (p[2] as i32 - sel_bg[2] as i32).abs();
+            if dist > best_dist {
+                best_dist = dist;
+                best_green = p;
+            }
+        }
+    }
+    assert!(
+        best_green[1] > 200 && best_green[1] > best_green[0] + 40,
+        "expected crisp Mocha Green glyph pixels above selection, got {best_green:?}"
+    );
+    // Col 3: default fg on bright white SGR bg must auto-flip to dark #1E1E2E (30, 30, 46).
+    let col3 = sample(&pixels, x_col(3) as u32, mid_y);
+    assert!(
+        col3[0].abs_diff(30) <= 2 && col3[1].abs_diff(30) <= 2 && col3[2].abs_diff(46) <= 2,
+        "expected low-contrast cell on white bg to auto-flip to #1E1E2E, got {col3:?}"
+    );
+
+    // Explicit selection_foreground overrides selected cell foregrounds, and clearing restores them.
+    let mut custom_palette = selected_update.appearance.palette();
+    custom_palette.selection_foreground = Some(harbor_config::Rgba::from_rgb8(0x11, 0x22, 0x33));
+    pipeline.sync_palette(custom_palette);
+    pipeline.text_mut_for_test().prepare_with_dirty(
+        gpu,
+        &selected_update.snapshot,
+        &[],
+        &viewport,
+        None,
+    );
+    pipeline
+        .boxes
+        .prepare_with_dirty(gpu, &selected_update.snapshot, &[], &viewport);
+    let override_pixels = render_and_read(&pipeline);
+    let col1_override = sample(&override_pixels, x_col(1) as u32, mid_y);
+    assert!(
+        col1_override[0].abs_diff(0x11) <= 2
+            && col1_override[1].abs_diff(0x22) <= 2
+            && col1_override[2].abs_diff(0x33) <= 2,
+        "expected explicit selection_foreground #112233 on col 1, got {col1_override:?}"
+    );
+
+    // Clear selection and restore engine palette -> col 1 returns to #F38BA8 incrementally.
+    terminal.pointer.clear_selection_outcome();
+    let cleared_update = terminal.read_update(Instant::now());
+    assert!(cleared_update.selection.is_none());
+    assert!(pipeline.prepare(gpu, &cleared_update, false));
+    let restored_pixels = render_and_read(&pipeline);
+    let col1_restored = sample(&restored_pixels, x_col(1) as u32, mid_y);
+    assert!(
+        col1_restored[0].abs_diff(243) <= 2
+            && col1_restored[1].abs_diff(139) <= 2
+            && col1_restored[2].abs_diff(168) <= 2,
+        "expected restored Mocha Red #F38BA8 after clearing selection, got {col1_restored:?}"
+    );
+}

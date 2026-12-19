@@ -230,3 +230,118 @@ fn programmatic_terminal_focus_reaches_ime_provider_and_preedit_input() {
         Some("draft")
     );
 }
+
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn ctrl_c_and_ctrl_shift_c_preserve_selection_across_real_modifier_key_down_before_copy() {
+    use harbor_terminal::{
+        RenderTarget, TerminalEvent, TerminalPointerButton, TerminalPointerEvent,
+        TerminalPointerPhase, TextMetrics,
+    };
+    use harbor_widget::winit::WinitAdapter;
+    use winit::{
+        event::{ElementState, WindowEvent},
+        keyboard::{Key as NativeKey, KeyLocation, ModifiersState, NamedKey},
+    };
+
+    for use_shift in [false, true] {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+            4,
+            20,
+            std::io::empty(),
+            Writer(bytes.clone()),
+            || true,
+        )));
+        {
+            let mut guard = engine.lock().unwrap();
+            guard.set_input_geometry(
+                RenderTarget::new((0.0, 0.0), (400, 200), (1000, 320)),
+                &TextMetrics {
+                    cell_width: 8.0,
+                    line_height: 16.0,
+                    ..harbor_widget::runtime::DEFAULT_TEXT_METRICS
+                },
+            );
+            guard.put_str("hello world");
+            for (phase, x) in [
+                (TerminalPointerPhase::Down, 20.0),
+                (TerminalPointerPhase::Move, 52.0),
+                (TerminalPointerPhase::Up, 52.0),
+            ] {
+                guard
+                    .handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+                        (x, 20.0),
+                        phase,
+                        TerminalPointerButton::Left,
+                        1,
+                    )))
+                    .unwrap();
+            }
+            assert!(guard.has_non_empty_selection());
+        }
+
+        let test_bridge =
+            TerminalWidgetBridge::new(1, Arc::clone(&engine), Arc::new(AtomicBool::new(false)));
+        let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+        let mut runtime = mount(controller.clone(), 1000, 320);
+        controller
+            .tabs()
+            .sync(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
+        runtime.update(Instant::now());
+        runtime.request_focus(&controller.terminal_focus());
+
+        let mut adapter = WinitAdapter::new();
+        adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
+        adapter.handle_keyboard_input(
+            &mut runtime,
+            &NativeKey::Named(NamedKey::Control),
+            ElementState::Pressed,
+            KeyLocation::Left,
+        );
+        let mut mods = ModifiersState::CONTROL;
+        adapter.handle_event(&mut runtime, &WindowEvent::ModifiersChanged(mods.into()));
+        if use_shift {
+            adapter.handle_keyboard_input(
+                &mut runtime,
+                &NativeKey::Named(NamedKey::Shift),
+                ElementState::Pressed,
+                KeyLocation::Left,
+            );
+            mods |= ModifiersState::SHIFT;
+            adapter.handle_event(&mut runtime, &WindowEvent::ModifiersChanged(mods.into()));
+        }
+
+        assert!(
+            engine.lock().unwrap().has_non_empty_selection(),
+            "pressing modifier keys alone must not clear selection (use_shift={use_shift})"
+        );
+
+        let c_key = NativeKey::Character(if use_shift { "C" } else { "c" }.into());
+        adapter.handle_keyboard_input(
+            &mut runtime,
+            &c_key,
+            ElementState::Pressed,
+            KeyLocation::Standard,
+        );
+
+        let expected = if use_shift {
+            AppCommand::Copy
+        } else {
+            AppCommand::CopyOrInterrupt
+        };
+        assert_eq!(
+            controller
+                .drain_actions()
+                .into_iter()
+                .map(|r| r.command)
+                .collect::<Vec<_>>(),
+            vec![expected]
+        );
+        assert!(
+            bytes.lock().unwrap().is_empty(),
+            "copy must not emit ^C to PTY (use_shift={use_shift})"
+        );
+        assert!(engine.lock().unwrap().has_non_empty_selection());
+    }
+}

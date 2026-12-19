@@ -2,6 +2,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::*;
+use crate::render::selection::VisibleSelection;
 
 #[derive(Clone, Copy, PartialEq)]
 struct ProjectionKey {
@@ -112,10 +113,16 @@ pub(super) struct CellOverlays {
     // rows, and old allocations cannot be recycled into false identity matches.
     cells: Option<crate::SnapshotCells>,
     suppressed: HashSet<usize>,
+    selection: Option<VisibleSelection>,
+    applied_selection: Option<VisibleSelection>,
     scratch: Vec<TexturedVertex>,
 }
 
 impl CellOverlays {
+    pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
+        self.selection = selection;
+    }
+
     pub fn prepare(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
@@ -162,6 +169,15 @@ impl CellOverlays {
                     .copied()
                     .filter(|&row| self.rows[row].glyphs.iter().any(|g| g.changed(view.atlas))),
             );
+            let mut sel_delta = Vec::new();
+            VisibleSelection::push_delta_dirty_ranges(
+                self.applied_selection,
+                self.selection,
+                snap.rows,
+                snap.cols,
+                &mut sel_delta,
+            );
+            touched.extend(sel_delta.into_iter().map(|r| r.row));
         }
         for row in touched {
             #[cfg(test)]
@@ -185,10 +201,19 @@ impl CellOverlays {
                     continue;
                 }
                 let (x, y) = view.viewport.cell_pos(row, col);
+                let selected = self
+                    .selection
+                    .is_some_and(|selection| selection.contains(row, col));
                 let cell_view = OverlayCell {
                     x,
                     baseline: y + view.metrics.ascent.ceil(),
-                    color: glyph_color_with_palette(view.palette, cell.fg, cell.bg, cell.attrs),
+                    color: effective_glyph_color(
+                        view.palette,
+                        cell.fg,
+                        cell.bg,
+                        cell.attrs,
+                        selected,
+                    ),
                     surface: view.viewport.surface_dimensions(),
                     width: cell.grid_width(),
                 };
@@ -230,6 +255,7 @@ impl CellOverlays {
         }
         self.key = Some(key);
         self.cells = Some(snap.cells.clone());
+        self.applied_selection = self.selection;
         if &self.suppressed != suppressed {
             self.suppressed.clone_from(suppressed);
         }

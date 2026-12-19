@@ -292,13 +292,13 @@ impl EditorView {
         if modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             match key {
                 Key::Character(ch) => match ch.to_ascii_lowercase() {
-                    'a' => c.set_selection(TextSelection {
+                    'a' if !modifiers.shift => c.set_selection(TextSelection {
                         anchor: 0,
                         extent: value.text.len(),
                     }),
-                    'c' => self.clipboard(ctx, false, false),
-                    'x' if writable => self.clipboard(ctx, false, true),
-                    'v' if writable => self.clipboard(ctx, true, false),
+                    'c' if !modifiers.shift => self.clipboard(ctx, false, false),
+                    'x' if writable && !modifiers.shift => self.clipboard(ctx, false, true),
+                    'v' if writable && !modifiers.shift => self.clipboard(ctx, true, false),
                     'z' if writable => {
                         if modifiers.shift {
                             c.redo();
@@ -306,10 +306,11 @@ impl EditorView {
                             c.undo();
                         }
                     }
-                    'y' if writable => {
+                    'y' if writable && !modifiers.shift => {
                         c.redo();
                     }
-                    'x' | 'v' | 'z' | 'y' => {}
+                    'x' | 'v' | 'y' if !modifiers.shift => {}
+                    'z' => {}
                     _ => return false,
                 },
                 _ => return false,
@@ -398,10 +399,16 @@ impl AnyView for EditorView {
     fn owns_editing_key(&self, key: Key, modifiers: Modifiers) -> bool {
         self.config.enabled
             && (self.config.controller.value().composition.is_some()
+                || (!modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.meta
+                    && matches!(key, Key::Home | Key::End))
                 || (modifiers.ctrl
                     && !modifiers.alt
                     && !modifiers.meta
-                    && matches!(key, Key::Character(ch) if matches!(ch.to_ascii_lowercase(), 'a' | 'c' | 'x' | 'v' | 'z' | 'y'))))
+                    && matches!(key, Key::Character(ch) if (!modifiers.shift
+                        && matches!(ch.to_ascii_lowercase(), 'a' | 'c' | 'x' | 'v' | 'y'))
+                        || ch.eq_ignore_ascii_case(&'z'))))
     }
 
     fn prepare_text_geometry(&self, metrics: &TextMetrics, advance: &mut dyn FnMut(char) -> f32) {

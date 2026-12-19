@@ -2,7 +2,8 @@
 use super::{
     color_atlas::{COLOR_ATLAS_SIDE, ColorAtlas},
     gpu::{self, ColoredVertex, TerminalGpuAccess, TexturedVertex, VertexBuffer},
-    text::glyph_color_with_palette,
+    selection::VisibleSelection,
+    text::effective_glyph_color,
 };
 use crate::model::{Cell, TerminalSnapshot};
 use crate::{CellAttrs, RenderViewport};
@@ -197,19 +198,35 @@ pub(super) struct SequenceLayer {
     gpu: Option<ColorGpu>,
     missing: Option<MissingGpu>,
     colored_pipeline: Option<Arc<wgpu::RenderPipeline>>,
+    selection: Option<VisibleSelection>,
 }
 
 impl SequenceLayer {
     pub(super) fn set_colored_pipeline(&mut self, pipeline: Arc<wgpu::RenderPipeline>) {
         self.colored_pipeline = Some(pipeline);
     }
+
+    pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
+        self.selection = selection;
+    }
 }
 
+#[cfg(test)]
 fn sequence_request(
     cell: &Cell,
     fonts: &FontBook,
     palette: &Palette,
     scale: f32,
+) -> Option<SequenceRequest> {
+    sequence_request_with_selection(cell, fonts, palette, scale, false)
+}
+
+fn sequence_request_with_selection(
+    cell: &Cell,
+    fonts: &FontBook,
+    palette: &Palette,
+    scale: f32,
+    selected: bool,
 ) -> Option<SequenceRequest> {
     if cell.ch.len_utf16() + cell.suffix().chars().map(char::len_utf16).sum::<usize>()
         > SEQUENCE_MAX_UTF16
@@ -226,7 +243,7 @@ fn sequence_request(
         bold: cell.attrs.contains(CellAttrs::BOLD),
         italic: cell.attrs.contains(CellAttrs::ITALIC),
     };
-    request.foreground = glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs)
+    request.foreground = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
         .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
     Some(request)
 }
@@ -325,7 +342,11 @@ impl SequenceLayer {
                 }
                 let cell = snap.cell(row, col);
                 if emoji_candidate(cell) {
-                    let color = glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs);
+                    let selected = self
+                        .selection
+                        .is_some_and(|selection| selection.contains(row, col));
+                    let color =
+                        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
                     let old = retained.cells.get_mut(cells.len());
                     let reuse = !full
                         && old
@@ -336,7 +357,10 @@ impl SequenceLayer {
                         let old = old.unwrap();
                         (old.request.take(), old.resolved)
                     } else {
-                        (sequence_request(cell, fonts, palette, scale), None)
+                        (
+                            sequence_request_with_selection(cell, fonts, palette, scale, selected),
+                            None,
+                        )
                     };
                     cells.push(Candidate {
                         col,
@@ -464,11 +488,14 @@ impl SequenceLayer {
                 {
                     self.tile_cells.insert(idx);
                     retained.suppressed.insert(idx);
+                    let selected = self
+                        .selection
+                        .is_some_and(|selection| selection.contains(row, col));
                     append_missing_cue(
                         missing,
                         rect,
                         viewport.surface_dimensions(),
-                        glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs),
+                        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected),
                     );
                 }
             }

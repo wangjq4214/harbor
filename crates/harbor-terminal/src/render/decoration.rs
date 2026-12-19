@@ -4,7 +4,8 @@ use harbor_text::TextMetrics;
 use std::sync::Arc;
 
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
-use super::text::glyph_color_with_palette;
+use super::selection::VisibleSelection;
+use super::text::effective_glyph_color;
 use crate::render::RenderViewport;
 use crate::{CellAttrs, Color, DirtyRange, UnderlineStyle};
 
@@ -129,6 +130,18 @@ fn underline_cell_vertices(
     row: usize,
     col: usize,
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
+    underline_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
+}
+
+fn underline_cell_vertices_with_selection(
+    metrics: &TextMetrics,
+    snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
+) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
     let mut out = [ColoredVertex::default(); UNDERLINE_VERTICES_PER_CELL];
     let cell = snap.cell(row, col);
     let style = effective_underline(cell, snap, row, col);
@@ -136,8 +149,10 @@ fn underline_cell_vertices(
         return out;
     }
     let underline_color = cell.underline_color();
-    let color = if underline_color == Color::Default {
-        glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs)
+    let color = if selected && let Some(sel_fg) = palette.selection_foreground {
+        sel_fg.components()
+    } else if underline_color == Color::Default {
+        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
     } else {
         palette.resolve(underline_color)
     };
@@ -225,6 +240,18 @@ fn strikethrough_cell_vertices(
     row: usize,
     col: usize,
 ) -> [ColoredVertex; 6] {
+    strikethrough_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
+}
+
+fn strikethrough_cell_vertices_with_selection(
+    metrics: &TextMetrics,
+    snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
+) -> [ColoredVertex; 6] {
     let cell = snap.cell(row, col);
     if is_strikethrough_active(cell)
         && let Some(projection) = DecorationCell::new(metrics, viewport, row, col)
@@ -235,7 +262,7 @@ fn strikethrough_cell_vertices(
             f64::from(metrics.strikethrough_position) * projection.scale - thickness / 2.0,
             thickness,
         );
-        let color = glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs);
+        let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
         return projection.rect([left, top, right, top + thickness], color);
     }
     [ColoredVertex::default(); 6]
@@ -286,6 +313,18 @@ fn overline_cell_vertices(
     row: usize,
     col: usize,
 ) -> [ColoredVertex; 6] {
+    overline_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
+}
+
+fn overline_cell_vertices_with_selection(
+    metrics: &TextMetrics,
+    snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
+) -> [ColoredVertex; 6] {
     let cell = snap.cell(row, col);
     if !cell.attrs.contains(CellAttrs::OVERLINE) || cell.attrs.contains(CellAttrs::CONCEAL) {
         return [ColoredVertex::default(); 6];
@@ -295,7 +334,7 @@ fn overline_cell_vertices(
     };
     let [left, top, right, _] = projection.bounds;
     let thickness = projection.thickness(metrics.underline_thickness);
-    let color = glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs);
+    let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
     projection.rect([left, top, right, top + thickness], color)
 }
 
@@ -373,6 +412,7 @@ pub struct Decoration {
     cols: usize,
     metrics: TextMetrics,
     palette: Palette,
+    selection: Option<VisibleSelection>,
     dirty: bool,
     // Retain a valid projection through invalidation, but not a rejected preparation.
     viewport: Option<RenderViewport>,
@@ -417,6 +457,7 @@ impl Decoration {
             cols: 0,
             metrics,
             palette,
+            selection: None,
             dirty: true,
             viewport: None,
         };
@@ -431,6 +472,10 @@ impl Decoration {
     pub(crate) fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
         self.dirty = true;
+    }
+
+    pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
+        self.selection = selection;
     }
 
     pub fn prepare_with_dirty(
@@ -460,15 +505,19 @@ impl Decoration {
                     if effective_underline(snap.cell(row, col), snap, row, col)
                         != UnderlineStyle::Off
                     {
+                        let selected = self
+                            .selection
+                            .is_some_and(|selection| selection.contains(row, col));
                         gpu::ColoredRows::append(
                             vertices,
-                            &underline_cell_vertices(
+                            &underline_cell_vertices_with_selection(
                                 &self.metrics,
                                 snap,
                                 viewport,
                                 &self.palette,
                                 row,
                                 col,
+                                selected,
                             ),
                         );
                     }
@@ -478,15 +527,19 @@ impl Decoration {
             .prepare(gpu, snap.rows, dirty_ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
                     if is_strikethrough_active(snap.cell(row, col)) {
+                        let selected = self
+                            .selection
+                            .is_some_and(|selection| selection.contains(row, col));
                         gpu::ColoredRows::append(
                             vertices,
-                            &strikethrough_cell_vertices(
+                            &strikethrough_cell_vertices_with_selection(
                                 &self.metrics,
                                 snap,
                                 viewport,
                                 &self.palette,
                                 row,
                                 col,
+                                selected,
                             ),
                         );
                     }
@@ -499,15 +552,19 @@ impl Decoration {
                     if cell.attrs.contains(CellAttrs::OVERLINE)
                         && !cell.attrs.contains(CellAttrs::CONCEAL)
                     {
+                        let selected = self
+                            .selection
+                            .is_some_and(|selection| selection.contains(row, col));
                         gpu::ColoredRows::append(
                             vertices,
-                            &overline_cell_vertices(
+                            &overline_cell_vertices_with_selection(
                                 &self.metrics,
                                 snap,
                                 viewport,
                                 &self.palette,
                                 row,
                                 col,
+                                selected,
                             ),
                         );
                     }

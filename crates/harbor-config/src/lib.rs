@@ -26,8 +26,8 @@ pub const DEFAULT_UI_FONT_SIZE: f32 = 12.0;
 pub const TEXT_PADDING: f32 = 16.0;
 /// Built-in terminal background (Catppuccin Mocha Base), not the window backdrop tint.
 pub const BACKGROUND: [f32; 4] = [30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0, 0.85];
-/// Built-in terminal selection highlight (Catppuccin Mocha Rosewater).
-pub const SELECTION_COLOR: [f32; 4] = [245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0, 0.4];
+/// Built-in terminal selection highlight (Catppuccin Mocha Blue, ~22% alpha).
+pub const SELECTION_COLOR: [f32; 4] = [137.0 / 255.0, 180.0 / 255.0, 250.0 / 255.0, 56.0 / 255.0];
 pub const BLINK_INTERVAL_MS: u64 = 530;
 pub const SCROLLBAR_WIDTH: f32 = 6.0;
 pub const SCROLLBAR_MARGIN: f32 = 2.0;
@@ -983,6 +983,7 @@ fn parse_colors(value: &Value, diagnostics: &mut Vec<Diagnostic>) -> Option<Pale
             "background_opacity",
             "cursor",
             "selection",
+            "selection_foreground",
             "normal",
             "bright",
         ],
@@ -1012,6 +1013,9 @@ fn parse_colors(value: &Value, diagnostics: &mut Vec<Diagnostic>) -> Option<Pale
     }
     parse_color_field(table, "cursor", &mut palette.cursor, diagnostics)?;
     parse_color_field(table, "selection", &mut palette.selection, diagnostics)?;
+    if let Some(color) = parse_color_entry(table, "selection_foreground", diagnostics)? {
+        palette.selection_foreground = Some(color);
+    }
     parse_color_group(
         table.get("normal"),
         "colors.normal",
@@ -1027,25 +1031,33 @@ fn parse_colors(value: &Value, diagnostics: &mut Vec<Diagnostic>) -> Option<Pale
     Some(palette)
 }
 
+fn parse_color_entry(
+    table: &Table,
+    key: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Option<Rgba>> {
+    let Some(value) = table.get(key) else {
+        return Some(None);
+    };
+    match parse_color(value) {
+        Ok(color) => Some(Some(color)),
+        Err(reason) => {
+            diagnostics.push(error(format!("colors.{key} {reason}")));
+            None
+        }
+    }
+}
+
 fn parse_color_field(
     table: &Table,
     key: &str,
     target: &mut Rgba,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<()> {
-    let Some(value) = table.get(key) else {
-        return Some(());
-    };
-    match parse_color(value) {
-        Ok(color) => {
-            *target = color;
-            Some(())
-        }
-        Err(reason) => {
-            diagnostics.push(error(format!("colors.{key} {reason}")));
-            None
-        }
+    if let Some(color) = parse_color_entry(table, key, diagnostics)? {
+        *target = color;
     }
+    Some(())
 }
 
 fn parse_color_group(

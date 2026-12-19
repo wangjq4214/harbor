@@ -1,7 +1,8 @@
 //! Character-local, hard-edged terminal box drawing. No font or neighbor state.
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
 use super::layout::RenderViewport;
-use super::text::glyph_color_with_palette;
+use super::selection::VisibleSelection;
+use super::text::effective_glyph_color;
 use crate::{Cell, CellAttrs, DirtyRange, TerminalSnapshot};
 use harbor_config::Palette;
 use std::sync::Arc;
@@ -356,12 +357,24 @@ fn emit_block_element(mesh: &mut Mesh, ch: char, l: f64, r: f64, u: f64, b: f64)
     }
 }
 
+#[cfg(test)]
 pub(super) fn cell_vertices(
     cell: &Cell,
     view: &RenderViewport,
     palette: &Palette,
     row: usize,
     col: usize,
+) -> [ColoredVertex; BOX_VERTICES_PER_CELL] {
+    cell_vertices_with_selection(cell, view, palette, row, col, false)
+}
+
+pub(super) fn cell_vertices_with_selection(
+    cell: &Cell,
+    view: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
 ) -> [ColoredVertex; BOX_VERTICES_PER_CELL] {
     let empty = [ColoredVertex::default(); BOX_VERTICES_PER_CELL];
     if !view.is_drawable()
@@ -411,7 +424,7 @@ pub(super) fn cell_vertices(
             f64::from(view.surface_size.0),
             f64::from(view.surface_size.1),
         ],
-        color: glyph_color_with_palette(palette, cell.fg, cell.bg, cell.attrs),
+        color: effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected),
     };
     if let Some(shape) = shape(cell.ch) {
         let cx = (l + r) / 2.0;
@@ -559,6 +572,7 @@ pub(super) struct BoxDrawing {
     grid: (usize, usize),
     viewport: Option<RenderViewport>,
     palette: Palette,
+    selection: Option<VisibleSelection>,
     dirty: bool,
 }
 
@@ -570,6 +584,7 @@ impl BoxDrawing {
             grid: (0, 0),
             viewport: None,
             palette,
+            selection: None,
             dirty: true,
         }
     }
@@ -583,6 +598,10 @@ impl BoxDrawing {
             self.palette = palette;
             self.dirty = true;
         }
+    }
+
+    pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
+        self.selection = selection;
     }
 
     pub(super) fn prepare_with_dirty(
@@ -612,9 +631,19 @@ impl BoxDrawing {
                         && !cell.wide_continuation
                         && !cell.attrs.contains(CellAttrs::CONCEAL)
                     {
+                        let selected = self
+                            .selection
+                            .is_some_and(|selection| selection.contains(row, col));
                         gpu::ColoredRows::append(
                             vertices,
-                            &cell_vertices(cell, view, &self.palette, row, col),
+                            &cell_vertices_with_selection(
+                                cell,
+                                view,
+                                &self.palette,
+                                row,
+                                col,
+                                selected,
+                            ),
                         );
                     }
                 }

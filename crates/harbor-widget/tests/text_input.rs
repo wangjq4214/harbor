@@ -509,3 +509,52 @@ fn explicit_vertical_directions_and_text_callbacks_keep_ime_priority_data_and_su
         assert_eq!(changes.borrow().len(), 1);
     }
 }
+
+#[test]
+fn editable_text_owns_home_end_and_yields_ctrl_shift_chords_to_ancestor_shortcuts() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Shortcut {
+        Home,
+        End,
+        Copy,
+    }
+
+    let fired: Rc<std::cell::RefCell<Vec<Shortcut>>> = Rc::default();
+    let recorded = fired.clone();
+    let controller = TextEditingController::new("hello");
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    let mut runtime = mount(
+        ActionHandler::new(move |action: Shortcut| {
+            recorded.borrow_mut().push(action);
+            ActionOutcome::Consumed
+        })
+        .child(
+            ShortcutMap::new()
+                .bind(
+                    KeyChord::new(Key::Home, Modifiers::default()),
+                    Shortcut::Home,
+                )
+                .bind(KeyChord::new(Key::End, Modifiers::default()), Shortcut::End)
+                .bind(
+                    KeyChord::new(Key::Character('c'), ctrl_shift),
+                    Shortcut::Copy,
+                )
+                .child(EditableText::new(controller.clone())),
+        ),
+    );
+
+    assert_eq!(controller.value().selection.extent, 5);
+    press(&mut runtime, Key::Home);
+    assert_eq!(controller.value().selection.extent, 0);
+    press(&mut runtime, Key::End);
+    assert_eq!(controller.value().selection.extent, 5);
+    assert!(fired.borrow().is_empty());
+
+    let effects = runtime.dispatch(key(Key::Character('C'), ctrl_shift));
+    assert!(effects.clipboard.is_none());
+    assert_eq!(&*fired.borrow(), &[Shortcut::Copy]);
+}
