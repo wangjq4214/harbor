@@ -408,7 +408,7 @@ impl AnyView for EditorView {
                     && !modifiers.meta
                     && matches!(key, Key::Character(ch) if (!modifiers.shift
                         && matches!(ch.to_ascii_lowercase(), 'a' | 'c' | 'x' | 'v' | 'y'))
-                        || ch.to_ascii_lowercase() == 'z')))
+                        || ch.eq_ignore_ascii_case(&'z'))))
     }
 
     fn prepare_text_geometry(&self, metrics: &TextMetrics, advance: &mut dyn FnMut(char) -> f32) {
