@@ -1126,3 +1126,66 @@ fn unchanged_selection_reconciliation_still_invalidates_update_provenance() {
     assert!(!terminal.acknowledge_update(&update));
     assert!(terminal.acknowledge_update(&terminal.read_update(now)));
 }
+
+#[test]
+fn standalone_modifier_and_lock_keys_preserve_selection_while_regular_keys_clear_it() {
+    let reader = ScriptedReader {
+        chunks: std::collections::VecDeque::new(),
+    };
+    let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
+    terminal
+        .pointer
+        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+    terminal.put_str("abcdefgh");
+    for (phase, x) in [
+        (TerminalPointerPhase::Down, 11.0),
+        (TerminalPointerPhase::Move, 41.0),
+        (TerminalPointerPhase::Up, 41.0),
+    ] {
+        terminal
+            .handle_event(left_pointer_event((x, 1.0), phase, 93))
+            .unwrap();
+    }
+    assert_eq!(terminal.selection_text(), "bcde");
+
+    for key in [
+        TerminalKey::ControlLeft,
+        TerminalKey::ControlRight,
+        TerminalKey::ShiftLeft,
+        TerminalKey::ShiftRight,
+        TerminalKey::AltLeft,
+        TerminalKey::AltRight,
+        TerminalKey::SuperLeft,
+        TerminalKey::SuperRight,
+        TerminalKey::CapsLock,
+        TerminalKey::NumLock,
+        TerminalKey::ScrollLock,
+    ] {
+        let outcome = terminal
+            .handle_event_with_outcome(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                key,
+                TerminalModifiers::default(),
+            )))
+            .unwrap();
+        assert!(
+            !outcome.redraw,
+            "modifier/lock {key:?} must not clear selection"
+        );
+        assert!(
+            terminal.has_non_empty_selection(),
+            "modifier/lock {key:?} must preserve selection"
+        );
+        assert_eq!(terminal.selection_text(), "bcde");
+    }
+    assert!(written.lock().unwrap().is_empty());
+
+    let outcome = terminal
+        .handle_event_with_outcome(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('a'),
+            TerminalModifiers::default(),
+        )))
+        .unwrap();
+    assert!(outcome.redraw);
+    assert!(!terminal.has_non_empty_selection());
+    assert_eq!(&*written.lock().unwrap(), b"a");
+}

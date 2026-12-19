@@ -762,3 +762,84 @@ fn reusable_search_editor_replaces_at_limit_and_keeps_clipboard_out_of_terminal_
     runtime.complete_clipboard(request.id, Ok("wrong session".into()));
     assert_eq!(controller.search_query().unwrap().1, "");
 }
+
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn f3_and_shift_f3_pass_through_when_search_is_closed() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(bytes.clone()),
+        || true,
+    )));
+    let test_bridge = TerminalWidgetBridge::new(1, terminal, Arc::new(AtomicBool::new(false)));
+    let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut runtime = mount(controller.clone(), 1000, 500);
+    controller
+        .tabs()
+        .sync(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
+    runtime.update(Instant::now());
+    runtime.request_focus(&controller.terminal_focus());
+
+    let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers));
+    runtime.dispatch(key(Key::F3, Modifiers::default()));
+    runtime.dispatch(key(
+        Key::F3,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    ));
+
+    assert!(controller.drain_actions().is_empty());
+    assert_eq!(&*bytes.lock().unwrap(), b"\x1bOR\x1b[1;2R");
+}
+
+#[test]
+fn search_focus_owns_home_end_without_swallowing_ctrl_shift_c() {
+    let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    controller.open_search(SessionId(1));
+    let mut runtime = mount(controller.clone(), 1000, 500);
+    runtime.request_focus(&controller.search_focus());
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("abc".into())));
+    controller.drain_actions();
+
+    let input = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .get::<SearchUiState>()
+        .unwrap()
+        .input
+        .clone();
+    assert_eq!(input.value().selection.extent, 3);
+
+    let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers));
+    runtime.dispatch(key(Key::Home, Modifiers::default()));
+    assert!(controller.drain_actions().is_empty());
+    assert_eq!(input.value().selection.extent, 0);
+
+    runtime.dispatch(key(Key::End, Modifiers::default()));
+    assert!(controller.drain_actions().is_empty());
+    assert_eq!(input.value().selection.extent, 3);
+
+    runtime.dispatch(key(
+        Key::Character('C'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    ));
+    assert_eq!(
+        controller
+            .drain_actions()
+            .into_iter()
+            .map(|r| r.command)
+            .collect::<Vec<_>>(),
+        vec![AppCommand::Copy]
+    );
+}

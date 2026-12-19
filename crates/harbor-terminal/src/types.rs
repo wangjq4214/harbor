@@ -371,6 +371,26 @@ pub enum TerminalKey {
     SuperRight,
 }
 
+impl TerminalKey {
+    /// Returns true for standalone modifier and lock keys that do not carry text/command input.
+    pub const fn is_modifier_or_lock(self) -> bool {
+        matches!(
+            self,
+            Self::ShiftLeft
+                | Self::ShiftRight
+                | Self::ControlLeft
+                | Self::ControlRight
+                | Self::AltLeft
+                | Self::AltRight
+                | Self::SuperLeft
+                | Self::SuperRight
+                | Self::CapsLock
+                | Self::NumLock
+                | Self::ScrollLock
+        )
+    }
+}
+
 /// The modifier state accompanying a terminal key transition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TerminalModifiers {
