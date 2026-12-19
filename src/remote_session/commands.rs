@@ -205,7 +205,20 @@ impl RemoteSessionCoordinator {
                             merge_wait(&mut result.wait, host.request_frame().wait);
                         }
                     }
-                    PaneCommand::ToggleBroadcastInput => {}
+                    PaneCommand::ToggleBroadcastInput => {
+                        self.ipc.send(&ClientMessage::PaneAction(
+                            PaneActionDto::ToggleBroadcastInput,
+                        ));
+                        if from_palette {
+                            self.workspace_ui
+                                .report_palette_result(request.command, Ok(()));
+                        }
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
                 },
                 AppCommand::Group(cmd) => match cmd {
                     TabGroupCommand::OpenCreateEditor => {

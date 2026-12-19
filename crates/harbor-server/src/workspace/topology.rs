@@ -65,6 +65,7 @@ impl ServerWorkspace {
             group_id,
             focused_pane: pane_id,
             maximized_pane: None,
+            broadcast_input: false,
             tree: PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
@@ -630,6 +631,7 @@ impl ServerWorkspace {
                 tab.maximized_pane = if tab.maximized_pane.is_some() {
                     None
                 } else {
+                    tab.broadcast_input = false;
                     Some(tab.focused_pane)
                 };
                 Ok((true, false))
@@ -671,7 +673,16 @@ impl ServerWorkspace {
                 let changed = set_split_ratio(&mut tab.tree, &path, ratio);
                 Ok((changed, false))
             }
-            PaneActionDto::ToggleBroadcastInput => Ok((false, false)),
+            PaneActionDto::ToggleBroadcastInput => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
+                    return Ok((false, false));
+                }
+                tab.broadcast_input = !tab.broadcast_input;
+                Ok((true, false))
+            }
         }
     }
 
@@ -704,6 +715,9 @@ impl ServerWorkspace {
         }
         if tab.maximized_pane == Some(removed_pane.id) {
             tab.maximized_pane = None;
+        }
+        if tab.panes.len() <= 1 {
+            tab.broadcast_input = false;
         }
         (true, false)
     }
@@ -758,7 +772,7 @@ impl ServerWorkspace {
                     unread,
                     working_directory,
                     command_status,
-                    broadcast_input: false,
+                    broadcast_input: tab.broadcast_input,
                     tree: tab.tree.clone(),
                 }
             })

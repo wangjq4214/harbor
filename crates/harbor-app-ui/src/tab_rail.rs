@@ -114,6 +114,7 @@ fn tab_row(
     let title = snapshot.title.clone();
     let compact = presentation == RailPresentation::Compact;
     let unread = snapshot.unread;
+    let broadcast_input = snapshot.broadcast_input;
     let command_status = snapshot.command_status;
     let icon = if unread {
         LucideIcon::Dot
@@ -160,6 +161,11 @@ fn tab_row(
                                         Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(color).expect("valid color");
                                     }
                                 }
+                                if broadcast_input {
+                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
+                                        Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(tokens_copy.warning).expect("valid color").keyed(format!("tab-broadcast-indicator-{id}"));
+                                    }
+                                }
                                 if let Some(status) = command_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
                                         Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color, &tokens_copy)).expect("valid color");
@@ -181,6 +187,10 @@ fn tab_row(
                                 DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
                                     TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
                                 }
+                            }
+                            if broadcast_input {
+                                broadcast_tab_badge(&tokens_copy)
+                                    .keyed(format!("tab-broadcast-indicator-{id}"));
                             }
                             if let Some(status) = command_status {
                                 command_status_badge(status, color, &tokens_copy);
@@ -720,4 +730,13 @@ fn command_status_badge(
         .decoration(decoration)
         .foreground(fg)
         .expect("valid status badge color")
+}
+
+fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
+    let decoration = Badge::tinted_decoration(tokens.warning, Some(tokens.warning), 4.0)
+        .expect("valid broadcast badge style");
+    Badge::text("BC")
+        .decoration(decoration)
+        .foreground(tokens.warning)
+        .expect("valid broadcast badge color")
 }

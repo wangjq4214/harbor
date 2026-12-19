@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0065](../../spec/0065-pane-navigation-resizing-and-broadcast-input.md) (`R4`, `R5`)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -34,8 +34,8 @@ Implement opt-in per-tab broadcast input routing (`harbor-server`) with automati
 
 ## Acceptance
 
-- [ ] `harbor-server` tests verify per-tab `broadcast_input` toggle preconditions (`panes.len() > 1 && maximized_pane.is_none()`), keyboard + IME commit + paste fan-out across all panes in the tab, pointer/preedit/search/other-tab isolation, and automatic `broadcast_input = false` when pane count drops to 1 or a pane is maximized.
-- [ ] `harbor-app-ui` tests verify that when `broadcast_input == true`, participating panes render the warning border, the `BROADCAST` badge/control and tab-rail indicator appear, and clicking the badge/control dispatches `app.toggle-broadcast-input`.
+- [x] `harbor-server` tests verify per-tab `broadcast_input` toggle preconditions (`panes.len() > 1 && maximized_pane.is_none()`), keyboard + IME commit + paste fan-out across all panes in the tab, pointer/preedit/search/other-tab isolation, and automatic `broadcast_input = false` when pane count drops to 1 or a pane is maximized.
+- [x] `harbor-app-ui` tests verify that when `broadcast_input == true`, participating panes render the warning border, the `BROADCAST` badge/control and tab-rail indicator appear, and clicking the badge/control dispatches `app.toggle-broadcast-input`.
 
 ## Out of Scope
 

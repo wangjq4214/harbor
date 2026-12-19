@@ -335,3 +335,137 @@ fn disconnect_overlay_traps_tab_focus_and_blocks_background_clicks() {
     assert!(emitted.contains(&AppCommand::ExitHarbor));
     assert!(emitted.contains(&AppCommand::RestartServer));
 }
+
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
+    use harbor_app::command::{AppCommand, CommandSource, PaneCommand};
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_view::TabFocusPolicy;
+    use harbor_app::workspace::ResolvedAppearance;
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let mut snap = snapshot(1, true, false);
+    snap.pane_count = 2;
+    snap.broadcast_input = true;
+
+    let b1 = bridge(1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+
+    let ui = WorkspaceUiController::new(vec![snap], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![{
+            let mut s = snapshot(1, true, false);
+            s.pane_count = 2;
+            s.broadcast_input = true;
+            s
+        }],
+        Vec::new(),
+        vec![harbor_app::tab_manager::RailItem::Tab(TabId(1))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+
+    let mut rt = mount(ui.clone(), 1000, 700);
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    assert!(has_keyed(&rt, "broadcast-warning-banner"));
+    assert!(has_keyed(&rt, "broadcast-turn-off-button"));
+    assert!(has_keyed(&rt, "tab-broadcast-indicator-1"));
+
+    let delta = rt.pending_delta().unwrap();
+    let texts: String = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text { text, .. } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(texts.contains("BROADCAST"));
+    assert!(texts.contains("Turn off"));
+
+    let warning =
+        crate::appearance::design_system::ProductTokens::resolve(ResolvedAppearance::default())
+            .warning;
+    let has_warning_border = delta.added.iter().chain(&delta.modified).any(|item| {
+        matches!(
+            item.primitive,
+            Primitive::RoundedBorder { color, width, .. }
+                if width >= 1.5
+                    && (color.r - warning.r).abs() < 1e-4
+                    && (color.g - warning.g).abs() < 1e-4
+                    && (color.b - warning.b).abs() < 1e-4
+        )
+    });
+    assert!(has_warning_border, "expected warning border primitives");
+
+    let button_rect = fiber_ids(&rt)
+        .into_iter()
+        .find_map(|id| {
+            let fiber = rt.arena().get(id)?;
+            if fiber
+                .key()
+                .is_some_and(|k| k.text() == "broadcast-turn-off-button")
+            {
+                fiber.layout_rect()
+            } else {
+                None
+            }
+        })
+        .expect("broadcast-turn-off-button rect");
+    let center = Point::new(
+        (button_rect.min.x + button_rect.max.x) * 0.5,
+        (button_rect.min.y + button_rect.max.y) * 0.5,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            center,
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    rt.update(Instant::now());
+
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::ToggleBroadcastInput)
+    );
+    assert_eq!(actions[0].focus, TabFocusPolicy::Terminal);
+    assert_eq!(actions[0].source, CommandSource::Direct);
+}

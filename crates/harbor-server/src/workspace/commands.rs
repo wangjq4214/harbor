@@ -18,43 +18,69 @@ use super::ServerWorkspace;
 use crate::config_watch::config_dto_from_load;
 
 impl ServerWorkspace {
+    fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
+            && tab.broadcast_input
+            && tab.panes.len() > 1
+            && tab.maximized_pane.is_none()
+        {
+            return tab.panes.iter().map(|p| p.session_id).collect();
+        }
+        vec![session_id]
+    }
+
     pub fn handle_terminal_input(
         &mut self,
         session_id: SessionIdDto,
         event: TerminalEvent,
         now: Instant,
-    ) -> Result<(Option<ServerMessage>, Vec<HostEffectDto>)> {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return Ok((None, Vec::new()));
+    ) -> Result<(Vec<ServerMessage>, Vec<HostEffectDto>)> {
+        let targets = if matches!(event, TerminalEvent::Keyboard(_)) {
+            self.broadcast_target_sessions(session_id)
+        } else {
+            vec![session_id]
         };
-        let outcome = session
-            .terminal
-            .handle_event_with_outcome(event)
-            .context("terminal handle_event")?;
+
+        let mut updates = Vec::new();
         let mut effects = Vec::new();
-        if let Some(text) = outcome.clipboard_text {
-            effects.push(HostEffectDto::SetClipboard(text));
+        for target_id in targets {
+            let Some(session) = self.sessions.get_mut(&target_id) else {
+                continue;
+            };
+            let outcome = session
+                .terminal
+                .handle_event_with_outcome(event.clone())
+                .context("terminal handle_event")?;
+            if let Some(text) = outcome.clipboard_text {
+                effects.push(HostEffectDto::SetClipboard(text));
+            }
+            if let Some(uri) = outcome.hyperlink_activation {
+                effects.push(HostEffectDto::OpenHyperlink(uri));
+            }
+            let update = session.terminal.read_update(now);
+            let has_damage = match &update.damage {
+                UpdateDamage::FullUpload => true,
+                UpdateDamage::Ranges(r) => !r.is_empty(),
+            };
+            if outcome.redraw || has_damage || update.frame_demand.redraw_now {
+                updates.push(session.capture_update_msg(update, now));
+            }
         }
-        if let Some(uri) = outcome.hyperlink_activation {
-            effects.push(HostEffectDto::OpenHyperlink(uri));
-        }
-        let update = session.terminal.read_update(now);
-        let has_damage = match &update.damage {
-            UpdateDamage::FullUpload => true,
-            UpdateDamage::Ranges(r) => !r.is_empty(),
-        };
-        let msg = (outcome.redraw || has_damage || update.frame_demand.redraw_now)
-            .then(|| session.capture_update_msg(update, now));
-        Ok((msg, effects))
+        Ok((updates, effects))
     }
 
     pub fn handle_paste(&mut self, session_id: SessionIdDto, text: &str) -> Result<()> {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return Ok(());
-        };
-        let modes = session.terminal.snapshot().input_modes;
-        let bytes = modes.paste(text.as_bytes());
-        session.terminal.write_pty(&bytes)?;
+        for target_id in self.broadcast_target_sessions(session_id) {
+            let Some(session) = self.sessions.get_mut(&target_id) else {
+                continue;
+            };
+            let modes = session.terminal.snapshot().input_modes;
+            let bytes = modes.paste(text.as_bytes());
+            session.terminal.write_pty(&bytes)?;
+        }
         Ok(())
     }
 

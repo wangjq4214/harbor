@@ -388,11 +388,11 @@ impl ServerState {
             }
             ClientMessage::TerminalInput { session_id, event } => {
                 match self.workspace.handle_terminal_input(session_id, event, now) {
-                    Ok((maybe_update, effects)) => {
-                        if let Some(msg) = maybe_update
-                            && !self.send(&msg)
-                        {
-                            return;
+                    Ok((updates, effects)) => {
+                        for msg in updates {
+                            if !self.send(&msg) {
+                                return;
+                            }
                         }
                         for eff in effects {
                             if !self.send(&ServerMessage::HostEffect(eff)) {

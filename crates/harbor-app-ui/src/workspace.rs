@@ -2,12 +2,12 @@
 
 pub use crate::appearance::TerminalDecorationPreset;
 use crate::{
-    appearance::design_system::{self as design, ProductTokens},
+    appearance::design_system::{self as design, ControlRole, ProductTokens},
     notifications::configuration_notification_with_appearance,
     tab_rail::tab_rail,
 };
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest, CommandSource, ResolvedKeybindings},
+    command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings},
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
     tab_view::TabFocusPolicy,
@@ -15,12 +15,13 @@ use harbor_app::{
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, ComponentExt as _, Expanded, Focus, FocusScope, KeyChord, Row,
-    ShortcutMap, SplitPane, ThemeProvider,
+    ActionHandler, ActionOutcome, Badge, Border, BorderRadius, BoxDecoration, Button, ClipBehavior,
+    ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, Focus, FocusScope,
+    Icon, Insets, KeyChord, LucideIcon, Row, ShortcutMap, SplitPane, ThemeProvider,
     input::event::{Key, Modifiers},
     scene::primitive::Color,
     view::{BuildCx, Component, View},
-    widgets::{padding::Padding, stack::Stack},
+    widgets::{padding::Padding, stack::Stack, text_label::TextLabel},
 };
 
 #[cfg(test)]
@@ -66,6 +67,10 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let dispatcher = props.controller.dispatcher();
     let action_dispatcher = dispatcher.clone();
     let active_bridge = tab_state.active_bridge.clone();
+    let active_broadcast = tab_state
+        .snapshots
+        .iter()
+        .any(|tab| tab.active && tab.broadcast_input);
     let effective_backdrop = props.backdrop_available && !resolved_appearance.opaque_surfaces();
     let effective_fallback = if resolved_appearance.preset
         == harbor_app::workspace::ResolvedAppearancePreset::Dark
@@ -163,6 +168,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                                                     &controller,
                                                     active_bridge.clone(),
                                                     tab_state.layout.as_ref(),
+                                                    active_broadcast,
                                                     &popups,
                                                     &bindings_owned,
                                                     resolved_appearance,
@@ -191,6 +197,7 @@ fn build_pane_layout(
     layout: &PaneLayout,
     ui: &WorkspaceUiController,
     appearance: ResolvedAppearance,
+    broadcast_active: bool,
 ) -> View {
     match layout {
         PaneLayout::Leaf { binding, bridge } => {
@@ -211,9 +218,17 @@ fn build_pane_layout(
                 move || geometry.input_geometry(target),
             );
             let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
+            let container = if broadcast_active {
+                let tokens = ProductTokens::resolve(appearance);
+                let decoration = TerminalDecorationPreset::decoration_for(appearance)
+                    .border(Border::all(tokens.warning, 2.0).expect("valid broadcast border"));
+                DecoratedBox::new(decoration).clip_behavior(ClipBehavior::AntiAlias)
+            } else {
+                TerminalDecorationPreset::container_for(appearance)
+            };
             harbor_widget::view! {
                 observer => {
-                    TerminalDecorationPreset::container_for(appearance) => {
+                    container => {
                         focus => { leaf; }
                     }
                 }
@@ -226,8 +241,8 @@ fn build_pane_layout(
             first,
             second,
         } => {
-            let first = build_pane_layout(cx, first, ui, appearance);
-            let second = build_pane_layout(cx, second, ui, appearance);
+            let first = build_pane_layout(cx, first, ui, appearance, broadcast_active);
+            let second = build_pane_layout(cx, second, ui, appearance, broadcast_active);
             let ui_for_commit = ui.clone();
             let path_for_commit = path.clone();
             SplitPane::new(*axis, ratio.clone(), first, second)
@@ -239,21 +254,93 @@ fn build_pane_layout(
     }
 }
 
+fn broadcast_warning_banner(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    appearance: ResolvedAppearance,
+) -> View {
+    let tokens = ProductTokens::resolve(appearance);
+    let dispatcher = controller.dispatcher();
+    let button_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
+    let badge_decoration = Badge::tinted_decoration(tokens.warning, Some(tokens.warning), 4.0)
+        .expect("valid broadcast badge decoration");
+    let banner_decoration = BoxDecoration::new()
+        .try_color(Color {
+            a: if appearance.opaque_surfaces() {
+                0.20
+            } else {
+                0.14
+            },
+            ..tokens.warning
+        })
+        .expect("valid broadcast banner fill")
+        .border(Border::all(tokens.warning, 1.5).expect("valid broadcast banner border"))
+        .border_radius(BorderRadius::all(6.0).expect("valid broadcast banner radius"));
+    harbor_widget::view! {
+        Padding::new(Insets { top: 0.0, right: 0.0, bottom: 4.0, left: 0.0 })
+            .expect("valid broadcast banner padding")
+            .keyed("broadcast-warning-banner") => {
+            DecoratedBox::new(banner_decoration).clip_behavior(ClipBehavior::AntiAlias) => {
+                Padding::new(Insets { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
+                    .expect("valid broadcast inner padding") => {
+                    Row::with_options(FlexOptions {
+                        gap: 8.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(LucideIcon::TriangleAlert)
+                            .size(16.0)
+                            .expect("valid warning icon size")
+                            .foreground(tokens.warning)
+                            .expect("valid warning icon color");
+                        Badge::text("BROADCAST")
+                            .decoration(badge_decoration)
+                            .foreground(tokens.warning)
+                            .expect("valid broadcast badge color");
+                        Expanded::new() => {
+                            TextLabel::new("Input is sent to all panes in this tab")
+                                .foreground(tokens.foreground)
+                                .expect("valid broadcast banner text color")
+                                .ellipsis();
+                        }
+                        Button::text("Turn off")
+                            .style(button_style)
+                            .expect("valid broadcast button style")
+                            .on_click(move |_| {
+                                dispatcher.dispatch(AppCommandRequest {
+                                    command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
+                                    focus: TabFocusPolicy::Terminal,
+                                    source: CommandSource::Direct,
+                                });
+                            })
+                            .keyed("broadcast-turn-off-button");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn terminal_panel(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     active_bridge: Option<TerminalWidgetBridge>,
     layout: Option<&PaneLayout>,
+    active_broadcast: bool,
     popups: &PopupSlot,
     bindings: &ResolvedKeybindings,
     appearance: ResolvedAppearance,
 ) -> View {
     harbor_widget::view! { Expanded::new() => {
         harbor_widget::Column::new() => {
+            if active_broadcast {
+                broadcast_warning_banner(cx, controller, appearance);
+            }
             Expanded::new().keyed("terminal-surface") => {
                 controller.allocation_observer() => {
                     if let Some(layout) = layout {
-                        build_pane_layout(cx, layout, controller, appearance);
+                        build_pane_layout(cx, layout, controller, appearance, active_broadcast);
                     } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container_for(appearance) => {
                             Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
