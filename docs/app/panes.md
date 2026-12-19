@@ -13,11 +13,8 @@ agent. Workspaces are not persisted and cannot move between windows.
 - **Ctrl+Shift+D** splits left/right; **Ctrl+Shift+E** splits top/bottom.
   Pane-cycle keys below describe the US bracket keys; their configured logical
   symbols are `}` / `{` with Ctrl+Shift (see [shortcut semantics](commands.md#built-in-shortcuts)).
-- Click a terminal to focus it. **Ctrl+Shift+] / Ctrl+Shift+[** cycle panes in
-  creation order, wrapping (not directional/geometric navigation).
-- Hover over the transparent gap between panes for the resize cursor, then drag
-  to change the split ratio. **Ctrl+Shift+M** maximizes/restores the focused pane
-  without destroying siblings or the split tree.
+- Click a terminal to focus it, or use **Alt+Left / Alt+Right / Alt+Up / Alt+Down** (`app.focus-pane-*`) for spatial directional focus across the split layout. Directional focus selects the nearest geometric neighbor (preferring maximum perpendicular overlap, breaking ties by shortest edge distance) and clamps at outer edges without wrapping. **Ctrl+Shift+] / Ctrl+Shift+[** continue to cycle panes in creation order with wrapping.
+- Hover over the transparent gap between panes for the resize cursor and drag to adjust the split ratio, or press **Alt+Shift+Left / Alt+Shift+Right / Alt+Shift+Up / Alt+Shift+Down** (`app.resize-pane-*`) to step the nearest matching-axis ancestor split by `±0.05` (clamped to `0.05–0.95`). Both mouse drags and keyboard divider resizing synchronize to `harbor-server`, so adjusted ratios persist across topology updates and client reattach. **Ctrl+Shift+M** maximizes/restores the focused pane without destroying siblings or the split tree.
 - **Ctrl+W** closes only the focused pane. **Ctrl+Shift+W** closes the entire tab,
   as does its rail close control. Explicit `app.close-active-tab` overrides still
   mean whole-tab close; rebinding does not change command meaning.
@@ -29,10 +26,17 @@ agent. Workspaces are not persisted and cannot move between windows.
 
 Commands are also available through the palette and the configurable registry.
 See [all IDs/defaults](commands.md#built-in-shortcuts) before changing bindings.
-Search, input and selection operate on the intended session, not every pane.
+Search, input and selection operate on the intended session, not every pane unless broadcast input is explicitly enabled for that tab.
 Pending paste/OSC 52 confirmation remains tied to its original live source;
 closing or exiting that source cannot redirect approval to a sibling. The existing
 separate confirmation-window input gate is unchanged.
+
+## Broadcast input
+
+- **Opt-in per tab:** Run **Toggle broadcast input** (`app.toggle-broadcast-input`, unbound by default) from the Command Palette or a custom `[keybindings.*]` binding. It is only available when the active tab has at least two panes and no pane is maximized.
+- **What is broadcast:** While enabled on a tab, keyboard input (key presses/releases and committed IME text) and confirmed paste (`ClientMessage::PasteText`, after any multiline confirmation gate) are fanned out to every pane in that tab, using each pane's own input modes (such as bracketed paste framing).
+- **What stays isolated:** IME preedit composition, pointer/mouse events, text selection, scrollback navigation, search, and all other tabs remain strictly local to the target pane or tab.
+- **Automatic safety shutoffs & visual warning chrome:** Whenever a broadcast-active tab drops to a single pane (via pane close or shell exit) or enters maximize (`Ctrl+Shift+M`), `harbor-server` automatically disables broadcast input. Active broadcast tabs always render a high-contrast warning border around every participating pane, a persistent `BROADCAST` banner with a one-click **Turn off** control, and a broadcast badge/dot on the tab rail—silent broadcast mode is never permitted.
 
 ## Environment and directory inheritance
 

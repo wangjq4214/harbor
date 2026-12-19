@@ -230,6 +230,9 @@ pub struct TabSnapshot {
     pub unread: bool,
     pub draw_id: ExternalDrawId,
     pub active: bool,
+    pub pane_count: usize,
+    pub maximized: bool,
+    pub broadcast_input: bool,
 }
 
 impl TabSnapshot {
@@ -616,6 +619,9 @@ impl TabManager {
                     }),
                     draw_id: tab.bridge.draw_id(),
                     active: self.active == Some(workspace.id),
+                    pane_count: workspace.panes.len(),
+                    maximized: workspace.maximized.is_some(),
+                    broadcast_input: false,
                 })
             })
             .collect()

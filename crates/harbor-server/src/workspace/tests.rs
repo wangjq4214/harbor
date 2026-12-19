@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto};
+use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, SplitAxisDto};
 use harbor_terminal::TerminalOutputEvent;
 
 use super::*;
@@ -38,6 +38,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         group_id: None,
         focused_pane: pane_id,
         maximized_pane: None,
+        broadcast_input: false,
         tree: PaneNodeDto::Leaf {
             pane_id,
             session_id: sid,
@@ -524,6 +525,7 @@ fn add_headless_tab(
         group_id,
         focused_pane: pane_id,
         maximized_pane: None,
+        broadcast_input: false,
         tree: PaneNodeDto::Leaf {
             pane_id,
             session_id: sid,
@@ -1055,4 +1057,564 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
     assert_eq!(session.command_status, None);
     assert!(!session.unread);
     assert_eq!(session.working_directory, cwd);
+}
+
+fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace {
+    fn collect_leaves(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+        match node {
+            PaneNodeDto::Leaf {
+                pane_id,
+                session_id,
+            } => out.push((*pane_id, *session_id)),
+            PaneNodeDto::Split { first, second, .. } => {
+                collect_leaves(first, out);
+                collect_leaves(second, out);
+            }
+        }
+    }
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let mut leaves = Vec::new();
+    collect_leaves(&tree, &mut leaves);
+    let mut panes = Vec::with_capacity(leaves.len());
+    for (pane_id, sid) in leaves {
+        ws.sessions.insert(
+            sid,
+            ServerSession {
+                id: sid,
+                terminal: Terminal::new_headless(8, 20),
+                title: format!("pane-{}", pane_id.0),
+                shell_fallback: "pwsh".to_owned(),
+                working_directory: None,
+                command_status: None,
+                unread: false,
+                size: TerminalSize { rows: 8, cols: 20 },
+                next_update_id: 1,
+                pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
+            },
+        );
+        panes.push(ServerPane {
+            id: pane_id,
+            session_id: sid,
+        });
+    }
+    let tab_id = TabIdDto(1);
+    ws.tabs.push(ServerTab {
+        id: tab_id,
+        group_id: None,
+        focused_pane: focused,
+        maximized_pane: None,
+        broadcast_input: false,
+        tree,
+        panes,
+    });
+    ws.rail_order.push(RailItemDto::Tab(tab_id));
+    ws.active_tab = Some(tab_id);
+    ws
+}
+
+fn leaf(id: u64) -> PaneNodeDto {
+    PaneNodeDto::Leaf {
+        pane_id: PaneIdDto(id),
+        session_id: SessionIdDto(id),
+    }
+}
+
+#[test]
+fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto};
+
+    let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
+
+    // Layout:
+    // Left (0..0.4): split vertically 0.3 -> P1 (top), P2 (bottom)
+    // Right (0.4..1.0): split horizontally 0.5 ->
+    //   Middle (0.4..0.7): split vertically 0.7 -> P3 (top, 0..0.7), P4 (bottom, 0.7..1.0)
+    //   FarRight (0.7..1.0): P5 (full height, 0..1.0)
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.4,
+        first: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Vertical,
+            ratio: 0.3,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        }),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.7,
+                first: Box::new(leaf(3)),
+                second: Box::new(leaf(4)),
+            }),
+            second: Box::new(leaf(5)),
+        }),
+    };
+    let mut ws = workspace_with_tree(tree, PaneIdDto(1));
+
+    // Outer edge left/up from P1 must not wrap.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Up),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+
+    // Down from P1 goes to P2; right from P2 (0.3..1.0) sees adjacent P3 (0..0.7, overlap 0.4)
+    // and P4 (0.7..1.0, overlap 0.3) and picks P3 due to larger perpendicular overlap, never skipping to P5.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Down),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(3));
+
+    // Right from P3 reaches P5; right from P5 clamps at outer right edge.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(5));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+
+    // Left from P5 prefers P3 (overlap 0.7 > P4 overlap 0.3).
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(3));
+
+    // Left from P3 (0..0.7) prefers P2 (0.3..1.0, overlap 0.4) over P1 (0..0.3, overlap 0.3).
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+
+    // Maximized pane makes directional focus a no-op.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Up),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+
+    // Single-pane tab is a no-op.
+    let mut single = workspace_with_tree(leaf(1), PaneIdDto(1));
+    assert_eq!(
+        single
+            .execute_pane_action(
+                PaneActionDto::FocusDirection(PaneDirectionDto::Right),
+                &wake_tx
+            )
+            .unwrap(),
+        (false, false)
+    );
+}
+
+#[test]
+fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto, SplitBranchDto};
+
+    let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
+
+    // Root: Horizontal(0.5) -> Left: P1, Right: Horizontal(0.5) -> P2, P3.
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.5,
+        first: Box::new(leaf(1)),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(2)),
+            second: Box::new(leaf(3)),
+        }),
+    };
+    let mut ws = workspace_with_tree(tree, PaneIdDto(2));
+
+    // Vertical resize has no matching vertical ancestor -> no-op.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+
+    // ResizeRight on P2 steps the nearest horizontal ancestor (second child's split) by +0.05,
+    // leaving the outer root ratio untouched at 0.5.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    match &ws.tabs[0].tree {
+        PaneNodeDto::Split { ratio, second, .. } => {
+            assert!((*ratio - 0.5).abs() < 1e-5);
+            let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+                panic!("expected inner split");
+            };
+            assert!((*inner - 0.55).abs() < 1e-5);
+        }
+        _ => panic!("expected root split"),
+    }
+
+    // Clamp at 0.05 and 0.95.
+    for _ in 0..20 {
+        let _ = ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
+            &wake_tx,
+        );
+    }
+    let PaneNodeDto::Split { second, .. } = &ws.tabs[0].tree else {
+        unreachable!();
+    };
+    let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+        unreachable!();
+    };
+    assert!((*inner - 0.05).abs() < 1e-5);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+
+    // SetSplitRatio updates the root split from mouse drag sync and rejects NaN / bad paths.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SetSplitRatio {
+                path: vec![],
+                ratio: f32::NAN,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SetSplitRatio {
+                path: vec![SplitBranchDto::First],
+                ratio: 0.7,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SetSplitRatio {
+                path: vec![],
+                ratio: 0.72,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (true, false)
+    );
+
+    // Closing P3 collapses the inner split while preserving the authoritative 0.72 root ratio.
+    assert_eq!(ws.remove_session_pane(SessionIdDto(3)), (true, false));
+    match &ws.tabs[0].tree {
+        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.72).abs() < 1e-5),
+        _ => panic!("expected surviving root split"),
+    }
+}
+
+#[derive(Clone, Default)]
+struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SharedWriter {
+    fn take_string(&self) -> String {
+        let mut bytes = self.0.lock().unwrap();
+        let out = String::from_utf8_lossy(&bytes).into_owned();
+        bytes.clear();
+        out
+    }
+}
+
+fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: SharedWriter) {
+    let terminal = Terminal::new_headless_with_io(8, 20, std::io::empty(), writer, || true);
+    ws.sessions.insert(
+        sid,
+        ServerSession {
+            id: sid,
+            terminal,
+            title: format!("s-{}", sid.0),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+}
+
+#[test]
+fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shuts_off() {
+    use harbor_ipc::protocol::PaneActionDto;
+    use harbor_terminal::{
+        Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
+        TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    };
+
+    let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let w1 = SharedWriter::default();
+    let w2 = SharedWriter::default();
+    let w3 = SharedWriter::default();
+    insert_io_session(&mut ws, SessionIdDto(1), w1.clone());
+    insert_io_session(&mut ws, SessionIdDto(2), w2.clone());
+    insert_io_session(&mut ws, SessionIdDto(3), w3.clone());
+
+    // Tab 1 has two panes; Tab 2 has one pane.
+    ws.tabs.push(ServerTab {
+        id: TabIdDto(1),
+        group_id: None,
+        focused_pane: PaneIdDto(1),
+        maximized_pane: None,
+        broadcast_input: false,
+        tree: PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        },
+        panes: vec![
+            ServerPane {
+                id: PaneIdDto(1),
+                session_id: SessionIdDto(1),
+            },
+            ServerPane {
+                id: PaneIdDto(2),
+                session_id: SessionIdDto(2),
+            },
+        ],
+    });
+    ws.tabs.push(ServerTab {
+        id: TabIdDto(2),
+        group_id: None,
+        focused_pane: PaneIdDto(3),
+        maximized_pane: None,
+        broadcast_input: false,
+        tree: leaf(3),
+        panes: vec![ServerPane {
+            id: PaneIdDto(3),
+            session_id: SessionIdDto(3),
+        }],
+    });
+    ws.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
+    ws.rail_order.push(RailItemDto::Tab(TabIdDto(2)));
+
+    // Single-pane Tab 2 cannot enable broadcast.
+    ws.active_tab = Some(TabIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert!(!ws.tabs[1].broadcast_input);
+
+    // Multi-pane Tab 1 cannot enable broadcast while maximized.
+    ws.active_tab = Some(TabIdDto(1));
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert!(!ws.tabs[0].broadcast_input);
+    ws.tabs[0].maximized_pane = None;
+
+    // Enable broadcast on Tab 1 and verify topology projection.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(ws.topology().tabs[0].broadcast_input);
+    assert!(!ws.topology().tabs[1].broadcast_input);
+
+    let now = Instant::now();
+    // 1. Keyboard event fans out to S1 and S2, never S3.
+    let (updates, _effects) = ws
+        .handle_terminal_input(
+            SessionIdDto(1),
+            TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+                TerminalKey::Character('x'),
+                TerminalModifiers::default(),
+            )),
+            now,
+        )
+        .unwrap();
+    let _ = updates;
+    assert_eq!(w1.take_string(), "x");
+    assert_eq!(w2.take_string(), "x");
+    assert_eq!(w3.take_string(), "");
+
+    // 2. IME commit fans out to S1 and S2, never S3.
+    ws.handle_terminal_input(
+        SessionIdDto(1),
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime("你好".to_owned())),
+        now,
+    )
+    .unwrap();
+    assert_eq!(w1.take_string(), "你好");
+    assert_eq!(w2.take_string(), "你好");
+    assert_eq!(w3.take_string(), "");
+
+    // 3. Paste fans out to S1 and S2 using each session's own bracketed paste mode.
+    ws.sessions
+        .get_mut(&SessionIdDto(2))
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b[?2004h");
+    ws.handle_paste(SessionIdDto(1), "echo 1").unwrap();
+    assert_eq!(w1.take_string(), "echo 1");
+    assert_eq!(w2.take_string(), "\x1b[200~echo 1\x1b[201~");
+    assert_eq!(w3.take_string(), "");
+
+    // 4. Preedit, Pointer, Focus, and Search stay strictly isolated to target session.
+    let (preedit_updates, _) = ws
+        .handle_terminal_input(
+            SessionIdDto(1),
+            TerminalEvent::Preedit(Preedit {
+                text: "ni".to_owned(),
+                cursor_range: Some((0, 2)),
+            }),
+            now,
+        )
+        .unwrap();
+    assert_eq!(preedit_updates.len(), 1);
+    assert!(matches!(
+        &preedit_updates[0],
+        ServerMessage::TerminalUpdate { session_id, .. } if *session_id == SessionIdDto(1)
+    ));
+    ws.handle_terminal_input(
+        SessionIdDto(1),
+        TerminalEvent::Pointer(TerminalPointerEvent::new(
+            (1.0, 1.0),
+            TerminalPointerPhase::Down,
+            TerminalPointerButton::Left,
+            1,
+        )),
+        now,
+    )
+    .unwrap();
+    ws.handle_terminal_input(
+        SessionIdDto(1),
+        TerminalEvent::Focus(TerminalFocusEvent::Lost),
+        now,
+    )
+    .unwrap();
+    assert_eq!(w1.take_string(), "");
+    assert_eq!(w2.take_string(), "");
+
+    // 5. Maximize automatically turns off broadcast_input.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Maximize, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(!ws.tabs[0].broadcast_input);
+    assert!(!ws.topology().tabs[0].broadcast_input);
+
+    // Unmaximize, re-enable broadcast, then close a pane to drop to 1 pane -> auto-shutoff.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Maximize, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(ws.tabs[0].broadcast_input);
+    assert_eq!(ws.remove_session_pane(SessionIdDto(2)), (true, false));
+    assert!(!ws.tabs[0].broadcast_input);
+    assert!(!ws.topology().tabs[0].broadcast_input);
 }

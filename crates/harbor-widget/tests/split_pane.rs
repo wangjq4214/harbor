@@ -187,3 +187,48 @@ fn split_divider_paints_theme_colors_across_normal_hover_and_drag_states() {
     pointer(&mut rt, 210.0, 100.0, PointerPhase::Up);
     assert_eq!(divider_color(&rt), Some(hovered));
 }
+
+#[test]
+fn ratio_commit_fires_once_on_pointer_release_and_never_on_programmatic_set() {
+    use std::sync::Mutex;
+
+    let ratio = SplitController::new(0.5);
+    let commits = Arc::new(Mutex::new(Vec::new()));
+    let commits_cb = Arc::clone(&commits);
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(400, 200, 1.0));
+    rt.set_root(
+        SplitPane::new(
+            SplitAxis::Horizontal,
+            ratio.clone(),
+            ExternalSurface::new(1),
+            ExternalSurface::new(2),
+        )
+        .on_ratio_commit(move |r| {
+            commits_cb.lock().unwrap().push(r);
+        }),
+    );
+    rt.update(Instant::now());
+
+    // Programmatic updates (e.g. server topology sync) must never trigger commit.
+    ratio.set_ratio(0.3);
+    rt.update(Instant::now());
+    assert!(commits.lock().unwrap().is_empty());
+
+    // Dragging the divider fires once on release with the final ratio.
+    let start_x = 0.3 * (400.0 - 6.0) + 2.0;
+    pointer(&mut rt, start_x, 100.0, PointerPhase::Down);
+    pointer(&mut rt, 260.0, 100.0, PointerPhase::Move);
+    assert!(commits.lock().unwrap().is_empty());
+    pointer(&mut rt, 260.0, 100.0, PointerPhase::Up);
+    let recorded = commits.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert!((recorded[0] - ratio.ratio()).abs() < 1e-5);
+    assert!(recorded[0] > 0.5);
+
+    // Clicking without moving does not emit a spurious commit.
+    let idle_x = ratio.ratio() * (400.0 - 6.0) + 2.0;
+    pointer(&mut rt, idle_x, 100.0, PointerPhase::Down);
+    pointer(&mut rt, idle_x, 100.0, PointerPhase::Up);
+    assert_eq!(commits.lock().unwrap().len(), 1);
+}

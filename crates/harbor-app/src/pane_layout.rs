@@ -65,6 +65,7 @@ pub enum PaneLayout {
         bridge: TerminalWidgetBridge,
     },
     Split {
+        path: Vec<bool>,
         axis: SplitAxis,
         ratio: SplitController,
         first: Box<Self>,

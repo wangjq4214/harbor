@@ -41,6 +41,7 @@ struct ServerTab {
     group_id: Option<GroupIdDto>,
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
+    broadcast_input: bool,
     tree: PaneNodeDto,
     panes: Vec<ServerPane>,
 }

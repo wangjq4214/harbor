@@ -126,6 +126,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 unread: false,
                 working_directory: None,
                 command_status: None,
+                broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),

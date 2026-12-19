@@ -26,7 +26,7 @@ pub enum SplitAxis {
 #[derive(Clone)]
 pub struct SplitController {
     ratio: Signal<f32>,
-    gesture: Rc<Cell<Option<(u64, f32)>>>,
+    gesture: Rc<Cell<Option<(u64, f32, f32)>>>,
     hovered: Rc<Cell<bool>>,
 }
 impl SplitController {
@@ -64,6 +64,7 @@ pub struct SplitPane {
     controller: SplitController,
     children: [View; 2],
     divider_style: SplitDividerStyle,
+    on_ratio_commit: Option<Rc<dyn Fn(f32)>>,
 }
 impl SplitPane {
     pub fn new(
@@ -77,7 +78,13 @@ impl SplitPane {
             controller,
             children: [first.into_child_view(), second.into_child_view()],
             divider_style: SplitDividerStyle::default(),
+            on_ratio_commit: None,
         }
+    }
+    /// Invoked once when a pointer divider drag completes with a changed ratio.
+    pub fn on_ratio_commit(mut self, callback: impl Fn(f32) + 'static) -> Self {
+        self.on_ratio_commit = Some(Rc::new(callback));
+        self
     }
     fn coordinate(&self, point: Point) -> f32 {
         match self.axis {
@@ -172,7 +179,7 @@ impl AnyView for SplitPane {
         {
             ctx.invalidate_paint();
         }
-        if let Some((id, grab)) = self.controller.gesture.get() {
+        if let Some((id, grab, start_ratio)) = self.controller.gesture.get() {
             if id != pointer.pointer_id {
                 return EventHandled::Ignored;
             }
@@ -190,6 +197,12 @@ impl AnyView for SplitPane {
                 PointerPhase::Up if pointer.button == PointerButton::Left => {
                     self.controller.gesture.set(None);
                     ctx.release_pointer(id);
+                    let final_ratio = self.controller.ratio();
+                    if (final_ratio - start_ratio).abs() > f32::EPSILON
+                        && let Some(cb) = &self.on_ratio_commit
+                    {
+                        cb(final_ratio);
+                    }
                 }
                 PointerPhase::Cancel => {
                     self.controller.gesture.set(None);
@@ -206,7 +219,7 @@ impl AnyView for SplitPane {
             let grab = self.coordinate(pointer.position) - self.coordinate(self.divider(rect).min);
             self.controller
                 .gesture
-                .set(Some((pointer.pointer_id, grab)));
+                .set(Some((pointer.pointer_id, grab, self.controller.ratio())));
             ctx.capture_pointer(pointer.pointer_id);
             return EventHandled::Handled;
         }

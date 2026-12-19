@@ -18,6 +18,7 @@ pub enum LucideIcon {
     ArrowLeft,
     Check,
     TriangleAlert,
+    Radio,
 }
 
 impl LucideIcon {
@@ -33,6 +34,7 @@ impl LucideIcon {
             Self::ArrowLeft => include_str!("../assets/lucide/arrow-left.svg"),
             Self::Check => include_str!("../assets/lucide/check.svg"),
             Self::TriangleAlert => include_str!("../assets/lucide/triangle-alert.svg"),
+            Self::Radio => include_str!("../assets/lucide/radio.svg"),
         }
     }
 
@@ -48,6 +50,7 @@ impl LucideIcon {
             Self::ArrowLeft => 9,
             Self::Check => 10,
             Self::TriangleAlert => 11,
+            Self::Radio => 12,
         }
     }
 }

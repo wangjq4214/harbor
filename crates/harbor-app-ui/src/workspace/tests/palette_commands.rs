@@ -383,3 +383,87 @@ fn palette_appearance_switching_updates_ui_without_disk_writes_or_pty_leakage_an
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overrides() {
+    let (tabs, controller, mut runtime, _bytes) = fixture();
+
+    // Override `app.toggle-broadcast-input` and verify default `Unbound` vs custom shortcut.
+    open(&controller, &mut runtime);
+    replace(&mut runtime, "app.toggle-broadcast-input");
+    let theme = harbor_widget::Theme::default().button;
+    let (_, row) = palette_geometry(&runtime);
+    assert_eq!(
+        row_text(&runtime, row, theme.disabled.foreground),
+        ["Toggle broadcast input", "Unbound"],
+        "single-pane tab disables app.toggle-broadcast-input and shows Unbound by default"
+    );
+    tap(&mut runtime, Key::Escape);
+    let _ = controller.drain_actions();
+    controller.cancel_palette();
+    runtime.update(Instant::now());
+
+    let mut raw = harbor_config::RawKeybindings::default();
+    raw.entries.insert(
+        "app.toggle-broadcast-input".into(),
+        vec![harbor_config::RawKeybinding {
+            modifiers: vec!["ctrl".into(), "alt".into()],
+            key: "b".into(),
+        }],
+    );
+    controller.publish_keybindings(validate_keybindings(&raw).unwrap());
+
+    // Multi-pane unmaximized snapshot enables the command and shows overridden shortcut.
+    let mut multi_snap = tabs.snapshots();
+    multi_snap[0].pane_count = 2;
+    multi_snap[0].maximized = false;
+    controller
+        .tabs()
+        .sync(multi_snap.clone(), tabs.active_bridge(), 1000.0);
+    open(&controller, &mut runtime);
+    replace(&mut runtime, "app.toggle-broadcast-input");
+    let (_, row) = palette_geometry(&runtime);
+    assert_eq!(
+        row_text(&runtime, row, theme.normal.foreground),
+        ["Toggle broadcast input", "Ctrl", "Alt", "B"]
+    );
+
+    // Maximized snapshot disables directional focus/resize/broadcast in the Command Palette.
+    multi_snap[0].maximized = true;
+    controller
+        .tabs()
+        .sync(multi_snap, tabs.active_bridge(), 1000.0);
+    runtime.update(Instant::now());
+    let (_, row) = palette_geometry(&runtime);
+    assert_eq!(
+        row_text(&runtime, row, theme.disabled.foreground),
+        ["Toggle broadcast input", "Ctrl", "Alt", "B"]
+    );
+
+    replace(&mut runtime, "app.focus-pane-left");
+    let (_, row) = palette_geometry(&runtime);
+    assert_eq!(
+        row_text(&runtime, row, theme.disabled.foreground),
+        ["Focus pane left", "Alt", "ArrowLeft"]
+    );
+
+    replace(&mut runtime, "app.resize-pane-right");
+    let (_, row) = palette_geometry(&runtime);
+    assert_eq!(
+        row_text(&runtime, row, theme.disabled.foreground),
+        ["Resize pane right", "Shift", "Alt", "ArrowRight"]
+    );
+
+    // Unmaximize and invoke `app.focus-pane-left` via palette -> succeeds without notice.
+    let mut unmax = tabs.snapshots();
+    unmax[0].pane_count = 2;
+    unmax[0].maximized = false;
+    controller.tabs().sync(unmax, tabs.active_bridge(), 1000.0);
+    replace(&mut runtime, "app.focus-pane-left");
+    tap(&mut runtime, Key::Enter);
+    let req = take_one(&controller);
+    assert_eq!(
+        req.command,
+        AppCommand::Pane(harbor_app::command::PaneCommand::FocusLeft)
+    );
+}

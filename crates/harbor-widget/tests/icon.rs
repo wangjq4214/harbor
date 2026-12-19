@@ -130,3 +130,30 @@ fn triangle_alert_icon_exposes_bundled_svg_and_renders_leaf() {
         } if rect.size() == Size::new(20.0, 20.0)
     ));
 }
+
+#[test]
+fn radio_icon_exposes_bundled_svg_and_renders_leaf() {
+    let svg = LucideIcon::Radio.svg_source();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("<circle cx=\"12\" cy=\"12\" r=\"2\""));
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(Viewport::new(40, 40, 1.0));
+    runtime.set_root(|_cx: &mut harbor_widget::view::BuildCx| {
+        harbor_widget::view! {
+            Icon::new(LucideIcon::Radio)
+                .size(20.0)
+                .expect("valid icon size")
+                .foreground(Color::RED)
+                .expect("valid color");
+        }
+    });
+    runtime.update(Instant::now());
+    assert!(matches!(
+        runtime.pending_delta().unwrap().added[0].primitive,
+        Primitive::Icon {
+            icon: LucideIcon::Radio,
+            rect,
+            color: Color::RED,
+        } if rect.size() == Size::new(20.0, 20.0)
+    ));
+}

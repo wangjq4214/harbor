@@ -165,6 +165,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             unread: true,
             working_directory: Some("D:\\Code\\harbor".to_owned()),
             command_status: Some(CommandStatusDto::Finished(Some(0))),
+            broadcast_input: true,
             tree: PaneNodeDto::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
@@ -226,6 +227,19 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::TabAction(TabActionDto::Numeric(2)),
         ClientMessage::TabAction(TabActionDto::NewInGroup(GroupIdDto(10))),
         ClientMessage::PaneAction(PaneActionDto::SplitHorizontal),
+        ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Left)),
+        ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Right)),
+        ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Up)),
+        ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Down)),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Left)),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Right)),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Up)),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Down)),
+        ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
+            path: vec![SplitBranchDto::First, SplitBranchDto::Second],
+            ratio: 0.35,
+        }),
+        ClientMessage::PaneAction(PaneActionDto::ToggleBroadcastInput),
         ClientMessage::LaunchProfile {
             profile_id: "dev".to_owned(),
             in_new_tab: true,
@@ -447,7 +461,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 8);
+    assert_eq!(crate::PROTOCOL_VERSION, 9);
 
     for status in [
         CommandStatusDto::Running,

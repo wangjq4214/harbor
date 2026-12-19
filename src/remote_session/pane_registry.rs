@@ -444,10 +444,16 @@ impl RemotePaneRegistry {
             };
             if active {
                 active_bridge = self.panes.get(&focused_session).map(|p| p.bridge.clone());
-                active_layout =
-                    build_pane_layout(TabId(tab.id.0), &tab.tree, tab.maximized_pane, &self.panes);
+                active_layout = build_pane_layout(
+                    TabId(tab.id.0),
+                    &tab.tree,
+                    tab.maximized_pane,
+                    &self.panes,
+                    Vec::new(),
+                );
             }
-            for sid in collect_tree_sessions(&tab.tree) {
+            let tree_sessions = collect_tree_sessions(&tab.tree);
+            for sid in &tree_sessions {
                 live_sessions.push(SessionId(sid.0));
             }
             snapshots.push(TabSnapshot {
@@ -461,6 +467,9 @@ impl RemotePaneRegistry {
                 unread: tab.unread,
                 draw_id,
                 active,
+                pane_count: tree_sessions.len(),
+                maximized: tab.maximized_pane.is_some(),
+                broadcast_input: tab.broadcast_input,
             });
         }
 
@@ -715,6 +724,7 @@ fn build_pane_layout(
     node: &PaneNodeDto,
     maximized: Option<PaneIdDto>,
     panes: &HashMap<SessionIdDto, RemotePaneEntry>,
+    path: Vec<bool>,
 ) -> Option<PaneLayout> {
     if let Some(max_pane) = maximized {
         let sid = find_session_for_pane(node, max_pane)?;
@@ -749,13 +759,18 @@ fn build_pane_layout(
             first,
             second,
         } => {
-            let first = build_pane_layout(tab_id, first, None, panes)?;
-            let second = build_pane_layout(tab_id, second, None, panes)?;
+            let mut first_path = path.clone();
+            first_path.push(false);
+            let mut second_path = path.clone();
+            second_path.push(true);
+            let first = build_pane_layout(tab_id, first, None, panes, first_path)?;
+            let second = build_pane_layout(tab_id, second, None, panes, second_path)?;
             let axis = match axis {
                 SplitAxisDto::Horizontal => SplitAxis::Horizontal,
                 SplitAxisDto::Vertical => SplitAxis::Vertical,
             };
             Some(PaneLayout::Split {
+                path,
                 axis,
                 ratio: SplitController::new(*ratio),
                 first: Box::new(first),

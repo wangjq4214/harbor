@@ -176,6 +176,8 @@ impl WorkspaceUiState {
     }
 }
 
+type SplitRatioQueue = std::rc::Rc<std::cell::RefCell<Vec<(Vec<bool>, f32)>>>;
+
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
 #[derive(Clone)]
 pub struct WorkspaceUiController {
@@ -193,6 +195,7 @@ pub struct WorkspaceUiController {
     allocation: TerminalAllocationMailbox,
     #[doc(hidden)]
     pub pane_allocations: crate::pane_layout::PaneAllocations,
+    pending_split_ratios: SplitRatioQueue,
 }
 
 impl WorkspaceUiController {
@@ -211,7 +214,20 @@ impl WorkspaceUiController {
             disconnect_focus: FocusHandle::new(),
             allocation: TerminalAllocationMailbox::new(),
             pane_allocations: Default::default(),
+            pending_split_ratios: Default::default(),
         }
+    }
+
+    pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {
+        if ratio.is_finite() {
+            self.pending_split_ratios
+                .borrow_mut()
+                .push((path, ratio.clamp(0.05, 0.95)));
+        }
+    }
+
+    pub fn drain_split_ratios(&self) -> Vec<(Vec<bool>, f32)> {
+        std::mem::take(&mut *self.pending_split_ratios.borrow_mut())
     }
 
     pub fn open_search(&self, source: crate::tab_manager::SessionId) {

@@ -286,6 +286,107 @@ impl GlassAppearance {
         }
     }
 
+    pub fn broadcast_pill_for(appearance: ResolvedAppearance) -> Self {
+        let tokens = ProductTokens::resolve(appearance);
+        let base = Self::for_appearance(appearance, false);
+        let radius = BorderRadius::all(18.0).unwrap();
+        if appearance.opaque_surfaces() {
+            return Self {
+                blur_sigma: 0.0,
+                refraction: EdgeRefraction::default(),
+                material: None,
+                radius,
+                panel_fill: Paint::Solid(tokens.surface_elevated),
+                panel_border: Border::all(
+                    tokens.warning,
+                    if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                        2.0
+                    } else {
+                        1.5
+                    },
+                )
+                .expect("valid opaque broadcast pill border"),
+                ..base
+            };
+        }
+
+        if appearance.preset == ResolvedAppearancePreset::Light {
+            let fill = LinearGradient::new(
+                Point::ZERO,
+                Point::new(0.0, 1.0),
+                &[
+                    GradientStop::new(
+                        0.0,
+                        Color {
+                            r: 1.0,
+                            g: 0.96,
+                            b: 0.90,
+                            a: 0.64,
+                        },
+                    ),
+                    GradientStop::new(
+                        1.0,
+                        Color {
+                            r: 1.0,
+                            g: 0.92,
+                            b: 0.84,
+                            a: 0.56,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+            return Self {
+                radius,
+                panel_fill: fill.into(),
+                panel_border: Border::all(
+                    Color {
+                        a: 0.50,
+                        ..tokens.warning
+                    },
+                    1.0,
+                )
+                .expect("valid light broadcast pill border"),
+                ..base
+            };
+        }
+
+        let fill = LinearGradient::new(
+            Point::ZERO,
+            Point::new(0.0, 1.0),
+            &[
+                GradientStop::new(
+                    0.0,
+                    Color {
+                        a: 0.14,
+                        ..tokens.warning
+                    },
+                ),
+                GradientStop::new(
+                    1.0,
+                    Color {
+                        a: 0.08,
+                        ..tokens.warning
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+        Self {
+            radius,
+            panel_fill: fill.into(),
+            panel_border: Border::all(
+                Color {
+                    a: 0.45,
+                    ..tokens.warning
+                },
+                1.0,
+            )
+            .expect("valid dark broadcast pill border"),
+            ..base
+        }
+    }
+
     pub fn command_palette() -> Self {
         Self {
             // The larger palette needs a stronger inset editor surface. A fine
@@ -753,5 +854,38 @@ mod tests {
         assert!(items.iter().any(|item| matches!(item.primitive,
             Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
+    }
+
+    #[test]
+    fn broadcast_pill_for_enables_blur_in_glass_and_disables_in_opaque() {
+        let dark_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance::default());
+        assert!(dark_glass.blur_sigma > 0.0);
+        assert!(dark_glass.material.is_some());
+        assert_eq!(dark_glass.radius, BorderRadius::all(18.0).unwrap());
+
+        let light_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
+            preset: ResolvedAppearancePreset::Light,
+            ..ResolvedAppearance::default()
+        });
+        assert!(light_glass.blur_sigma > 0.0);
+        assert!(light_glass.material.is_some());
+        assert_eq!(light_glass.radius, BorderRadius::all(18.0).unwrap());
+
+        let opaque = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
+            preset: ResolvedAppearancePreset::Dark,
+            reduced_transparency: true,
+            ..ResolvedAppearance::default()
+        });
+        assert_eq!(opaque.blur_sigma, 0.0);
+        assert!(opaque.material.is_none());
+
+        let high_contrast = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
+            preset: ResolvedAppearancePreset::HighContrast,
+            reduced_transparency: true,
+            ..ResolvedAppearance::default()
+        });
+        assert_eq!(high_contrast.blur_sigma, 0.0);
+        assert!(high_contrast.material.is_none());
+        assert_eq!(high_contrast.panel_border.width(), 2.0);
     }
 }

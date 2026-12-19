@@ -42,6 +42,7 @@ fn sample_snapshot() -> ServerMessage {
                 unread: false,
                 working_directory: None,
                 command_status: None,
+                broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),

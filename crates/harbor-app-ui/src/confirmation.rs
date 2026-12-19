@@ -293,6 +293,9 @@ mod tests {
             shell_integration: None,
             command_status: None,
             active: true,
+            pane_count: 1,
+            maximized: false,
+            broadcast_input: false,
         }];
         let bridge = TerminalWidgetBridge::new(
             ExternalDrawId::new(1),

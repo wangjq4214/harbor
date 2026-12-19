@@ -28,6 +28,15 @@
 | `app.split-vertical` | Ctrl+Shift+E | 按当前源上下文上下分屏 |
 | `app.next-pane` | Ctrl+Shift+] | 按创建顺序循环切换至下一窗格 |
 | `app.previous-pane` | Ctrl+Shift+[ | 按创建顺序循环切换至上一窗格 |
+| `app.focus-pane-left` | Alt+Left | 按几何布局聚焦左侧最近窗格（需多窗格且未最大化） |
+| `app.focus-pane-right` | Alt+Right | 按几何布局聚焦右侧最近窗格（需多窗格且未最大化） |
+| `app.focus-pane-up` | Alt+Up | 按几何布局聚焦上方最近窗格（需多窗格且未最大化） |
+| `app.focus-pane-down` | Alt+Down | 按几何布局聚焦下方最近窗格（需多窗格且未最大化） |
+| `app.resize-pane-left` | Alt+Shift+Left | 将最近水平祖先分割线调整 `-0.05`（需多窗格且未最大化） |
+| `app.resize-pane-right` | Alt+Shift+Right | 将最近水平祖先分割线调整 `+0.05`（需多窗格且未最大化） |
+| `app.resize-pane-up` | Alt+Shift+Up | 将最近垂直祖先分割线调整 `-0.05`（需多窗格且未最大化） |
+| `app.resize-pane-down` | Alt+Shift+Down | 将最近垂直祖先分割线调整 `+0.05`（需多窗格且未最大化） |
+| `app.toggle-broadcast-input` | 无 | 开关当前标签页的跨窗格键盘/IME/粘贴广播输入（需多窗格且未最大化） |
 | `app.maximize-pane` | Ctrl+Shift+M | 最大化或恢复当前聚焦窗格 |
 | `app.next-tab` | Ctrl+Tab | 循环切换至下一标签页 |
 | `app.previous-tab` | Ctrl+Shift+Tab | 循环切换至上一标签页 |
@@ -71,7 +80,7 @@
 
 ## 命令面板
 
-按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、运行时终端字体缩放（`terminal.zoom-in`、`terminal.zoom-out`、`terminal.zoom-reset`）、清空历史回滚（`terminal.clear-scrollback`）与安全硬重置（`terminal.reset`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令与终端字体缩放均应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除会话覆盖并恢复配置文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
+按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/方向聚焦（`app.focus-pane-*`）/分隔线缩放（`app.resize-pane-*`）/广播输入开关（`app.toggle-broadcast-input`）/顺序导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、运行时终端字体缩放（`terminal.zoom-in`、`terminal.zoom-out`、`terminal.zoom-reset`）、清空历史回滚（`terminal.clear-scrollback`）与安全硬重置（`terminal.reset`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令与终端字体缩放均应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除会话覆盖并恢复配置文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
 
 输入显示名称或命令 ID 的**不区分大小写子串**即可过滤（非模糊匹配）。空查询会展示全部目录；无匹配时显示空状态且不可执行。使用上下方向键选中行，按 Enter 触发一次。每行会显示当前实际**生效的**快捷键（包含多个备选绑定或 `Unbound`），而非被覆盖前的默认值。热重载成功后会即时更新显示；重载失败则保持原有绑定。打开面板的命令 ID 为 `app.command-palette`，同样支持自定义绑定。
 
