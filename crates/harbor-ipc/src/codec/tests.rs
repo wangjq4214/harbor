@@ -441,7 +441,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 6);
+    assert_eq!(crate::PROTOCOL_VERSION, 7);
 
     for status in [
         CommandStatusDto::Running,
@@ -592,4 +592,19 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         rgba: vec![0; 4097 * 4],
     };
     assert!(write_message(&mut Vec::new(), &bad_blob).is_err());
+}
+
+#[test]
+fn palette_selection_foreground_roundtrips() {
+    for selection_foreground in [None, Some(Rgba::from_rgb8(0x1e, 0x1e, 0x2e))] {
+        let palette = Palette {
+            selection_foreground,
+            ..Palette::default()
+        };
+        let mut buf = Vec::new();
+        palette.encode(&mut buf).unwrap();
+        let mut cursor = Cursor::new(&buf);
+        let decoded = Palette::decode(&mut cursor).unwrap();
+        assert_eq!(decoded, palette);
+    }
 }

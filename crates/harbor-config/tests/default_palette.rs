@@ -10,7 +10,8 @@ fn default_terminal_palette_is_catppuccin_mocha_with_more_opaque_background() {
     assert_eq!(background[..3], base[..3]);
     assert_eq!(background[3], 0.85);
     assert_eq!(palette.cursor, "#F5E0DCCC".parse::<Rgba>().unwrap());
-    assert_eq!(palette.selection, "#F5E0DC66".parse::<Rgba>().unwrap());
+    assert_eq!(palette.selection, "#89B4FA38".parse::<Rgba>().unwrap());
+    assert_eq!(palette.selection_foreground, None);
     assert_eq!(palette.background.components(), harbor_config::BACKGROUND);
     assert_eq!(
         palette.selection.components(),
@@ -78,6 +79,7 @@ fn example_configuration_uses_the_default_terminal_colors() {
     assert_eq!(example.foreground, defaults.foreground);
     assert_eq!(example.cursor, defaults.cursor);
     assert_eq!(example.selection, defaults.selection);
+    assert_eq!(example.selection_foreground, defaults.selection_foreground);
     assert_eq!(example.normal, defaults.normal);
     assert_eq!(example.bright, defaults.bright);
     assert_eq!(example.extended, defaults.extended);

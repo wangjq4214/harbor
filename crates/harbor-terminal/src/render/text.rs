@@ -81,6 +81,92 @@ pub fn glyph_color_with_palette(
     }
 }
 
+const MIN_SELECTION_CONTRAST: f32 = 2.5;
+
+fn srgb_channel_to_linear(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb_to_linear_rgb(rgba: [f32; 4]) -> [f32; 3] {
+    [
+        srgb_channel_to_linear(rgba[0]),
+        srgb_channel_to_linear(rgba[1]),
+        srgb_channel_to_linear(rgba[2]),
+    ]
+}
+
+fn linear_relative_luminance(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn opaque_rgb(rgba: [f32; 4]) -> [f32; 4] {
+    [rgba[0], rgba[1], rgba[2], 1.0]
+}
+
+/// Computes the effective monochrome foreground color for a cell, applying
+/// `palette.selection_foreground` or automatic contrast protection when `selected`.
+pub(super) fn effective_glyph_color(
+    palette: &Palette,
+    fg: Color,
+    bg: Color,
+    attrs: CellAttrs,
+    selected: bool,
+) -> [f32; 4] {
+    let orig_fg = glyph_color_with_palette(palette, fg, bg, attrs);
+    if !selected {
+        return orig_fg;
+    }
+    if let Some(sel_fg) = palette.selection_foreground {
+        return sel_fg.components();
+    }
+    let cell_bg = if attrs.contains(CellAttrs::INVERSE) {
+        palette.resolve(fg)
+    } else if bg != Color::Default {
+        palette.resolve(bg)
+    } else {
+        palette.background.components()
+    };
+    let cell_bg_lin = srgb_to_linear_rgb(cell_bg);
+    let sel = palette.selection.components();
+    let sel_lin = srgb_to_linear_rgb(sel);
+    let sel_alpha = sel[3].clamp(0.0, 1.0);
+    let blended_lin = [
+        sel_lin[0] * sel_alpha + cell_bg_lin[0] * (1.0 - sel_alpha),
+        sel_lin[1] * sel_alpha + cell_bg_lin[1] * (1.0 - sel_alpha),
+        sel_lin[2] * sel_alpha + cell_bg_lin[2] * (1.0 - sel_alpha),
+    ];
+    let bg_lum = linear_relative_luminance(blended_lin);
+    let orig_lum = linear_relative_luminance(srgb_to_linear_rgb(orig_fg));
+    if contrast_ratio(orig_lum, bg_lum) >= MIN_SELECTION_CONTRAST {
+        return orig_fg;
+    }
+    let fg_candidate = opaque_rgb(palette.foreground.components());
+    let bg_candidate = opaque_rgb(palette.background.components());
+    let fg_contrast = contrast_ratio(
+        linear_relative_luminance(srgb_to_linear_rgb(fg_candidate)),
+        bg_lum,
+    );
+    let bg_contrast = contrast_ratio(
+        linear_relative_luminance(srgb_to_linear_rgb(bg_candidate)),
+        bg_lum,
+    );
+    if bg_contrast > fg_contrast {
+        bg_candidate
+    } else {
+        fg_candidate
+    }
+}
+
 // ── GPU glyph atlas ───────────────────────────────────────────────────────
 
 /// GPU-side glyph atlas: texture, sampler, and bind group.
@@ -282,6 +368,7 @@ pub struct Text {
     rows: usize,
     cols: usize,
     palette: Palette,
+    selection: Option<super::selection::VisibleSelection>,
     pub(super) sequences: super::sequence::SequenceLayer,
     pub(super) raster_scale: f32,
 }
@@ -386,6 +473,7 @@ impl Text {
             rows,
             cols,
             palette,
+            selection: None,
             sequences: super::sequence::SequenceLayer::default(),
             raster_scale,
         };
@@ -427,6 +515,12 @@ impl Text {
     pub(crate) fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
         self.dirty = true;
+    }
+
+    pub(super) fn set_selection(&mut self, selection: Option<super::selection::VisibleSelection>) {
+        self.selection = selection;
+        self.cell_overlays.set_selection(selection);
+        self.sequences.set_selection(selection);
     }
 
     pub(super) fn set_colored_pipeline(&mut self, pipeline: std::sync::Arc<wgpu::RenderPipeline>) {
@@ -511,6 +605,9 @@ impl Text {
         for (offset, cell) in row_cells[range.start_col..range.end_col].iter().enumerate() {
             let col = range.start_col + offset;
             let idx = row_base + col;
+            let selected = self
+                .selection
+                .is_some_and(|selection| selection.contains(range.row, col));
             if has_tiles && self.sequences.tile_cells.contains(&idx) {
                 push_transparent_quad(verts);
                 continue;
@@ -547,8 +644,13 @@ impl Text {
                         height: glyph.height,
                     };
                     let uv = [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom];
-                    let color =
-                        glyph_color_with_palette(&self.palette, cell.fg, cell.bg, cell.attrs);
+                    let color = effective_glyph_color(
+                        &self.palette,
+                        cell.fg,
+                        cell.bg,
+                        cell.attrs,
+                        selected,
+                    );
                     let quad = if is_icon {
                         super::nerd_icons::natural_quad(
                             bounds,
@@ -601,7 +703,8 @@ impl Text {
                     &mut glyph_right,
                 );
 
-                let color = glyph_color_with_palette(&self.palette, cell.fg, cell.bg, cell.attrs);
+                let color =
+                    effective_glyph_color(&self.palette, cell.fg, cell.bg, cell.attrs, selected);
 
                 // Never paint outside the unit's assigned cells.
                 if !append_clipped_glyph(
@@ -1330,5 +1433,81 @@ mod tests {
 
         // Assert
         assert_eq!(action, AtlasGpuSync::FullWithVertexRebuild);
+    }
+
+    #[test]
+    fn effective_glyph_color_preserves_syntax_and_protects_low_contrast_selection() {
+        let palette = Palette::default();
+        // Unselected cells always return the ordinary glyph color.
+        assert_eq!(
+            effective_glyph_color(
+                &palette,
+                Color::Named(1),
+                Color::Default,
+                CellAttrs::default(),
+                false,
+            ),
+            palette.resolve(Color::Named(1))
+        );
+        // Default Mocha #89B4FA38 over #1E1E2E preserves normal foreground and syntax colors.
+        for fg in [
+            Color::Default,
+            Color::Named(1),
+            Color::Named(2),
+            Color::Named(3),
+            Color::Named(4),
+            Color::Named(5),
+            Color::Named(6),
+        ] {
+            assert_eq!(
+                effective_glyph_color(&palette, fg, Color::Default, CellAttrs::default(), true),
+                palette.resolve(fg),
+                "syntax color {fg:?} should stay preserved under default Mocha selection"
+            );
+        }
+        // Low-contrast dark comment gray on Mocha blue selection flips to bright foreground.
+        assert_eq!(
+            effective_glyph_color(
+                &palette,
+                Color::Bright(0),
+                Color::Default,
+                CellAttrs::default(),
+                true,
+            ),
+            [
+                palette.foreground.components()[0],
+                palette.foreground.components()[1],
+                palette.foreground.components()[2],
+                1.0,
+            ]
+        );
+        // Default foreground on bright white SGR background flips to dark terminal background.
+        assert_eq!(
+            effective_glyph_color(
+                &palette,
+                Color::Default,
+                Color::Rgb(255, 255, 255),
+                CellAttrs::default(),
+                true,
+            ),
+            [
+                palette.background.components()[0],
+                palette.background.components()[1],
+                palette.background.components()[2],
+                1.0,
+            ]
+        );
+        // Explicit selection_foreground overrides both normal and inverse cells.
+        let sel_fg = harbor_config::Rgba::from_rgb8(0x11, 0x22, 0x33);
+        let custom = Palette {
+            selection_foreground: Some(sel_fg),
+            ..palette
+        };
+        let mut inverse = CellAttrs::default();
+        inverse.set(CellAttrs::INVERSE);
+        assert_eq!(
+            effective_glyph_color(&custom, Color::Named(1), Color::Default, inverse, true),
+            sel_fg.components()
+        );
     }
 }

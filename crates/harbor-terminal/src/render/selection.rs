@@ -1,9 +1,129 @@
-use crate::model::{SelectionBounds, TerminalSnapshot};
+use crate::model::{DirtyRange, SelectionBounds, TerminalSnapshot};
 use harbor_config::Rgba;
 use std::sync::Arc;
 
 use super::gpu::{ColoredVertex, TerminalGpuAccess, VertexBuffer};
 use crate::render::RenderViewport;
+
+/// Display-space selection clamped to the visible rows and columns of a snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct VisibleSelection {
+    pub start_row: usize,
+    pub start_col: usize,
+    pub end_row: usize,
+    pub end_col: usize,
+    pub cols: usize,
+}
+
+impl VisibleSelection {
+    pub(super) fn from_snapshot(snap: &TerminalSnapshot, bounds: SelectionBounds) -> Option<Self> {
+        if snap.rows == 0 || snap.cols == 0 {
+            return None;
+        }
+        let view_start =
+            snap.history_start + (snap.scroll_count.saturating_sub(snap.view_offset)) as u64;
+        let view_end = view_start + snap.rows as u64 - 1;
+        let loop_start = bounds.start_row.max(view_start);
+        let loop_end = bounds.end_row.min(view_end);
+        if loop_start > loop_end {
+            return None;
+        }
+        let start_row = (loop_start - view_start) as usize;
+        let end_row = (loop_end - view_start) as usize;
+        let max_col = snap.cols - 1;
+        let start_col = if loop_start == bounds.start_row {
+            bounds.start_col.min(max_col)
+        } else {
+            0
+        };
+        let end_col = if loop_end == bounds.end_row {
+            bounds.end_col.min(max_col)
+        } else {
+            max_col
+        };
+        if start_row == end_row && start_col > end_col {
+            return None;
+        }
+        Some(Self {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+            cols: snap.cols,
+        })
+    }
+
+    pub(super) fn row_col_range(&self, row: usize) -> Option<(usize, usize)> {
+        if row < self.start_row || row > self.end_row || self.cols == 0 {
+            return None;
+        }
+        let col_start = if row == self.start_row {
+            self.start_col
+        } else {
+            0
+        };
+        let col_end = if row == self.end_row {
+            self.end_col
+        } else {
+            self.cols - 1
+        };
+        (col_start <= col_end).then_some((col_start, col_end))
+    }
+
+    pub(super) fn contains(&self, row: usize, col: usize) -> bool {
+        self.row_col_range(row)
+            .is_some_and(|(start, end)| col >= start && col <= end)
+    }
+
+    /// Emits half-open `DirtyRange` entries for every display row whose selection
+    /// coverage differs between `prev` and `next`.
+    pub(super) fn push_delta_dirty_ranges(
+        prev: Option<Self>,
+        next: Option<Self>,
+        rows: usize,
+        cols: usize,
+        out: &mut Vec<DirtyRange>,
+    ) {
+        if prev == next || rows == 0 || cols == 0 {
+            return;
+        }
+        let min_row = match (prev, next) {
+            (Some(a), Some(b)) => a.start_row.min(b.start_row),
+            (Some(a), None) => a.start_row,
+            (None, Some(b)) => b.start_row,
+            (None, None) => return,
+        };
+        let max_row = match (prev, next) {
+            (Some(a), Some(b)) => a.end_row.max(b.end_row),
+            (Some(a), None) => a.end_row,
+            (None, Some(b)) => b.end_row,
+            (None, None) => return,
+        }
+        .min(rows - 1);
+        for row in min_row..=max_row {
+            let prev_range = prev.and_then(|s| s.row_col_range(row));
+            let next_range = next.and_then(|s| s.row_col_range(row));
+            if prev_range == next_range {
+                continue;
+            }
+            let (start_col, end_col) = match (prev_range, next_range) {
+                (Some((s, e)), None) | (None, Some((s, e))) => (s, e + 1),
+                (Some((s1, e1)), Some((s2, e2))) if s1 == s2 => (e1.min(e2) + 1, e1.max(e2) + 1),
+                (Some((s1, e1)), Some((s2, e2))) if e1 == e2 => (s1.min(s2), s1.max(s2)),
+                (Some((s1, e1)), Some((s2, e2))) => (s1.min(s2), e1.max(e2) + 1),
+                (None, None) => continue,
+            };
+            let end_col = end_col.min(cols);
+            if start_col < end_col {
+                out.push(DirtyRange {
+                    row,
+                    start_col,
+                    end_col,
+                });
+            }
+        }
+    }
+}
 
 // ── Selection (outer — GPU) ──────────────────────────────────────
 
@@ -117,36 +237,17 @@ fn build_selection_vertices(
     viewport: &RenderViewport,
     bounds: SelectionBounds,
 ) -> Vec<ColoredVertex> {
-    let (surf_w, surf_h) = viewport.surface_dimensions();
-    let sg = bounds.start_row;
-    let sc = bounds.start_col;
-    let eg = bounds.end_row;
-    let ec = bounds.end_col;
-
-    let history_start = snap.history_start;
-    let scroll_count = snap.scroll_count;
-    let view_offset = snap.view_offset;
-    let rows = snap.rows;
-    let cols = snap.cols;
-
-    let view_start = history_start + (scroll_count.saturating_sub(view_offset)) as u64;
-    let view_end = view_start + rows as u64 - 1;
-
-    let loop_start = sg.max(view_start);
-    let loop_end = eg.min(view_end);
-
-    let mut verts = if loop_start <= loop_end {
-        let visible_rows = (loop_end - loop_start + 1) as usize;
-        Vec::with_capacity(visible_rows * cols * 6)
-    } else {
+    let Some(visible) = VisibleSelection::from_snapshot(snap, bounds) else {
         return Vec::new();
     };
+    let (surf_w, surf_h) = viewport.surface_dimensions();
+    let visible_rows = visible.end_row - visible.start_row + 1;
+    let mut verts = Vec::with_capacity(visible_rows * visible.cols * 6);
 
-    for g in loop_start..=loop_end {
-        let display_row = (g - view_start) as usize;
-        let col_start = if g == sg { sc } else { 0 };
-        let col_end = if g == eg { ec } else { cols.saturating_sub(1) };
-
+    for display_row in visible.start_row..=visible.end_row {
+        let Some((col_start, col_end)) = visible.row_col_range(display_row) else {
+            continue;
+        };
         for col in col_start..=col_end {
             let (left, top, right, bottom) = viewport.cell_bounds(display_row, col);
             let quad = ColoredVertex::from_pixel_rect(
@@ -282,5 +383,52 @@ mod tests {
             },
         );
         assert!(below.is_empty());
+    }
+
+    #[test]
+    fn visible_selection_delta_ranges_emit_only_changed_spans() {
+        let prev = Some(VisibleSelection {
+            start_row: 1,
+            start_col: 2,
+            end_row: 2,
+            end_col: 4,
+            cols: 8,
+        });
+        let next = Some(VisibleSelection {
+            start_row: 1,
+            start_col: 2,
+            end_row: 2,
+            end_col: 6,
+            cols: 8,
+        });
+        let mut out = Vec::new();
+        VisibleSelection::push_delta_dirty_ranges(prev, next, 4, 8, &mut out);
+        // Row 1 unchanged (2..=7 in both); row 2 grew from 0..=4 to 0..=6 -> half-open [5, 7).
+        assert_eq!(
+            out,
+            vec![DirtyRange {
+                row: 2,
+                start_col: 5,
+                end_col: 7,
+            }]
+        );
+
+        let mut cleared = Vec::new();
+        VisibleSelection::push_delta_dirty_ranges(next, None, 4, 8, &mut cleared);
+        assert_eq!(
+            cleared,
+            vec![
+                DirtyRange {
+                    row: 1,
+                    start_col: 2,
+                    end_col: 8,
+                },
+                DirtyRange {
+                    row: 2,
+                    start_col: 0,
+                    end_col: 7,
+                },
+            ]
+        );
     }
 }

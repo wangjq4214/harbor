@@ -126,7 +126,8 @@ HARBOR_EXAMPLE = "literal value"
 | `colors.background` | 颜色字符串 | RGB `#1E1E2E`，alpha **0.85** |
 | `colors.background_opacity` | 有限整数/浮点数，闭区间 **0–1** | 省略：保留有效背景 alpha |
 | `colors.cursor` | 颜色字符串 | `#F5E0DCCC`（alpha 0.8） |
-| `colors.selection` | 颜色字符串 | `#F5E0DC66`（alpha 0.4） |
+| `colors.selection` | 颜色字符串 | `#89B4FA38`（alpha 约 0.22） |
+| `colors.selection_foreground` | 颜色字符串（可选） | 省略：保留原语法颜色，并在低对比度时自动切换高对比前景色 |
 | `colors.normal.<name>` | 颜色字符串（见下表） | ANSI 槽位 0–7 |
 | `colors.bright.<name>` | 颜色字符串（见下表） | ANSI 槽位 8–15 |
 
