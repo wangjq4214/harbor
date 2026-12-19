@@ -162,7 +162,7 @@ impl ActiveSession {
         event_loop: &ActiveEventLoop,
         fault: harbor_widget::winit::GpuFault,
     ) {
-        self.remote.workspace_ui.close_active_confirmation();
+        self.remote.clear_active_confirmation();
         tracing::error!(%fault, "fatal shared GPU error");
         crate::diagnostics::report_fatal("gpu", &fault.to_string(), &format!("{fault:?}"));
         self.remote.detach_and_close();

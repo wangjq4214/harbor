@@ -216,7 +216,7 @@ pub const SEQUENCE_PIXEL_BUDGET: usize = 8 * 1024 * 1024;
 pub const SEQUENCE_MAX_UTF16: usize = 128;
 pub const SEQUENCE_TILE_SIDE: u32 = 512;
 
-pub(crate) fn linear_premultiplied_rgba(bgra: [u8; 4]) -> [u8; 4] {
+pub fn linear_premultiplied_rgba(bgra: [u8; 4]) -> [u8; 4] {
     let a = f32::from(bgra[3]) / 255.0;
     let decode = |c: u8| {
         if a == 0.0 {

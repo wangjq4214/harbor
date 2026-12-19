@@ -280,9 +280,19 @@ impl GlassAppearance {
         }
 
         if command_palette_style {
-            Self::command_palette()
+            Self {
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                input_fill: tokens.input_fill,
+                input_border: tokens.input_border,
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+                ..Self::command_palette()
+            }
         } else {
-            Self::default()
+            Self {
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+                ..Self::default()
+            }
         }
     }
 
@@ -410,6 +420,7 @@ impl GlassAppearance {
     }
 
     /// Row-local glass, lighter than the panel and absent on idle suggestions.
+    #[cfg(test)]
     pub fn command_palette_row(foreground: Color, state: InteractionState) -> Option<Self> {
         Self::command_palette_row_for(ResolvedAppearance::default(), foreground, state)
     }

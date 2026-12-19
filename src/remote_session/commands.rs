@@ -1,7 +1,5 @@
 //! Application command admission and IPC/host dispatch for `RemoteSessionCoordinator`.
 
-use std::sync::atomic::Ordering;
-
 use harbor_app::command::{
     AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
@@ -474,36 +472,31 @@ impl RemoteSessionCoordinator {
                         continue;
                     };
                     let confirmed = matches!(request.command, AppCommand::ConfirmConfirmation);
-                    if let Some((pending_gen, sid, raw_text, from_palette)) =
-                        self.pending_paste.take()
+                    if let Some((sid, raw_text, from_palette)) =
+                        self.paste_confirmation.take_if_matching(generation)
                     {
-                        if pending_gen == generation {
-                            self.workspace_ui.close_confirmation(generation);
-                            self.input_gate.store(false, Ordering::Release);
-                            if confirmed {
-                                self.ipc.send(&ClientMessage::PasteText {
-                                    session_id: sid,
-                                    text: raw_text,
-                                });
-                            }
-                            if from_palette {
-                                self.workspace_ui.report_palette_completion(
-                                    AppCommand::Paste,
-                                    Ok(if confirmed {
-                                        CommandCompletion::Applied
-                                    } else {
-                                        CommandCompletion::Unchanged
-                                    }),
-                                );
-                            }
-                            merge_wait(
-                                &mut result.wait,
-                                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
-                            );
-                            merge_wait(&mut result.wait, host.request_frame().wait);
-                        } else {
-                            self.pending_paste = Some((pending_gen, sid, raw_text, from_palette));
+                        self.workspace_ui.close_confirmation(generation);
+                        if confirmed {
+                            self.ipc.send(&ClientMessage::PasteText {
+                                session_id: sid,
+                                text: raw_text,
+                            });
                         }
+                        if from_palette {
+                            self.workspace_ui.report_palette_completion(
+                                AppCommand::Paste,
+                                Ok(if confirmed {
+                                    CommandCompletion::Applied
+                                } else {
+                                    CommandCompletion::Unchanged
+                                }),
+                            );
+                        }
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
                     }
                 }
                 AppCommand::PageUp
@@ -808,8 +801,8 @@ impl RemoteSessionCoordinator {
                             preview,
                         );
                         let (generation, focus) = self.workspace_ui.open_confirmation(req);
-                        self.input_gate.store(true, Ordering::Release);
-                        self.pending_paste = Some((generation, sid, raw_text, from_palette));
+                        self.paste_confirmation
+                            .open(generation, sid, raw_text, from_palette);
                         merge_wait(&mut result.wait, host.request_focus(&focus).wait);
                         merge_wait(&mut result.wait, host.request_frame().wait);
                     }
@@ -868,7 +861,7 @@ impl RemoteSessionCoordinator {
             return None;
         }
         let blocked =
-            self.input_gate.load(Ordering::Acquire) || self.workspace_ui.confirmation_is_open();
+            self.paste_confirmation.is_blocked() || self.workspace_ui.confirmation_is_open();
         let palette = matches!(request.source, CommandSource::Palette { .. });
         let is_confirmation = matches!(request.source, CommandSource::Popup { .. })
             && matches!(

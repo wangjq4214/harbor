@@ -112,31 +112,6 @@ fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
     );
 }
 
-fn rounded_box_distance(point: vec2<f32>, size: vec2<f32>, radii: vec4<f32>) -> f32 {
-    // Select the radius by the point's quadrant, then use the standard
-    // rounded-rectangle SDF. In particular, the max(q, 0) term keeps the
-    // middle of each edge straight instead of measuring it from a corner.
-    let half_size = size * 0.5;
-    let centered = point - half_size;
-    var radius = radii.x; // top-left
-    if centered.x >= 0.0 {
-        radius = select(radii.y, radii.z, centered.y >= 0.0);
-    } else if centered.y >= 0.0 {
-        radius = radii.w; // bottom-left
-    }
-    let q = abs(centered) - half_size + vec2<f32>(radius, radius);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-}
-
-fn stable_distance_aa(distance: f32, point: vec2<f32>) -> f32 {
-    // `fwidth(distance)` is undefined at the two-triangle quad's internal
-    // primitive boundary on some backends. A signed-distance field is
-    // 1-Lipschitz, so its filter width cannot legitimately exceed the summed
-    // derivatives of its linearly interpolated coordinates.
-    let coordinate_width = max(fwidth(point.x) + fwidth(point.y), 0.001);
-    return clamp(fwidth(distance), 0.001, coordinate_width);
-}
-
 // Precompiled Lucide SVG subset (assets/lucide). One distance union per icon
 // keeps translucent intersections/round joins from accumulating alpha.
 fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -240,25 +215,6 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
     }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
-}
-fn rounded_clip_coverage(
-    point: vec2<f32>,
-    rect: vec4<f32>,
-    radii: vec4<f32>,
-    behavior: u32,
-) -> f32 {
-    if behavior == 0u {
-        return 1.0;
-    }
-    if behavior == 3u {
-        return 0.0;
-    }
-    let distance = rounded_box_distance(point - rect.xy, rect.zw, radii);
-    if behavior == 1u {
-        return select(1.0, 0.0, distance > 0.0);
-    }
-    let aa = stable_distance_aa(distance, point);
-    return 1.0 - smoothstep(-aa, aa, distance);
 }
 
 @fragment
@@ -485,9 +441,15 @@ const CLIP_MASK_BLEND: wgpu::BlendState = wgpu::BlendState {
 ///     renderer.encode(pass);
 /// }
 /// ```
+struct ClipMaskResources {
+    pipeline: wgpu::RenderPipeline,
+    instance_buffer: wgpu::Buffer,
+    capacity: u32,
+}
+
 pub struct QuadRenderer {
     pipeline: wgpu::RenderPipeline,
-    clip_mask_pipeline: wgpu::RenderPipeline,
+    target_format: wgpu::TextureFormat,
     paint_layout: wgpu::BindGroupLayout,
     paint_buffer: wgpu::Buffer,
     paint_group: wgpu::BindGroup,
@@ -495,8 +457,7 @@ pub struct QuadRenderer {
     index_buffer: wgpu::Buffer,
     device: wgpu::Device,
     instance_buffer: wgpu::Buffer,
-    clip_mask_instance_buffer: wgpu::Buffer,
-    clip_mask_capacity: u32,
+    clip_mask: Option<ClipMaskResources>,
     instance_count: u32,
     instance_capacity: u32,
     free_slots: Vec<u32>,
@@ -506,16 +467,24 @@ pub struct QuadRenderer {
 impl QuadRenderer {
     /// Test-only handle snapshots prove retention, not just stable scene IDs.
     #[cfg(test)]
-    pub(crate) fn resource_handles(&self) -> ([wgpu::RenderPipeline; 2], [wgpu::Buffer; 5]) {
+    pub(crate) fn resource_handles(
+        &self,
+    ) -> (
+        wgpu::RenderPipeline,
+        [wgpu::Buffer; 4],
+        Option<(wgpu::RenderPipeline, wgpu::Buffer)>,
+    ) {
         (
-            [self.pipeline.clone(), self.clip_mask_pipeline.clone()],
+            self.pipeline.clone(),
             [
                 self.vertex_buffer.clone(),
                 self.index_buffer.clone(),
                 self.instance_buffer.clone(),
-                self.clip_mask_instance_buffer.clone(),
                 self.paint_buffer.clone(),
             ],
+            self.clip_mask
+                .as_ref()
+                .map(|cm| (cm.pipeline.clone(), cm.instance_buffer.clone())),
         )
     }
 
@@ -597,6 +566,125 @@ impl QuadRenderer {
         })
     }
 
+    const VERTEX_ATTRS: [wgpu::VertexAttribute; 1] = [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 0,
+        shader_location: 0,
+    }];
+
+    const INSTANCE_ATTRS: [wgpu::VertexAttribute; 15] = [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, rect) as wgpu::BufferAddress,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, color) as wgpu::BufferAddress,
+            shader_location: 2,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, radii) as wgpu::BufferAddress,
+            shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: std::mem::offset_of!(QuadInstance, border_width) as wgpu::BufferAddress,
+            shader_location: 4,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: std::mem::offset_of!(QuadInstance, logical_size) as wgpu::BufferAddress,
+            shader_location: 5,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, shape_rect) as wgpu::BufferAddress,
+            shader_location: 6,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: std::mem::offset_of!(QuadInstance, blur_radius) as wgpu::BufferAddress,
+            shader_location: 7,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: std::mem::offset_of!(QuadInstance, mode) as wgpu::BufferAddress,
+            shader_location: 8,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, clip_rect0) as wgpu::BufferAddress,
+            shader_location: 9,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, clip_radii0) as wgpu::BufferAddress,
+            shader_location: 10,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, clip_rect1) as wgpu::BufferAddress,
+            shader_location: 11,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, clip_radii1) as wgpu::BufferAddress,
+            shader_location: 12,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32x4,
+            offset: std::mem::offset_of!(QuadInstance, clip_meta) as wgpu::BufferAddress,
+            shader_location: 13,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, occluder_rect) as wgpu::BufferAddress,
+            shader_location: 14,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: std::mem::offset_of!(QuadInstance, occluder_radii) as wgpu::BufferAddress,
+            shader_location: 15,
+        },
+    ];
+
+    fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: 2 * std::mem::size_of::<f32>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::VERTEX_ATTRS,
+        }
+    }
+
+    fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<QuadInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::INSTANCE_ATTRS,
+        }
+    }
+
+    fn create_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+        let shader_source = format!("{}\n{QUAD_SHADER}", super::ROUNDED_CLIP_WGSL);
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("widget-quad-shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(shader_source)),
+        })
+    }
+
+    fn create_pipeline_layout(
+        device: &wgpu::Device,
+        paint_layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::PipelineLayout {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("widget-quad-layout"),
+            bind_group_layouts: &[Some(paint_layout)],
+            immediate_size: 0,
+        })
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let vertices: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
         let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
@@ -617,102 +705,7 @@ impl QuadRenderer {
             instance_capacity,
             wgpu::BufferUsages::COPY_SRC,
         );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("widget-quad-shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(QUAD_SHADER)),
-        });
-        let vertex_buffer_layout = wgpu::VertexBufferLayout {
-            array_stride: 2 * std::mem::size_of::<f32>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        };
-        let instance_buffer_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<QuadInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, rect) as wgpu::BufferAddress,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, color) as wgpu::BufferAddress,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, radii) as wgpu::BufferAddress,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: std::mem::offset_of!(QuadInstance, border_width) as wgpu::BufferAddress,
-                    shader_location: 4,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: std::mem::offset_of!(QuadInstance, logical_size) as wgpu::BufferAddress,
-                    shader_location: 5,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, shape_rect) as wgpu::BufferAddress,
-                    shader_location: 6,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: std::mem::offset_of!(QuadInstance, blur_radius) as wgpu::BufferAddress,
-                    shader_location: 7,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Uint32,
-                    offset: std::mem::offset_of!(QuadInstance, mode) as wgpu::BufferAddress,
-                    shader_location: 8,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, clip_rect0) as wgpu::BufferAddress,
-                    shader_location: 9,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, clip_radii0) as wgpu::BufferAddress,
-                    shader_location: 10,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, clip_rect1) as wgpu::BufferAddress,
-                    shader_location: 11,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, clip_radii1) as wgpu::BufferAddress,
-                    shader_location: 12,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Uint32x4,
-                    offset: std::mem::offset_of!(QuadInstance, clip_meta) as wgpu::BufferAddress,
-                    shader_location: 13,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, occluder_rect)
-                        as wgpu::BufferAddress,
-                    shader_location: 14,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: std::mem::offset_of!(QuadInstance, occluder_radii)
-                        as wgpu::BufferAddress,
-                    shader_location: 15,
-                },
-            ],
-        };
+        let shader = Self::create_shader(device);
         let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget-gradient-paint-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -730,41 +723,20 @@ impl QuadRenderer {
         });
         let paint_buffer = Self::create_paint_buffer(device, instance_capacity);
         let paint_group = Self::create_paint_group(device, &paint_layout, &paint_buffer);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("widget-quad-layout"),
-            bind_group_layouts: &[Some(&paint_layout)],
-            immediate_size: 0,
-        });
+        let pipeline_layout = Self::create_pipeline_layout(device, &paint_layout);
         let pipeline = Self::create_quad_pipeline(
             device,
             "widget-quad-pipeline",
             &pipeline_layout,
             &shader,
-            vertex_buffer_layout.clone(),
-            instance_buffer_layout.clone(),
+            Self::vertex_buffer_layout(),
+            Self::instance_buffer_layout(),
             format,
             wgpu::BlendState::ALPHA_BLENDING,
         );
-        let clip_mask_pipeline = Self::create_quad_pipeline(
-            device,
-            "widget-quad-clip-mask-pipeline",
-            &pipeline_layout,
-            &shader,
-            vertex_buffer_layout,
-            instance_buffer_layout,
-            format,
-            CLIP_MASK_BLEND,
-        );
-        let clip_mask_capacity = INITIAL_CLIP_MASK_CAPACITY;
-        let clip_mask_instance_buffer = Self::create_instance_buffer(
-            device,
-            "widget-quad-clip-mask-instance",
-            clip_mask_capacity,
-            wgpu::BufferUsages::empty(),
-        );
         Self {
             pipeline,
-            clip_mask_pipeline,
+            target_format: format,
             paint_layout,
             paint_buffer,
             paint_group,
@@ -772,8 +744,7 @@ impl QuadRenderer {
             index_buffer,
             device: device.clone(),
             instance_buffer,
-            clip_mask_instance_buffer,
-            clip_mask_capacity,
+            clip_mask: None,
             instance_count: 0,
             instance_capacity,
             free_slots: Vec::new(),
@@ -886,23 +857,22 @@ impl QuadRenderer {
         if masks.is_empty() {
             return;
         }
-        self.ensure_clip_mask_capacity(masks.len() as u32);
+        let instance_buffer = self.ensure_clip_mask_capacity(masks.len() as u32);
         let instances: Vec<QuadInstance> = masks
             .iter()
             .map(|(clips, rect)| Self::clip_mask_instance(clips, *rect, viewport))
             .collect();
-        queue.write_buffer(
-            &self.clip_mask_instance_buffer,
-            0,
-            bytemuck::cast_slice(&instances),
-        );
+        queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&instances));
     }
 
     pub(crate) fn encode_clip_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, slot: u32) {
-        pass.set_pipeline(&self.clip_mask_pipeline);
+        let Some(clip_mask) = &self.clip_mask else {
+            return;
+        };
+        pass.set_pipeline(&clip_mask.pipeline);
         pass.set_bind_group(0, &self.paint_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.clip_mask_instance_buffer.slice(..));
+        pass.set_vertex_buffer(1, clip_mask.instance_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..6, 0, slot..slot + 1);
     }
@@ -960,18 +930,44 @@ impl QuadRenderer {
         )
     }
 
-    fn ensure_clip_mask_capacity(&mut self, required: u32) {
-        if required <= self.clip_mask_capacity {
-            return;
+    fn ensure_clip_mask_capacity(&mut self, required: u32) -> &wgpu::Buffer {
+        let clip_mask = self.clip_mask.get_or_insert_with(|| {
+            let shader = Self::create_shader(&self.device);
+            let pipeline_layout = Self::create_pipeline_layout(&self.device, &self.paint_layout);
+            let pipeline = Self::create_quad_pipeline(
+                &self.device,
+                "widget-quad-clip-mask-pipeline",
+                &pipeline_layout,
+                &shader,
+                Self::vertex_buffer_layout(),
+                Self::instance_buffer_layout(),
+                self.target_format,
+                CLIP_MASK_BLEND,
+            );
+            let capacity = INITIAL_CLIP_MASK_CAPACITY.max(required);
+            let instance_buffer = Self::create_instance_buffer(
+                &self.device,
+                "widget-quad-clip-mask-instance",
+                capacity,
+                wgpu::BufferUsages::empty(),
+            );
+            ClipMaskResources {
+                pipeline,
+                instance_buffer,
+                capacity,
+            }
+        });
+        if required > clip_mask.capacity {
+            let new_capacity = clip_mask.capacity.saturating_mul(2).max(required);
+            clip_mask.instance_buffer = Self::create_instance_buffer(
+                &self.device,
+                "widget-quad-clip-mask-instance",
+                new_capacity,
+                wgpu::BufferUsages::empty(),
+            );
+            clip_mask.capacity = new_capacity;
         }
-        let new_capacity = self.clip_mask_capacity.saturating_mul(2).max(required);
-        self.clip_mask_instance_buffer = Self::create_instance_buffer(
-            &self.device,
-            "widget-quad-clip-mask-instance",
-            new_capacity,
-            wgpu::BufferUsages::empty(),
-        );
-        self.clip_mask_capacity = new_capacity;
+        &clip_mask.instance_buffer
     }
 
     fn item_to_instance(

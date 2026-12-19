@@ -41,39 +41,6 @@ struct VertexOutput {
 @group(0) @binding(0) var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(1) var glyph_sampler: sampler;
 
-fn rounded_box_distance(point: vec2<f32>, size: vec2<f32>, radii: vec4<f32>) -> f32 {
-    let half_size = size * 0.5;
-    let centered = point - half_size;
-    var radius = radii.x;
-    if centered.x >= 0.0 {
-        radius = select(radii.y, radii.z, centered.y >= 0.0);
-    } else if centered.y >= 0.0 {
-        radius = radii.w;
-    }
-    let q = abs(centered) - half_size + vec2<f32>(radius, radius);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-}
-
-fn rounded_clip_coverage(
-    point: vec2<f32>,
-    rect: vec4<f32>,
-    radii: vec4<f32>,
-    behavior: u32,
-) -> f32 {
-    if behavior == 0u {
-        return 1.0;
-    }
-    if behavior == 3u {
-        return 0.0;
-    }
-    let distance = rounded_box_distance(point - rect.xy, rect.zw, radii);
-    if behavior == 1u {
-        return select(1.0, 0.0, distance > 0.0);
-    }
-    let aa = max(fwidth(distance), 0.001);
-    return 1.0 - smoothstep(-aa, aa, distance);
-}
-
 @vertex
 fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
     let unit = vert.pos + vec2<f32>(0.5, 0.5);
@@ -202,9 +169,10 @@ impl TextRenderer {
             mapped_at_creation: false,
         });
 
+        let shader_source = format!("{}\n{TEXT_SHADER}", super::ROUNDED_CLIP_WGSL);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("widget-text-shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(TEXT_SHADER)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(shader_source)),
         });
 
         let vertex_buffer_layout = wgpu::VertexBufferLayout {

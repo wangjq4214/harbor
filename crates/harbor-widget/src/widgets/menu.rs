@@ -15,7 +15,6 @@ use crate::widgets::{
     Column, Expanded, FlexOptions, FocusHandle, Icon, InteractiveRegion, Row, Separator,
     text_label::TextLabel,
 };
-use std::cell::Cell;
 use std::rc::Rc;
 
 /// An entry in a [`Menu`]: either an interactive [`MenuItem`] or a horizontal separator.
@@ -102,12 +101,12 @@ impl MenuItem {
         self
     }
 
-    fn build_region(&self, cx: &BuildCx, selected: bool) -> InteractiveRegion {
+    fn build_region(&self, default_style: &ControlStyle, selected: bool) -> InteractiveRegion {
         let style = self
             .style
             .as_deref()
             .cloned()
-            .unwrap_or_else(|| cx.theme().button.clone());
+            .unwrap_or_else(|| default_style.clone());
         let style_for_child = style.clone();
         let label = self.label.clone();
         let icon = self.icon;
@@ -232,12 +231,14 @@ struct MenuNavItem {
 #[derive(Clone)]
 struct MenuState {
     active_entry: Signal<Option<usize>>,
-    active_cell: Rc<Cell<Option<usize>>>,
 }
 
 impl MenuState {
+    fn active(&self) -> Option<usize> {
+        *self.active_entry.read()
+    }
+
     fn set_active(&self, index: Option<usize>) {
-        self.active_cell.set(index);
         if *self.active_entry.read() != index {
             self.active_entry.set(index);
         }
@@ -246,19 +247,13 @@ impl MenuState {
 
 impl Component for Menu {
     fn build(&self, cx: &mut BuildCx) -> View {
-        let state = cx
-            .use_state(|| MenuState {
-                active_entry: Signal::new_distinct(None),
-                active_cell: Rc::new(Cell::new(None)),
-            })
-            .read()
-            .clone();
-        cx.track(&state.active_entry);
-        let active_index = *state.active_entry.read();
-        let active_index = active_index.filter(
+        let active_entry = cx.use_state(|| None::<usize>);
+        cx.track(&active_entry);
+        let state = MenuState { active_entry };
+        let active_index = state.active().filter(
             |&idx| matches!(self.entries.get(idx), Some(MenuEntry::Item(item)) if !item.disabled),
         );
-        state.active_cell.set(active_index);
+        state.set_active(active_index);
 
         let nav_items: Vec<Option<MenuNavItem>> = self
             .entries
@@ -272,6 +267,7 @@ impl Component for Menu {
             })
             .collect();
 
+        let default_style = &cx.theme().button;
         let column = crate::view! {
             Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -281,16 +277,14 @@ impl Component for Menu {
                     match entry {
                         MenuEntry::Item(item) => {
                             if let Some(key) = &item.key {
-                                item.build_region(cx, active_index == Some(index))
-                                    .keyed(key.clone())
-                                    .build(cx);
+                                item.build_region(default_style, active_index == Some(index))
+                                    .keyed(key.clone());
                             } else {
-                                item.build_region(cx, active_index == Some(index))
-                                    .build(cx);
+                                item.build_region(default_style, active_index == Some(index));
                             }
                         }
                         MenuEntry::Separator(separator) => {
-                            separator.clone().build(cx);
+                            separator.clone();
                         }
                     }
                 }
@@ -331,7 +325,7 @@ impl MenuKeySurface {
         if enabled.is_empty() {
             return false;
         }
-        let next = match self.state.active_cell.get() {
+        let next = match self.state.active() {
             Some(current) => enabled
                 .iter()
                 .copied()
@@ -348,7 +342,7 @@ impl MenuKeySurface {
         if enabled.is_empty() {
             return false;
         }
-        let prev = match self.state.active_cell.get() {
+        let prev = match self.state.active() {
             Some(current) => enabled
                 .iter()
                 .rev()
@@ -449,7 +443,7 @@ impl AnyView for MenuKeySurface {
                 }
             }
             Key::Enter | Key::Space => {
-                if let Some(index) = self.state.active_cell.get()
+                if let Some(index) = self.state.active()
                     && let Some(Some(item)) = self.nav_items.get(index)
                     && !item.disabled
                 {
@@ -479,6 +473,7 @@ mod tests {
     use crate::renderer::Viewport;
     use crate::runtime::Runtime;
     use crate::scene::primitive::Primitive;
+    use std::cell::Cell;
     use std::cell::RefCell;
     use std::time::Instant;
 
@@ -581,5 +576,58 @@ mod tests {
 
         tap(&mut runtime, Key::Escape);
         assert_eq!(dismissed.get(), 1);
+    }
+
+    #[test]
+    fn dynamic_menu_reordering_preserves_keyed_child_fiber_state() {
+        let items = Signal::new(vec!["alpha", "beta"]);
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(300, 300, 1.0));
+        let items_for_root = items.clone();
+        runtime.set_root(move |cx: &mut BuildCx| {
+            cx.track(&items_for_root);
+            let mut menu = Menu::new();
+            for label in items_for_root.read().iter() {
+                menu = menu.item(MenuItem::new(*label).key(format!("item-{label}")));
+            }
+            menu.build(cx)
+        });
+        runtime.update(Instant::now());
+
+        let find_fiber = |rt: &Runtime, key: &str| {
+            let mut pending = vec![rt.root_id().unwrap()];
+            while let Some(id) = pending.pop() {
+                let f = rt.arena().get(id).unwrap();
+                pending.extend_from_slice(f.children());
+                if f.key().is_some_and(|k| k.text() == key) {
+                    return Some((id, f.layout_rect()));
+                }
+            }
+            None
+        };
+
+        let (alpha_id_before, alpha_rect) = find_fiber(&runtime, "item-alpha").unwrap();
+        let (beta_id_before, _) = find_fiber(&runtime, "item-beta").unwrap();
+        let alpha_rect = alpha_rect.unwrap();
+        let center = Point::new(
+            (alpha_rect.min.x + alpha_rect.max.x) * 0.5,
+            (alpha_rect.min.y + alpha_rect.max.y) * 0.5,
+        );
+        // Hover alpha so its InteractiveRegion owns hover state on its child Fiber.
+        runtime.dispatch(UiEvent::Pointer(crate::input::event::PointerEvent::new(
+            center,
+            crate::input::event::PointerPhase::Move,
+            crate::input::event::PointerButton::Left,
+            0,
+        )));
+
+        // Reorder and prepend a separator — keyed child Fibers must stay isolated.
+        items.set(vec!["gamma", "beta", "alpha"]);
+        runtime.update(Instant::now());
+
+        let (alpha_id_after, _) = find_fiber(&runtime, "item-alpha").unwrap();
+        let (beta_id_after, _) = find_fiber(&runtime, "item-beta").unwrap();
+        assert_eq!(alpha_id_before, alpha_id_after);
+        assert_eq!(beta_id_before, beta_id_after);
     }
 }

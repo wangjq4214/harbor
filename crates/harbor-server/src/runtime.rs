@@ -632,13 +632,7 @@ impl ServerState {
         }
     }
 
-    fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
-        let outcome =
-            self.workspace
-                .drain_session_output(session_id, self.has_writable_client(), now);
-        if outcome.more_pending {
-            let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
-        }
+    fn flush_drain_outcome(&mut self, outcome: crate::workspace::DrainOutcome) -> bool {
         let mut send_ok = true;
         for img_msg in outcome.image_messages {
             if !self.send(&img_msg) {
@@ -657,7 +651,19 @@ impl ServerState {
                 }
             }
         }
-        if send_ok && outcome.topology_changed {
+        send_ok
+    }
+
+    fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
+        let outcome =
+            self.workspace
+                .drain_session_output(session_id, self.has_writable_client(), now);
+        if outcome.more_pending {
+            let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
+        }
+        let topology_changed = outcome.topology_changed;
+        let send_ok = self.flush_drain_outcome(outcome);
+        if send_ok && topology_changed {
             self.send(&ServerMessage::WorkspaceTopologyChanged(
                 self.workspace.topology(),
             ));
@@ -672,23 +678,7 @@ impl ServerState {
         let outcome =
             self.workspace
                 .drain_session_output(session_id, self.has_writable_client(), now);
-        let mut send_ok = true;
-        for img_msg in outcome.image_messages {
-            if !self.send(&img_msg) {
-                send_ok = false;
-                break;
-            }
-        }
-        if send_ok
-            && let Some(msg) = outcome.terminal_update
-            && self.send(&msg)
-        {
-            for eff in outcome.host_effects {
-                if !self.send(&ServerMessage::HostEffect(eff)) {
-                    break;
-                }
-            }
-        }
+        let _ = self.flush_drain_outcome(outcome);
         if self.workspace.is_session_closed(session_id) {
             let (removed, last_closed) = self.workspace.remove_session_pane(session_id);
             self.broadcast_topology_or_close(removed, last_closed);
@@ -930,4 +920,61 @@ fn spawn_sibling_frontend(pipe_override: Option<&str>) {
     }
     #[cfg(not(windows))]
     let _ = pipe_override;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flush_drain_outcome_sends_host_effects_even_without_terminal_update() {
+        let pipe = format!(r"\\.\pipe\harbor-server-flush-test-{}", std::process::id());
+        let listener = PipeListener::bind(&pipe).expect("bind test pipe");
+        let client_handle = thread::spawn(move || {
+            let mut client = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("connect");
+            let msg: ServerMessage = read_message(&mut client).expect("read host effect");
+            msg
+        });
+
+        let server_stream = listener.accept().expect("accept");
+        let (_reader, writer) = server_stream.try_split().expect("split");
+        let (control_tx, _control_rx) = mpsc::channel();
+        let mut state = ServerState {
+            workspace: ServerWorkspace::new(
+                None,
+                harbor_config::SettingsLoad {
+                    settings: harbor_config::Settings::default(),
+                    diagnostics: Vec::new(),
+                },
+            ),
+            attached: Some(AttachedClient {
+                id: 1,
+                writer,
+                reader_thread: None,
+                write_broken: false,
+            }),
+            next_client_id: 2,
+            control_tx,
+            quitting: Arc::new(AtomicBool::new(false)),
+            pipe_override: None,
+            portable: false,
+        };
+
+        let sent = state.flush_drain_outcome(crate::workspace::DrainOutcome {
+            terminal_update: None,
+            image_messages: Vec::new(),
+            host_effects: vec![HostEffectDto::SetWindowTitle("final-title".into())],
+            topology_changed: false,
+            more_pending: false,
+        });
+        assert!(sent);
+        if let Some(client) = state.attached.take() {
+            client.close();
+        }
+        let received = client_handle.join().expect("client join");
+        assert_eq!(
+            received,
+            ServerMessage::HostEffect(HostEffectDto::SetWindowTitle("final-title".into()))
+        );
+    }
 }

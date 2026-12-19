@@ -139,8 +139,16 @@ impl ProductTokens {
                     surface_elevated,
                     input_fill,
                     input_border: Some(
-                        Border::all(rgba(1.0, 1.0, 1.0, if opaque { 0.28 } else { 0.18 }), 1.0)
-                            .expect("valid input border"),
+                        Border::all(
+                            rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                (if opaque { 0.28 } else { 0.18 }) * inactive_border,
+                            ),
+                            1.0,
+                        )
+                        .expect("valid input border"),
                     ),
                     keycap_fill: rgba(1.0, 1.0, 1.0, 0.06),
                     keycap_border: rgba(1.0, 1.0, 1.0, 0.25 * inactive_border),
@@ -394,7 +402,8 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         };
     } else {
         // Translucent Glacier glass recipe (Dark or Light).
-        let selection = super::GlassAppearance::command_palette_row(
+        let selection = super::GlassAppearance::command_palette_row_for(
+            appearance,
             tokens.accent,
             harbor_widget::InteractionState {
                 selected: true,
