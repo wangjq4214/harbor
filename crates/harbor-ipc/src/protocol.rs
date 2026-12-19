@@ -732,6 +732,12 @@ pub enum ClientMessage {
     },
     CancelQuickSave,
     GroupAction(GroupActionDto),
+    ClearScrollback {
+        session_id: SessionIdDto,
+    },
+    ResetTerminal {
+        session_id: SessionIdDto,
+    },
 }
 
 /// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.

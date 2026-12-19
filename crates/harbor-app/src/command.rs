@@ -57,6 +57,11 @@ pub enum AppCommand {
     PreviousPrompt,
     NextPrompt,
     CopyCommandOutput,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ClearScrollback,
+    ResetTerminal,
     SearchOpen,
     SearchClose,
     SearchNext,
@@ -86,6 +91,7 @@ impl AppCommand {
                 | Self::PreviousPrompt
                 | Self::NextPrompt
                 | Self::CopyCommandOutput
+                | Self::ClearScrollback
         )
     }
 }
@@ -476,6 +482,41 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             chord(Key::Character('o'), true, true),
             true,
         ),
+        descriptor(
+            "terminal.zoom-in",
+            "Zoom in",
+            AppCommand::ZoomIn,
+            chord(Key::Character('='), true, false),
+            true,
+        ),
+        descriptor(
+            "terminal.zoom-out",
+            "Zoom out",
+            AppCommand::ZoomOut,
+            chord(Key::Character('-'), true, false),
+            true,
+        ),
+        descriptor(
+            "terminal.zoom-reset",
+            "Reset zoom",
+            AppCommand::ZoomReset,
+            chord(Key::Character('0'), true, false),
+            true,
+        ),
+        CommandDescriptor {
+            id: "terminal.clear-scrollback",
+            label: "Clear scrollback",
+            command: AppCommand::ClearScrollback,
+            default_chords: Vec::new(),
+            palette_visible: true,
+        },
+        CommandDescriptor {
+            id: "terminal.reset",
+            label: "Reset terminal",
+            command: AppCommand::ResetTerminal,
+            default_chords: Vec::new(),
+            palette_visible: true,
+        },
     ]);
     entries.extend([
         descriptor(
@@ -767,6 +808,9 @@ pub fn command_availability(
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
         | AppCommand::Appearance(_)
+        | AppCommand::ZoomIn
+        | AppCommand::ZoomOut
+        | AppCommand::ZoomReset
         | AppCommand::Tab(TabCommand::New | TabCommand::NewInGroup(_)) => Ok(()),
         AppCommand::Tab(TabCommand::Numeric(index)) => {
             let tab = snapshots
@@ -797,6 +841,8 @@ pub fn command_availability(
                         | AppCommand::CopyCommandOutput
                 ) {
                     Err("Shell integration workflows are unavailable in the alternate screen")
+                } else if cmd == AppCommand::ClearScrollback {
+                    Err("Clearing scrollback is unavailable in the alternate screen")
                 } else {
                     Err("Scrolling is unavailable in the alternate screen")
                 }
@@ -831,6 +877,7 @@ pub fn command_availability(
         AppCommand::SaveCurrentSession
         | AppCommand::Copy
         | AppCommand::Paste
+        | AppCommand::ResetTerminal
         | AppCommand::SearchOpen => active.map(|_| ()).ok_or("No active terminal"),
         _ => Err("Command is not available in the palette"),
     }
@@ -935,7 +982,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 50);
+        assert_eq!(registry.len(), 55);
         assert_eq!(
             registry
                 .iter()
@@ -1296,5 +1343,123 @@ mod tests {
                 Ok(())
             );
         }
+    }
+
+    #[test]
+    fn daily_terminal_commands_are_registered_configurable_and_scoped() {
+        let defaults = validate_keybindings(&RawKeybindings::default()).unwrap();
+
+        for (id, label, command, expected_chord) in [
+            (
+                "terminal.zoom-in",
+                "Zoom in",
+                AppCommand::ZoomIn,
+                Some(chord(Key::Character('='), true, false)),
+            ),
+            (
+                "terminal.zoom-out",
+                "Zoom out",
+                AppCommand::ZoomOut,
+                Some(chord(Key::Character('-'), true, false)),
+            ),
+            (
+                "terminal.zoom-reset",
+                "Reset zoom",
+                AppCommand::ZoomReset,
+                Some(chord(Key::Character('0'), true, false)),
+            ),
+            (
+                "terminal.clear-scrollback",
+                "Clear scrollback",
+                AppCommand::ClearScrollback,
+                None,
+            ),
+            (
+                "terminal.reset",
+                "Reset terminal",
+                AppCommand::ResetTerminal,
+                None,
+            ),
+        ] {
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == command)
+                .expect("daily terminal command must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(palette_command_supported(command));
+
+            match expected_chord {
+                Some(default_chord) => {
+                    assert!(defaults.bindings().any(|b| b == (default_chord, command)));
+                }
+                None => {
+                    assert!(!defaults.bindings().any(|(_, cmd)| cmd == command));
+                }
+            }
+
+            let overridden =
+                validate_keybindings(&raw(vec![(id, vec![binding(&["alt"], "k")])])).unwrap();
+            assert!(overridden.bindings().any(|b| {
+                b == (
+                    KeyChord::new(
+                        Key::Character('k'),
+                        Modifiers {
+                            alt: true,
+                            ..Modifiers::default()
+                        },
+                    ),
+                    command,
+                )
+            }));
+        }
+
+        // Zoom commands are always available even with no active terminal or in alt screen.
+        for zoom in [
+            AppCommand::ZoomIn,
+            AppCommand::ZoomOut,
+            AppCommand::ZoomReset,
+        ] {
+            assert!(!zoom.requires_primary_screen());
+            assert_eq!(
+                command_availability(
+                    zoom,
+                    &[],
+                    CommandContext {
+                        alternate_screen: true,
+                        search_open: true,
+                    },
+                ),
+                Ok(())
+            );
+        }
+
+        // ClearScrollback requires primary screen; ResetTerminal requires an active terminal
+        // but works on both primary and alternate screens.
+        assert!(AppCommand::ClearScrollback.requires_primary_screen());
+        assert!(!AppCommand::ResetTerminal.requires_primary_screen());
+        assert!(
+            command_availability(
+                AppCommand::ClearScrollback,
+                &[],
+                CommandContext {
+                    alternate_screen: false,
+                    search_open: false,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            command_availability(
+                AppCommand::ResetTerminal,
+                &[],
+                CommandContext {
+                    alternate_screen: false,
+                    search_open: false,
+                },
+            )
+            .is_err()
+        );
     }
 }

@@ -313,6 +313,12 @@ fn client_and_server_messages_round_trip_all_variants() {
             dragged_tab: TabIdDto(1),
             target_tab: TabIdDto(2),
         }),
+        ClientMessage::ClearScrollback {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::ResetTerminal {
+            session_id: SessionIdDto(1),
+        },
     ];
 
     for msg in client_msgs {
@@ -441,7 +447,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 7);
+    assert_eq!(crate::PROTOCOL_VERSION, 8);
 
     for status in [
         CommandStatusDto::Running,

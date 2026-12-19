@@ -543,4 +543,82 @@ mod tests {
         let m2 = harbor_terminal::TextMetrics::from_font_metrics(large.font_metrics());
         assert!(m2.line_height > m1.line_height);
     }
+
+    #[test]
+    fn next_zoom_font_size_steps_clamps_and_resets() {
+        use pane_registry::{FontZoomAction, next_zoom_font_size};
+
+        assert_eq!(
+            next_zoom_font_size(24.0, 24.0, FontZoomAction::In),
+            Some(26.0)
+        );
+        assert_eq!(
+            next_zoom_font_size(24.0, 24.0, FontZoomAction::Out),
+            Some(22.0)
+        );
+        assert_eq!(
+            next_zoom_font_size(143.0, 24.0, FontZoomAction::In),
+            Some(144.0)
+        );
+        assert_eq!(next_zoom_font_size(144.0, 24.0, FontZoomAction::In), None);
+        assert_eq!(
+            next_zoom_font_size(7.0, 24.0, FontZoomAction::Out),
+            Some(6.0)
+        );
+        assert_eq!(next_zoom_font_size(6.0, 24.0, FontZoomAction::Out), None);
+        assert_eq!(
+            next_zoom_font_size(30.0, 24.0, FontZoomAction::Reset),
+            Some(24.0)
+        );
+        assert_eq!(next_zoom_font_size(24.0, 24.0, FontZoomAction::Reset), None);
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_remote_pane_registry_runtime_zoom_updates_metrics_and_clears_on_config_reload() {
+        use pane_registry::FontZoomAction;
+
+        let (device, queue) = crate::test_gpu::device();
+        let baseline = FontSettings {
+            family: None,
+            size: 24.0,
+        };
+        let mut registry = RemotePaneRegistry::from_device_queue(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            baseline.clone(),
+            Default::default(),
+            false,
+            harbor_ipc::protocol::WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: Vec::new(),
+                active_tab: None,
+            },
+            Default::default(),
+            Default::default(),
+        )
+        .expect("init remote pane registry");
+
+        let base_metrics = registry.metrics();
+        assert!(registry.apply_font_zoom(FontZoomAction::In));
+        assert_eq!(registry.font_size(), 26.0);
+        assert_eq!(registry.runtime_font_size(), Some(26.0));
+        assert!(registry.metrics().line_height > base_metrics.line_height);
+
+        // Reloading config (even with identical baseline font.size) clears runtime zoom override.
+        registry.apply_config(Default::default(), baseline.clone());
+        assert_eq!(registry.font_size(), 24.0);
+        assert_eq!(registry.runtime_font_size(), None);
+        assert_eq!(registry.metrics().line_height, base_metrics.line_height);
+
+        // Zoom out and explicit reset also restore baseline.
+        assert!(registry.apply_font_zoom(FontZoomAction::Out));
+        assert_eq!(registry.font_size(), 22.0);
+        assert!(registry.apply_font_zoom(FontZoomAction::Reset));
+        assert_eq!(registry.font_size(), 24.0);
+        assert_eq!(registry.runtime_font_size(), None);
+        assert!(!registry.apply_font_zoom(FontZoomAction::Reset));
+    }
 }

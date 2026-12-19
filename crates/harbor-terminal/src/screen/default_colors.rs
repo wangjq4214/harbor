@@ -129,6 +129,21 @@ impl DefaultColors {
             true
         }
     }
+
+    pub(super) fn reset_all(&mut self) -> bool {
+        let mut changed = false;
+        for slot in [
+            DefaultColorSlot::Foreground,
+            DefaultColorSlot::Background,
+            DefaultColorSlot::Cursor,
+        ] {
+            changed |= self.reset(slot);
+        }
+        for index in 0..=255u8 {
+            changed |= self.reset_indexed(index);
+        }
+        changed
+    }
 }
 
 #[cfg(test)]

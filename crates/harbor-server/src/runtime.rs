@@ -596,6 +596,39 @@ impl ServerState {
                     }
                 }
             }
+            ClientMessage::ClearScrollback { session_id } => {
+                if let Some(msg) = self.workspace.clear_scrollback(session_id, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::ResetTerminal { session_id } => {
+                let (msg, image_messages, topology_changed, effects) =
+                    self.workspace.reset_terminal(session_id, now);
+                if !self.send(&ServerMessage::SearchMatches {
+                    session_id,
+                    active_index: None,
+                    total: 0,
+                    spans: Vec::new(),
+                }) {
+                    return;
+                }
+                for img_msg in image_messages {
+                    if !self.send(&img_msg) {
+                        return;
+                    }
+                }
+                if let Some(m) = msg
+                    && !self.send(&m)
+                {
+                    return;
+                }
+                for eff in effects {
+                    if !self.send(&ServerMessage::HostEffect(eff)) {
+                        break;
+                    }
+                }
+                self.broadcast_topology_or_close(topology_changed, false);
+            }
         }
     }
 

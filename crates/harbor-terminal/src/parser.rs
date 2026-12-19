@@ -45,6 +45,7 @@ pub struct TerminalParser {
     graphics_decoder: KittyGraphicsDecoder,
     output_events: Vec<TerminalOutputEvent>,
     clipboard_delivery: crate::ClipboardDelivery,
+    c1_enabled: bool,
 }
 
 /// Result of feeding bytes through the parser.
@@ -100,7 +101,19 @@ impl TerminalParser {
     }
 
     pub fn set_c1_enabled(&mut self, enabled: bool) {
+        self.c1_enabled = enabled;
         self.inner.set_c1_enabled(enabled);
+    }
+
+    /// Resets the streaming parser, DCS collector, Kitty graphics decoder, and pending events
+    /// back to ground state while preserving delivery and C1 configuration.
+    pub(crate) fn reset(&mut self) {
+        let mut inner = Parser::default();
+        inner.set_c1_enabled(self.c1_enabled);
+        self.inner = inner;
+        self.dcs.cancel();
+        self.graphics_decoder.reset();
+        self.output_events.clear();
     }
 
     /// Configure bounded pending clipboard delivery, independently of host authorization.

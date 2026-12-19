@@ -19,6 +19,7 @@ use harbor_widget::winit::WinitWindowHost;
 use winit::event_loop::ActiveEventLoop;
 
 use super::RemoteSessionCoordinator;
+use super::pane_registry::FontZoomAction;
 use crate::effects::merge_wait;
 use crate::event::AppEvent;
 use crate::window_helpers::{AppActionAdmission, TabDrainOutcome};
@@ -482,6 +483,74 @@ impl RemoteSessionCoordinator {
                             self.workspace_ui
                                 .report_palette_result(request.command, Ok(()));
                         }
+                    }
+                }
+                AppCommand::ZoomIn | AppCommand::ZoomOut | AppCommand::ZoomReset => {
+                    let action = match request.command {
+                        AppCommand::ZoomIn => FontZoomAction::In,
+                        AppCommand::ZoomOut => FontZoomAction::Out,
+                        AppCommand::ZoomReset => FontZoomAction::Reset,
+                        _ => unreachable!(),
+                    };
+                    let changed = self.panes.apply_font_zoom(action);
+                    if from_palette {
+                        self.workspace_ui.report_palette_completion(
+                            request.command,
+                            Ok(if changed {
+                                CommandCompletion::Applied
+                            } else {
+                                CommandCompletion::Unchanged
+                            }),
+                        );
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                    }
+                    if changed {
+                        merge_wait(
+                            &mut result.wait,
+                            host.invalidate_external(
+                                harbor_widget::effects::ExternalInvalidation::new(),
+                            )
+                            .wait,
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
+                    }
+                }
+                AppCommand::ClearScrollback => {
+                    if let Some(sid) = self.panes.active_session_id() {
+                        self.ipc
+                            .send(&ClientMessage::ClearScrollback { session_id: sid });
+                        if from_palette {
+                            self.workspace_ui.report_palette_completion(
+                                request.command,
+                                Ok(CommandCompletion::Applied),
+                            );
+                            merge_wait(
+                                &mut result.wait,
+                                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                            );
+                        }
+                    }
+                }
+                AppCommand::ResetTerminal => {
+                    if let Some(sid) = self.panes.active_session_id() {
+                        self.panes.clear_highlight_spans(&sid);
+                        self.workspace_ui.close_search();
+                        self.ipc
+                            .send(&ClientMessage::ResetTerminal { session_id: sid });
+                        if from_palette {
+                            self.workspace_ui.report_palette_completion(
+                                request.command,
+                                Ok(CommandCompletion::Applied),
+                            );
+                        }
+                        merge_wait(
+                            &mut result.wait,
+                            host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                        );
+                        merge_wait(&mut result.wait, host.request_frame().wait);
                     }
                 }
                 AppCommand::SearchOpen => {

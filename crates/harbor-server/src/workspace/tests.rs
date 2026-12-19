@@ -990,3 +990,69 @@ fn per_group_persistence_survives_restart_without_mutating_config_or_spawning_ta
     assert!(ws_corrupt.topology().tabs.is_empty());
     assert_eq!(std::fs::read(&config_path).unwrap(), config_bytes);
 }
+
+#[test]
+fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_session_metadata() {
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let now = Instant::now();
+
+    assert!(ws.clear_scrollback(sid, now).is_none());
+
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        for i in 0..20 {
+            session.terminal.put_str(&format!("scroll-{i}\r\n"));
+        }
+        session.terminal.put_str("active-line");
+        assert!(session.terminal.screen().scroll_count() > 0);
+    }
+
+    assert!(ws.clear_scrollback(sid, now).is_some());
+    assert_eq!(
+        ws.sessions
+            .get(&sid)
+            .unwrap()
+            .terminal
+            .screen()
+            .scroll_count(),
+        0
+    );
+
+    // Populate title, command_status, unread, working_directory (via OSC 7), alt screen, and search.
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_bytes(b"\x1b]7;file:///D:/Code/harbor\x07");
+    }
+    let _ = ws.drain_session_output(sid, true, now);
+    let cwd = ws.sessions.get(&sid).unwrap().working_directory.clone();
+    assert_eq!(cwd.as_ref().map(|m| m.path()), Some("/D:/Code/harbor"));
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.title = "vim".to_owned();
+        session.command_status = Some(CommandStatusDto::Finished(Some(1)));
+        session.unread = true;
+        session.terminal.put_bytes(b"\x1b[?1049hALT");
+    }
+    let search = ws.search_query(sid, Some("ALT"), None);
+    assert!(matches!(
+        search,
+        ServerMessage::SearchMatches { total: 1, .. }
+    ));
+
+    let (update, _images, topology_changed, effects) = ws.reset_terminal(sid, now);
+    assert!(update.is_some());
+    assert!(topology_changed);
+    assert_eq!(
+        effects,
+        vec![HostEffectDto::SetWindowTitle("pwsh — Harbor".to_owned())]
+    );
+
+    let session = ws.sessions.get(&sid).unwrap();
+    assert!(!session.terminal.is_alt_screen());
+    assert_eq!(session.title, "pwsh");
+    assert_eq!(session.command_status, None);
+    assert!(!session.unread);
+    assert_eq!(session.working_directory, cwd);
+}

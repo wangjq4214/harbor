@@ -155,3 +155,110 @@ fn should_reset_scroll_snap_suppression_when_resize_if_changed_modifies_dimensio
     terminal.process_output(b"more output\r\n");
     assert_eq!(terminal.screen().view_offset(), 0);
 }
+
+#[test]
+fn clear_scrollback_clears_history_preserving_live_viewport_and_skips_alt_or_empty() {
+    let mut terminal = Terminal::new_headless(3, 12);
+    assert!(!terminal.clear_scrollback(), "empty scrollback is a no-op");
+
+    for i in 0..6 {
+        terminal.put_str(&format!("line-{i}\r\n"));
+    }
+    terminal.put_str("live-prompt");
+    assert!(terminal.screen().scroll_count() > 0);
+    let cursor_before = (terminal.screen().cursor_x(), terminal.screen().cursor_y());
+    let live_rows: Vec<String> = (0..terminal.screen().rows())
+        .map(|row| terminal.row_text(row))
+        .collect();
+
+    assert!(terminal.clear_scrollback());
+    assert_eq!(terminal.screen().scroll_count(), 0);
+    assert_eq!(terminal.screen().view_offset(), 0);
+    assert_eq!(
+        (terminal.screen().cursor_x(), terminal.screen().cursor_y()),
+        cursor_before
+    );
+    let live_after: Vec<String> = (0..terminal.screen().rows())
+        .map(|row| terminal.row_text(row))
+        .collect();
+    assert_eq!(live_after, live_rows);
+    assert!(
+        !terminal.clear_scrollback(),
+        "already cleared scrollback returns false"
+    );
+
+    // Alternate screen cannot clear primary scrollback.
+    for i in 0..4 {
+        terminal.put_str(&format!("more-{i}\r\n"));
+    }
+    let primary_scroll_before = terminal.screen().scroll_count();
+    assert!(primary_scroll_before > 0);
+    terminal.put_bytes(b"\x1b[?1049hALT");
+    assert!(terminal.is_alt_screen());
+    assert!(!terminal.clear_scrollback());
+    terminal.put_bytes(b"\x1b[?1049l");
+    assert_eq!(terminal.screen().scroll_count(), primary_scroll_before);
+}
+
+#[test]
+fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recognition() {
+    let startup = Palette::default();
+    let mut terminal =
+        Terminal::new_headless_with_appearance(4, 20, TerminalAppearance::from_palette(startup));
+
+    // Record project recognition via OSC 777;harbor;1;context;...
+    let context_osc = format!(
+        "\x1b]777;harbor;1;context;{};{};{}\x07",
+        "77736c", "5562756e7475", "2f686f6d652f75736572"
+    );
+    terminal.put_str(&context_osc);
+    let _ = terminal.drain_output_events();
+    let expected_project = terminal.project_snapshot();
+    assert!(expected_project.is_some());
+
+    // Dirty primary scrollback, enter alt screen, override OSC 11/4 colors, set mouse mode & pen,
+    // start IME preedit, and leave parser mid-CSI sequence.
+    for i in 0..8 {
+        terminal.put_str(&format!("history-{i}\r\n"));
+    }
+    terminal.put_bytes(b"\x1b[?1049h\x1b[?1000h\x1b[31mALT");
+    terminal.put_bytes(b"\x1b]11;#112233\x07\x1b]4;1;#445566\x07");
+    terminal
+        .handle_event(TerminalEvent::Preedit(Preedit::new("ime", None)))
+        .unwrap();
+    terminal.put_bytes(b"\x1b[99;1"); // Incomplete CSI left in TerminalParser!
+
+    assert!(terminal.is_alt_screen());
+    assert!(terminal.preedit().is_some());
+    assert_ne!(
+        terminal.clear_rgba(false),
+        startup.background.components()[..3]
+            .iter()
+            .copied()
+            .chain([1.0])
+            .collect::<Vec<f32>>()
+            .as_slice()
+    );
+
+    terminal.hard_reset();
+
+    assert!(!terminal.is_alt_screen());
+    assert_eq!(terminal.screen().scroll_count(), 0);
+    assert!(terminal.preedit().is_none());
+    assert!(!terminal.has_non_empty_selection());
+    assert_eq!(
+        terminal.snapshot().input_modes.mouse_tracking,
+        crate::MouseTrackingMode::Disabled
+    );
+    assert_eq!(terminal.clear_rgba(true), startup.background.components());
+    assert_eq!(terminal.screen().active_palette(), startup);
+    assert_eq!(terminal.project_snapshot(), expected_project);
+
+    // Subsequent plain text prints cleanly at (0, 0) instead of being swallowed by stale CSI state.
+    terminal.put_str("OK");
+    assert_eq!(terminal.row_text(0).trim_end(), "OK");
+    assert!(
+        terminal.row_text(1).trim().is_empty(),
+        "stale alt/primary content must be cleared"
+    );
+}
