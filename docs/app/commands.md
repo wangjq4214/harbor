@@ -59,6 +59,11 @@ other layouts.
 | `terminal.page-down` | PageDown | Primary-buffer page review; alternate screen passes through |
 | `terminal.scroll-to-top` | Home | Primary-buffer top; alternate screen passes through |
 | `terminal.scroll-to-bottom` | End | Primary-buffer bottom; alternate screen passes through |
+| `terminal.zoom-in` | Ctrl+= | Increase terminal font size for the current client session (`+2.0`, max `144.0`; never writes `config.toml`) |
+| `terminal.zoom-out` | Ctrl+- | Decrease terminal font size for the current client session (`-2.0`, min `6.0`; never writes `config.toml`) |
+| `terminal.zoom-reset` | Ctrl+0 | Reset terminal font size back to the active `config.toml` `[font].size` baseline |
+| `terminal.clear-scrollback` | None | Clear primary scrollback history while keeping the live screen intact; alternate screen passes through |
+| `terminal.reset` | None | Perform a safe hard terminal state reset (`RIS`) without killing the running shell |
 | `terminal.search` | Ctrl+Shift+F | Open/refocus current-session search |
 | `terminal.search-next` | F3 | Next match, initially oldest, wrapping |
 | `terminal.search-previous` | Shift+F3 | Previous match, initially newest, wrapping |
@@ -71,7 +76,7 @@ Search commands consume their shortcuts even if no search or match is available;
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Appearance commands apply an immediate **in-memory session override** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears the session override back to `[appearance]`. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing and navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); runtime terminal font zoom (`terminal.zoom-in`, `terminal.zoom-out`, `terminal.zoom-reset`), scrollback clearing (`terminal.clear-scrollback`), and safe hard reset (`terminal.reset`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows are also available. Appearance commands and terminal font zoom apply immediate **in-memory session overrides** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears session overrides back to the file baseline. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
 
 Type a **case-insensitive substring** of a display label or stable command ID (not fuzzy matching). An empty query exposes the catalog; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 
@@ -89,7 +94,7 @@ Accepted reloads update choices; rejected candidates retain them. A removed sele
 
 ## Where shortcuts apply
 
-Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End and the shell workflow shortcuts (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`) operate on the primary buffer and pass through in alternate-screen applications.
+Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End, `terminal.clear-scrollback` (when bound), and the shell workflow shortcuts (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`) operate on the primary buffer and pass through in alternate-screen applications. `terminal.reset` and font zoom shortcuts remain available in both primary and alternate screens.
 
 The focused search or palette field handles its own editing shortcuts, including Ctrl+A/C/X/V/Z/Y. These modify the query, not terminal selection or input. While a confirmation window is open, terminal input is blocked.
 

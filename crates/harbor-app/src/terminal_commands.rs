@@ -32,6 +32,17 @@ impl TabManager {
                     ..TerminalEventOutcome::default()
                 })
             }
+            AppCommand::ClearScrollback => Ok(TerminalEventOutcome {
+                redraw: terminal.clear_scrollback(),
+                ..TerminalEventOutcome::default()
+            }),
+            AppCommand::ResetTerminal => {
+                terminal.hard_reset();
+                Ok(TerminalEventOutcome {
+                    redraw: true,
+                    ..TerminalEventOutcome::default()
+                })
+            }
             _ => Err("Not a terminal operation"),
         }
     }

@@ -220,6 +220,14 @@ impl Screen {
         }
     }
 
+    /// Resets all OSC 10/11/12 and OSC 4 runtime overrides back to the configured baseline.
+    /// Kept separate from `reset_display()` so VT `RIS` (`\x1bc`) retains OSC palette overrides.
+    pub(crate) fn reset_all_dynamic_colors(&mut self) {
+        if self.default_colors.reset_all() {
+            self.mark_all_dirty();
+        }
+    }
+
     // ── dimensions / viewport ──────────────────────────────────────────
 
     pub fn rows(&self) -> usize {
@@ -1315,6 +1323,7 @@ impl Screen {
         } else {
             self.active.normal.reset_all_retained();
         }
+        self.active.is_alternate = false;
         self.active.cursor.reset(rows, cols);
         self.active.pen_state.reset(cols);
         self.active.hyperlinks.clear();
@@ -1326,6 +1335,7 @@ impl Screen {
     pub fn soft_reset(&mut self) {
         let rows = self.active.normal.rows();
         let cols = self.active.normal.cols();
+        self.active.is_alternate = false;
         self.active.cursor.reset(rows, cols);
         self.active.pen_state.soft_reset();
     }

@@ -925,6 +925,57 @@ impl Terminal {
         self.command_scroll(Screen::scroll_to_bottom)
     }
 
+    /// Clears primary scrollback history while keeping the live screen and cursor intact.
+    /// Returns `false` when the alternate screen is active or scrollback is already empty.
+    pub fn clear_scrollback(&mut self) -> bool {
+        if self.screen.is_alt() || self.screen.scroll_count() == 0 {
+            return false;
+        }
+        self.screen
+            .set_external_anchor_interest(self.pointer.has_selection_state());
+        let before_projection = self
+            .screen
+            .tracks_content_anchors()
+            .then(|| self.screen.content_projection().ok())
+            .flatten();
+        self.screen.erase_display(3);
+        if self.screen.tracks_content_anchors() {
+            match self
+                .screen
+                .finish_anchor_mutations(before_projection.as_ref())
+            {
+                Ok((mutations, projection)) => {
+                    self.pointer.reconcile_selection(&mutations, &projection);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        generation = error.generation,
+                        column = error.column,
+                        kind = ?error.kind,
+                        "content anchor reconciliation failed during clear_scrollback"
+                    );
+                    self.pointer.clear();
+                }
+            }
+        } else {
+            self.screen.discard_anchor_mutations();
+        }
+        self.io.set_suppress_scroll_snap(false);
+        true
+    }
+
+    /// Performs a safe hard reset (`RIS` + parser/selection/preedit/dynamic-color reset)
+    /// while keeping the PTY child process, `launch_provenance`, and `project_recognition` intact.
+    pub fn hard_reset(&mut self) {
+        self.screen.reset_display();
+        self.screen.reset_all_dynamic_colors();
+        self.io.reset_parser();
+        self.io.set_suppress_scroll_snap(false);
+        self.pointer.clear();
+        let _ = self.clear_preedit();
+        self.presentation.invalidate();
+    }
+
     fn command_scroll(&mut self, operation: impl FnOnce(&mut Screen)) -> TerminalEventOutcome {
         self.drain_pty();
         if self.screen.is_alt() {

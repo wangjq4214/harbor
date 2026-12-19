@@ -32,6 +32,29 @@ use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(65);
+const FONT_ZOOM_STEP: f32 = 2.0;
+const FONT_SIZE_MIN: f32 = 6.0;
+const FONT_SIZE_MAX: f32 = 144.0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FontZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+pub(super) fn next_zoom_font_size(
+    current: f32,
+    baseline: f32,
+    action: FontZoomAction,
+) -> Option<f32> {
+    let target = match action {
+        FontZoomAction::In => (current + FONT_ZOOM_STEP).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX),
+        FontZoomAction::Out => (current - FONT_ZOOM_STEP).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX),
+        FontZoomAction::Reset => baseline.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX),
+    };
+    ((target - current).abs() > f32::EPSILON).then_some(target)
+}
 
 pub(super) struct RemotePaneEntry {
     pub(super) draw_id: ExternalDrawId,
@@ -76,7 +99,9 @@ pub(super) struct RemotePaneRegistry {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
+    configured_font_settings: FontSettings,
     font_settings: FontSettings,
+    runtime_font_size: Option<f32>,
     metrics: TextMetrics,
     palette: Palette,
     backdrop_available: bool,
@@ -130,7 +155,9 @@ impl RemotePaneRegistry {
             device,
             queue,
             format,
+            configured_font_settings: font_settings.clone(),
             font_settings,
+            runtime_font_size: None,
             metrics,
             palette,
             backdrop_available,
@@ -145,6 +172,16 @@ impl RemotePaneRegistry {
     #[cfg(test)]
     pub(super) fn metrics(&self) -> TextMetrics {
         self.metrics
+    }
+
+    #[cfg(test)]
+    pub(super) fn font_size(&self) -> f32 {
+        self.font_settings.size
+    }
+
+    #[cfg(test)]
+    pub(super) fn runtime_font_size(&self) -> Option<f32> {
+        self.runtime_font_size
     }
 
     pub(super) fn backdrop_available(&self) -> bool {
@@ -167,14 +204,45 @@ impl RemotePaneRegistry {
 
     pub(super) fn apply_config(&mut self, palette: Palette, next_fonts: FontSettings) {
         self.palette = palette;
+        self.configured_font_settings = next_fonts.clone();
+        self.runtime_font_size = None;
+        let _ = self.apply_effective_fonts(next_fonts);
+    }
+
+    pub(super) fn apply_font_zoom(&mut self, action: FontZoomAction) -> bool {
+        let Some(target_size) = next_zoom_font_size(
+            self.font_settings.size,
+            self.configured_font_settings.size,
+            action,
+        ) else {
+            if matches!(action, FontZoomAction::Reset) {
+                self.runtime_font_size = None;
+            }
+            return false;
+        };
+        let next_fonts = FontSettings {
+            family: self.configured_font_settings.family.clone(),
+            size: target_size,
+        };
+        if !self.apply_effective_fonts(next_fonts) {
+            return false;
+        }
+        self.runtime_font_size = match action {
+            FontZoomAction::Reset => None,
+            FontZoomAction::In | FontZoomAction::Out => Some(target_size),
+        };
+        true
+    }
+
+    fn apply_effective_fonts(&mut self, next_fonts: FontSettings) -> bool {
         if next_fonts == self.font_settings {
-            return;
+            return false;
         }
         let fonts = match load_system_fonts(&next_fonts) {
             Ok(fonts) => fonts,
             Err(err) => {
                 tracing::warn!(%err, "failed to load updated terminal fonts");
-                return;
+                return false;
             }
         };
         self.metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -183,6 +251,7 @@ impl RemotePaneRegistry {
         let mut first_fonts = Some(fonts);
         for entry in self.panes.values_mut() {
             entry.last_sent_size = None;
+            entry.pending_resize = None;
             entry.last_sent_geom = None;
             let Some(renderer_arc) = entry.bridge.renderer() else {
                 continue;
@@ -208,6 +277,7 @@ impl RemotePaneRegistry {
                 entry.remote.mark_dirty();
             }
         }
+        true
     }
 
     pub(super) fn apply_workspace_snapshot(

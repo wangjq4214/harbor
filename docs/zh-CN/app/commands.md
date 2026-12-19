@@ -54,6 +54,11 @@
 | `terminal.page-down` | PageDown | 主缓冲区向下翻页；备用屏幕中透传给子程序 |
 | `terminal.scroll-to-top` | Home | 滚回主缓冲区顶部；备用屏幕中透传给子程序 |
 | `terminal.scroll-to-bottom` | End | 滚回主缓冲区底部；备用屏幕中透传给子程序 |
+| `terminal.zoom-in` | Ctrl+= | 放大当前客户端会话的终端字体（步长 `+2.0`，上限 `144.0`；不改写 `config.toml`） |
+| `terminal.zoom-out` | Ctrl+- | 缩小当前客户端会话的终端字体（步长 `-2.0`，下限 `6.0`；不改写 `config.toml`） |
+| `terminal.zoom-reset` | Ctrl+0 | 将终端字体重置为当前 `config.toml` 中的 `[font].size` 基准值 |
+| `terminal.clear-scrollback` | 无 | 清空主缓冲区历史回滚（保留当前活动屏幕）；备用屏幕中透传给子程序 |
+| `terminal.reset` | 无 | 在不终止运行中 Shell 的前提下执行安全终端硬重置（`RIS`） |
 | `terminal.search` | Ctrl+Shift+F | 打开或聚焦当前会话搜索 |
 | `terminal.search-next` | F3 | 下一条匹配项（首次从最早开始，循环） |
 | `terminal.search-previous` | Shift+F3 | 上一条匹配项（首次从最新开始，循环） |
@@ -66,7 +71,7 @@
 
 ## 命令面板
 
-按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除该会话覆盖并恢复 `[appearance]` 文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
+按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/导航、窗格最大化/恢复、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、运行时终端字体缩放（`terminal.zoom-in`、`terminal.zoom-out`、`terminal.zoom-reset`）、清空历史回滚（`terminal.clear-scrollback`）与安全硬重置（`terminal.reset`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航与命令输出复制（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动与快速保存（Quick Save）工作流也可从面板进入。外观命令与终端字体缩放均应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除会话覆盖并恢复配置文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
 
 输入显示名称或命令 ID 的**不区分大小写子串**即可过滤（非模糊匹配）。空查询会展示全部目录；无匹配时显示空状态且不可执行。使用上下方向键选中行，按 Enter 触发一次。每行会显示当前实际**生效的**快捷键（包含多个备选绑定或 `Unbound`），而非被覆盖前的默认值。热重载成功后会即时更新显示；重载失败则保持原有绑定。打开面板的命令 ID 为 `app.command-palette`，同样支持自定义绑定。
 
@@ -84,7 +89,7 @@
 
 ## 快捷键作用域
 
-- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End` 与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序。
+- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End`、`terminal.clear-scrollback`（若绑定快捷键）与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序；`terminal.reset` 与字体缩放快捷键在主屏和备用屏幕下均可用。
 - 聚焦的搜索框或命令面板会接管自身的编辑快捷键（如 Ctrl+A/C/X/V/Z/Y），只修改查询文本。确认浮层打开期间，所有终端输入均会被门控阻塞。
 
 ## 自定义绑定语法

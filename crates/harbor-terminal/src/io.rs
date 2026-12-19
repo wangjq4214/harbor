@@ -407,6 +407,10 @@ impl TerminalIo {
         self.parsed_output_bytes
     }
 
+    pub(crate) fn reset_parser(&mut self) {
+        self.parser.reset();
+    }
+
     pub(crate) fn drain_output_events(&mut self) -> Vec<crate::TerminalOutputEvent> {
         self.parser.drain_output_events()
     }

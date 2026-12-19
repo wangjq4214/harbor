@@ -160,6 +160,64 @@ impl ServerWorkspace {
             .then(|| session.capture_terminal_update(now, false))
     }
 
+    pub fn clear_scrollback(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .clear_scrollback()
+            .then(|| session.capture_terminal_update(now, true))
+    }
+
+    pub fn reset_terminal(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> (
+        Option<ServerMessage>,
+        Vec<ServerMessage>,
+        bool,
+        Vec<HostEffectDto>,
+    ) {
+        let is_focused_pane = self
+            .active_tab
+            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
+            .and_then(|tab| tab.panes.iter().find(|p| p.id == tab.focused_pane))
+            .is_some_and(|pane| pane.session_id == session_id);
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return (None, Vec::new(), false, Vec::new());
+        };
+        session.terminal.hard_reset();
+        self.search_gate.cancel();
+
+        let mut topology_changed = false;
+        let mut host_effects = Vec::new();
+        if session.title != session.shell_fallback {
+            session.title.clone_from(&session.shell_fallback);
+            topology_changed = true;
+            if is_focused_pane {
+                host_effects.push(HostEffectDto::SetWindowTitle(format!(
+                    "{} — Harbor",
+                    session.title
+                )));
+            }
+        }
+        if session.command_status.take().is_some() {
+            topology_changed = true;
+        }
+        if session.unread {
+            session.unread = false;
+            topology_changed = true;
+        }
+
+        let image_messages = session.collect_image_sync_messages();
+        let update = session.capture_terminal_update(now, true);
+        (Some(update), image_messages, topology_changed, host_effects)
+    }
+
     pub fn copy_command_output(
         &mut self,
         session_id: SessionIdDto,

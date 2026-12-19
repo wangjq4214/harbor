@@ -1050,6 +1050,8 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     24 => CommitQuickSave { generation: u64, profile: SessionProfile },
     25 => CancelQuickSave,
     26 => GroupAction(GroupActionDto),
+    27 => ClearScrollback { session_id: SessionIdDto },
+    28 => ResetTerminal { session_id: SessionIdDto },
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {
