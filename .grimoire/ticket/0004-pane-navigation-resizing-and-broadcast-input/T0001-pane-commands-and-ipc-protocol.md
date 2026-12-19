@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0065](../../spec/0065-pane-navigation-resizing-and-broadcast-input.md) (`R1`, `R2`, `R3`, `R4`)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -32,9 +32,9 @@ Register the nine new palette-visible pane commands and default bindings in `har
 
 ## Acceptance
 
-- [ ] `harbor-app` unit tests verify unique IDs, default bindings (`Alt+Arrow`, `Alt+Shift+Arrow`, unbound `app.toggle-broadcast-input`), `[keybindings.*]` TOML overrides, and Command Palette availability when single-pane or maximized.
-- [ ] `harbor-ipc` tests verify `PROTOCOL_VERSION == 9` and codec round-trip for all new `PaneActionDto` variants and `TabSummaryDto::broadcast_input`.
-- [ ] Existing `crates/harbor-ipc`, `crates/harbor-app`, and `crates/harbor-server` tests compile and pass with updated DTOs.
+- [x] `harbor-app` unit tests verify unique IDs, default bindings (`Alt+Arrow`, `Alt+Shift+Arrow`, unbound `app.toggle-broadcast-input`), `[keybindings.*]` TOML overrides, and Command Palette availability when single-pane or maximized.
+- [x] `harbor-ipc` tests verify `PROTOCOL_VERSION == 9` and codec round-trip for all new `PaneActionDto` variants and `TabSummaryDto::broadcast_input`.
+- [x] Existing `crates/harbor-ipc`, `crates/harbor-app`, and `crates/harbor-server` tests compile and pass with updated DTOs.
 
 ## Out of Scope
 

@@ -634,6 +634,10 @@ impl ServerWorkspace {
                 };
                 Ok((true, false))
             }
+            PaneActionDto::FocusDirection(_)
+            | PaneActionDto::ResizeDirection(_)
+            | PaneActionDto::SetSplitRatio { .. }
+            | PaneActionDto::ToggleBroadcastInput => Ok((false, false)),
         }
     }
 
@@ -720,6 +724,7 @@ impl ServerWorkspace {
                     unread,
                     working_directory,
                     command_status,
+                    broadcast_input: false,
                     tree: tab.tree.clone(),
                 }
             })

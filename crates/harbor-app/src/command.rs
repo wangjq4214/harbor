@@ -106,6 +106,15 @@ pub enum PaneCommand {
     Maximize,
     Close,
     Focus(crate::tab_manager::PaneBinding),
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
+    ResizeLeft,
+    ResizeRight,
+    ResizeUp,
+    ResizeDown,
+    ToggleBroadcastInput,
 }
 
 /// Vertical tab group management commands from rail headers, context menu, or palette.
@@ -332,6 +341,86 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
         chord(Key::Character('w'), true, false),
         true,
     ));
+    for (id, label, command, key, shift) in [
+        (
+            "app.focus-pane-left",
+            "Focus pane left",
+            PaneCommand::FocusLeft,
+            Key::ArrowLeft,
+            false,
+        ),
+        (
+            "app.focus-pane-right",
+            "Focus pane right",
+            PaneCommand::FocusRight,
+            Key::ArrowRight,
+            false,
+        ),
+        (
+            "app.focus-pane-up",
+            "Focus pane up",
+            PaneCommand::FocusUp,
+            Key::ArrowUp,
+            false,
+        ),
+        (
+            "app.focus-pane-down",
+            "Focus pane down",
+            PaneCommand::FocusDown,
+            Key::ArrowDown,
+            false,
+        ),
+        (
+            "app.resize-pane-left",
+            "Resize pane left",
+            PaneCommand::ResizeLeft,
+            Key::ArrowLeft,
+            true,
+        ),
+        (
+            "app.resize-pane-right",
+            "Resize pane right",
+            PaneCommand::ResizeRight,
+            Key::ArrowRight,
+            true,
+        ),
+        (
+            "app.resize-pane-up",
+            "Resize pane up",
+            PaneCommand::ResizeUp,
+            Key::ArrowUp,
+            true,
+        ),
+        (
+            "app.resize-pane-down",
+            "Resize pane down",
+            PaneCommand::ResizeDown,
+            Key::ArrowDown,
+            true,
+        ),
+    ] {
+        entries.push(descriptor(
+            id,
+            label,
+            AppCommand::Pane(command),
+            KeyChord::new(
+                key,
+                Modifiers {
+                    alt: true,
+                    shift,
+                    ..Modifiers::default()
+                },
+            ),
+            true,
+        ));
+    }
+    entries.push(CommandDescriptor {
+        id: "app.toggle-broadcast-input",
+        label: "Toggle broadcast input",
+        command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
+        default_chords: Vec::new(),
+        palette_visible: true,
+    });
     for (index, (id, label)) in (1..=9_u8).zip([
         ("app.select-tab-1", "Select tab 1"),
         ("app.select-tab-2", "Select tab 2"),
@@ -854,6 +943,26 @@ pub fn command_availability(
             active.ok_or("No active terminal")?;
             context.search_open.then_some(()).ok_or("Search is closed")
         }
+        AppCommand::Pane(
+            PaneCommand::FocusLeft
+            | PaneCommand::FocusRight
+            | PaneCommand::FocusUp
+            | PaneCommand::FocusDown
+            | PaneCommand::ResizeLeft
+            | PaneCommand::ResizeRight
+            | PaneCommand::ResizeUp
+            | PaneCommand::ResizeDown
+            | PaneCommand::ToggleBroadcastInput,
+        ) => {
+            let tab = active.ok_or("No active terminal")?;
+            if tab.pane_count <= 1 {
+                Err("Requires multiple panes")
+            } else if tab.maximized {
+                Err("Unavailable while a pane is maximized")
+            } else {
+                Ok(())
+            }
+        }
         AppCommand::Pane(_) => active.map(|_| ()).ok_or("No active terminal"),
         AppCommand::Group(cmd) => match cmd {
             TabGroupCommand::OpenCreateEditor
@@ -982,7 +1091,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 55);
+        assert_eq!(registry.len(), 64);
         assert_eq!(
             registry
                 .iter()
@@ -1461,5 +1570,147 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn pane_navigation_resize_and_broadcast_commands_are_registered_and_scoped() {
+        let defaults = validate_keybindings(&RawKeybindings::default()).unwrap();
+        let alt_only = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let alt_shift = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        for (id, label, cmd, expected_chord) in [
+            (
+                "app.focus-pane-left",
+                "Focus pane left",
+                PaneCommand::FocusLeft,
+                Some(KeyChord::new(Key::ArrowLeft, alt_only)),
+            ),
+            (
+                "app.focus-pane-right",
+                "Focus pane right",
+                PaneCommand::FocusRight,
+                Some(KeyChord::new(Key::ArrowRight, alt_only)),
+            ),
+            (
+                "app.focus-pane-up",
+                "Focus pane up",
+                PaneCommand::FocusUp,
+                Some(KeyChord::new(Key::ArrowUp, alt_only)),
+            ),
+            (
+                "app.focus-pane-down",
+                "Focus pane down",
+                PaneCommand::FocusDown,
+                Some(KeyChord::new(Key::ArrowDown, alt_only)),
+            ),
+            (
+                "app.resize-pane-left",
+                "Resize pane left",
+                PaneCommand::ResizeLeft,
+                Some(KeyChord::new(Key::ArrowLeft, alt_shift)),
+            ),
+            (
+                "app.resize-pane-right",
+                "Resize pane right",
+                PaneCommand::ResizeRight,
+                Some(KeyChord::new(Key::ArrowRight, alt_shift)),
+            ),
+            (
+                "app.resize-pane-up",
+                "Resize pane up",
+                PaneCommand::ResizeUp,
+                Some(KeyChord::new(Key::ArrowUp, alt_shift)),
+            ),
+            (
+                "app.resize-pane-down",
+                "Resize pane down",
+                PaneCommand::ResizeDown,
+                Some(KeyChord::new(Key::ArrowDown, alt_shift)),
+            ),
+            (
+                "app.toggle-broadcast-input",
+                "Toggle broadcast input",
+                PaneCommand::ToggleBroadcastInput,
+                None,
+            ),
+        ] {
+            let app_cmd = AppCommand::Pane(cmd);
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == app_cmd)
+                .expect("pane command must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(palette_command_supported(app_cmd));
+            match expected_chord {
+                Some(c) => assert!(defaults.bindings().any(|b| b == (c, app_cmd))),
+                None => assert!(!defaults.bindings().any(|(_, c)| c == app_cmd)),
+            }
+
+            let overridden =
+                validate_keybindings(&raw(vec![(id, vec![binding(&["ctrl", "alt"], "j")])]))
+                    .unwrap();
+            assert!(overridden.bindings().any(|b| {
+                b == (
+                    KeyChord::new(
+                        Key::Character('j'),
+                        Modifiers {
+                            ctrl: true,
+                            alt: true,
+                            ..Modifiers::default()
+                        },
+                    ),
+                    app_cmd,
+                )
+            }));
+        }
+
+        let make_snap = |pane_count, maximized| crate::tab_manager::TabSnapshot {
+            id: crate::tab_manager::TabId(1),
+            group_id: None,
+            binding: crate::tab_manager::PaneBinding {
+                workspace: crate::tab_manager::TabId(1),
+                pane: crate::tab_manager::PaneId(1),
+                session: crate::tab_manager::SessionId(1),
+            },
+            title: "pwsh".to_owned(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            unread: false,
+            draw_id: harbor_widget::scene::primitive::ExternalDrawId::new(1),
+            active: true,
+            pane_count,
+            maximized,
+            broadcast_input: false,
+        };
+        let ctx = CommandContext::default();
+        for cmd in [
+            PaneCommand::FocusLeft,
+            PaneCommand::FocusRight,
+            PaneCommand::FocusUp,
+            PaneCommand::FocusDown,
+            PaneCommand::ResizeLeft,
+            PaneCommand::ResizeRight,
+            PaneCommand::ResizeUp,
+            PaneCommand::ResizeDown,
+            PaneCommand::ToggleBroadcastInput,
+        ] {
+            let app_cmd = AppCommand::Pane(cmd);
+            assert!(command_availability(app_cmd, &[], ctx).is_err());
+            assert!(command_availability(app_cmd, &[make_snap(1, false)], ctx).is_err());
+            assert!(command_availability(app_cmd, &[make_snap(2, true)], ctx).is_err());
+            assert_eq!(
+                command_availability(app_cmd, &[make_snap(2, false)], ctx),
+                Ok(())
+            );
+        }
     }
 }

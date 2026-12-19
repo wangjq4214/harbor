@@ -81,9 +81,17 @@ impl TabManager {
             }
             PaneCommand::Maximize => self.maximize_pane(binding),
             PaneCommand::Close => self.close_pane(binding),
-            PaneCommand::SplitHorizontal | PaneCommand::SplitVertical => {
-                TabActionOutcome::default()
-            }
+            PaneCommand::SplitHorizontal
+            | PaneCommand::SplitVertical
+            | PaneCommand::FocusLeft
+            | PaneCommand::FocusRight
+            | PaneCommand::FocusUp
+            | PaneCommand::FocusDown
+            | PaneCommand::ResizeLeft
+            | PaneCommand::ResizeRight
+            | PaneCommand::ResizeUp
+            | PaneCommand::ResizeDown
+            | PaneCommand::ToggleBroadcastInput => TabActionOutcome::default(),
         }
     }
 

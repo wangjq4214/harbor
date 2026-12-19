@@ -20,11 +20,11 @@ use harbor_terminal::{
 use crate::protocol::{
     CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
     DirtyCellRunDto, GroupActionDto, GroupIdDto, HandshakeOutcome, HostEffectDto,
-    ImagePlacementDescriptorDto, PaneActionDto, PaneGeometryDto, PaneIdDto, PaneNodeDto,
-    PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, QuickSaveDraftDto, RailItemDto,
-    ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto,
-    SessionSnapshotDto, SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto,
-    TerminalProjectionDto, WorkspaceTopologyDto,
+    ImagePlacementDescriptorDto, PaneActionDto, PaneDirectionDto, PaneGeometryDto, PaneIdDto,
+    PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, QuickSaveDraftDto,
+    RailItemDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto,
+    SessionIdDto, SessionSnapshotDto, SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto,
+    TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
 
@@ -623,6 +623,7 @@ impl_struct_codec!(TabSummaryDto {
     unread: bool,
     working_directory: Option<String>,
     command_status: Option<CommandStatusDto>,
+    broadcast_input: bool,
     tree: PaneNodeDto,
 });
 
@@ -980,6 +981,18 @@ impl_enum_codec!(GroupActionDto, "GroupActionDto" {
     6 => CreateFromTabs { dragged_tab: TabIdDto, target_tab: TabIdDto },
 });
 
+impl_enum_codec!(SplitBranchDto, "SplitBranchDto" {
+    0 => First,
+    1 => Second,
+});
+
+impl_enum_codec!(PaneDirectionDto, "PaneDirectionDto" {
+    0 => Left,
+    1 => Right,
+    2 => Up,
+    3 => Down,
+});
+
 impl_enum_codec!(PaneActionDto, "PaneActionDto" {
     0 => SplitHorizontal,
     1 => SplitVertical,
@@ -987,6 +1000,10 @@ impl_enum_codec!(PaneActionDto, "PaneActionDto" {
     3 => Next,
     4 => Previous,
     5 => Maximize,
+    6 => FocusDirection(PaneDirectionDto),
+    7 => ResizeDirection(PaneDirectionDto),
+    8 => SetSplitRatio { path: Vec<SplitBranchDto>, ratio: f32 },
+    9 => ToggleBroadcastInput,
 });
 
 impl_enum_codec!(ScrollActionDto, "ScrollActionDto" {

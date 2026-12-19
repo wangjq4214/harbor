@@ -153,6 +153,8 @@ pub struct TabSummaryDto {
     pub unread: bool,
     pub working_directory: Option<String>,
     pub command_status: Option<CommandStatusDto>,
+    /// Whether input is broadcast across all panes in this tab.
+    pub broadcast_input: bool,
     pub tree: PaneNodeDto,
 }
 
@@ -605,8 +607,24 @@ pub enum GroupActionDto {
     },
 }
 
-/// Pane control actions sent by the frontend.
+/// Branch selector along a path in `PaneNodeDto`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SplitBranchDto {
+    First,
+    Second,
+}
+
+/// Cardinal direction for spatial pane focus and divider resizing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaneDirectionDto {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Pane control actions sent by the frontend.
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaneActionDto {
     SplitHorizontal,
     SplitVertical,
@@ -614,6 +632,13 @@ pub enum PaneActionDto {
     Next,
     Previous,
     Maximize,
+    FocusDirection(PaneDirectionDto),
+    ResizeDirection(PaneDirectionDto),
+    SetSplitRatio {
+        path: Vec<SplitBranchDto>,
+        ratio: f32,
+    },
+    ToggleBroadcastInput,
 }
 
 /// Scrollback commands sent by the frontend.

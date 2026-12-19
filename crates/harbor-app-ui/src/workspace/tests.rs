@@ -56,6 +56,9 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
         shell_integration: None,
         command_status: None,
         active,
+        pane_count: 1,
+        maximized: false,
+        broadcast_input: false,
     }
 }
 

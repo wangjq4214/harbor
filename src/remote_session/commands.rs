@@ -159,6 +159,15 @@ impl RemoteSessionCoordinator {
                             .send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
                     }
                     PaneCommand::Focus(_) => {}
+                    PaneCommand::FocusLeft
+                    | PaneCommand::FocusRight
+                    | PaneCommand::FocusUp
+                    | PaneCommand::FocusDown
+                    | PaneCommand::ResizeLeft
+                    | PaneCommand::ResizeRight
+                    | PaneCommand::ResizeUp
+                    | PaneCommand::ResizeDown
+                    | PaneCommand::ToggleBroadcastInput => {}
                 },
                 AppCommand::Group(cmd) => match cmd {
                     TabGroupCommand::OpenCreateEditor => {

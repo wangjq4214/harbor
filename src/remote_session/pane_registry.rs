@@ -447,7 +447,8 @@ impl RemotePaneRegistry {
                 active_layout =
                     build_pane_layout(TabId(tab.id.0), &tab.tree, tab.maximized_pane, &self.panes);
             }
-            for sid in collect_tree_sessions(&tab.tree) {
+            let tree_sessions = collect_tree_sessions(&tab.tree);
+            for sid in &tree_sessions {
                 live_sessions.push(SessionId(sid.0));
             }
             snapshots.push(TabSnapshot {
@@ -461,6 +462,9 @@ impl RemotePaneRegistry {
                 unread: tab.unread,
                 draw_id,
                 active,
+                pane_count: tree_sessions.len(),
+                maximized: tab.maximized_pane.is_some(),
+                broadcast_input: tab.broadcast_input,
             });
         }
 

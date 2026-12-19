@@ -609,6 +609,9 @@ mod tests {
             unread: false,
             draw_id: ExternalDrawId::new(id),
             active: id == 1,
+            pane_count: 1,
+            maximized: false,
+            broadcast_input: false,
         }
     }
 
