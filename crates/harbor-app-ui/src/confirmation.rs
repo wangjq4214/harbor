@@ -479,7 +479,7 @@ mod tests {
             );
             assert!(
                 delta.added.iter().chain(&delta.modified).any(|item| {
-                    matches!(item.primitive, Primitive::RoundedBorder { rect, .. } if rect == frame_rect)
+                    matches!(item.primitive, Primitive::Border { rect, .. } if rect == frame_rect)
                 }),
                 "preview must render inside an inset rounded border"
             );

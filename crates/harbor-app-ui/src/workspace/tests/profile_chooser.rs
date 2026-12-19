@@ -411,8 +411,7 @@ fn profile_input_is_flanked_by_search_style_icons_with_shared_confirm_semantics(
             .chain(&delta.modified)
             .any(|item| matches!(
                 item.primitive,
-                Primitive::Quad { rect, color, .. }
-                | Primitive::RoundedQuad { rect, color, .. }
+                Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
                     if rect == confirm && color.a == 0.12
             )),
         "same glass feedback as search buttons"
@@ -569,8 +568,7 @@ fn profile_input_controls_share_edges_across_text_metrics_without_a_header() {
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::Quad { rect, color, .. }
-                    | Primitive::RoundedQuad { rect, color, .. }
+                    Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
                         if rect == back && color.a == 0.12
                 )),
             "visible button glass must fill its entire height at {line_height}dp"

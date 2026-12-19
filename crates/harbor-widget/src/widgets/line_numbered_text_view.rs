@@ -153,29 +153,25 @@ impl LineNumberedTextView {
                 let text_x = row_rect.min.x + gutter_w + TEXT_LEFT_GAP;
                 let mut prims = Vec::with_capacity(3);
                 if index % 2 == 1 && row_tint.a > 0.0 {
-                    prims.push(Primitive::Quad {
-                        rect: row_rect,
-                        color: row_tint,
-                        corner_radius: 0.0,
-                    });
+                    prims.push(Primitive::quad(row_rect, row_tint, 0.0));
                 }
                 if let Some(line_number) = row.line_number {
                     let label = line_number.to_string();
                     let label_width = this.text_width(&label, metrics);
                     let num_x = (row_rect.min.x + gutter_w - GUTTER_RIGHT_PADDING - label_width)
                         .max(row_rect.min.x + 2.0);
-                    prims.push(Primitive::Text {
-                        text: Arc::from(label),
-                        origin: Point::new(num_x, row_rect.min.y + ROW_VERTICAL_PADDING),
-                        color: gutter_color,
-                    });
+                    prims.push(Primitive::text(
+                        label,
+                        Point::new(num_x, row_rect.min.y + ROW_VERTICAL_PADDING),
+                        gutter_color,
+                    ));
                 }
                 if !row.text.is_empty() {
-                    prims.push(Primitive::Text {
-                        text: Arc::from(row.text.as_str()),
-                        origin: Point::new(text_x, row_rect.min.y + ROW_VERTICAL_PADDING),
-                        color: text_color,
-                    });
+                    prims.push(Primitive::text(
+                        row.text.as_str(),
+                        Point::new(text_x, row_rect.min.y + ROW_VERTICAL_PADDING),
+                        text_color,
+                    ));
                 }
                 prims
             },
@@ -190,14 +186,14 @@ impl LineNumberedTextView {
                 return Vec::new();
             }
             let gutter_w = before_self.gutter_width(metrics);
-            vec![Primitive::Quad {
-                rect: Rect::from_min_size(
+            vec![Primitive::quad(
+                Rect::from_min_size(
                     Point::new(rect.min.x + gutter_w, rect.min.y),
                     Size::new(1.0, rect.size().height),
                 ),
-                color: gutter_divider,
-                corner_radius: 0.0,
-            }]
+                gutter_divider,
+                0.0,
+            )]
         })
     }
 }
@@ -276,7 +272,7 @@ mod tests {
         assert_eq!(gutter_nums, vec!["1", "2"]);
         assert!(prims.iter().any(|p| matches!(
             p,
-            Primitive::Quad { color, .. } if *color == Color::RED
+            Primitive::Quad { paint: crate::Paint::Solid(color), .. } if *color == Color::RED
         )));
 
         // Re-prepare with wider glyphs: cache must invalidate and wrap into more rows.

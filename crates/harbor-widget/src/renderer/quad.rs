@@ -318,7 +318,7 @@ impl GradientPaint {
     fn for_primitive(primitive: &Primitive) -> Self {
         let mut data = Self::zeroed();
         let paint = match primitive {
-            Primitive::PaintedQuad { paint, .. } | Primitive::PaintedBorder { paint, .. } => paint,
+            Primitive::Quad { paint, .. } | Primitive::Border { paint, .. } => paint,
             _ => return data,
         };
         if let crate::Paint::LinearGradient(gradient) = paint {
@@ -988,22 +988,6 @@ impl QuadRenderer {
             }
             Primitive::Quad {
                 rect,
-                color,
-                corner_radius,
-            } => QuadSpec::from_rect(*rect, *color, [*corner_radius; 4], 0.0, MODE_SOLID),
-            Primitive::Border {
-                rect,
-                width,
-                color,
-                corner_radius,
-            } => QuadSpec::from_rect(*rect, *color, [*corner_radius; 4], *width, MODE_SOLID),
-            Primitive::RoundedQuad {
-                rect,
-                color,
-                corner_radii,
-            } => QuadSpec::from_rect(*rect, *color, *corner_radii, 0.0, MODE_SOLID),
-            Primitive::PaintedQuad {
-                rect,
                 paint,
                 corner_radii,
             } => QuadSpec::from_rect(
@@ -1013,7 +997,7 @@ impl QuadRenderer {
                 0.0,
                 paint_mode(paint),
             ),
-            Primitive::PaintedBorder {
+            Primitive::Border {
                 rect,
                 width,
                 paint,
@@ -1025,12 +1009,6 @@ impl QuadRenderer {
                 *width,
                 paint_mode(paint),
             ),
-            Primitive::RoundedBorder {
-                rect,
-                width,
-                color,
-                corner_radii,
-            } => QuadSpec::from_rect(*rect, *color, *corner_radii, *width, MODE_SOLID),
             Primitive::OuterShadow {
                 rect,
                 shape_rect,

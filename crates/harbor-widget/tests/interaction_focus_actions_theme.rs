@@ -677,12 +677,12 @@ fn theme_provider_overrides_button_primitives() {
         matches!(
             item.primitive,
             Primitive::Quad {
-                color: Color {
+                paint: harbor_widget::Paint::Solid(Color {
                     r: 1.0,
                     g: 0.0,
                     b: 0.0,
                     a: 1.0
-                },
+                }),
                 ..
             }
         )
@@ -738,12 +738,12 @@ fn signal_theme_changes_update_visuals_once_then_return_to_idle() {
             matches!(
                 item.primitive,
                 Primitive::Quad {
-                    color: Color {
+                    paint: harbor_widget::Paint::Solid(Color {
                         r: 1.0,
                         g: 0.0,
                         b: 0.0,
                         a: 1.0
-                    },
+                    }),
                     ..
                 }
             )

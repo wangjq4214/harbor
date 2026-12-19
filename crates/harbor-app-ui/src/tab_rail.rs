@@ -567,14 +567,14 @@ fn rail_drag_listener(
             let max_x = (rect.max.x - 6.0).max(min_x);
             let min_y = (y - 1.0).max(rect.min.y);
             let max_y = (y + 1.0).min(rect.max.y).max(min_y);
-            vec![Primitive::Quad {
-                rect: Rect {
+            vec![Primitive::quad(
+                Rect {
                     min: Point::new(min_x, min_y),
                     max: Point::new(max_x, max_y),
                 },
-                color: accent_color,
-                corner_radius: 1.0,
-            }]
+                accent_color,
+                1.0,
+            )]
         })
 }
 

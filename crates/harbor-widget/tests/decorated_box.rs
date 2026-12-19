@@ -82,7 +82,7 @@ fn gradient_paints_preserve_decoration_order_geometry_and_child_clipping() {
         delta.added[0].primitive,
         Primitive::OuterShadow { .. }
     ));
-    let Primitive::PaintedQuad {
+    let Primitive::Quad {
         rect,
         paint,
         corner_radii,
@@ -99,14 +99,14 @@ fn gradient_paints_preserve_decoration_order_geometry_and_child_clipping() {
     assert!(matches!(
         delta.added[2].primitive,
         Primitive::Quad {
-            color: Color::GREEN,
+            paint: harbor_widget::Paint::Solid(Color::GREEN),
             ..
         }
     ));
     assert_eq!(delta.added[2].clips.len(), 1);
     assert!(delta.added[1].clips.is_empty() && delta.added[3].clips.is_empty());
     assert!(
-        matches!(delta.added[3].primitive, Primitive::PaintedBorder { paint, corner_radii, width: 1.0, .. }
+        matches!(delta.added[3].primitive, Primitive::Border { paint, corner_radii, width: 1.0, .. }
         if paint == brush && corner_radii == [8.0, 4.0, 2.0, 6.0])
     );
 }
@@ -131,8 +131,8 @@ fn gradient_fill_builders_replace_one_fill_and_keep_solid_api_behavior() {
     assert_eq!(solid.paint(), Some(Color::BLUE.into()));
     assert!(matches!(
         update_decoration(solid).added[0].primitive,
-        Primitive::RoundedQuad {
-            color: Color::BLUE,
+        Primitive::Quad {
+            paint: harbor_widget::Paint::Solid(Color::BLUE),
             ..
         }
     ));
@@ -210,13 +210,10 @@ fn changing_between_solid_and_gradient_preserves_fill_and_border_scene_slots() {
         first.iter().map(|i| i.id).collect::<Vec<_>>(),
         second.added.iter().map(|i| i.id).collect::<Vec<_>>()
     );
-    assert!(matches!(
-        second.added[0].primitive,
-        Primitive::PaintedQuad { .. }
-    ));
+    assert!(matches!(second.added[0].primitive, Primitive::Quad { .. }));
     assert!(matches!(
         second.added[1].primitive,
-        Primitive::PaintedBorder { .. }
+        Primitive::Border { .. }
     ));
     let steady = runtime.update(Instant::now());
     assert!(!steady.request_redraw && steady.control_flow.is_none());
@@ -279,8 +276,8 @@ fn shadows_precede_fill_and_apply_offset_spread_blur_and_shape_radii() {
     ));
     assert!(matches!(
         delta.added[2].primitive,
-        Primitive::RoundedQuad {
-            color: Color::GREEN,
+        Primitive::Quad {
+            paint: harbor_widget::Paint::Solid(Color::GREEN),
             ..
         }
     ));
@@ -339,10 +336,7 @@ fn shadows_omit_transparent_and_collapsed_shapes_without_affecting_layout() {
     let delta = update_decoration(decoration);
 
     assert_eq!(delta.added.len(), 1);
-    assert!(matches!(
-        delta.added[0].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
+    assert!(matches!(delta.added[0].primitive, Primitive::Quad { .. }));
 }
 
 #[test]
@@ -370,8 +364,8 @@ fn visible_shadows_keep_relative_order_when_transparent_entries_are_omitted() {
     ));
     assert!(matches!(
         delta.added[1].primitive,
-        Primitive::RoundedQuad {
-            color: Color::GREEN,
+        Primitive::Quad {
+            paint: harbor_widget::Paint::Solid(Color::GREEN),
             ..
         }
     ));
@@ -547,8 +541,8 @@ fn filtered_shadow_preserves_later_shadow_and_fill_scene_identities() {
     ));
     assert!(matches!(
         pending.added[1].primitive,
-        Primitive::RoundedQuad {
-            color: Color::GREEN,
+        Primitive::Quad {
+            paint: harbor_widget::Paint::Solid(Color::GREEN),
             ..
         }
     ));
@@ -654,11 +648,11 @@ fn retained_shadow_changes_modify_its_stable_scene_item() {
     };
     let unrelated = SceneItem {
         id: 0,
-        primitive: Primitive::Quad {
-            rect: Rect::from_min_size(Point::new(30.0, 0.0), Size::new(4.0, 4.0)),
-            color: Color::GREEN,
-            corner_radius: 0.0,
-        },
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::new(30.0, 0.0), Size::new(4.0, 4.0)),
+            Color::GREEN,
+            0.0,
+        ),
         clips: Vec::new(),
         paint_order: 1,
     };
@@ -690,14 +684,8 @@ fn paints_fill_before_border_after_and_preserves_child_layout() {
     let delta = update_decoration(decoration);
 
     assert_eq!(delta.added.len(), 2);
-    assert!(matches!(
-        delta.added[0].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
-    assert!(matches!(
-        delta.added[1].primitive,
-        Primitive::RoundedBorder { .. }
-    ));
+    assert!(matches!(delta.added[0].primitive, Primitive::Quad { .. }));
+    assert!(matches!(delta.added[1].primitive, Primitive::Border { .. }));
     assert_eq!(delta.added[0].paint_order, 0);
     assert_eq!(delta.added[1].paint_order, 1);
 }
@@ -713,11 +701,11 @@ fn resolves_asymmetric_radii_once_for_fill_and_border() {
     let delta = update_decoration(decoration);
 
     let fill = match &delta.added[0].primitive {
-        Primitive::RoundedQuad { corner_radii, .. } => *corner_radii,
+        Primitive::Quad { corner_radii, .. } => *corner_radii,
         primitive => panic!("expected rounded fill, got {primitive:?}"),
     };
     let border = match &delta.added[1].primitive {
-        Primitive::RoundedBorder { corner_radii, .. } => *corner_radii,
+        Primitive::Border { corner_radii, .. } => *corner_radii,
         primitive => panic!("expected rounded border, got {primitive:?}"),
     };
     assert_eq!(fill, [8.0, 4.0, 2.0, 6.0]);
@@ -761,11 +749,11 @@ fn retained_scene_modifies_geometry_without_replacing_identity() {
     let mut graph = SceneGraph::new();
     let first = SceneItem {
         id: 0,
-        primitive: Primitive::RoundedQuad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(20.0, 10.0)),
-            color: Color::RED,
-            corner_radii: [2.0; 4],
-        },
+        primitive: Primitive::rounded_quad(
+            Rect::from_min_size(Point::ZERO, Size::new(20.0, 10.0)),
+            Color::RED,
+            [2.0; 4],
+        ),
         clips: Vec::new(),
         paint_order: 0,
     };
@@ -773,11 +761,11 @@ fn retained_scene_modifies_geometry_without_replacing_identity() {
     let id = first_delta.added[0].id;
     let second = SceneItem {
         id,
-        primitive: Primitive::RoundedQuad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(30.0, 10.0)),
-            color: Color::RED,
-            corner_radii: [2.0; 4],
-        },
+        primitive: Primitive::rounded_quad(
+            Rect::from_min_size(Point::ZERO, Size::new(30.0, 10.0)),
+            Color::RED,
+            [2.0; 4],
+        ),
         clips: Vec::new(),
         paint_order: 0,
     };
@@ -804,18 +792,18 @@ fn fractional_viewport_keeps_logical_geometry_scale_aware() {
 fn legacy_scalar_primitives_remain_distinct_from_decorated_geometry() {
     let item = SceneItem {
         id: 1,
-        primitive: Primitive::Quad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(10.0, 10.0)),
-            color: Color::WHITE,
-            corner_radius: 3.0,
-        },
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::ZERO, Size::new(10.0, 10.0)),
+            Color::WHITE,
+            3.0,
+        ),
         clips: Vec::new(),
         paint_order: 0,
     };
     assert!(matches!(
         item.primitive,
         Primitive::Quad {
-            corner_radius: 3.0,
+            corner_radii: [3.0, 3.0, 3.0, 3.0],
             ..
         }
     ));
@@ -855,7 +843,7 @@ fn should_keep_only_the_last_staged_child_and_preserve_its_layout() {
     assert!(matches!(
         delta.added[0].primitive,
         Primitive::Quad {
-            color: Color::BLUE,
+            paint: harbor_widget::Paint::Solid(Color::BLUE),
             ..
         }
     ));
@@ -888,7 +876,7 @@ fn should_normalize_oversized_corner_radii_against_the_allocated_box() {
     let delta = update_decoration(decoration);
 
     // Assert
-    let Primitive::RoundedQuad {
+    let Primitive::Quad {
         corner_radii, rect, ..
     } = &delta.added[0].primitive
     else {
@@ -969,21 +957,15 @@ fn should_leave_shadow_fill_and_border_unclipped_when_child_clip_is_active() {
         delta.added[0].primitive,
         Primitive::OuterShadow { .. }
     ));
-    assert!(matches!(
-        delta.added[1].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
+    assert!(matches!(delta.added[1].primitive, Primitive::Quad { .. }));
     assert!(matches!(
         delta.added[2].primitive,
         Primitive::Quad {
-            color: Color::RED,
+            paint: harbor_widget::Paint::Solid(Color::RED),
             ..
         }
     ));
-    assert!(matches!(
-        delta.added[3].primitive,
-        Primitive::RoundedBorder { .. }
-    ));
+    assert!(matches!(delta.added[3].primitive, Primitive::Border { .. }));
     assert!(delta.added[0].clips.is_empty());
     assert!(delta.added[1].clips.is_empty());
     assert_eq!(delta.added[2].clips.len(), 1);
@@ -1018,7 +1000,7 @@ fn should_accumulate_clips_outer_to_inner_when_decorated_boxes_are_nested() {
             matches!(
                 item.primitive,
                 Primitive::Quad {
-                    color: Color::RED,
+                    paint: harbor_widget::Paint::Solid(Color::RED),
                     ..
                 }
             )
@@ -1148,18 +1130,12 @@ fn should_keep_wrapper_unclipped_when_external_surface_child_receives_clip() {
         delta.added[0].primitive,
         Primitive::OuterShadow { .. }
     ));
-    assert!(matches!(
-        delta.added[1].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
+    assert!(matches!(delta.added[1].primitive, Primitive::Quad { .. }));
     assert!(matches!(
         delta.added[2].primitive,
         Primitive::External { .. }
     ));
-    assert!(matches!(
-        delta.added[3].primitive,
-        Primitive::RoundedBorder { .. }
-    ));
+    assert!(matches!(delta.added[3].primitive, Primitive::Border { .. }));
     assert!(delta.added[0].clips.is_empty());
     assert!(delta.added[1].clips.is_empty());
     assert_eq!(delta.added[2].clips.len(), 1);

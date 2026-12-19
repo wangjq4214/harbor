@@ -138,7 +138,7 @@ fn every_optional_and_detail_rgba_channel_is_finite_only() {
     runtime.update(Instant::now());
     let items = &runtime.pending_delta().unwrap().added;
     assert!(items.iter().any(
-        |item| matches!(item.primitive, Primitive::Quad { color: actual, .. } if actual == color)
+        |item| matches!(item.primitive, Primitive::Quad { paint: harbor_widget::Paint::Solid(actual), .. } if actual == color)
     ));
     for text in ["title", "detail"] {
         assert!(items.iter().any(|item| matches!(&item.primitive, Primitive::Text { text: actual, color: actual_color, .. } if actual.as_ref() == text && *actual_color == color)));
@@ -172,7 +172,7 @@ fn card_rect(runtime: &Runtime) -> Rect {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                color: Color::RED,
+                paint: harbor_widget::Paint::Solid(Color::RED),
                 ..
             } => Some(rect),
             _ => None,

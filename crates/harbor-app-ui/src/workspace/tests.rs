@@ -187,12 +187,12 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
     items
         .iter()
         .filter_map(|item| match item.primitive {
-            Primitive::BackdropMaterial {
+            Primitive::Backdrop {
                 rect,
                 sigma: 2.0,
                 refraction,
                 corner_radii,
-                ..
+                material: Some(_),
             } if rect.size() == harbor_widget::layout::Size::new(32.0, 32.0) => {
                 assert_eq!(refraction.width(), 6.0);
                 assert_eq!(refraction.displacement(), 2.0);
@@ -202,12 +202,7 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
                     .find_map(|item| match item.primitive {
                         Primitive::Quad {
                             rect: surface,
-                            color,
-                            ..
-                        }
-                        | Primitive::RoundedQuad {
-                            rect: surface,
-                            color,
+                            paint: harbor_widget::Paint::Solid(color),
                             ..
                         } if surface == rect && color.a > 0.0 => Some(color.a),
                         _ => None,
@@ -416,11 +411,15 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
         .join(" ");
     assert!(texts.contains("Broadcast"));
 
-    let has_backdrop_material = delta
-        .added
-        .iter()
-        .chain(&delta.modified)
-        .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. }));
+    let has_backdrop_material = delta.added.iter().chain(&delta.modified).any(|item| {
+        matches!(
+            item.primitive,
+            Primitive::Backdrop {
+                material: Some(_),
+                ..
+            }
+        )
+    });
     assert!(
         has_backdrop_material,
         "expected BackdropMaterial primitive for glass broadcast pill"
@@ -447,7 +446,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     let has_warning_border = delta.added.iter().chain(&delta.modified).any(|item| {
         matches!(
             item.primitive,
-            Primitive::RoundedBorder { color, width, .. }
+            Primitive::Border { paint: harbor_widget::Paint::Solid(color), width, .. }
                 if width >= 1.0
                     && (color.r - warning.r).abs() < 1e-4
                     && (color.g - warning.g).abs() < 1e-4

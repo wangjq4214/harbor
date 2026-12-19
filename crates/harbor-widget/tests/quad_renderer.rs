@@ -155,11 +155,11 @@ fn read_texture_sized(
 fn make_quad_item(id: u64, order: u32, x: f32, y: f32, w: f32, h: f32) -> SceneItem {
     SceneItem {
         id,
-        primitive: Primitive::Quad {
-            rect: Rect::from_min_size(Point::new(x, y), Size::new(w, h)),
-            color: Color::RED,
-            corner_radius: 0.0,
-        },
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::new(x, y), Size::new(w, h)),
+            Color::RED,
+            0.0,
+        ),
         clips: Vec::new(),
         paint_order: order,
     }

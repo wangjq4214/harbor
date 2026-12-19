@@ -26,9 +26,9 @@ fn palette_results_leave_a_stable_gutter_outside_row_surfaces() {
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect,
-                    color,
-                    corner_radius: 3.0,
-                } if color.a == 0.06 => Some(rect),
+                    paint: harbor_widget::Paint::Solid(color),
+                    corner_radii: [r, ..],
+                } if r == 3.0 && color.a == 0.06 => Some(rect),
                 _ => None,
             })
             .expect("hover expands the scrollbar track");

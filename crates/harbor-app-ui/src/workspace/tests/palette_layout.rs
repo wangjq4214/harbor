@@ -93,16 +93,20 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::BackdropMaterial { rect, .. } => Some(rect),
+                Primitive::Backdrop {
+                    rect,
+                    material: Some(_),
+                    ..
+                } => Some(rect),
                 _ => None,
             })
             .unwrap();
         let selection = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::RoundedQuad {
+                Primitive::Quad {
                     rect,
-                    color,
+                    paint: harbor_widget::Paint::Solid(color),
                     corner_radii,
                 } if corner_radii == [12.0; 4] && color.a > 0.0 => {
                     assert!(color.a <= 0.15, "selection must reveal the glass below it");
@@ -113,7 +117,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
             .expect("selected command has a translucent highlight");
         assert!(
             items.iter().any(|item| matches!(item.primitive,
-            Primitive::BackdropMaterial { rect, corner_radii, .. }
+            Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
                 if rect == selection && corner_radii == [12.0; 4])),
             "selection uses real rounded liquid glass, not only a translucent fill"
         );
@@ -123,7 +127,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
         let caps: Vec<_> = items
             .iter()
             .filter(|item| {
-                let Primitive::RoundedBorder { rect, .. } = item.primitive else {
+                let Primitive::Border { rect, .. } = item.primitive else {
                     return false;
                 };
                 item.clips.iter().all(|clip| {
@@ -132,7 +136,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
                 })
             })
             .filter_map(|item| match item.primitive {
-                Primitive::RoundedBorder {
+                Primitive::Border {
                     rect,
                     width: 1.0,
                     corner_radii,
@@ -213,11 +217,11 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::BackdropMaterial {
+                Primitive::Backdrop {
                     rect,
                     sigma,
                     refraction,
-                    material,
+                    material: Some(material),
                     corner_radii,
                 } => {
                     assert_eq!(Some(material), shared.material);
@@ -234,14 +238,14 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
             620.0_f32.min(width as f32 / scale - 24.0)
         );
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::PaintedQuad { rect, paint, .. }
+            Primitive::Quad { rect, paint, .. }
                 if rect == panel && paint == shared.panel_fill)));
         let editor = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::RoundedQuad {
+                Primitive::Quad {
                     rect,
-                    color,
+                    paint: harbor_widget::Paint::Solid(color),
                     corner_radii,
                 } if corner_radii == [7.0; 4] && color == palette.input_fill => Some(rect),
                 _ => None,
@@ -253,7 +257,7 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
         assert!(editor.max.x <= panel.max.x - 8.0);
         assert!(editor.size().width > 0.0);
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedBorder { rect, color, width: 1.0, corner_radii }
+            Primitive::Border { rect, paint: harbor_widget::Paint::Solid(color), width: 1.0, corner_radii }
                 if rect == editor && color == palette.input_border.unwrap().color()
                     && corner_radii == [7.0; 4])));
         assert!(painted(&runtime).contains("Type a command label or ID"));

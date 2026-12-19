@@ -446,14 +446,14 @@ fn custom_content_preserves_full_surface_capture_nested_first_refusal_and_focus_
         .iter()
         .find(|item| {
             matches!(item.primitive,
-        Primitive::Border { color, .. } if color == Theme::default().button.focus_ring)
+        Primitive::Border { paint: harbor_widget::Paint::Solid(color), .. } if color == Theme::default().button.focus_ring)
         })
         .unwrap();
     assert!(
         items
             .iter()
             .filter(|item| !matches!(item.primitive,
-        Primitive::Border { color, .. } if color == Theme::default().button.focus_ring))
+        Primitive::Border { paint: harbor_widget::Paint::Solid(color), .. } if color == Theme::default().button.focus_ring))
             .all(|item| item.paint_order < ring.paint_order),
         "focus ring paints above descendants"
     );

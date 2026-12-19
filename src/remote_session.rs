@@ -318,13 +318,6 @@ impl RemoteSessionCoordinator {
                         merge_wait(&mut wait, eff.wait);
                     }
                 }
-                HostEffectDto::RequestClipboardRead { request_id } => {
-                    let text = arboard::Clipboard::new()
-                        .and_then(|mut clipboard| clipboard.get_text())
-                        .ok();
-                    self.ipc
-                        .send(&ClientMessage::ClipboardReadResponse { request_id, text });
-                }
                 HostEffectDto::OpenHyperlink(uri) => {
                     if let Err(err) = crate::hyperlink::open(&uri) {
                         tracing::warn!(%err, uri, "failed to open hyperlink");
@@ -393,17 +386,15 @@ impl RemoteSessionCoordinator {
                 session_id,
                 image_id,
                 image_revision,
-                width,
-                height,
-                rgba,
+                image,
             } => {
                 if self.panes.apply_image_data(
                     session_id,
                     image_id,
                     image_revision,
-                    width,
-                    height,
-                    rgba,
+                    image.width,
+                    image.height,
+                    image.rgba,
                 ) {
                     merge_wait(
                         &mut wait,

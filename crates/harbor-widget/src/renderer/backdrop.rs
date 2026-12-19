@@ -38,30 +38,13 @@ struct Region {
 impl Region {
     fn new(item: &SceneItem, viewport: &Viewport) -> Option<Self> {
         let (rect, sigma, corner_radii, refraction, material) = match item.primitive {
-            Primitive::BackdropBlur {
-                rect,
-                sigma,
-                corner_radii,
-            } => (
-                rect,
-                sigma,
-                corner_radii,
-                crate::EdgeRefraction::default(),
-                None,
-            ),
-            Primitive::BackdropRefract {
-                rect,
-                sigma,
-                corner_radii,
-                refraction,
-            } => (rect, sigma, corner_radii, refraction, None),
-            Primitive::BackdropMaterial {
+            Primitive::Backdrop {
                 rect,
                 sigma,
                 corner_radii,
                 refraction,
                 material,
-            } => (rect, sigma, corner_radii, refraction, Some(material)),
+            } => (rect, sigma, corner_radii, refraction, material),
             _ => return None,
         };
         if !viewport.is_drawable()
@@ -610,12 +593,12 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
-            primitive: Primitive::BackdropMaterial {
-                rect: Rect::from_min_size(Point::new(100.0, 100.0), Size::new(20.0, 10.0)),
-                sigma: 2.0,
-                corner_radii: [2.0; 4],
-                refraction: crate::EdgeRefraction::new(64.0, 4.0).unwrap(),
-                material: crate::BackdropMaterial::new(
+            primitive: Primitive::backdrop_material(
+                Rect::from_min_size(Point::new(100.0, 100.0), Size::new(20.0, 10.0)),
+                2.0,
+                [2.0; 4],
+                crate::EdgeRefraction::new(64.0, 4.0).unwrap(),
+                crate::BackdropMaterial::new(
                     10.0,
                     -0.3,
                     crate::BackdropTone {
@@ -630,7 +613,7 @@ mod tests {
                     },
                 )
                 .unwrap(),
-            },
+            ),
         };
         for scale in [1.0, 1.5, 2.0] {
             let r = Region::new(&item, &Viewport::new(400, 400, scale)).unwrap();
@@ -649,12 +632,12 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
-            primitive: Primitive::BackdropMaterial {
-                rect: Rect::from_min_size(Point::new(200.0, 200.0), Size::new(200.0, 200.0)),
-                sigma: 64.0,
-                corner_radii: [12.0; 4],
-                refraction: crate::EdgeRefraction::new(f32::MAX, f32::MAX).unwrap(),
-                material: crate::BackdropMaterial::new(
+            primitive: Primitive::backdrop_material(
+                Rect::from_min_size(Point::new(200.0, 200.0), Size::new(200.0, 200.0)),
+                64.0,
+                [12.0; 4],
+                crate::EdgeRefraction::new(f32::MAX, f32::MAX).unwrap(),
+                crate::BackdropMaterial::new(
                     f32::MAX,
                     -f32::MAX,
                     crate::BackdropTone {
@@ -669,7 +652,7 @@ mod tests {
                     },
                 )
                 .unwrap(),
-            },
+            ),
         };
         for scale in [1.0, 1.5, 2.0] {
             let r = Region::new(&item, &Viewport::new(1000, 1000, scale)).unwrap();
@@ -686,12 +669,12 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
-            primitive: Primitive::BackdropRefract {
-                rect: Rect::from_min_size(Point::new(30.0, 30.0), Size::new(20.0, 10.0)),
-                sigma: 2.0,
-                corner_radii: [2.0; 4],
-                refraction: crate::EdgeRefraction::new(64.0, 4.0).unwrap(),
-            },
+            primitive: Primitive::backdrop_refract(
+                Rect::from_min_size(Point::new(30.0, 30.0), Size::new(20.0, 10.0)),
+                2.0,
+                [2.0; 4],
+                crate::EdgeRefraction::new(64.0, 4.0).unwrap(),
+            ),
         };
         for scale in [1.0, 1.5, 2.0] {
             let region = Region::new(&item, &Viewport::new(200, 200, scale)).unwrap();
@@ -707,11 +690,11 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
-            primitive: Primitive::BackdropBlur {
-                rect: Rect::from_min_size(Point::new(2.0, 4.0), Size::new(20.0, 10.0)),
-                sigma: 3.0,
-                corner_radii: [2.0; 4],
-            },
+            primitive: Primitive::backdrop_blur(
+                Rect::from_min_size(Point::new(2.0, 4.0), Size::new(20.0, 10.0)),
+                3.0,
+                [2.0; 4],
+            ),
         };
         let region = Region::new(&item, &Viewport::new(100, 80, 2.0)).unwrap();
         assert_eq!(
@@ -754,11 +737,11 @@ mod tests {
                 id: 1,
                 paint_order: 0,
                 clips: vec![],
-                primitive: Primitive::BackdropBlur {
-                    rect: Rect::from_min_size(origin, size),
+                primitive: Primitive::backdrop_blur(
+                    Rect::from_min_size(origin, size),
                     sigma,
-                    corner_radii: [0.0; 4],
-                },
+                    [0.0; 4],
+                ),
             };
             assert!(Region::new(&item, &viewport).is_none());
         }

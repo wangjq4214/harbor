@@ -3,7 +3,6 @@ use crate::scene::primitive::{Color, Primitive};
 use crate::text::TextMetrics;
 use crate::view::{AnyView, BuildCx, Component, View};
 use std::cell::RefCell;
-use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A non-interactive label measured with the renderer's glyph advances.
@@ -132,20 +131,7 @@ impl AnyView for TextLabel {
                     rect.min.x,
                     rect.min.y + index as f32 * metrics.line_height * self.scale,
                 );
-                if self.scale == 1.0 {
-                    Primitive::Text {
-                        text: Arc::from(text),
-                        origin,
-                        color: self.color,
-                    }
-                } else {
-                    Primitive::ScaledText {
-                        text: Arc::from(text),
-                        origin,
-                        color: self.color,
-                        scale: self.scale,
-                    }
-                }
+                Primitive::scaled_text(text, origin, self.color, self.scale)
             })
             .collect()
     }

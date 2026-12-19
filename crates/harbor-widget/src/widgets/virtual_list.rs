@@ -213,11 +213,7 @@ mod tests {
                 20.0,
                 move |idx, rect, _| {
                     log.borrow_mut().push(idx);
-                    vec![Primitive::Quad {
-                        rect,
-                        color: Color::WHITE,
-                        corner_radius: 0.0,
-                    }]
+                    vec![Primitive::quad(rect, Color::WHITE, 0.0)]
                 },
             )
             .unwrap()

@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use harbor_config::{
-    AccessibilityOverride, AppearanceMode, AppearanceSettings, Color, Osc52WritePolicy, Palette,
-    RawKeybinding, RawKeybindings,
+    AccessibilityOverride, AppearanceMode, AppearanceSettings, Color, Palette, RawKeybinding,
+    RawKeybindings,
 };
 use harbor_terminal::{
     Terminal, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
@@ -139,7 +139,6 @@ fn client_and_server_messages_round_trip_all_variants() {
             reduced_transparency: AccessibilityOverride::Enabled,
             reduced_motion: AccessibilityOverride::Disabled,
         },
-        osc52_write: Osc52WritePolicy::Confirm,
         raw_keybindings: RawKeybindings {
             entries,
             valid: true,
@@ -163,7 +162,6 @@ fn client_and_server_messages_round_trip_all_variants() {
             focused_pane: PaneIdDto(1),
             maximized_pane: None,
             unread: true,
-            working_directory: Some("D:\\Code\\harbor".to_owned()),
             command_status: Some(CommandStatusDto::Finished(Some(0))),
             broadcast_input: true,
             tree: PaneNodeDto::Split {
@@ -259,10 +257,6 @@ fn client_and_server_messages_round_trip_all_variants() {
             step: Some(SearchStepDto::Next),
         },
         ClientMessage::ReloadConfiguration,
-        ClientMessage::ClipboardReadResponse {
-            request_id: 9,
-            text: Some("clip".to_owned()),
-        },
         ClientMessage::SetBackdropAvailable(true),
         ClientMessage::Ping { seq: 11 },
         ClientMessage::RequestImageData {
@@ -361,7 +355,6 @@ fn client_and_server_messages_round_trip_all_variants() {
             topology: topology.clone(),
             sessions: vec![SessionSnapshotDto {
                 session_id: SessionIdDto(1),
-                title: "pwsh".to_owned(),
                 update_id: 1,
                 projection: proj_dto.clone(),
             }],
@@ -374,7 +367,6 @@ fn client_and_server_messages_round_trip_all_variants() {
             projection: proj_dto,
         },
         ServerMessage::HostEffect(HostEffectDto::SetClipboard("abc".to_owned())),
-        ServerMessage::HostEffect(HostEffectDto::RequestClipboardRead { request_id: 5 }),
         ServerMessage::HostEffect(HostEffectDto::OpenHyperlink(
             "https://example.com".to_owned(),
         )),
@@ -398,9 +390,11 @@ fn client_and_server_messages_round_trip_all_variants() {
             session_id: SessionIdDto(1),
             image_id: 7,
             image_revision: 3,
-            width: 2,
-            height: 1,
-            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            image: RgbaImagePayload {
+                width: 2,
+                height: 1,
+                rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            },
         },
         ServerMessage::TerminalImageEvict {
             session_id: SessionIdDto(1),
@@ -461,7 +455,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 9);
+    assert_eq!(crate::PROTOCOL_VERSION, 10);
 
     for status in [
         CommandStatusDto::Running,
@@ -592,9 +586,11 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         session_id: SessionIdDto(1),
         image_id: 5,
         image_revision: 1,
-        width: 2048,
-        height: 2048,
-        rgba: vec![7; 2048 * 2048 * 4],
+        image: RgbaImagePayload {
+            width: 2048,
+            height: 2048,
+            rgba: vec![7; 2048 * 2048 * 4],
+        },
     };
     let mut bbuf = Vec::new();
     write_message(&mut bbuf, &max_blob).unwrap();
@@ -607,9 +603,11 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         session_id: SessionIdDto(1),
         image_id: 5,
         image_revision: 1,
-        width: 4097,
-        height: 1,
-        rgba: vec![0; 4097 * 4],
+        image: RgbaImagePayload {
+            width: 4097,
+            height: 1,
+            rgba: vec![0; 4097 * 4],
+        },
     };
     assert!(write_message(&mut Vec::new(), &bad_blob).is_err());
 }

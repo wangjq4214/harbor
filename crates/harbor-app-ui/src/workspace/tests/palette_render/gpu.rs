@@ -231,7 +231,11 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                 .added
                 .iter()
                 .find_map(|item| match item.primitive {
-                    Primitive::BackdropMaterial { rect, material, .. } => {
+                    Primitive::Backdrop {
+                        rect,
+                        material: Some(material),
+                        ..
+                    } => {
                         assert_eq!(
                             Some(material),
                             crate::appearance::GlassAppearance::default().material
@@ -390,8 +394,7 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                 .iter()
                 .chain(&delta.modified)
                 .find_map(|item| match item.primitive {
-                    Primitive::BackdropMaterial { rect, .. }
-                    | Primitive::BackdropBlur { rect, .. } => Some(rect),
+                    Primitive::Backdrop { rect, .. } => Some(rect),
                     _ => None,
                 })
                 .expect("review glass panel");
@@ -522,7 +525,11 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 .iter()
                 .chain(&delta.modified)
                 .filter_map(|item| match item.primitive {
-                    Primitive::BackdropMaterial { rect, .. } => Some(rect),
+                    Primitive::Backdrop {
+                        rect,
+                        material: Some(_),
+                        ..
+                    } => Some(rect),
                     _ => None,
                 })
                 .collect();
@@ -712,9 +719,11 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 let panel = items
                     .iter()
                     .find_map(|item| match item.primitive {
-                        Primitive::BackdropMaterial { rect, material, .. }
-                            if Some(material) == GlassAppearance::command_palette().material =>
-                        {
+                        Primitive::Backdrop {
+                            rect,
+                            material: Some(material),
+                            ..
+                        } if Some(material) == GlassAppearance::command_palette().material => {
                             Some(rect)
                         }
                         _ => None,
@@ -725,7 +734,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     .filter(|item| {
                         matches!(
                             item.primitive,
-                            Primitive::BackdropMaterial { corner_radii, .. }
+                            Primitive::Backdrop { corner_radii, material: Some(_), .. }
                                 if corner_radii
                                     == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
                         )
@@ -748,13 +757,13 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     .expect("warning TriangleAlert icon");
                 let has_border = items
                     .iter()
-                    .any(|item| matches!(item.primitive, Primitive::RoundedBorder { .. }));
+                    .any(|item| matches!(item.primitive, Primitive::Border { .. }));
                 assert!(has_border, "inset preview border or focus ring expected");
                 assert!(
                     items.iter().any(|item| matches!(
                         item.primitive,
-                        Primitive::Quad { rect, corner_radius, .. }
-                            if corner_radius == 3.0 && rect.size().height >= 24.0
+                        Primitive::Quad { rect, corner_radii: [r, ..], .. }
+                            if r == 3.0 && rect.size().height >= 24.0
                     )),
                     "overflowing preview must render ScrollView scrollbar thumb"
                 );
@@ -973,9 +982,15 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
 
                 let delta = runtime.pending_delta().unwrap();
                 let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-                let has_glass = items
-                    .iter()
-                    .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. }));
+                let has_glass = items.iter().any(|item| {
+                    matches!(
+                        item.primitive,
+                        Primitive::Backdrop {
+                            material: Some(_),
+                            ..
+                        }
+                    )
+                });
                 if active {
                     if matches!(label, "dark" | "light") {
                         assert!(

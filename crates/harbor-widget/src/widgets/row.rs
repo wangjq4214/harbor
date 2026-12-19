@@ -318,7 +318,10 @@ mod tests {
         let prims = row.paint_primitives(rect, &crate::runtime::DEFAULT_TEXT_METRICS);
         assert_eq!(prims.len(), 1);
         match &prims[0] {
-            Primitive::Quad { color, .. } => assert_eq!(*color, Color::BLUE),
+            Primitive::Quad {
+                paint: crate::Paint::Solid(color),
+                ..
+            } => assert_eq!(*color, Color::BLUE),
             _ => panic!("expected Quad"),
         }
     }

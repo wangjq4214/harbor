@@ -102,6 +102,7 @@ mod tests {
                     text,
                     origin,
                     color,
+                    ..
                 } => Some((text.as_ref(), *origin, *color)),
                 _ => None,
             })
@@ -184,13 +185,14 @@ mod tests {
                 .iter()
                 .enumerate()
                 .find_map(|(i, item)| match item.primitive {
-                    Primitive::BackdropMaterial {
+                    Primitive::Backdrop {
                         rect,
                         sigma,
                         corner_radii,
                         refraction,
                         material,
-                    } if Some(material) == appearance.material
+                    } if material.is_some()
+                        && material == appearance.material
                         && sigma == appearance.blur_sigma
                         && refraction == appearance.refraction
                         && corner_radii == [6.0; 4] =>
@@ -207,10 +209,10 @@ mod tests {
                     .any(|item| matches!(item.primitive, Primitive::Text { .. })),
                 "foreground is painted after filtering"
             );
-            assert!(items.iter().any(|item| matches!(item.primitive, Primitive::PaintedQuad { paint, .. } if paint == appearance.panel_fill)));
+            assert!(items.iter().any(|item| matches!(item.primitive, Primitive::Quad { paint, .. } if paint == appearance.panel_fill)));
             assert!(
                 !items.iter().any(
-                    |item| matches!(item.primitive, Primitive::Quad { color, .. } if color.a > 0.0)
+                    |item| matches!(item.primitive, Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a > 0.0)
                 ),
                 "no opaque inner card or independent close tile"
             );

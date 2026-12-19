@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use harbor_config::{AppearanceSettings, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_config::{AppearanceSettings, Palette, RawKeybindings};
 use harbor_ipc::endpoint::InstallMode;
 use harbor_ipc::protocol::{
     ConfigUpdateDto, HandshakeOutcome, PaneIdDto, PaneNodeDto, SessionIdDto, SessionSnapshotDto,
@@ -40,7 +40,6 @@ fn sample_snapshot() -> ServerMessage {
                 focused_pane: PaneIdDto(1),
                 maximized_pane: None,
                 unread: false,
-                working_directory: None,
                 command_status: None,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
@@ -52,7 +51,6 @@ fn sample_snapshot() -> ServerMessage {
         },
         sessions: vec![SessionSnapshotDto {
             session_id: SessionIdDto(1),
-            title: "pwsh".to_owned(),
             update_id: 1,
             projection: dto,
         }],
@@ -61,7 +59,6 @@ fn sample_snapshot() -> ServerMessage {
             font_size: 14.0,
             palette: Palette::default(),
             appearance: AppearanceSettings::default(),
-            osc52_write: Osc52WritePolicy::Allow,
             raw_keybindings: RawKeybindings::default(),
             profiles: std::collections::BTreeMap::new(),
             diagnostics: Vec::new(),

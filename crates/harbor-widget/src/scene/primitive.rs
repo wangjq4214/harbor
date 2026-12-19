@@ -421,10 +421,11 @@ pub type ExternalScheduleFn = dyn Fn(ExternalDrawId, std::time::Instant) -> Exte
 /// Standardized draw input produced by widgets during the paint pass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
+    /// A solid or gradient fill with per-corner radii.
     Quad {
         rect: Rect,
-        color: Color,
-        corner_radius: f32,
+        paint: crate::paint::Paint,
+        corner_radii: [f32; 4],
     },
     /// A built-in vector icon rendered independently of the text atlas.
     Icon {
@@ -432,24 +433,20 @@ pub enum Primitive {
         rect: Rect,
         color: Color,
     },
-    Text {
-        text: Arc<str>,
-        origin: Point,
-        color: Color,
-    },
-    /// Text rendered at a local scale relative to the independent UI font.
+    /// Text rendered at UI font size * `scale`.
     /// Layout and rasterization use the same finite, positive scale.
-    ScaledText {
+    Text {
         text: Arc<str>,
         origin: Point,
         color: Color,
         scale: f32,
     },
+    /// A uniform-width outline with solid or gradient paint and per-corner radii.
     Border {
         rect: Rect,
         width: f32,
-        color: Color,
-        corner_radius: f32,
+        paint: crate::paint::Paint,
+        corner_radii: [f32; 4],
     },
     /// A bounded outer-only rounded shadow in logical pixels.
     ///
@@ -465,53 +462,14 @@ pub enum Primitive {
         occluder_radii: [f32; 4],
         blur_radius: f32,
     },
-    /// A fill with independently resolved corner radii.
-    RoundedQuad {
-        rect: Rect,
-        color: Color,
-        corner_radii: [f32; 4],
-    },
-    /// A uniform-width outline with independently resolved corner radii.
-    RoundedBorder {
-        rect: Rect,
-        width: f32,
-        color: Color,
-        corner_radii: [f32; 4],
-    },
-    /// Generic paint using the same rounded coverage as a solid fill.
-    PaintedQuad {
-        rect: Rect,
-        paint: crate::paint::Paint,
-        corner_radii: [f32; 4],
-    },
-    /// Generic paint on a uniform-width rounded stroke.
-    PaintedBorder {
-        rect: Rect,
-        width: f32,
-        paint: crate::paint::Paint,
-        corner_radii: [f32; 4],
-    },
     /// A local background filter, evaluated before subsequent scene items.
-    /// Requires Runtime::encode_frame (a filter cannot sample an open attachment).
-    BackdropBlur {
-        rect: Rect,
-        sigma: f32,
-        corner_radii: [f32; 4],
-    },
-    /// Opt-in edge-displaced local blur; legacy BackdropBlur remains unchanged.
-    BackdropRefract {
+    /// Requires `Runtime::encode_frame` (a filter cannot sample an open attachment).
+    Backdrop {
         rect: Rect,
         sigma: f32,
         corner_radii: [f32; 4],
         refraction: crate::EdgeRefraction,
-    },
-    /// Opt-in material on the existing local backdrop, before sharp foreground.
-    BackdropMaterial {
-        rect: Rect,
-        sigma: f32,
-        corner_radii: [f32; 4],
-        refraction: crate::EdgeRefraction,
-        material: crate::BackdropMaterial,
+        material: Option<crate::BackdropMaterial>,
     },
     External {
         draw: ExternalDrawId,
@@ -520,25 +478,150 @@ pub enum Primitive {
 }
 
 impl Primitive {
+    /// Creates a solid-color quad with a uniform corner radius.
+    pub const fn quad(rect: Rect, color: Color, corner_radius: f32) -> Self {
+        Self::Quad {
+            rect,
+            paint: crate::paint::Paint::Solid(color),
+            corner_radii: [corner_radius; 4],
+        }
+    }
+
+    /// Creates a solid-color quad with independent per-corner radii.
+    pub const fn rounded_quad(rect: Rect, color: Color, corner_radii: [f32; 4]) -> Self {
+        Self::Quad {
+            rect,
+            paint: crate::paint::Paint::Solid(color),
+            corner_radii,
+        }
+    }
+
+    /// Creates a painted (solid or gradient) quad with per-corner radii.
+    pub const fn painted_quad(
+        rect: Rect,
+        paint: crate::paint::Paint,
+        corner_radii: [f32; 4],
+    ) -> Self {
+        Self::Quad {
+            rect,
+            paint,
+            corner_radii,
+        }
+    }
+
+    /// Creates a solid-color uniform border with a uniform corner radius.
+    pub const fn border(rect: Rect, width: f32, color: Color, corner_radius: f32) -> Self {
+        Self::Border {
+            rect,
+            width,
+            paint: crate::paint::Paint::Solid(color),
+            corner_radii: [corner_radius; 4],
+        }
+    }
+
+    /// Creates a solid-color uniform border with independent per-corner radii.
+    pub const fn rounded_border(
+        rect: Rect,
+        width: f32,
+        color: Color,
+        corner_radii: [f32; 4],
+    ) -> Self {
+        Self::Border {
+            rect,
+            width,
+            paint: crate::paint::Paint::Solid(color),
+            corner_radii,
+        }
+    }
+
+    /// Creates a painted (solid or gradient) uniform border with per-corner radii.
+    pub const fn painted_border(
+        rect: Rect,
+        width: f32,
+        paint: crate::paint::Paint,
+        corner_radii: [f32; 4],
+    ) -> Self {
+        Self::Border {
+            rect,
+            width,
+            paint,
+            corner_radii,
+        }
+    }
+
+    /// Creates a standard unscaled (`scale = 1.0`) text primitive.
+    pub fn text(text: impl Into<Arc<str>>, origin: Point, color: Color) -> Self {
+        Self::Text {
+            text: text.into(),
+            origin,
+            color,
+            scale: 1.0,
+        }
+    }
+
+    /// Creates a locally scaled text primitive.
+    pub fn scaled_text(text: impl Into<Arc<str>>, origin: Point, color: Color, scale: f32) -> Self {
+        Self::Text {
+            text: text.into(),
+            origin,
+            color,
+            scale,
+        }
+    }
+
+    /// Creates a pure local blur backdrop primitive.
+    pub fn backdrop_blur(rect: Rect, sigma: f32, corner_radii: [f32; 4]) -> Self {
+        Self::Backdrop {
+            rect,
+            sigma,
+            corner_radii,
+            refraction: crate::EdgeRefraction::default(),
+            material: None,
+        }
+    }
+
+    /// Creates an edge-refracting local blur backdrop primitive.
+    pub const fn backdrop_refract(
+        rect: Rect,
+        sigma: f32,
+        corner_radii: [f32; 4],
+        refraction: crate::EdgeRefraction,
+    ) -> Self {
+        Self::Backdrop {
+            rect,
+            sigma,
+            corner_radii,
+            refraction,
+            material: None,
+        }
+    }
+
+    /// Creates a frosted material backdrop primitive with refraction and tone curves.
+    pub const fn backdrop_material(
+        rect: Rect,
+        sigma: f32,
+        corner_radii: [f32; 4],
+        refraction: crate::EdgeRefraction,
+        material: crate::BackdropMaterial,
+    ) -> Self {
+        Self::Backdrop {
+            rect,
+            sigma,
+            corner_radii,
+            refraction,
+            material: Some(material),
+        }
+    }
+
     /// Whether this primitive captures and filters background framebuffer pixels.
     pub fn is_backdrop(&self) -> bool {
-        matches!(
-            self,
-            Self::BackdropBlur { .. }
-                | Self::BackdropRefract { .. }
-                | Self::BackdropMaterial { .. }
-        )
+        matches!(self, Self::Backdrop { .. })
     }
 
     /// Shared text payload for ordinary and locally scaled labels.
     pub fn text_run(&self) -> Option<(&str, Point, Color, f32)> {
         match self {
             Self::Text {
-                text,
-                origin,
-                color,
-            } => Some((text, *origin, *color, 1.0)),
-            Self::ScaledText {
                 text,
                 origin,
                 color,

@@ -234,7 +234,7 @@ mod tests {
         let delta = runtime.pending_delta().unwrap();
         assert!(delta.added.iter().chain(&delta.modified).any(|item| matches!(
             item.primitive,
-            Primitive::BackdropMaterial { rect, sigma: 2.0, corner_radii, .. }
+            Primitive::Backdrop { rect, sigma: 2.0, corner_radii, material: Some(_), .. }
                 if rect.size().width == 32.0 && rect.size().height == 32.0 && corner_radii == [12.0; 4]
         )));
 
@@ -253,7 +253,11 @@ mod tests {
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::BackdropMaterial { sigma: 5.0, .. }
+                    Primitive::Backdrop {
+                        sigma: 5.0,
+                        material: Some(_),
+                        ..
+                    }
                 ))
         );
 

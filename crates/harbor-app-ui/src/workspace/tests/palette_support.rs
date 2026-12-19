@@ -109,16 +109,20 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
     let panel = items
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::BackdropMaterial { rect, .. } => Some(rect),
+            Primitive::Backdrop {
+                rect,
+                material: Some(_),
+                ..
+            } => Some(rect),
             _ => None,
         })
         .expect("palette panel");
     let selected_row = items
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::RoundedQuad {
+            Primitive::Quad {
                 rect,
-                color,
+                paint: harbor_widget::Paint::Solid(color),
                 corner_radii,
             } if corner_radii == [12.0; 4] && color.a > 0.0 => Some(rect),
             _ => None,
@@ -165,9 +169,9 @@ pub(super) fn row_surface(runtime: &Runtime, alpha: f32) -> Option<Rect> {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::RoundedQuad {
+            Primitive::Quad {
                 rect,
-                color,
+                paint: harbor_widget::Paint::Solid(color),
                 corner_radii,
             } if corner_radii == [12.0; 4] && color.a == alpha => Some(rect),
             _ => None,
@@ -217,10 +221,10 @@ pub(super) fn selected_result_viewport(runtime: &Runtime) -> (Rect, Rect) {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::RoundedQuad {
+            Primitive::Quad {
                 rect,
                 corner_radii: [12.0, 12.0, 12.0, 12.0],
-                color,
+                paint: harbor_widget::Paint::Solid(color),
             } if color.a > 0.0 => Some((
                 rect,
                 item.clips.last().expect("result viewport clip").rect(),
@@ -239,9 +243,9 @@ pub(super) fn palette_thumb(runtime: &Runtime) -> Option<Rect> {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                color,
-                corner_radius: 3.0,
-            } if color.a == 0.35 || color.a == 0.6 => Some(rect),
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii: [r, ..],
+            } if r == 3.0 && (color.a == 0.35 || color.a == 0.6) => Some(rect),
             _ => None,
         })
 }

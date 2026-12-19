@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harbor_config::{
-    AppearanceSettings, Color, Osc52WritePolicy, Palette, ProfileId, ProjectRecipe, RawKeybindings,
-    SessionProfile, ShellSettings,
+    AppearanceSettings, Color, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
+    ShellSettings,
 };
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
@@ -151,7 +151,6 @@ pub struct TabSummaryDto {
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,
-    pub working_directory: Option<String>,
     pub command_status: Option<CommandStatusDto>,
     /// Whether input is broadcast across all panes in this tab.
     pub broadcast_input: bool,
@@ -554,7 +553,6 @@ impl TerminalProjectionDto {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSnapshotDto {
     pub session_id: SessionIdDto,
-    pub title: String,
     pub update_id: u64,
     pub projection: TerminalProjectionDto,
 }
@@ -724,10 +722,6 @@ pub enum ClientMessage {
         step: Option<SearchStepDto>,
     },
     ReloadConfiguration,
-    ClipboardReadResponse {
-        request_id: u64,
-        text: Option<String>,
-    },
     SetBackdropAvailable(bool),
     Ping {
         seq: u64,
@@ -777,7 +771,6 @@ pub struct QuickSaveDraftDto {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEffectDto {
     SetClipboard(String),
-    RequestClipboardRead { request_id: u64 },
     OpenHyperlink(String),
     SetWindowTitle(String),
     Notice { is_error: bool, message: String },
@@ -790,10 +783,17 @@ pub struct ConfigUpdateDto {
     pub font_size: f32,
     pub palette: Palette,
     pub appearance: AppearanceSettings,
-    pub osc52_write: Osc52WritePolicy,
     pub raw_keybindings: RawKeybindings,
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub diagnostics: Vec<(bool, String)>,
+}
+
+/// Bounds-checked RGBA8 image payload transferred in `ServerMessage::TerminalImageData`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RgbaImagePayload {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// Messages sent from `harbor-server.exe` to `harbor.exe`.
@@ -828,9 +828,7 @@ pub enum ServerMessage {
         session_id: SessionIdDto,
         image_id: u32,
         image_revision: u64,
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
+        image: RgbaImagePayload,
     },
     TerminalImageEvict {
         session_id: SessionIdDto,

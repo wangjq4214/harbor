@@ -256,11 +256,7 @@ impl AnyView for Flex {
 
     fn paint_primitives(&self, rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
         self.background
-            .map(|color| Primitive::Quad {
-                rect,
-                color,
-                corner_radius: 0.0,
-            })
+            .map(|color| Primitive::quad(rect, color, 0.0))
             .into_iter()
             .collect()
     }

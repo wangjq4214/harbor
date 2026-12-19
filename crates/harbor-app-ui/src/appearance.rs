@@ -793,17 +793,18 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::BackdropBlur {
+            Primitive::Backdrop {
                 sigma: 4.0,
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
+                material: None,
                 ..
             }
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedQuad { color, corner_radii, .. }
-                if Paint::Solid(color) == local.panel_fill && corner_radii == [20.0; 4])));
+            Primitive::Quad { paint, corner_radii, .. }
+                if paint == local.panel_fill && corner_radii == [20.0; 4])));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
+            Primitive::Border { paint: Paint::Solid(Color::WHITE), width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
     }
 
@@ -834,17 +835,18 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::BackdropBlur {
+            Primitive::Backdrop {
                 sigma: 4.0,
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
+                material: None,
                 ..
             }
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedQuad { color, corner_radii, .. }
-                if Paint::Solid(color) == local.panel_fill && corner_radii == [20.0; 4])));
+            Primitive::Quad { paint, corner_radii, .. }
+                if paint == local.panel_fill && corner_radii == [20.0; 4])));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
+            Primitive::Border { paint: Paint::Solid(Color::WHITE), width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
     }
 

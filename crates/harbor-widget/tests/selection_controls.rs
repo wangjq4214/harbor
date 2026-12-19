@@ -65,7 +65,7 @@ fn focus_ring(rt: &Runtime) -> Option<Rect> {
     primitives(rt).iter().find_map(|p| match p {
         Primitive::Border {
             rect,
-            color: Color::RED,
+            paint: harbor_widget::Paint::Solid(Color::RED),
             ..
         } => Some(*rect),
         _ => None,
@@ -115,7 +115,7 @@ fn checkbox_artwork_and_change_intent_remain_caller_controlled() {
     assert!(primitives(&rt).iter().any(|p| matches!(
         p,
         Primitive::Border {
-            color: Color::BLUE,
+            paint: harbor_widget::Paint::Solid(Color::BLUE),
             ..
         }
     )));
@@ -604,11 +604,11 @@ fn segmented_material_is_theme_injected_local_and_retained_across_states() {
         primitives(rt)
             .into_iter()
             .filter_map(|p| match p {
-                Primitive::BackdropMaterial {
+                Primitive::Backdrop {
                     rect,
                     sigma,
                     refraction: actual,
-                    material: effect,
+                    material: Some(effect),
                     ..
                 } => {
                     assert_eq!(sigma, 64.0, "reuse the existing bounded filter");

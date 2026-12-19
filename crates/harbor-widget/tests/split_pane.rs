@@ -171,7 +171,11 @@ fn split_divider_paints_theme_colors_across_normal_hover_and_drag_states() {
             .iter()
             .chain(&delta.modified)
             .find_map(|item| match item.primitive {
-                Primitive::Quad { rect, color, .. } if rect.size().width == 2.0 => Some(color),
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(color),
+                    ..
+                } if rect.size().width == 2.0 => Some(color),
                 _ => None,
             })
     };

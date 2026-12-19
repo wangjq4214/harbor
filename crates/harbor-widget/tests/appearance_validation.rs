@@ -366,7 +366,10 @@ fn ordinary_colors_reject_nonfinite_components_without_clamping_finite_colors() 
         let runtime = component();
         let delta = runtime.pending_delta().unwrap();
         assert!(delta.added.iter().any(|item| match &item.primitive {
-            Primitive::Quad { color: c, .. }
+            Primitive::Quad {
+                paint: harbor_widget::Paint::Solid(c),
+                ..
+            }
             | Primitive::Icon { color: c, .. }
             | Primitive::Text { color: c, .. } => *c == color,
             _ => false,
@@ -517,7 +520,7 @@ fn foreground_changes_only_icon_and_preserves_surface_and_interaction_consumptio
             .iter()
             .any(|item| matches!(&item.primitive, Primitive::Icon { color: c, .. } if *c == color))
     );
-    assert!(items.iter().any(|item| matches!(&item.primitive, Primitive::Quad { color: c, .. } if *c == Theme::default().icon_button.hovered.background)));
+    assert!(items.iter().any(|item| matches!(&item.primitive, Primitive::Quad { paint: harbor_widget::Paint::Solid(c), .. } if *c == Theme::default().icon_button.hovered.background)));
 }
 
 #[test]

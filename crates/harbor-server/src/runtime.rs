@@ -504,7 +504,6 @@ impl ServerState {
                 self.send(&msg);
             }
             ClientMessage::ReloadConfiguration => self.handle_config_reload(now, false),
-            ClientMessage::ClipboardReadResponse { .. } => {}
             ClientMessage::SetBackdropAvailable(available) => {
                 let msgs = self.workspace.set_backdrop_available(available, now);
                 self.send_all(&msgs);

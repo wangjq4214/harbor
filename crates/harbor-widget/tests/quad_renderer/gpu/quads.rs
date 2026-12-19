@@ -39,11 +39,11 @@ fn independent_ordered_output_tracks_scene_edits_and_translucent_compositing() {
                 .map(|(order, &id)| {
                     let mut item = make_rounded_item(
                         id,
-                        Primitive::Quad {
-                            rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
-                            color: color(id),
-                            corner_radius: 0.0,
-                        },
+                        Primitive::quad(
+                            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+                            color(id),
+                            0.0,
+                        ),
                     );
                     item.paint_order = order as u32;
                     item
@@ -91,11 +91,11 @@ fn should_render_rounded_fill_inside_shape_and_leave_corner_outside_shape_empty(
     let viewport = Viewport::new(32, 32, 1.0);
     let item = make_rounded_item(
         1,
-        Primitive::RoundedQuad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
-            color: Color::RED,
-            corner_radii: [10.0; 4],
-        },
+        Primitive::rounded_quad(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            Color::RED,
+            [10.0; 4],
+        ),
     );
     renderer.update(
         &queue,
@@ -124,12 +124,12 @@ fn should_render_rounded_border_only_on_outer_ring() {
     let viewport = Viewport::new(32, 32, 1.0);
     let item = make_rounded_item(
         1,
-        Primitive::RoundedBorder {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
-            width: 4.0,
-            color: Color::BLUE,
-            corner_radii: [10.0; 4],
-        },
+        Primitive::rounded_border(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            4.0,
+            Color::BLUE,
+            [10.0; 4],
+        ),
     );
     renderer.update(
         &queue,
@@ -160,12 +160,12 @@ fn should_render_collapsed_inner_border_as_a_bounded_outer_shape() {
     let viewport = Viewport::new(32, 32, 1.0);
     let item = make_rounded_item(
         1,
-        Primitive::RoundedBorder {
-            rect: Rect::from_min_size(Point::new(13.0, 13.0), Size::new(6.0, 6.0)),
-            width: 4.0,
-            color: Color::BLUE,
-            corner_radii: [2.0; 4],
-        },
+        Primitive::rounded_border(
+            Rect::from_min_size(Point::new(13.0, 13.0), Size::new(6.0, 6.0)),
+            4.0,
+            Color::BLUE,
+            [2.0; 4],
+        ),
     );
     renderer.update(
         &queue,
@@ -197,12 +197,12 @@ fn rounded_fill_keeps_straight_edges_and_selects_asymmetric_corner_radii() {
     let viewport = Viewport::new(32, 32, 1.0);
     let item = make_rounded_item(
         1,
-        Primitive::RoundedQuad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
-            color: Color::RED,
+        Primitive::rounded_quad(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            Color::RED,
             // Only the top-left corner is rounded.
-            corner_radii: [10.0, 0.0, 0.0, 0.0],
-        },
+            [10.0, 0.0, 0.0, 0.0],
+        ),
     );
     renderer.update(
         &queue,

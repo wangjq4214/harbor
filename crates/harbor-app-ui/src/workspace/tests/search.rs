@@ -239,12 +239,12 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         }));
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
         assert!(items.iter().any(|item| matches!(&item.primitive,
-            Primitive::BackdropMaterial { rect, sigma: 8.0, refraction, .. }
+            Primitive::Backdrop { rect, sigma: 8.0, refraction, material: Some(_), .. }
                 if *rect == panel && refraction.width() == 12.0 && refraction.displacement() == 10.0)));
         let surface = items
             .iter()
             .find_map(|item| match &item.primitive {
-                Primitive::PaintedQuad {
+                Primitive::Quad {
                     rect,
                     paint: harbor_widget::Paint::LinearGradient(gradient),
                     corner_radii,
@@ -274,7 +274,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         );
         assert!(
             !items.iter().any(|item| matches!(&item.primitive,
-            Primitive::PaintedBorder { rect, .. } if *rect == panel)),
+            Primitive::Border { rect, .. } if *rect == panel)),
             "shader rim replaces the old gradient stroke rather than doubling it"
         );
         assert!(!items.iter().any(|item| matches!(&item.primitive,
@@ -291,7 +291,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         assert!(status_origin.x < icons[0].1.min.x);
         assert!((status_origin.y - (panel.min.y + panel.size().height / 2.0)).abs() < 20.0);
         assert!(items.iter().any(|item| matches!(&item.primitive,
-            Primitive::RoundedQuad { rect, color, corner_radii }
+            Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), corner_radii }
                 if panel.contains(rect.min) && rect.size().width < panel.size().width
                 && color.r == 0.0 && color.a > 0.0 && color.a < 0.1 && *corner_radii == [7.0; 4])));
         assert!(
@@ -300,7 +300,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
                 .filter(|item| matches!(&item.primitive,
             Primitive::Quad { rect, .. } if buttons.contains(rect)))
                 .all(|item| matches!(&item.primitive,
-                Primitive::Quad { color, .. } if color.a == 0.0))
+                Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a == 0.0))
         );
 
         for ((_, rect), command) in icons.into_iter().zip([
@@ -391,8 +391,8 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 .iter()
                 .chain(&delta.modified)
                 .any(|item| matches!(
-                    item.primitive, Primitive::Border { rect, width: 1.0, corner_radius: 12.0, .. }
-                        if rect == buttons[0]
+                    item.primitive, Primitive::Border { rect, width: 1.0, corner_radii: [r, ..], .. }
+                        if rect == buttons[0] && r == 12.0
                 ))
         );
         runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
@@ -499,13 +499,15 @@ fn disabled_search_button_has_no_hover_glass_or_activation() {
         )));
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
-        assert!(
-            !delta
-                .added
-                .iter()
-                .chain(&delta.modified)
-                .any(|item| { matches!(item.primitive, Primitive::BackdropMaterial { .. }) })
-        );
+        assert!(!delta.added.iter().chain(&delta.modified).any(|item| {
+            matches!(
+                item.primitive,
+                Primitive::Backdrop {
+                    material: Some(_),
+                    ..
+                }
+            )
+        }));
     }
     assert!(!activated.load(std::sync::atomic::Ordering::Relaxed));
     assert!(runtime.input().focused().is_none());
@@ -526,8 +528,11 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
             .iter()
             .chain(&delta.modified)
             .find_map(|item| match &item.primitive {
-                Primitive::BackdropMaterial {
-                    rect, corner_radii, ..
+                Primitive::Backdrop {
+                    rect,
+                    corner_radii,
+                    material: Some(_),
+                    ..
                 } if *corner_radii == [6.0; 4] => Some(rect.min.y),
                 _ => None,
             })

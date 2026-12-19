@@ -754,8 +754,6 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let working_directory = focused_session
-                    .and_then(|s| s.working_directory.as_ref().map(|m| m.path().to_owned()));
                 let command_status = focused_session.and_then(|s| {
                     s.terminal
                         .latest_command_status()
@@ -773,7 +771,6 @@ impl ServerWorkspace {
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
                     unread,
-                    working_directory,
                     command_status,
                     broadcast_input: tab.broadcast_input,
                     tree: tab.tree.clone(),

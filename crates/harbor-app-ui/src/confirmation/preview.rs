@@ -55,7 +55,7 @@ fn preview_content_paints_gutter_divider_alternating_row_tint_and_line_numbers()
 
     let row_tints: Vec<_> = prims
         .iter()
-        .filter(|p| matches!(p, Primitive::Quad { color, .. } if *color == tint))
+        .filter(|p| matches!(p, Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if *color == tint))
         .collect();
     // 4 visual rows (0: "first", 1: "abcdefghij", 2: "1234567890" [cont], 3: "third")
     // Odd visual rows are indices 1 and 3 -> 2 alternating row tints.
@@ -222,7 +222,11 @@ fn prepare_text_geometry_invalidates_wrap_cache_and_aligns_gutter_with_digit_wid
     let divider_x = prims
         .iter()
         .find_map(|p| match p {
-            Primitive::Quad { rect, color, .. } if *color == divider => Some(rect.min.x),
+            Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                ..
+            } if *color == divider => Some(rect.min.x),
             _ => None,
         })
         .unwrap();
@@ -235,6 +239,7 @@ fn prepare_text_geometry_invalidates_wrap_cache_and_aligns_gutter_with_digit_wid
                 text,
                 origin,
                 color,
+                ..
             } if *color == gutter => Some((text.as_ref(), origin.x)),
             _ => None,
         })

@@ -57,12 +57,12 @@ impl ControlSurface {
     ) -> Vec<Primitive> {
         if phase == PaintPhase::AfterChildren {
             return if state.focused && state.focus_visible {
-                vec![Primitive::Border {
+                vec![Primitive::border(
                     rect,
-                    width: self.style.border_width + 1.0,
-                    color: self.style.focus_ring,
-                    corner_radius: self.style.radius,
-                }]
+                    self.style.border_width + 1.0,
+                    self.style.focus_ring,
+                    self.style.radius,
+                )]
             } else {
                 Vec::new()
             };
@@ -90,19 +90,15 @@ impl ControlSurface {
                 .filter(self.style.radius)
                 .paint_primitives(rect, metrics)
         });
-        primitives.push(Primitive::Quad {
-            rect,
-            color: colors.background,
-            corner_radius: self.style.radius,
-        });
+        primitives.push(Primitive::quad(rect, colors.background, self.style.radius));
         // Zero border width means no outline, not the renderer's fill mode.
         if self.style.border_width > 0.0 && colors.border.a > 0.0 {
-            primitives.push(Primitive::Border {
+            primitives.push(Primitive::border(
                 rect,
-                width: self.style.border_width,
-                color: colors.border,
-                corner_radius: self.style.radius,
-            });
+                self.style.border_width,
+                colors.border,
+                self.style.radius,
+            ));
         }
         primitives
     }
@@ -154,9 +150,10 @@ mod tests {
             let effects: Vec<_> = primitives
                 .iter()
                 .filter_map(|primitive| match primitive {
-                    Primitive::BackdropMaterial {
+                    Primitive::Backdrop {
                         rect: actual,
                         sigma,
+                        material: Some(_),
                         ..
                     } => {
                         assert_eq!(*actual, rect, "optics stay inside the individual control");
@@ -186,7 +183,13 @@ mod tests {
             !flat
                 .paint(PaintPhase::BeforeChildren, rect, hovered, metrics)
                 .iter()
-                .any(|p| matches!(p, Primitive::BackdropMaterial { .. })),
+                .any(|p| matches!(
+                    p,
+                    Primitive::Backdrop {
+                        material: Some(_),
+                        ..
+                    }
+                )),
             "generic defaults stay flat"
         );
     }
@@ -239,7 +242,11 @@ mod tests {
                 .paint(PaintPhase::BeforeChildren, rect, state, metrics)
                 .into_iter()
                 .filter_map(|p| match p {
-                    Primitive::BackdropMaterial { sigma, .. } => Some(sigma),
+                    Primitive::Backdrop {
+                        sigma,
+                        material: Some(_),
+                        ..
+                    } => Some(sigma),
                     _ => None,
                 })
                 .collect();
@@ -273,7 +280,11 @@ mod tests {
             )
             .into_iter()
             .filter_map(|p| match p {
-                Primitive::BackdropMaterial { sigma, .. } => Some(sigma),
+                Primitive::Backdrop {
+                    sigma,
+                    material: Some(_),
+                    ..
+                } => Some(sigma),
                 _ => None,
             })
             .collect();
@@ -315,7 +326,11 @@ mod tests {
             .paint(PaintPhase::BeforeChildren, rect, state, metrics)
             .into_iter()
             .find_map(|p| match p {
-                Primitive::BackdropMaterial { sigma, .. } => Some(sigma),
+                Primitive::Backdrop {
+                    sigma,
+                    material: Some(_),
+                    ..
+                } => Some(sigma),
                 _ => None,
             })
         };

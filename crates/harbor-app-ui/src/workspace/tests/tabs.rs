@@ -177,10 +177,11 @@ fn workspace_allocates_fixed_rail_and_finite_terminal_geometry() {
             .added
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::Quad { rect, color, .. }
-                | Primitive::RoundedQuad { rect, color, .. }
-                    if color.a > 0.0 && rect.min.x >= rail.min.x && rect.max.x <= rail.max.x =>
-                {
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(color),
+                    ..
+                } if color.a > 0.0 && rect.min.x >= rail.min.x && rect.max.x <= rail.max.x => {
                     Some(rect)
                 }
                 _ => None,

@@ -8,8 +8,8 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::Osc52WritePolicy;
 use harbor_ipc::protocol::{
-    CommandStatusDto, GroupIdDto, HostEffectDto, ServerMessage, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, TerminalProjectionDto,
+    CommandStatusDto, GroupIdDto, HostEffectDto, RgbaImagePayload, ServerMessage, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, TerminalProjectionDto,
 };
 use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
@@ -68,9 +68,11 @@ impl ServerSession {
                     session_id: self.id,
                     image_id,
                     image_revision: rev,
-                    width: decoded.width,
-                    height: decoded.height,
-                    rgba: decoded.rgba.clone(),
+                    image: RgbaImagePayload {
+                        width: decoded.width,
+                        height: decoded.height,
+                        rgba: decoded.rgba.clone(),
+                    },
                 });
             }
         }
@@ -126,7 +128,6 @@ impl ServerSession {
         let update_id = self.record_update(update);
         SessionSnapshotDto {
             session_id: self.id,
-            title: self.title.clone(),
             update_id,
             projection: dto,
         }
@@ -386,9 +387,11 @@ impl ServerWorkspace {
             session_id,
             image_id,
             image_revision: rev,
-            width: decoded.width,
-            height: decoded.height,
-            rgba: decoded.rgba.clone(),
+            image: RgbaImagePayload {
+                width: decoded.width,
+                height: decoded.height,
+                rgba: decoded.rgba.clone(),
+            },
         })
     }
 

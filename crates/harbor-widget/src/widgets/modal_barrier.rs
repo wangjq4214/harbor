@@ -74,11 +74,7 @@ impl PrimitiveLeaf for ModalBarrier {
 
     fn paint_primitives(&self, rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
         if self.color.a > 0.0 {
-            vec![Primitive::Quad {
-                rect,
-                color: self.color,
-                corner_radius: 0.0,
-            }]
+            vec![Primitive::quad(rect, self.color, 0.0)]
         } else {
             Vec::new()
         }

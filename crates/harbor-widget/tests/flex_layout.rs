@@ -428,7 +428,7 @@ fn facades_preserve_type_identity_existing_backgrounds_and_shared_flex_behavior(
             .any(|item| matches!(
                 item.primitive,
                 Primitive::Quad {
-                    color: Color::RED,
+                    paint: harbor_widget::Paint::Solid(Color::RED),
                     ..
                 }
             ))

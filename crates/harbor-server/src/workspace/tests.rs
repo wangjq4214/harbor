@@ -72,11 +72,9 @@ fn incremental_image_sync_reattach_resync_and_stale_session_rejection() {
         ServerMessage::TerminalImageData {
             session_id,
             image_id: 9,
-            width: 1,
-            height: 1,
-            rgba,
+            image,
             ..
-        } if *session_id == sid && rgba == &[1, 2, 3, 4]
+        } if *session_id == sid && image.width == 1 && image.height == 1 && image.rgba == [1, 2, 3, 4]
     ));
     assert!(ws.collect_all_image_sync_messages().is_empty());
 
