@@ -31,6 +31,7 @@ pub mod modal_barrier;
 pub mod modal_overlay;
 pub mod mouse_region;
 pub mod notification_card;
+mod overlay_shell;
 pub mod padding;
 pub mod pointer_listener;
 pub mod portal;

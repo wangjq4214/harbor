@@ -115,9 +115,9 @@ fn notification_placement_style_scroll_and_dismissal_are_caller_composable() {
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect,
-                    color: Color::RED,
-                    corner_radius: 11.0,
-                } => Some(rect),
+                    paint: harbor_widget::Paint::Solid(Color::RED),
+                    corner_radii: [r, ..],
+                } if r == 11.0 => Some(rect),
                 _ => None,
             })
             .expect("caller-chosen card appearance");
@@ -175,7 +175,7 @@ fn notification_can_be_inline_without_a_root_escape() {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                color: Color::RED,
+                paint: harbor_widget::Paint::Solid(Color::RED),
                 ..
             } => Some(rect),
             _ => None,
@@ -193,11 +193,7 @@ impl PrimitiveLeaf for TestLeaf {
         constraints.constrain(Size::new(80.0, 40.0))
     }
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
-        vec![Primitive::Quad {
-            rect,
-            color: Color::RED,
-            corner_radius: 0.0,
-        }]
+        vec![Primitive::quad(rect, Color::RED, 0.0)]
     }
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, _: Rect) -> EventHandled {
         if matches!(event, UiEvent::Pointer(pointer) if matches!(pointer.phase, PointerPhase::WheelLine { .. }))
@@ -298,11 +294,7 @@ impl PrimitiveLeaf for GeometryPreparedLeaf {
 
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
         self.0.lock().unwrap().push("paint");
-        vec![Primitive::Quad {
-            rect,
-            color: Color::RED,
-            corner_radius: 0.0,
-        }]
+        vec![Primitive::quad(rect, Color::RED, 0.0)]
     }
 }
 

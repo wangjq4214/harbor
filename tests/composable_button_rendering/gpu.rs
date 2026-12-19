@@ -117,7 +117,7 @@ fn measured_button_geometry_and_rendered_samples() {
                     assert!(
                         scene(&sample)
                             .iter()
-                            .any(|p| matches!(p, Primitive::Border { color, .. }
+                            .any(|p| matches!(p, Primitive::Border { paint: harbor_widget::Paint::Solid(color), .. }
                         if *color == Theme::default().button.focus_ring))
                     );
                 }

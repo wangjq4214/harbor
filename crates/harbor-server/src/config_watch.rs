@@ -8,9 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harbor_config::{DiagnosticLevel, SettingsLoad};
-use harbor_ipc::protocol::ConfigUpdateDto;
-
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 const SETTLE_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -95,22 +92,5 @@ impl Drop for ServerConfigWatch {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-    }
-}
-
-pub fn config_dto_from_load(loaded: &SettingsLoad) -> ConfigUpdateDto {
-    ConfigUpdateDto {
-        font_family: loaded.settings.font.family.clone(),
-        font_size: loaded.settings.font.size,
-        palette: loaded.settings.colors,
-        appearance: loaded.settings.appearance,
-        osc52_write: loaded.settings.clipboard.osc52_write,
-        raw_keybindings: loaded.settings.keybindings.clone(),
-        profiles: loaded.settings.profiles.clone(),
-        diagnostics: loaded
-            .diagnostics
-            .iter()
-            .map(|d| (d.level == DiagnosticLevel::Error, d.message.clone()))
-            .collect(),
     }
 }

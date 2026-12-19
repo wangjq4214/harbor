@@ -185,11 +185,7 @@ fn lucide_icon_updates_reuse_slots_and_switch_safely_between_primitive_types() {
     );
     assert_eq!(renderer.slot_of(7), Some(slot));
     renderer.refresh_viewport(&queue, &[item.clone()], &Viewport::new(64, 64, 2.0));
-    item.primitive = Primitive::Text {
-        text: Arc::from("label"),
-        origin: Point::ZERO,
-        color: Color::WHITE,
-    };
+    item.primitive = Primitive::text("label", Point::ZERO, Color::WHITE);
     renderer.update(
         &queue,
         &SceneDelta {

@@ -20,27 +20,27 @@ impl PrimitiveLeaf for TestBackdrop {
         constraints.constrain(Size::new(1000.0, 600.0))
     }
     fn paint_primitives(&self, rect: Rect, _: &harbor_widget::text::TextMetrics) -> Vec<Primitive> {
-        let mut items = vec![Primitive::Quad {
+        let mut items = vec![Primitive::quad(
             rect,
-            color: Color {
+            Color {
                 r: 0.25,
                 g: 0.28,
                 b: 0.36,
                 a: 1.0,
             },
-            corner_radius: 0.0,
-        }];
+            0.0,
+        )];
         for x in (0..1000).step_by(50) {
-            items.push(Primitive::Quad {
-                rect: Rect::from_min_size(Point::new(x as f32, 0.0), Size::new(6.0, 600.0)),
-                color: Color {
+            items.push(Primitive::quad(
+                Rect::from_min_size(Point::new(x as f32, 0.0), Size::new(6.0, 600.0)),
+                Color {
                     r: 0.75,
                     g: 0.35,
                     b: 0.18,
                     a: 1.0,
                 },
-                corner_radius: 0.0,
-            });
+                0.0,
+            ));
         }
         items
     }

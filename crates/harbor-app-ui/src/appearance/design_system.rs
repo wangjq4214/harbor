@@ -90,7 +90,6 @@ pub(crate) struct ProductTokens {
     pub status_success: Color,
     pub status_error: Color,
     pub window_backdrop_fallback: [f32; 3],
-    pub chrome_opacity_scale: f32,
 }
 
 impl ProductTokens {
@@ -139,8 +138,16 @@ impl ProductTokens {
                     surface_elevated,
                     input_fill,
                     input_border: Some(
-                        Border::all(rgba(1.0, 1.0, 1.0, if opaque { 0.28 } else { 0.18 }), 1.0)
-                            .expect("valid input border"),
+                        Border::all(
+                            rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                (if opaque { 0.28 } else { 0.18 }) * inactive_border,
+                            ),
+                            1.0,
+                        )
+                        .expect("valid input border"),
                     ),
                     keycap_fill: rgba(1.0, 1.0, 1.0, 0.06),
                     keycap_border: rgba(1.0, 1.0, 1.0, 0.25 * inactive_border),
@@ -157,7 +164,6 @@ impl ProductTokens {
                     status_success: rgb(0.46, 0.86, 0.62),
                     status_error: rgb(1.0, 0.44, 0.44),
                     window_backdrop_fallback: [0.1176, 0.1176, 0.1176],
-                    chrome_opacity_scale: inactive_dim,
                 }
             }
             ResolvedAppearancePreset::Light => {
@@ -222,7 +228,6 @@ impl ProductTokens {
                     status_success: rgb(0.02, 0.38, 0.14),
                     status_error: rgb(0.68, 0.05, 0.05),
                     window_backdrop_fallback: [0.941, 0.949, 0.961],
-                    chrome_opacity_scale: inactive_dim,
                 }
             }
             ResolvedAppearancePreset::HighContrast => {
@@ -283,7 +288,6 @@ impl ProductTokens {
                     status_success: rgb(0.20, 0.92, 0.36),
                     status_error: rgb(1.0, 0.28, 0.28),
                     window_backdrop_fallback: [0.0, 0.0, 0.0],
-                    chrome_opacity_scale: 1.0,
                 }
             }
         }
@@ -394,7 +398,8 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         };
     } else {
         // Translucent Glacier glass recipe (Dark or Light).
-        let selection = super::GlassAppearance::command_palette_row(
+        let selection = super::GlassAppearance::command_palette_row_for(
+            appearance,
             tokens.accent,
             harbor_widget::InteractionState {
                 selected: true,
@@ -714,6 +719,75 @@ pub(crate) fn control_with_tokens(
             }
         }
     }
+    style
+}
+
+pub(crate) struct InteractiveRowStyleSpec {
+    pub foreground: Color,
+    pub min_height: f32,
+    pub horizontal_padding: f32,
+    pub hc_border_width: f32,
+    pub hc_selected_border: bool,
+}
+
+pub(crate) fn interactive_row_style(
+    cx: &BuildCx,
+    tokens: &ProductTokens,
+    spec: InteractiveRowStyleSpec,
+) -> ControlStyle {
+    let mut style = cx.theme().button.clone();
+    let foreground = spec.foreground;
+    let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
+    let tint = |alpha: f32| Color {
+        a: alpha,
+        ..foreground
+    };
+    let colors = |alpha: f32, border: Color| ControlColors {
+        background: if is_hc && alpha > 0.0 {
+            Color {
+                a: alpha,
+                ..tokens.accent
+            }
+        } else {
+            tint(alpha)
+        },
+        border,
+        foreground,
+    };
+    style.min_height = spec.min_height;
+    style.horizontal_padding = spec.horizontal_padding;
+    style.border_width = if is_hc { spec.hc_border_width } else { 0.0 };
+    style.radius = RAIL_ROW_RADIUS;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style.normal = colors(0.0, Color::TRANSPARENT);
+    style.hovered = colors(
+        tokens.rail_hover_alpha,
+        if is_hc {
+            tokens.border_subtle
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.pressed = colors(
+        tokens.rail_pressed_alpha,
+        if is_hc {
+            tokens.border_strong
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.selected = colors(
+        tokens.rail_selected_alpha,
+        if is_hc && spec.hc_selected_border {
+            tokens.border_strong
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    style.focus_ring = tokens.focus_ring;
+    style.pressed_feedback = !tokens.appearance.reduced_motion;
     style
 }
 

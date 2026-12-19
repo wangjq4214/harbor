@@ -8,7 +8,9 @@ use crate::content_anchor::{AnchorMutationBatch, ContentProjection};
 use crate::layout::RenderViewport;
 use crate::model::AltScreenAction;
 use crate::screen::PreparedScreenResize;
-use crate::scrollbar_geometry::{ScrollbarHit, hit_test, offset_for_thumb};
+use crate::scrollbar_geometry::{
+    ScrollbarHit, ScrollbarMetrics, hit_test_metrics, offset_for_thumb_metrics,
+};
 use crate::{AutoScroll, GenPos, Screen, SelectionBounds, SelectionModel, SelectionOutcome};
 use crate::{
     TerminalEventOutcome, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
@@ -332,8 +334,7 @@ impl PointerInteraction {
         now: Instant,
     ) -> PointerAction {
         let modes = screen.input_modes();
-        if !self.has_viewport() || modes.mouse_tracking != crate::model::MouseTrackingMode::Disabled
-        {
+        if modes.mouse_tracking != crate::model::MouseTrackingMode::Disabled {
             let interrupted = self.cancel_local_pointer();
             let mut outcome = TerminalEventOutcome {
                 redraw: interrupted.redraw,
@@ -372,6 +373,16 @@ impl PointerInteraction {
             };
             outcome.release_pointer = vt_release.or(outcome.release_pointer);
             return PointerAction::ForwardMouse { outcome, reported };
+        }
+        if !self.has_viewport() {
+            if let Some((dy, is_pixel)) = Self::wheel_delta(pointer.phase) {
+                let lines = screen.scroll_wheel(dy, is_pixel);
+                return PointerAction::Local(TerminalEventOutcome {
+                    redraw: lines != 0,
+                    ..TerminalEventOutcome::default()
+                });
+            }
+            return PointerAction::Local(TerminalEventOutcome::default());
         }
         PointerAction::Local(self.handle_pointer(screen, pointer, now))
     }
@@ -523,8 +534,8 @@ impl PointerInteraction {
 
         match event.phase {
             TerminalPointerPhase::Down if event.button == TerminalPointerButton::Left => {
-                let snapshot = screen.terminal_snapshot();
-                match hit_test(&snapshot, &viewport, physical_position) {
+                let sb_metrics = ScrollbarMetrics::from_screen(screen);
+                match hit_test_metrics(sb_metrics, &viewport, physical_position) {
                     ScrollbarHit::Thumb { grab_offset } => {
                         self.capture.active = Some(ActivePointer::Scrollbar {
                             pointer_id: event.pointer_id,
@@ -537,14 +548,14 @@ impl PointerInteraction {
                         };
                     }
                     ScrollbarHit::TrackBefore => {
-                        screen.scroll_up(snapshot.rows);
+                        screen.scroll_up(sb_metrics.rows);
                         return TerminalEventOutcome {
                             redraw: true,
                             ..TerminalEventOutcome::default()
                         };
                     }
                     ScrollbarHit::TrackAfter => {
-                        screen.scroll_down(snapshot.rows);
+                        screen.scroll_down(sb_metrics.rows);
                         return TerminalEventOutcome {
                             redraw: true,
                             ..TerminalEventOutcome::default()
@@ -553,7 +564,7 @@ impl PointerInteraction {
                     ScrollbarHit::None => {}
                 }
 
-                let cell = self.pixel_to_cell(event.position, &snapshot, &viewport);
+                let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
                 let was_visible =
                     self.selection.has_selection() && !self.selection.is_range_empty();
                 let hyperlink = screen
@@ -565,6 +576,7 @@ impl PointerInteraction {
                             pressed_cell: pressed_cell.clone(),
                         })
                     });
+                let snapshot = screen.terminal_snapshot();
                 let outcome = self.selection.press(cell, now, &snapshot);
                 let _ = self.commit_selection(screen);
                 let is_visible = !self.selection.is_range_empty();
@@ -589,8 +601,8 @@ impl PointerInteraction {
                     ActivePointer::Selection { pointer_id, .. }
                         if *pointer_id == event.pointer_id =>
                     {
+                        let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
                         let snapshot = screen.terminal_snapshot();
-                        let cell = self.pixel_to_cell(event.position, &snapshot, &viewport);
                         let changed = self.selection.drag_to(cell, &snapshot);
                         let _ = self.commit_selection(screen);
                         let auto_scrolled = self.tick(screen, now);
@@ -610,20 +622,20 @@ impl PointerInteraction {
                         pointer_id,
                         grab_offset,
                     } if *pointer_id == event.pointer_id => {
-                        let snapshot = screen.terminal_snapshot();
-                        let Some(offset) = offset_for_thumb(
-                            &snapshot,
+                        let sb_metrics = ScrollbarMetrics::from_screen(screen);
+                        let Some(offset) = offset_for_thumb_metrics(
+                            sb_metrics,
                             &viewport,
                             physical_position.1,
                             *grab_offset,
                         ) else {
                             return TerminalEventOutcome::default();
                         };
-                        let changed = offset != snapshot.view_offset;
-                        if offset > snapshot.view_offset {
-                            screen.scroll_up(offset - snapshot.view_offset);
+                        let changed = offset != sb_metrics.view_offset;
+                        if offset > sb_metrics.view_offset {
+                            screen.scroll_up(offset - sb_metrics.view_offset);
                         } else {
-                            screen.scroll_down(snapshot.view_offset - offset);
+                            screen.scroll_down(sb_metrics.view_offset - offset);
                         }
                         TerminalEventOutcome {
                             redraw: changed,
@@ -649,9 +661,8 @@ impl PointerInteraction {
                             None
                         } else {
                             hyperlink.and_then(|press| {
-                                let snapshot = screen.terminal_snapshot();
                                 let release =
-                                    self.pixel_to_cell(event.position, &snapshot, &viewport);
+                                    self.pixel_to_cell_in_screen(event.position, screen, &viewport);
                                 let original_cell = screen
                                     .cell_at_generation(press.cell.generation, press.cell.col);
                                 let original = screen
@@ -767,14 +778,14 @@ impl PointerInteraction {
         (row, col)
     }
 
-    fn pixel_to_cell(
+    fn pixel_to_cell_in_screen(
         &self,
         position: (f32, f32),
-        snapshot: &crate::model::TerminalSnapshot,
+        screen: &Screen,
         viewport: &RenderViewport,
     ) -> GenPos {
-        let (row, col) = self.grid_cell_for_dims(position, snapshot.rows, snapshot.cols, viewport);
-        GenPos::new(snapshot.view_start_generation() + row as u64, col)
+        let (row, col) = self.grid_cell_for_dims(position, screen.rows(), screen.cols(), viewport);
+        GenPos::new(screen.view_start_generation() + row as u64, col)
     }
 }
 

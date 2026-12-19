@@ -19,11 +19,11 @@ fn gradient_eight_stops_respect_nested_clips_and_translucent_edge_coverage() {
     for scale in [1.0, 1.5, 2.0] {
         let mut item = make_rounded_item(
             1,
-            Primitive::PaintedQuad {
-                rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            Primitive::painted_quad(
+                Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
                 paint,
-                corner_radii: [4.0; 4],
-            },
+                [4.0; 4],
+            ),
         );
         for (origin, side, radius) in [(2.0, 28.0, 4.0), (4.0, 24.0, 6.0)] {
             item.clips.push(
@@ -83,18 +83,9 @@ fn gradient_fill_and_stroke_share_stops_direction_clamping_and_rounded_coverage(
             let viewport = Viewport::new(side, side, scale);
             for border in [false, true] {
                 let primitive = if border {
-                    Primitive::PaintedBorder {
-                        rect,
-                        width: 3.0,
-                        paint,
-                        corner_radii: [6.0; 4],
-                    }
+                    Primitive::painted_border(rect, 3.0, paint, [6.0; 4])
                 } else {
-                    Primitive::PaintedQuad {
-                        rect,
-                        paint,
-                        corner_radii: [6.0; 4],
-                    }
+                    Primitive::painted_quad(rect, paint, [6.0; 4])
                 };
                 let pixels = render_quad_item(
                     &device,
@@ -165,14 +156,7 @@ fn gradient_interpolates_premultiplied_colors_without_transparent_rgb_fringes() 
             ),
         ],
     );
-    let ramp = make_rounded_item(
-        2,
-        Primitive::PaintedQuad {
-            rect,
-            paint,
-            corner_radii: [0.0; 4],
-        },
-    );
+    let ramp = make_rounded_item(2, Primitive::painted_quad(rect, paint, [0.0; 4]));
     let viewport = Viewport::new(32, 32, 1.0);
     let pixels = render_quad_item(&device, &queue, ramp.clone(), viewport.clone(), 32);
     let pixel = bgra(&pixels, 16, 16);
@@ -182,14 +166,7 @@ fn gradient_interpolates_premultiplied_colors_without_transparent_rgb_fringes() 
     );
     assert_eq!(pixel[2], 0, "transparent red contributes no fringe");
     assert_eq!(pixel[0], pixel[3], "blue is premultiplied exactly once");
-    let green = make_rounded_item(
-        1,
-        Primitive::Quad {
-            rect,
-            color: Color::GREEN,
-            corner_radius: 0.0,
-        },
-    );
+    let green = make_rounded_item(1, Primitive::quad(rect, Color::GREEN, 0.0));
     let pixels = render_quad_items(&device, &queue, vec![green, ramp], viewport, 32, None);
     let pixel = bgra(&pixels, 16, 16);
     assert!((i32::from(pixel[0]) - 105).abs() <= 1 && (i32::from(pixel[1]) - 150).abs() <= 1);
@@ -208,15 +185,15 @@ fn gradient_table_survives_growth_retained_edits_slot_reuse_and_viewport_refresh
     let make = |id, colors: [Color; 2]| {
         make_rounded_item(
             id,
-            Primitive::PaintedQuad {
+            Primitive::painted_quad(
                 rect,
-                paint: test_gradient(
+                test_gradient(
                     Point::ZERO,
                     Point::new(0.0, 1.0),
                     &[(0.25, colors[0]), (0.75, colors[1])],
                 ),
-                corner_radii: [0.0; 4],
-            },
+                [0.0; 4],
+            ),
         )
     };
     let viewport = Viewport::new(32, 32, 1.0);
@@ -270,11 +247,7 @@ fn gradient_table_survives_growth_retained_edits_slot_reuse_and_viewport_refresh
     );
     let solid = make_rounded_item(
         400,
-        Primitive::PaintedQuad {
-            rect,
-            paint: Color::GREEN.into(),
-            corner_radii: [0.0; 4],
-        },
+        Primitive::painted_quad(rect, Color::GREEN.into(), [0.0; 4]),
     );
     renderer.update(
         &queue,

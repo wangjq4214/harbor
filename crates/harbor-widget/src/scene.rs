@@ -219,11 +219,11 @@ mod tests {
     fn make_quad(id: u64, order: u32, x: f32, y: f32) -> SceneItem {
         SceneItem {
             id,
-            primitive: Primitive::Quad {
-                rect: Rect::from_min_size(Point::new(x, y), Size::new(100.0, 50.0)),
-                color: Color::WHITE,
-                corner_radius: 0.0,
-            },
+            primitive: Primitive::quad(
+                Rect::from_min_size(Point::new(x, y), Size::new(100.0, 50.0)),
+                Color::WHITE,
+                0.0,
+            ),
             clips: Vec::new(),
             paint_order: order,
         }

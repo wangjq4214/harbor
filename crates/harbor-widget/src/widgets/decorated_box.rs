@@ -37,18 +37,7 @@ impl DecoratedBox {
 
     fn fill_primitive(&self, rect: Rect, radii: [f32; 4]) -> Option<Primitive> {
         let paint = self.decoration.paint().filter(crate::Paint::is_visible)?;
-        Some(match paint {
-            crate::Paint::Solid(color) => Primitive::RoundedQuad {
-                rect,
-                color,
-                corner_radii: radii,
-            },
-            _ => Primitive::PaintedQuad {
-                rect,
-                paint,
-                corner_radii: radii,
-            },
-        })
+        Some(Primitive::painted_quad(rect, paint, radii))
     }
 
     fn outer_shadow_primitive(
@@ -239,21 +228,10 @@ impl AnyView for DecoratedBox {
                 .border_value()
                 .filter(|border| border.width() > 0.0 && border.paint().is_visible())
                 .map(|border| {
-                    let primitive = match border.paint() {
-                        crate::Paint::Solid(color) => Primitive::RoundedBorder {
-                            rect,
-                            width: border.width(),
-                            color,
-                            corner_radii: radii,
-                        },
-                        paint => Primitive::PaintedBorder {
-                            rect,
-                            width: border.width(),
-                            paint,
-                            corner_radii: radii,
-                        },
-                    };
-                    (0, primitive)
+                    (
+                        0,
+                        Primitive::painted_border(rect, border.width(), border.paint(), radii),
+                    )
                 })
                 .into_iter()
                 .collect(),
@@ -329,15 +307,15 @@ mod tests {
         assert!(matches!(before[0], Primitive::OuterShadow { .. }));
         assert!(matches!(
             before[1],
-            Primitive::RoundedQuad {
-                color: Color::RED,
+            Primitive::Quad {
+                paint: crate::Paint::Solid(Color::RED),
                 ..
             }
         ));
         assert!(matches!(
             widget.paint_primitives_for_phase(PaintPhase::AfterChildren, rect, metrics)[0],
-            Primitive::RoundedBorder {
-                color: Color::BLUE,
+            Primitive::Border {
+                paint: crate::Paint::Solid(Color::BLUE),
                 ..
             }
         ));
@@ -379,13 +357,13 @@ mod tests {
             rect,
             &crate::runtime::DEFAULT_TEXT_METRICS,
         );
-        assert!(matches!(before[0], Primitive::RoundedQuad { .. }));
-        assert!(matches!(after[0], Primitive::RoundedBorder { .. }));
+        assert!(matches!(before[0], Primitive::Quad { .. }));
+        assert!(matches!(after[0], Primitive::Border { .. }));
         if let (
-            Primitive::RoundedQuad {
+            Primitive::Quad {
                 corner_radii: fill, ..
             },
-            Primitive::RoundedBorder {
+            Primitive::Border {
                 corner_radii: outline,
                 ..
             },

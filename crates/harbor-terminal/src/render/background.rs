@@ -256,10 +256,8 @@ impl Background {
             let new_cap = snap.rows * snap.cols * 6;
             let old_cap = self.rows * self.cols * 6;
             if new_cap > old_cap {
-                self.vertex_buffer = gpu::create_colored_vertex_buffer(
-                    gpu.device(),
-                    &vec![ColoredVertex::default(); new_cap.max(1)],
-                );
+                self.vertex_buffer =
+                    gpu::create_sized_vertex_buffer::<ColoredVertex>(gpu.device(), new_cap);
             }
         }
 

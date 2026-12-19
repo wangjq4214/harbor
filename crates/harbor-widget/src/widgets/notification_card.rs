@@ -131,7 +131,6 @@ impl AnyView for Position {
 use super::text_label::LabelGeometry;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::LucideIcon;
 use crate::effects::CursorShape;
@@ -405,11 +404,11 @@ impl AnyView for Card {
     }
 
     fn paint_primitives(&self, rect: Rect, metrics: &TextMetrics) -> Vec<Primitive> {
-        let mut items = vec![Primitive::Quad {
+        let mut items = vec![Primitive::quad(
             rect,
-            color: self.background,
-            corner_radius: self.style.corner_radius,
-        }];
+            self.background,
+            self.style.corner_radius,
+        )];
         let close = self.close_rect(rect);
         let colors = self.close_style.resolve_state(&InteractionState {
             hovered: *self.hovered.read(),
@@ -417,19 +416,19 @@ impl AnyView for Card {
             ..Default::default()
         });
         if colors.background.a > 0.0 {
-            items.push(Primitive::Quad {
-                rect: close,
-                color: colors.background,
-                corner_radius: self.close_style.radius,
-            });
+            items.push(Primitive::quad(
+                close,
+                colors.background,
+                self.close_style.radius,
+            ));
         }
         if self.close_style.border_width > 0.0 && colors.border.a > 0.0 {
-            items.push(Primitive::Border {
-                rect: close,
-                width: self.close_style.border_width,
-                color: colors.border,
-                corner_radius: self.close_style.radius,
-            });
+            items.push(Primitive::border(
+                close,
+                self.close_style.border_width,
+                colors.border,
+                self.close_style.radius,
+            ));
         }
         items.extend(
             Icon::new(LucideIcon::X)
@@ -451,15 +450,15 @@ impl AnyView for Card {
             };
             let title = geometry.ellipsized(title, self.text_width(rect.size().width));
             if !title.is_empty() {
-                items.push(Primitive::Text {
-                    text: Arc::from(title),
-                    origin: Point::new(
+                items.push(Primitive::text(
+                    title,
+                    Point::new(
                         rect.min.x + self.style.horizontal_padding,
                         rect.min.y
                             + ((self.style.header_height - metrics.line_height) / 2.0).max(0.0),
                     ),
-                    color: self.foreground,
-                });
+                    self.foreground,
+                ));
             }
         }
         let visible = ((rect.size().height - self.style.header_height - self.style.bottom_padding)
@@ -478,14 +477,14 @@ impl AnyView for Card {
         });
         let start = (*self.offset.read()).min(self.scroll_limit.get());
         for (i, line) in lines.iter().skip(start).take(visible).enumerate() {
-            items.push(Primitive::Text {
-                text: Arc::from(line.as_str()),
-                origin: Point::new(
+            items.push(Primitive::text(
+                line.as_str(),
+                Point::new(
                     rect.min.x + self.style.horizontal_padding,
                     rect.min.y + self.style.header_height + i as f32 * metrics.line_height,
                 ),
-                color: self.detail_foreground.unwrap_or(self.foreground),
-            });
+                self.detail_foreground.unwrap_or(self.foreground),
+            ));
         }
         items
     }

@@ -150,9 +150,35 @@ impl ServerWorkspace {
 
     pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
         let tab_id = self.active_tab?;
-        let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
-        let pane = tab.panes.iter().find(|p| p.id == tab.focused_pane)?;
-        Some(pane.session_id)
+        self.tabs
+            .iter()
+            .find(|t| t.id == tab_id)?
+            .focused_session_id()
+    }
+
+    pub(super) fn split_active_pane(
+        &mut self,
+        active_id: TabIdDto,
+        axis: SplitAxisDto,
+        cmd: &ShellCommand,
+        size: TerminalSize,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<()> {
+        let new_session = self.spawn_session(size, cmd, wake_tx)?;
+        let new_pane = self.alloc_pane_id();
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+            if let Some(mut session) = self.sessions.remove(&new_session) {
+                session.retire();
+            }
+            return Err(anyhow!("active tab missing"));
+        };
+        if !tab.split_focused(new_pane, new_session, axis) {
+            if let Some(mut session) = self.sessions.remove(&new_session) {
+                session.retire();
+            }
+            return Err(anyhow!("failed to split focused pane"));
+        }
+        Ok(())
     }
 
     /// Ensures at least one tab exists; used when attaching to a 0-session server.
@@ -543,57 +569,36 @@ impl ServerWorkspace {
                     PaneActionDto::SplitVertical => SplitAxisDto::Vertical,
                     _ => unreachable!(),
                 };
-                let (source_pane, source_session_id, size) = {
+                let (source_session_id, size) = {
                     let tab = self
                         .tabs
                         .iter()
                         .find(|t| t.id == active_id)
                         .ok_or_else(|| anyhow!("active tab missing"))?;
-                    let pane = tab
-                        .panes
-                        .iter()
-                        .find(|p| p.id == tab.focused_pane)
+                    let source_session_id = tab
+                        .focused_session_id()
                         .ok_or_else(|| anyhow!("focused pane missing"))?;
                     let size = self
                         .sessions
-                        .get(&pane.session_id)
+                        .get(&source_session_id)
                         .map(|s| s.size)
                         .unwrap_or(TerminalSize {
                             rows: DEFAULT_ROWS,
                             cols: DEFAULT_COLS,
                         });
-                    (tab.focused_pane, pane.session_id, size)
+                    (source_session_id, size)
                 };
                 let (cmd, _pinned_dir) = self.resolve_split_command(source_session_id);
-                let new_session = self.spawn_session(size, &cmd, wake_tx)?;
-                let new_pane = self.alloc_pane_id();
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
-                    if !split_tree(&mut tab.tree, source_pane, new_pane, new_session, axis) {
-                        if let Some(mut session) = self.sessions.remove(&new_session) {
-                            session.retire();
-                        }
-                        return Err(anyhow!("failed to split focused pane"));
-                    }
-                    tab.panes.push(ServerPane {
-                        id: new_pane,
-                        session_id: new_session,
-                    });
-                    tab.focused_pane = new_pane;
-                    tab.maximized_pane = None;
-                }
+                self.split_active_pane(active_id, axis, &cmd, size, wake_tx)?;
                 Ok((true, false))
             }
             PaneActionDto::Close => {
-                let Some(tab_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
-                    return Ok((false, false));
-                };
-                let focused = self.tabs[tab_idx].focused_pane;
-                let session_id = self.tabs[tab_idx]
-                    .panes
+                let Some(session_id) = self
+                    .tabs
                     .iter()
-                    .find(|p| p.id == focused)
-                    .map(|p| p.session_id);
-                let Some(session_id) = session_id else {
+                    .find(|t| t.id == active_id)
+                    .and_then(ServerTab::focused_session_id)
+                else {
                     return Ok((false, false));
                 };
                 let (removed, last_closed) = self.remove_session_pane(session_id);
@@ -631,9 +636,9 @@ impl ServerWorkspace {
                 tab.maximized_pane = if tab.maximized_pane.is_some() {
                     None
                 } else {
-                    tab.broadcast_input = false;
                     Some(tab.focused_pane)
                 };
+                tab.clear_broadcast_if_single_or_maximized();
                 Ok((true, false))
             }
             PaneActionDto::FocusDirection(dir) => {
@@ -716,9 +721,7 @@ impl ServerWorkspace {
         if tab.maximized_pane == Some(removed_pane.id) {
             tab.maximized_pane = None;
         }
-        if tab.panes.len() <= 1 {
-            tab.broadcast_input = false;
-        }
+        tab.clear_broadcast_if_single_or_maximized();
         (true, false)
     }
 
@@ -751,8 +754,6 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let working_directory = focused_session
-                    .and_then(|s| s.working_directory.as_ref().map(|m| m.path().to_owned()));
                 let command_status = focused_session.and_then(|s| {
                     s.terminal
                         .latest_command_status()
@@ -770,7 +771,6 @@ impl ServerWorkspace {
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
                     unread,
-                    working_directory,
                     command_status,
                     broadcast_input: tab.broadcast_input,
                     tree: tab.tree.clone(),
@@ -786,11 +786,11 @@ impl ServerWorkspace {
     }
 
     pub fn active_window_title(&self) -> String {
-        let topology = self.topology();
-        if let Some(active) = topology.active_tab
-            && let Some(tab) = topology.tabs.iter().find(|t| t.id == active)
+        if let Some(session) = self
+            .active_session_id()
+            .and_then(|sid| self.sessions.get(&sid))
         {
-            return format!("{} — Harbor", tab.title);
+            return format!("{} — Harbor", session.title);
         }
         "Harbor".to_owned()
     }
@@ -849,21 +849,7 @@ fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto>
     }
 }
 
-fn normalize_group_name(raw: &str, id: GroupIdDto) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        format!("Group {}", id.0)
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn normalize_group_directory(raw: Option<String>) -> Option<String> {
-    raw.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
-}
+use crate::group_state::{normalize_group_directory, normalize_group_name};
 
 #[derive(Clone, Copy, Debug)]
 struct NormRect {
@@ -883,7 +869,10 @@ fn collect_pane_rects(node: &PaneNodeDto, rect: NormRect, out: &mut Vec<(PaneIdD
             second,
         } => {
             let r = if ratio.is_finite() {
-                ratio.clamp(0.05, 0.95)
+                ratio.clamp(
+                    harbor_config::SPLIT_RATIO_MIN,
+                    harbor_config::SPLIT_RATIO_MAX,
+                )
             } else {
                 0.5
             };
@@ -1113,11 +1102,17 @@ fn resize_split_direction(
     }
     if let PaneNodeDto::Split { ratio, .. } = mut_cursor {
         let base = if ratio.is_finite() {
-            ratio.clamp(0.05, 0.95)
+            ratio.clamp(
+                harbor_config::SPLIT_RATIO_MIN,
+                harbor_config::SPLIT_RATIO_MAX,
+            )
         } else {
             0.5
         };
-        let next = (base + delta).clamp(0.05, 0.95);
+        let next = (base + delta).clamp(
+            harbor_config::SPLIT_RATIO_MIN,
+            harbor_config::SPLIT_RATIO_MAX,
+        );
         if (next - *ratio).abs() > 1e-5 {
             *ratio = next;
             return true;
@@ -1141,7 +1136,10 @@ fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], ratio: f32) 
         };
     }
     if let PaneNodeDto::Split { ratio: current, .. } = cursor {
-        let clamped = ratio.clamp(0.05, 0.95);
+        let clamped = ratio.clamp(
+            harbor_config::SPLIT_RATIO_MIN,
+            harbor_config::SPLIT_RATIO_MAX,
+        );
         if (clamped - *current).abs() > 1e-5 {
             *current = clamped;
             return true;

@@ -2,21 +2,23 @@
 
 use crate::appearance::{
     GlassAppearance,
-    design_system::{self as design, ControlRole, ProductTokens, TextRole},
+    design_system::{
+        self as design, ControlRole, InteractiveRowStyleSpec, ProductTokens, TextRole,
+    },
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, TabGroupCommand},
     tab_view::TabCommand,
     workspace::{
         GroupContextMenuState, GroupEditorMode, GroupEditorState, ResolvedAppearance,
-        ResolvedAppearancePreset, WorkspaceUiController,
+        WorkspaceUiController,
     },
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, FocusScope, FormField,
-    KeyChord, LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator,
-    ShortcutMap, SizedBox, TextField,
+    ConstrainedBox, ControlStyle, CrossAxisAlignment, FocusScope, FormField, KeyChord, LucideIcon,
+    MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator, ShortcutMap,
+    SizedBox, TextField,
     input::event::{Key, Modifiers},
     layout::{Point, Size},
     scene::primitive::Color,
@@ -350,50 +352,15 @@ fn menu_danger_style(cx: &BuildCx, tokens: &ProductTokens) -> ControlStyle {
 }
 
 fn menu_row_style(cx: &BuildCx, foreground: Color, tokens: &ProductTokens) -> ControlStyle {
-    let mut style = cx.theme().button.clone();
-    let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
-    let tint = |alpha: f32| Color {
-        a: alpha,
-        ..foreground
-    };
-    let colors = |alpha: f32, border: Color| ControlColors {
-        background: if is_hc && alpha > 0.0 {
-            Color {
-                a: alpha,
-                ..tokens.accent
-            }
-        } else {
-            tint(alpha)
+    design::interactive_row_style(
+        cx,
+        tokens,
+        InteractiveRowStyleSpec {
+            foreground,
+            min_height: 30.0,
+            horizontal_padding: 8.0,
+            hc_border_width: 1.0,
+            hc_selected_border: false,
         },
-        border,
-        foreground,
-    };
-    style.min_height = 30.0;
-    style.horizontal_padding = 8.0;
-    style.border_width = if is_hc { 1.0 } else { 0.0 };
-    style.radius = design::RAIL_ROW_RADIUS;
-    style.normal_backdrop = None;
-    style.selected_backdrop = None;
-    style.hovered_backdrop = None;
-    style.normal = colors(0.0, Color::TRANSPARENT);
-    style.hovered = colors(
-        tokens.rail_hover_alpha,
-        if is_hc {
-            tokens.border_subtle
-        } else {
-            Color::TRANSPARENT
-        },
-    );
-    style.pressed = colors(
-        tokens.rail_pressed_alpha,
-        if is_hc {
-            tokens.border_strong
-        } else {
-            Color::TRANSPARENT
-        },
-    );
-    style.selected = colors(tokens.rail_selected_alpha, Color::TRANSPARENT);
-    style.focus_ring = tokens.focus_ring;
-    style.pressed_feedback = !tokens.appearance.reduced_motion;
-    style
+    )
 }

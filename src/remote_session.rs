@@ -5,7 +5,7 @@ mod ipc_slot;
 mod pane_registry;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -33,9 +33,58 @@ pub(crate) struct RemoteSessionCoordinator {
     ipc: IpcSessionSlot,
     panes: RemotePaneRegistry,
     pub(crate) workspace_ui: WorkspaceUiController,
-    input_gate: Arc<AtomicBool>,
-    pending_paste: Option<(u64, SessionIdDto, String, bool)>,
+    paste_confirmation: PasteConfirmationState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
+}
+
+struct PasteConfirmationState {
+    input_gate: Arc<AtomicBool>,
+    pending: Option<(u64, SessionIdDto, String, bool)>,
+}
+
+impl PasteConfirmationState {
+    fn new() -> Self {
+        Self {
+            input_gate: Arc::new(AtomicBool::new(false)),
+            pending: None,
+        }
+    }
+
+    fn input_gate(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.input_gate)
+    }
+
+    fn is_blocked(&self) -> bool {
+        self.input_gate.load(Ordering::Acquire)
+    }
+
+    fn open(
+        &mut self,
+        generation: u64,
+        session_id: SessionIdDto,
+        raw_text: String,
+        from_palette: bool,
+    ) {
+        self.input_gate.store(true, Ordering::Release);
+        self.pending = Some((generation, session_id, raw_text, from_palette));
+    }
+
+    fn take_if_matching(&mut self, generation: u64) -> Option<(SessionIdDto, String, bool)> {
+        let (pending_gen, sid, raw_text, from_palette) = self.pending.take()?;
+        if pending_gen == generation {
+            self.input_gate.store(false, Ordering::Release);
+            Some((sid, raw_text, from_palette))
+        } else {
+            self.pending = Some((pending_gen, sid, raw_text, from_palette));
+            None
+        }
+    }
+
+    fn clear(&mut self, workspace_ui: &WorkspaceUiController) {
+        self.pending = None;
+        self.input_gate.store(false, Ordering::Release);
+        workspace_ui.close_active_confirmation();
+    }
 }
 
 impl RemoteSessionCoordinator {
@@ -57,24 +106,22 @@ impl RemoteSessionCoordinator {
             size: initial.config.font_size,
         };
         let resolved_keys = resolve_keybindings(&initial.config.raw_keybindings);
-        let input_gate = Arc::new(AtomicBool::new(false));
+        let paste_confirmation = PasteConfirmationState::new();
         let panes = RemotePaneRegistry::new(
             &gpu,
             format,
             font_settings,
-            initial.config.palette,
             backdrop_available,
             initial.topology.clone(),
             ipc.writer_handle(),
-            Arc::clone(&input_gate),
+            paste_confirmation.input_gate(),
         )?;
 
         let mut coordinator = Self {
             ipc,
             panes,
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
-            input_gate,
-            pending_paste: None,
+            paste_confirmation,
             config_diagnostics: Vec::new(),
         };
 
@@ -99,8 +146,13 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn detach_and_close(&mut self) {
+        self.paste_confirmation.clear(&self.workspace_ui);
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
+    }
+
+    pub(crate) fn clear_active_confirmation(&mut self) {
+        self.paste_confirmation.clear(&self.workspace_ui);
     }
 
     fn apply_workspace_snapshot(
@@ -111,6 +163,7 @@ impl RemoteSessionCoordinator {
         surface_size: (u32, u32),
         logical_width: f64,
     ) -> Result<()> {
+        self.paste_confirmation.clear(&self.workspace_ui);
         self.apply_config_dto(&config, false);
         self.panes.apply_workspace_snapshot(
             topology,
@@ -134,7 +187,7 @@ impl RemoteSessionCoordinator {
             family: config.font_family.clone(),
             size: config.font_size,
         };
-        self.panes.apply_config(config.palette, next_fonts);
+        self.panes.apply_config(next_fonts);
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui.publish_keybindings(resolved.keybindings);
         self.workspace_ui.publish_profiles(config.profiles.clone());
@@ -265,13 +318,6 @@ impl RemoteSessionCoordinator {
                         merge_wait(&mut wait, eff.wait);
                     }
                 }
-                HostEffectDto::RequestClipboardRead { request_id } => {
-                    let text = arboard::Clipboard::new()
-                        .and_then(|mut clipboard| clipboard.get_text())
-                        .ok();
-                    self.ipc
-                        .send(&ClientMessage::ClipboardReadResponse { request_id, text });
-                }
                 HostEffectDto::OpenHyperlink(uri) => {
                     if let Err(err) = crate::hyperlink::open(&uri) {
                         tracing::warn!(%err, uri, "failed to open hyperlink");
@@ -340,17 +386,15 @@ impl RemoteSessionCoordinator {
                 session_id,
                 image_id,
                 image_revision,
-                width,
-                height,
-                rgba,
+                image,
             } => {
                 if self.panes.apply_image_data(
                     session_id,
                     image_id,
                     image_revision,
-                    width,
-                    height,
-                    rgba,
+                    image.width,
+                    image.height,
+                    image.rgba,
                 ) {
                     merge_wait(
                         &mut wait,
@@ -379,7 +423,7 @@ impl RemoteSessionCoordinator {
             }
             ServerMessage::QuickSaveCaptured { result } => match result {
                 Ok(draft) => {
-                    if self.input_gate.load(std::sync::atomic::Ordering::Acquire)
+                    if self.paste_confirmation.is_blocked()
                         || self.workspace_ui.confirmation_is_open()
                     {
                         self.ipc.send(&ClientMessage::CancelQuickSave);
@@ -430,6 +474,7 @@ impl RemoteSessionCoordinator {
         if !self.ipc.handle_disconnect() {
             return None;
         }
+        self.paste_confirmation.clear(&self.workspace_ui);
         self.workspace_ui.set_disconnected(Some(reason));
         let mut wait = host
             .request_focus(&self.workspace_ui.disconnect_focus())
@@ -497,7 +542,6 @@ mod tests {
                 family: None,
                 size: 14.0,
             },
-            Default::default(),
             false,
             harbor_ipc::protocol::WorkspaceTopologyDto {
                 groups: Vec::new(),
@@ -511,13 +555,10 @@ mod tests {
         .expect("init remote pane registry");
 
         let before = registry.metrics();
-        registry.apply_config(
-            Default::default(),
-            FontSettings {
-                family: None,
-                size: 24.0,
-            },
-        );
+        registry.apply_config(FontSettings {
+            family: None,
+            size: 24.0,
+        });
         let after = registry.metrics();
         assert!(
             after.line_height > before.line_height,
@@ -588,7 +629,6 @@ mod tests {
             queue,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             baseline.clone(),
-            Default::default(),
             false,
             harbor_ipc::protocol::WorkspaceTopologyDto {
                 groups: Vec::new(),
@@ -608,7 +648,7 @@ mod tests {
         assert!(registry.metrics().line_height > base_metrics.line_height);
 
         // Reloading config (even with identical baseline font.size) clears runtime zoom override.
-        registry.apply_config(Default::default(), baseline.clone());
+        registry.apply_config(baseline.clone());
         assert_eq!(registry.font_size(), 24.0);
         assert_eq!(registry.runtime_font_size(), None);
         assert_eq!(registry.metrics().line_height, base_metrics.line_height);
@@ -620,5 +660,23 @@ mod tests {
         assert_eq!(registry.font_size(), 24.0);
         assert_eq!(registry.runtime_font_size(), None);
         assert!(!registry.apply_font_zoom(FontZoomAction::Reset));
+    }
+
+    #[test]
+    fn paste_confirmation_state_clear_releases_input_gate_and_pending_payload() {
+        use std::sync::atomic::Ordering;
+        let mut state = PasteConfirmationState::new();
+        let gate = state.input_gate();
+        assert!(!gate.load(Ordering::Acquire));
+
+        state.open(7, SessionIdDto(1), "line1\nline2".into(), true);
+        assert!(gate.load(Ordering::Acquire));
+        assert!(state.take_if_matching(6).is_none());
+        assert!(gate.load(Ordering::Acquire));
+
+        let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+        state.clear(&ui);
+        assert!(!gate.load(Ordering::Acquire));
+        assert!(state.take_if_matching(7).is_none());
     }
 }

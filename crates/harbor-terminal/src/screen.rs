@@ -242,6 +242,10 @@ impl Screen {
         self.active.normal.scroll_count()
     }
 
+    pub(crate) fn view_start_generation(&self) -> u64 {
+        self.active.normal.view_start_generation()
+    }
+
     pub(crate) fn saved_primary_scroll_count(&self) -> usize {
         self.saved_primary
             .as_deref()

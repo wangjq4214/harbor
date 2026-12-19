@@ -257,11 +257,7 @@ impl AnyView for SplitPane {
         if line.size().width <= 0.0 || line.size().height <= 0.0 {
             return Vec::new();
         }
-        vec![Primitive::Quad {
-            rect: line,
-            color,
-            corner_radius: 0.0,
-        }]
+        vec![Primitive::quad(line, color, 0.0)]
     }
     fn unmount(&self) {
         self.controller.gesture.set(None);

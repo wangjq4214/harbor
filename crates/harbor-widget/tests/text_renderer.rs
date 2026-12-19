@@ -16,7 +16,6 @@ use harbor_widget::scene::{SceneGraph, SceneItem};
 use harbor_widget::text::{AtlasGlyph, AtlasUv, TextMetrics, TextRunCache};
 use harbor_widget::widgets::text_label::TextLabel;
 use harbor_widget::{BorderRadius, BoxDecoration, ClipBehavior, DecoratedBox};
-use std::sync::Arc;
 use std::time::Instant;
 
 // ── GPU helpers ─────────────────────────────────────────────────────────────
@@ -144,11 +143,7 @@ fn glyph_metrics() -> TextMetrics {
 fn text_item(clips: Vec<RoundedClip>) -> SceneItem {
     SceneItem {
         id: 1,
-        primitive: Primitive::Text {
-            text: Arc::from("X"),
-            origin: Point::ZERO,
-            color: Color::RED,
-        },
+        primitive: Primitive::text("X", Point::ZERO, Color::RED),
         clips,
         paint_order: 0,
     }

@@ -9,7 +9,7 @@ extern crate harbor_dev_dylib;
 mod test_gpu;
 
 pub(crate) mod appearance;
-pub mod confirmation;
+pub(crate) mod confirmation;
 pub(crate) mod disconnect;
 pub(crate) mod group_popup;
 pub(crate) mod notifications;

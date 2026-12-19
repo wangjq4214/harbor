@@ -516,9 +516,9 @@ fn thumb(runtime: &Runtime) -> Option<(Rect, u32)> {
         .find_map(|item| match item.primitive {
             harbor_widget::scene::primitive::Primitive::Quad {
                 rect,
-                color,
-                corner_radius: 3.0,
-            } if color.a == 0.35 || color.a == 0.6 => Some((rect, item.paint_order)),
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii: [r, ..],
+            } if r == 3.0 && (color.a == 0.35 || color.a == 0.6) => Some((rect, item.paint_order)),
             _ => None,
         })
 }
@@ -530,11 +530,11 @@ fn track(runtime: &Runtime) -> Option<Rect> {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            harbor_widget::scene::primitive::Primitive::Quad { rect, color, .. }
-                if color.a == 0.06 =>
-            {
-                Some(rect)
-            }
+            harbor_widget::scene::primitive::Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                ..
+            } if color.a == 0.06 => Some(rect),
             _ => None,
         })
 }
@@ -671,9 +671,9 @@ fn scrollbar_is_painted_above_content_and_drag_preserves_focus_and_capture() {
                 !matches!(
                     item.primitive,
                     harbor_widget::scene::primitive::Primitive::Quad {
-                        corner_radius: 3.0,
+                        corner_radii: [r, ..],
                         ..
-                    }
+                    } if r == 3.0
                 )
             })
             .all(|item| item.paint_order < order)

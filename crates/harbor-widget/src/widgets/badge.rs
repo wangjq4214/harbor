@@ -123,9 +123,7 @@ impl WithChildren for Badge {
     fn with_children(mut self, children: Children) -> Result<Self, ChildConstructionError> {
         let mut slot = None;
         children.into_single("Badge", &mut slot)?;
-        if let Some(view) = slot {
-            self.content = Some(BadgeContent::Child(view));
-        }
+        self.content = slot.map(BadgeContent::Child);
         Ok(self)
     }
 }
@@ -139,24 +137,27 @@ impl Component for Badge {
             .decoration
             .clone()
             .unwrap_or_else(|| Self::default_decoration(foreground));
-        let inner = self.content.as_ref().map(|content| match content {
-            BadgeContent::Text(text) => TextLabel::new(text.clone())
-                .foreground(foreground)
-                .expect("validated badge foreground")
-                .build(cx),
-            BadgeContent::Icon(icon) => Icon::new(*icon)
-                .size(self.icon_size)
-                .expect("validated badge icon size")
-                .foreground(foreground)
-                .expect("validated badge foreground")
-                .build(cx),
-            BadgeContent::Child(view) => view.clone(),
-        });
         crate::view! {
             DecoratedBox::new(decoration) => {
                 Padding::new(self.padding).expect("validated badge padding") => {
-                    if let Some(inner) = inner {
-                        inner;
+                    if let Some(content) = &self.content {
+                        match content {
+                            BadgeContent::Text(text) => {
+                                TextLabel::new(text.clone())
+                                    .foreground(foreground)
+                                    .expect("validated badge foreground");
+                            }
+                            BadgeContent::Icon(icon) => {
+                                Icon::new(*icon)
+                                    .size(self.icon_size)
+                                    .expect("validated badge icon size")
+                                    .foreground(foreground)
+                                    .expect("validated badge foreground");
+                            }
+                            BadgeContent::Child(view) => {
+                                view.clone();
+                            }
+                        }
                     }
                 }
             }
@@ -194,5 +195,24 @@ mod tests {
             item.primitive,
             Primitive::Icon { icon: LucideIcon::Check, color, .. } if color == Color::GREEN
         )));
+    }
+
+    #[test]
+    fn empty_macro_block_clears_previous_badge_content() {
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(300, 120, 1.0));
+        runtime.set_root(|_cx: &mut BuildCx| {
+            crate::view! {
+                Badge::text("OLD") => {}
+            }
+        });
+        runtime.update(Instant::now());
+        let added = &runtime.pending_delta().unwrap().added;
+        assert!(
+            !added
+                .iter()
+                .any(|item| matches!(&item.primitive, Primitive::Text { text, .. } if text.as_ref() == "OLD")),
+            "empty view! block must clear prior BadgeContent per ADR 0080"
+        );
     }
 }

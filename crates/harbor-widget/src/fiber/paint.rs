@@ -166,11 +166,11 @@ mod tests {
 
     #[test]
     fn omitted_paint_slots_keep_their_ids_when_restored() {
-        let primitive = Primitive::Quad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(10.0, 10.0)),
-            color: Color::RED,
-            corner_radius: 0.0,
-        };
+        let primitive = Primitive::quad(
+            Rect::from_min_size(Point::ZERO, Size::new(10.0, 10.0)),
+            Color::RED,
+            0.0,
+        );
         let mut slots = Vec::new();
         let mut next_id = 1;
         for (keys, expected_ids) in [

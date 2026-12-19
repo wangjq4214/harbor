@@ -360,26 +360,12 @@ impl TerminalIo {
         self.parsed_output_bytes = self.parsed_output_bytes.saturating_add(bytes.len() as u64);
         let mut remaining = bytes;
         while !remaining.is_empty() {
-            screen.set_external_anchor_interest(pointer.has_selection_state());
-            let before_projection = screen
-                .tracks_content_anchors()
-                .then(|| screen.content_projection().ok())
-                .flatten();
-            let result = self.parser.put_bytes(screen, remaining);
+            let parser = &mut self.parser;
+            let result =
+                crate::with_anchor_reconciliation(screen, pointer, "feed_pty_output", |screen| {
+                    parser.put_bytes(screen, remaining)
+                });
             remaining = &remaining[result.consumed..];
-            if screen.tracks_content_anchors() {
-                match screen.finish_anchor_mutations(before_projection.as_ref()) {
-                    Ok((mutations, projection)) => {
-                        pointer.reconcile_selection(&mutations, &projection);
-                    }
-                    Err(error) => {
-                        tracing::error!(generation = error.generation, column = error.column, kind = ?error.kind, "content anchor reconciliation failed");
-                        pointer.clear();
-                    }
-                }
-            } else {
-                screen.discard_anchor_mutations();
-            }
             if let Some(action) = result.alt_request {
                 self.suppress_scroll_snap = false;
                 pointer.apply_alt_transition(screen, action);
@@ -624,13 +610,10 @@ impl TerminalIo {
             return Ok(false);
         }
 
-        if let TerminalEvent::Pointer(pointer) = &event
-            && screen.input_modes().mouse_tracking != crate::model::MouseTrackingMode::Disabled
-        {
-            return self.write_mouse_event(*pointer, screen.input_modes());
-        }
-
-        if Self::try_scrollback_wheel(screen, &event) {
+        if let TerminalEvent::Pointer(pointer) = &event {
+            if screen.input_modes().mouse_tracking != crate::model::MouseTrackingMode::Disabled {
+                return self.write_mouse_event(*pointer, screen.input_modes());
+            }
             return Ok(false);
         }
 
@@ -645,28 +628,10 @@ impl TerminalIo {
         Ok(true)
     }
 
-    /// Wheel events scroll the primary-screen viewport; alt-screen wheels are
-    /// consumed without PTY write. Terminal owns line/pixel → row conversion.
-    fn try_scrollback_wheel(screen: &mut Screen, event: &TerminalEvent) -> bool {
-        let TerminalEvent::Pointer(pointer) = event else {
-            return false;
-        };
-        let Some((dy, is_pixel)) = PointerInteraction::wheel_delta(pointer.phase) else {
-            return false;
-        };
-
-        screen.scroll_wheel(dy, is_pixel);
-        true
-    }
-
     // ── mode control ──────────────────────────────────────────────────
 
     pub(crate) fn set_suppress_scroll_snap(&mut self, suppress: bool) {
         self.suppress_scroll_snap = suppress;
-    }
-
-    pub(crate) fn reset_scroll_snap(&mut self) {
-        self.suppress_scroll_snap = false;
     }
 }
 

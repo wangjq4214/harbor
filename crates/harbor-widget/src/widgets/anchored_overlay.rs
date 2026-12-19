@@ -1,5 +1,4 @@
 use crate::construction::{ChildConstructionError, Children, SingleChild, WithChildren};
-use crate::input::event::{Key, Modifiers};
 use crate::layout::{
     BoxConstraints, ChildMeasurer, LayoutConfigError, LayoutError, ParentLayout, Point, Rect, Size,
 };
@@ -7,9 +6,7 @@ use crate::scene::primitive::Color;
 use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
 use crate::view::{AnyView, BuildCx, Component, View};
-use crate::widgets::{
-    ActionHandler, ActionOutcome, KeyChord, ModalBarrier, Portal, ShortcutMap, Stack,
-};
+use crate::widgets::Portal;
 use std::rc::Rc;
 
 /// Anchor target for [`AnchoredOverlay`].
@@ -122,25 +119,7 @@ impl Component for AnchoredOverlay {
         let Some(content) = self.child.clone() else {
             return Portal::new().build(cx);
         };
-        let content = if self.dismiss_on_escape
-            && let Some(on_dismiss) = self.on_dismiss.clone()
-        {
-            crate::view! {
-                ActionHandler::new(move |_: DismissAnchoredOverlayAction| {
-                    on_dismiss();
-                    ActionOutcome::Consumed
-                }) => {
-                    ShortcutMap::new().bind(
-                        KeyChord::new(Key::Escape, Modifiers::default()),
-                        DismissAnchoredOverlayAction,
-                    ) => {
-                        content;
-                    }
-                }
-            }
-        } else {
-            content
-        };
+        let content = self.wrap_dismiss(content);
         let positioned = View::new(
             AnchoredPositioner {
                 anchor: self.anchor,
@@ -150,30 +129,25 @@ impl Component for AnchoredOverlay {
             vec![content],
             None,
         );
-        let barrier = self.barrier.then(|| {
-            let mut b = ModalBarrier::new()
-                .color(self.barrier_color)
-                .expect("validated anchored overlay barrier color");
-            if let Some(on_dismiss) = self.on_dismiss.clone() {
-                b = b.on_dismiss(move || on_dismiss());
-            }
-            b
-        });
-        crate::view! {
-            Portal::new() => {
-                Stack::new() => {
-                    if let Some(barrier) = barrier {
-                        barrier;
-                    }
-                    positioned;
-                }
-            }
-        }
+        super::overlay_shell::portal_overlay_shell(
+            self.barrier,
+            self.barrier_color,
+            true,
+            self.on_dismiss.clone(),
+            positioned,
+        )
     }
 }
 
-#[derive(Clone, Copy)]
-struct DismissAnchoredOverlayAction;
+impl AnchoredOverlay {
+    fn wrap_dismiss(&self, content: View) -> View {
+        super::overlay_shell::wrap_escape_dismiss(
+            content,
+            self.dismiss_on_escape,
+            self.on_dismiss.clone(),
+        )
+    }
+}
 
 struct AnchoredPositioner {
     anchor: OverlayAnchor,

@@ -82,10 +82,8 @@ pollster = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
-tracing-subscriber = { workspace = true }
 wgpu = { workspace = true }
 windows-core = { workspace = true }
-unicode-width = { workspace = true }
 winit = { workspace = true }
 hot-lib-reloader = { workspace = true, optional = true }
 

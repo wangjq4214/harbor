@@ -5,9 +5,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use harbor_config::{
-    AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
-    Osc52WritePolicy, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
-    RawKeybindings, Rgba, SessionProfile, ShellSettings,
+    AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color, Palette,
+    ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba,
+    SessionProfile, ShellSettings,
 };
 use harbor_terminal::graphics::{MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION};
 use harbor_terminal::{
@@ -22,9 +22,9 @@ use crate::protocol::{
     DirtyCellRunDto, GroupActionDto, GroupIdDto, HandshakeOutcome, HostEffectDto,
     ImagePlacementDescriptorDto, PaneActionDto, PaneDirectionDto, PaneGeometryDto, PaneIdDto,
     PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, QuickSaveDraftDto,
-    RailItemDto, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage, ServerStatusDto,
-    SessionIdDto, SessionSnapshotDto, SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto,
-    TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
+    RailItemDto, RgbaImagePayload, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage,
+    ServerStatusDto, SessionIdDto, SessionSnapshotDto, SplitAxisDto, SplitBranchDto, TabActionDto,
+    TabGroupDto, TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
 
@@ -621,7 +621,6 @@ impl_struct_codec!(TabSummaryDto {
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
     unread: bool,
-    working_directory: Option<String>,
     command_status: Option<CommandStatusDto>,
     broadcast_input: bool,
     tree: PaneNodeDto,
@@ -841,7 +840,6 @@ impl_struct_codec!(TerminalProjectionDto {
 
 impl_struct_codec!(SessionSnapshotDto {
     session_id: SessionIdDto,
-    title: String,
     update_id: u64,
     projection: TerminalProjectionDto,
 });
@@ -1054,35 +1052,27 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     11 => ScrollAction { session_id: SessionIdDto, action: ScrollActionDto },
     12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, step: Option<SearchStepDto> },
     13 => ReloadConfiguration,
-    14 => ClipboardReadResponse { request_id: u64, text: Option<String> },
-    15 => SetBackdropAvailable(bool),
-    16 => Ping { seq: u64 },
-    17 => SetPaneGeometry(Vec<PaneGeometryDto>),
-    18 => RequestImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64 },
-    19 => PreviousPrompt { session_id: SessionIdDto },
-    20 => NextPrompt { session_id: SessionIdDto },
-    21 => CopyCommandOutput { session_id: SessionIdDto },
-    22 => CaptureQuickSave { session_id: SessionIdDto },
-    23 => RefreshQuickSaveBaseline,
-    24 => CommitQuickSave { generation: u64, profile: SessionProfile },
-    25 => CancelQuickSave,
-    26 => GroupAction(GroupActionDto),
-    27 => ClearScrollback { session_id: SessionIdDto },
-    28 => ResetTerminal { session_id: SessionIdDto },
+    14 => SetBackdropAvailable(bool),
+    15 => Ping { seq: u64 },
+    16 => SetPaneGeometry(Vec<PaneGeometryDto>),
+    17 => RequestImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64 },
+    18 => PreviousPrompt { session_id: SessionIdDto },
+    19 => NextPrompt { session_id: SessionIdDto },
+    20 => CopyCommandOutput { session_id: SessionIdDto },
+    21 => CaptureQuickSave { session_id: SessionIdDto },
+    22 => RefreshQuickSaveBaseline,
+    23 => CommitQuickSave { generation: u64, profile: SessionProfile },
+    24 => CancelQuickSave,
+    25 => GroupAction(GroupActionDto),
+    26 => ClearScrollback { session_id: SessionIdDto },
+    27 => ResetTerminal { session_id: SessionIdDto },
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {
     0 => SetClipboard(String),
-    1 => RequestClipboardRead { request_id: u64 },
-    2 => OpenHyperlink(String),
-    3 => SetWindowTitle(String),
-    4 => Notice { is_error: bool, message: String },
-});
-
-impl_enum_codec!(Osc52WritePolicy, "Osc52WritePolicy" {
-    0 => Allow,
-    1 => Deny,
-    2 => Confirm,
+    1 => OpenHyperlink(String),
+    2 => SetWindowTitle(String),
+    3 => Notice { is_error: bool, message: String },
 });
 
 impl_enum_codec!(AppearanceMode, "AppearanceMode" {
@@ -1109,29 +1099,10 @@ impl_struct_codec!(RawKeybinding {
     key: String,
 });
 
-impl Encode for RawKeybindings {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        push_len(out, self.entries.len())?;
-        for (k, v) in &self.entries {
-            k.encode(out)?;
-            v.encode(out)?;
-        }
-        self.valid.encode(out)
-    }
-}
-impl Decode for RawKeybindings {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        let len = read_len(input)?;
-        let mut entries = BTreeMap::new();
-        for _ in 0..len {
-            let k = String::decode(input)?;
-            let v = Vec::<RawKeybinding>::decode(input)?;
-            entries.insert(k, v);
-        }
-        let valid = bool::decode(input)?;
-        Ok(RawKeybindings { entries, valid })
-    }
-}
+impl_struct_codec!(RawKeybindings {
+    entries: BTreeMap<String, Vec<RawKeybinding>>,
+    valid: bool,
+});
 
 impl Encode for ProfileId {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
@@ -1188,216 +1159,81 @@ impl_struct_codec!(ConfigUpdateDto {
     font_size: f32,
     palette: Palette,
     appearance: AppearanceSettings,
-    osc52_write: Osc52WritePolicy,
     raw_keybindings: RawKeybindings,
     profiles: BTreeMap<ProfileId, SessionProfile>,
     diagnostics: Vec<(bool, String)>,
 });
 
-impl Encode for ServerMessage {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        match self {
-            Self::WorkspaceSnapshot {
-                topology,
-                sessions,
-                config,
-            } => {
-                out.push(0);
-                topology.encode(out)?;
-                sessions.encode(out)?;
-                config.encode(out)
-            }
-            Self::WorkspaceTopologyChanged(v0) => {
-                out.push(1);
-                v0.encode(out)
-            }
-            Self::TerminalUpdate {
-                session_id,
-                update_id,
-                projection,
-            } => {
-                out.push(2);
-                session_id.encode(out)?;
-                update_id.encode(out)?;
-                projection.encode(out)
-            }
-            Self::HostEffect(v0) => {
-                out.push(3);
-                v0.encode(out)
-            }
-            Self::FocusWindow => {
-                out.push(4);
-                Ok(())
-            }
-            Self::LastTabClosed => {
-                out.push(5);
-                Ok(())
-            }
-            Self::ServerQuitting => {
-                out.push(6);
-                Ok(())
-            }
-            Self::ConfigReloaded(v0) => {
-                out.push(7);
-                v0.encode(out)
-            }
-            Self::SearchMatches {
-                session_id,
-                active_index,
-                total,
-                spans,
-            } => {
-                out.push(8);
-                session_id.encode(out)?;
-                active_index.encode(out)?;
-                total.encode(out)?;
-                spans.encode(out)
-            }
-            Self::Pong { seq } => {
-                out.push(9);
-                seq.encode(out)
-            }
-            Self::TerminalImageData {
-                session_id,
-                image_id,
-                image_revision,
-                width,
-                height,
-                rgba,
-            } => {
-                if *width == 0
-                    || *height == 0
-                    || *width > MAX_IMAGE_DIMENSION
-                    || *height > MAX_IMAGE_DIMENSION
-                {
-                    return Err(IpcError::Codec(format!(
-                        "image dimensions {}x{} out of bounds",
-                        width, height
-                    )));
-                }
-                let expected = (*width as usize)
-                    .checked_mul(*height as usize)
-                    .and_then(|px| px.checked_mul(4))
-                    .ok_or_else(|| IpcError::Codec("image byte length overflow".to_owned()))?;
-                if rgba.len() != expected || rgba.len() > MAX_DECODED_RGBA_BYTES {
-                    return Err(IpcError::Codec(format!(
-                        "image payload {} bytes invalid for {}x{}",
-                        rgba.len(),
-                        width,
-                        height
-                    )));
-                }
-                out.push(10);
-                session_id.encode(out)?;
-                image_id.encode(out)?;
-                image_revision.encode(out)?;
-                width.encode(out)?;
-                height.encode(out)?;
-                push_len(out, rgba.len())?;
-                out.extend_from_slice(rgba);
-                Ok(())
-            }
-            Self::TerminalImageEvict {
-                session_id,
-                image_ids,
-            } => {
-                out.push(11);
-                session_id.encode(out)?;
-                image_ids.encode(out)
-            }
-            Self::QuickSaveCaptured { result } => {
-                out.push(12);
-                result.encode(out)
-            }
-            Self::QuickSaveFinished { generation, result } => {
-                out.push(13);
-                generation.encode(out)?;
-                result.encode(out)
-            }
+impl RgbaImagePayload {
+    fn validated_byte_len(width: u32, height: u32) -> Result<usize, IpcError> {
+        if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION
+        {
+            return Err(IpcError::Codec(format!(
+                "image dimensions {width}x{height} out of bounds"
+            )));
         }
+        (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| IpcError::Codec("image byte length overflow".to_owned()))
     }
 }
 
-impl Decode for ServerMessage {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        match u8::decode(input)? {
-            0 => Ok(Self::WorkspaceSnapshot {
-                topology: WorkspaceTopologyDto::decode(input)?,
-                sessions: Vec::<SessionSnapshotDto>::decode(input)?,
-                config: ConfigUpdateDto::decode(input)?,
-            }),
-            1 => Ok(Self::WorkspaceTopologyChanged(
-                WorkspaceTopologyDto::decode(input)?,
-            )),
-            2 => Ok(Self::TerminalUpdate {
-                session_id: SessionIdDto::decode(input)?,
-                update_id: u64::decode(input)?,
-                projection: TerminalProjectionDto::decode(input)?,
-            }),
-            3 => Ok(Self::HostEffect(HostEffectDto::decode(input)?)),
-            4 => Ok(Self::FocusWindow),
-            5 => Ok(Self::LastTabClosed),
-            6 => Ok(Self::ServerQuitting),
-            7 => Ok(Self::ConfigReloaded(ConfigUpdateDto::decode(input)?)),
-            8 => Ok(Self::SearchMatches {
-                session_id: SessionIdDto::decode(input)?,
-                active_index: Option::<usize>::decode(input)?,
-                total: usize::decode(input)?,
-                spans: Vec::<(u64, usize, usize)>::decode(input)?,
-            }),
-            9 => Ok(Self::Pong {
-                seq: u64::decode(input)?,
-            }),
-            10 => {
-                let session_id = SessionIdDto::decode(input)?;
-                let image_id = u32::decode(input)?;
-                let image_revision = u64::decode(input)?;
-                let width = u32::decode(input)?;
-                let height = u32::decode(input)?;
-                if width == 0
-                    || height == 0
-                    || width > MAX_IMAGE_DIMENSION
-                    || height > MAX_IMAGE_DIMENSION
-                {
-                    return Err(IpcError::Codec(format!(
-                        "image dimensions {width}x{height} out of bounds"
-                    )));
-                }
-                let expected = (width as usize)
-                    .checked_mul(height as usize)
-                    .and_then(|px| px.checked_mul(4))
-                    .ok_or_else(|| IpcError::Codec("image byte length overflow".to_owned()))?;
-                let len = read_len(input)?;
-                if len != expected || len > MAX_DECODED_RGBA_BYTES {
-                    return Err(IpcError::Codec(format!(
-                        "image payload {len} bytes invalid for {width}x{height}"
-                    )));
-                }
-                let rgba = input.read_bytes(len)?.to_vec();
-                Ok(Self::TerminalImageData {
-                    session_id,
-                    image_id,
-                    image_revision,
-                    width,
-                    height,
-                    rgba,
-                })
-            }
-            11 => Ok(Self::TerminalImageEvict {
-                session_id: SessionIdDto::decode(input)?,
-                image_ids: Vec::<u32>::decode(input)?,
-            }),
-            12 => Ok(Self::QuickSaveCaptured {
-                result: Result::<QuickSaveDraftDto, String>::decode(input)?,
-            }),
-            13 => Ok(Self::QuickSaveFinished {
-                generation: u64::decode(input)?,
-                result: Result::<(), String>::decode(input)?,
-            }),
-            other => Err(IpcError::Codec(format!("invalid ServerMessage {other}"))),
+impl Encode for RgbaImagePayload {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        let expected = Self::validated_byte_len(self.width, self.height)?;
+        if self.rgba.len() != expected || self.rgba.len() > MAX_DECODED_RGBA_BYTES {
+            return Err(IpcError::Codec(format!(
+                "image payload {} bytes invalid for {}x{}",
+                self.rgba.len(),
+                self.width,
+                self.height
+            )));
         }
+        self.width.encode(out)?;
+        self.height.encode(out)?;
+        push_len(out, self.rgba.len())?;
+        out.extend_from_slice(&self.rgba);
+        Ok(())
     }
 }
+
+impl Decode for RgbaImagePayload {
+    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+        let width = u32::decode(input)?;
+        let height = u32::decode(input)?;
+        let expected = Self::validated_byte_len(width, height)?;
+        let len = read_len(input)?;
+        if len != expected || len > MAX_DECODED_RGBA_BYTES {
+            return Err(IpcError::Codec(format!(
+                "image payload {len} bytes invalid for {width}x{height}"
+            )));
+        }
+        let rgba = input.read_bytes(len)?.to_vec();
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+impl_enum_codec!(ServerMessage, "ServerMessage" {
+    0 => WorkspaceSnapshot { topology: WorkspaceTopologyDto, sessions: Vec<SessionSnapshotDto>, config: ConfigUpdateDto },
+    1 => WorkspaceTopologyChanged(WorkspaceTopologyDto),
+    2 => TerminalUpdate { session_id: SessionIdDto, update_id: u64, projection: TerminalProjectionDto },
+    3 => HostEffect(HostEffectDto),
+    4 => FocusWindow,
+    5 => LastTabClosed,
+    6 => ServerQuitting,
+    7 => ConfigReloaded(ConfigUpdateDto),
+    8 => SearchMatches { session_id: SessionIdDto, active_index: Option<usize>, total: usize, spans: Vec<(u64, usize, usize)> },
+    9 => Pong { seq: u64 },
+    10 => TerminalImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64, image: RgbaImagePayload },
+    11 => TerminalImageEvict { session_id: SessionIdDto, image_ids: Vec<u32> },
+    12 => QuickSaveCaptured { result: Result<QuickSaveDraftDto, String> },
+    13 => QuickSaveFinished { generation: u64, result: Result<(), String> },
+});
 
 #[cfg(test)]
 mod tests;

@@ -117,9 +117,7 @@ fn panel_rect(runtime: &Runtime) -> Rect {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::BackdropMaterial { rect, .. } | Primitive::BackdropBlur { rect, .. } => {
-                Some(rect)
-            }
+            Primitive::Backdrop { rect, .. } => Some(rect),
             _ => None,
         })
         .expect("quick-save panel")
@@ -130,9 +128,7 @@ fn assert_borderless(runtime: &Runtime, key: &str) {
     let delta = runtime.pending_delta().unwrap();
     assert!(
         !delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(item.primitive,
-            Primitive::Border { rect: outline, .. }
-            | Primitive::RoundedBorder { rect: outline, .. } if outline == rect)
+            matches!(item.primitive, Primitive::Border { rect: outline, .. } if outline == rect)
         }),
         "{key} must look like text, not another input"
     );
@@ -220,7 +216,7 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect: actual,
-                    color,
+                    paint: harbor_widget::Paint::Solid(color),
                     ..
                 } if actual == rect => Some(color),
                 _ => None,
@@ -232,11 +228,11 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
                 .iter()
                 .chain(&delta.modified)
                 .find_map(|item| match item.primitive {
-                    Primitive::BackdropMaterial {
+                    Primitive::Backdrop {
                         rect: actual,
                         sigma,
                         refraction,
-                        material,
+                        material: Some(material),
                         ..
                     } if actual == rect => Some((sigma, refraction, material)),
                     _ => None,
@@ -396,7 +392,7 @@ fn quick_save_review_uses_palette_glass_and_translucent_inputs_without_a_scrim()
     let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
     assert!(
         items.iter().any(|item| matches!(item.primitive,
-            Primitive::BackdropMaterial { rect, sigma, refraction, material, .. }
+            Primitive::Backdrop { rect, sigma, refraction, material: Some(material), .. }
                 if rect == panel && sigma == appearance.blur_sigma
                     && refraction == appearance.refraction && Some(material) == appearance.material
         )),
@@ -404,14 +400,14 @@ fn quick_save_review_uses_palette_glass_and_translucent_inputs_without_a_scrim()
     );
     assert!(
         items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedQuad { rect, color, .. }
+            Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
                 if rect == directory && color == appearance.input_fill
         )),
         "project inputs must retain the palette's translucent editor surface"
     );
     assert!(
         !items.iter().any(|item| matches!(item.primitive,
-            Primitive::Quad { rect, color, .. }
+            Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
                 if rect.min == Point::ZERO && rect.size() == Size::new(1000.0, 500.0)
                     && color.a > 0.0 && color.r == 0.0 && color.g == 0.0 && color.b == 0.0
         )),
@@ -1054,7 +1050,7 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect: surface,
-                    color,
+                    paint: harbor_widget::Paint::Solid(color),
                     ..
                 } if surface == rect => Some(color),
                 _ => None,
@@ -1081,7 +1077,7 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
             .chain(&final_delta.modified)
             .any(|item| matches!(
                 item.primitive,
-                Primitive::BackdropMaterial { rect, corner_radii, .. }
+                Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
                     if rect == final_rect
                         && corner_radii == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
             )),
@@ -1097,10 +1093,10 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
         .iter()
         .chain(&delta.modified)
         .filter_map(|item| match item.primitive {
-            Primitive::BackdropMaterial {
+            Primitive::Backdrop {
                 rect,
                 refraction,
-                material,
+                material: Some(material),
                 ..
             } if rect == selected_rect => Some((refraction, material)),
             _ => None,
@@ -1238,7 +1234,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     let has_button_material = |runtime: &Runtime| {
         let delta = runtime.pending_delta().unwrap();
         delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(item.primitive, Primitive::BackdropMaterial { rect, .. } if rect == button)
+            matches!(item.primitive, Primitive::Backdrop { rect, material: Some(_), .. } if rect == button)
         })
     };
     assert!(!has_button_material(&runtime));
@@ -1291,7 +1287,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
             .iter()
             .chain(&delta.modified)
             .any(|item| matches!(
-                item.primitive, Primitive::BackdropMaterial { rect, .. }
+                item.primitive, Primitive::Backdrop { rect, material: Some(_), .. }
                     if rect.min.y > naming.max.y && notice.contains(rect.min)
             ))
     );

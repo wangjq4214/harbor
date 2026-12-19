@@ -22,7 +22,7 @@ fn palette_hover_is_lighter_transient_glass_and_preserves_keyboard_selection_and
             .iter()
             .chain(&delta.modified)
             .any(|item| matches!(
-                item.primitive, Primitive::BackdropMaterial { rect, corner_radii, .. }
+                item.primitive, Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
                     if rect == hovered && corner_radii == [12.0; 4]
             ))
     );

@@ -112,12 +112,12 @@ impl AnyView for Checkmark {
             ),
             Size::new(side, side),
         );
-        let mut primitives = vec![Primitive::Border {
+        let mut primitives = vec![Primitive::border(
             rect,
-            width: 1.5_f32.min(side / 2.0),
-            color: self.color,
-            corner_radius: side * 0.15,
-        }];
+            1.5_f32.min(side / 2.0),
+            self.color,
+            side * 0.15,
+        )];
         if self.checked {
             primitives.push(Primitive::Icon {
                 icon: LucideIcon::Check,

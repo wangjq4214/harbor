@@ -9,11 +9,11 @@ use harbor_widget::{Border, BorderRadius, BoxDecoration, BoxShadow, DecorationEr
 fn quad_item(id: u64, clips: Vec<RoundedClip>) -> SceneItem {
     SceneItem {
         id,
-        primitive: Primitive::Quad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(20.0, 10.0)),
-            color: Color::WHITE,
-            corner_radius: 0.0,
-        },
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::ZERO, Size::new(20.0, 10.0)),
+            Color::WHITE,
+            0.0,
+        ),
         clips,
         paint_order: 0,
     }

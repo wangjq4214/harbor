@@ -255,27 +255,27 @@ impl AnyView for BackdropFilter {
             return Vec::new();
         };
         if let Some(material) = self.material {
-            return vec![Primitive::BackdropMaterial {
+            return vec![Primitive::backdrop_material(
                 rect,
-                sigma: self.sigma,
-                corner_radii: radius.as_array(),
-                refraction: self.refraction,
+                self.sigma,
+                radius.as_array(),
+                self.refraction,
                 material,
-            }];
+            )];
         }
         if self.refraction.enabled() {
-            return vec![Primitive::BackdropRefract {
+            return vec![Primitive::backdrop_refract(
                 rect,
-                sigma: self.sigma,
-                corner_radii: radius.as_array(),
-                refraction: self.refraction,
-            }];
+                self.sigma,
+                radius.as_array(),
+                self.refraction,
+            )];
         }
-        vec![Primitive::BackdropBlur {
+        vec![Primitive::backdrop_blur(
             rect,
-            sigma: self.sigma,
-            corner_radii: radius.as_array(),
-        }]
+            self.sigma,
+            radius.as_array(),
+        )]
     }
 }
 
@@ -309,7 +309,10 @@ mod tests {
         let material = BackdropFilter::new(0.0).unwrap().material(Some(bounded));
         assert!(matches!(
             material.paint_primitives(rect, &DEFAULT_TEXT_METRICS)[0],
-            Primitive::BackdropMaterial { .. }
+            Primitive::Backdrop {
+                material: Some(_),
+                ..
+            }
         ));
         assert_eq!(
             material.layout_children(BoxConstraints::loose(size), &[size], &DEFAULT_TEXT_METRICS),
@@ -338,7 +341,11 @@ mod tests {
         let refracted = BackdropFilter::new(0.0).unwrap().edge_refraction(bounded);
         assert!(matches!(
             refracted.paint_primitives(rect, &DEFAULT_TEXT_METRICS)[0],
-            Primitive::BackdropRefract { sigma: 0.0, .. }
+            Primitive::Backdrop {
+                sigma: 0.0,
+                material: None,
+                ..
+            }
         ));
         assert_eq!(
             refracted.layout_children(BoxConstraints::loose(size), &[size], &DEFAULT_TEXT_METRICS),
@@ -359,7 +366,11 @@ mod tests {
                 .edge_refraction(EdgeRefraction::new(width, strength).unwrap());
             assert!(matches!(
                 filter.paint_primitives(rect, &DEFAULT_TEXT_METRICS)[0],
-                Primitive::BackdropBlur { sigma: 2.0, .. }
+                Primitive::Backdrop {
+                    sigma: 2.0,
+                    material: None,
+                    ..
+                }
             ));
         }
     }
@@ -379,7 +390,11 @@ mod tests {
         assert!(!filter.hit_test(Point::new(10.0, 10.0), rect));
         assert!(matches!(
             filter.paint_primitives(rect, &DEFAULT_TEXT_METRICS)[0],
-            Primitive::BackdropBlur { sigma: 64.0, .. }
+            Primitive::Backdrop {
+                sigma: 64.0,
+                material: None,
+                ..
+            }
         ));
         assert!(
             BackdropFilter::new(0.0)

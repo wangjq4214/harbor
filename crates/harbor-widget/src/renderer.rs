@@ -1,6 +1,53 @@
 pub(crate) mod backdrop;
 pub(crate) mod external_composite;
 
+pub(crate) const ROUNDED_CLIP_WGSL: &str = r#"
+fn rounded_box_distance(point: vec2<f32>, size: vec2<f32>, radii: vec4<f32>) -> f32 {
+    // Select the radius by the point's quadrant, then use the standard
+    // rounded-rectangle SDF. In particular, the max(q, 0) term keeps the
+    // middle of each edge straight instead of measuring it from a corner.
+    let half_size = size * 0.5;
+    let centered = point - half_size;
+    var radius = radii.x; // top-left
+    if centered.x >= 0.0 {
+        radius = select(radii.y, radii.z, centered.y >= 0.0);
+    } else if centered.y >= 0.0 {
+        radius = radii.w; // bottom-left
+    }
+    let q = abs(centered) - half_size + vec2<f32>(radius, radius);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+fn stable_distance_aa(distance: f32, point: vec2<f32>) -> f32 {
+    // `fwidth(distance)` is undefined at the two-triangle quad's internal
+    // primitive boundary on some backends. A signed-distance field is
+    // 1-Lipschitz, so its filter width cannot legitimately exceed the summed
+    // derivatives of its linearly interpolated coordinates.
+    let coordinate_width = max(fwidth(point.x) + fwidth(point.y), 0.001);
+    return clamp(fwidth(distance), 0.001, coordinate_width);
+}
+
+fn rounded_clip_coverage(
+    point: vec2<f32>,
+    rect: vec4<f32>,
+    radii: vec4<f32>,
+    behavior: u32,
+) -> f32 {
+    if behavior == 0u {
+        return 1.0;
+    }
+    if behavior == 3u {
+        return 0.0;
+    }
+    let distance = rounded_box_distance(point - rect.xy, rect.zw, radii);
+    if behavior == 1u {
+        return select(1.0, 0.0, distance > 0.0);
+    }
+    let aa = stable_distance_aa(distance, point);
+    return 1.0 - smoothstep(-aa, aa, distance);
+}
+"#;
+
 /// Destination for an encoder-level widget frame, including local filters.
 pub struct FrameTarget<'a> {
     pub view: &'a wgpu::TextureView,

@@ -490,7 +490,10 @@ impl<T: bytemuck::Pod> VertexBuffer<T> {
 }
 
 /// Uninitialized vertex storage: the CPU never stages a zero-filled array just to resize.
-fn create_sized_vertex_buffer<T>(device: &wgpu::Device, vertex_count: usize) -> wgpu::Buffer {
+pub(super) fn create_sized_vertex_buffer<T>(
+    device: &wgpu::Device,
+    vertex_count: usize,
+) -> wgpu::Buffer {
     let byte_len = vertex_count
         .max(1)
         .checked_mul(std::mem::size_of::<T>())

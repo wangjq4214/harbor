@@ -355,23 +355,23 @@ impl AnyView for ScrollViewport {
         let expanded = self.hovered.get() || self.gesture.get().is_some();
         let mut primitives = Vec::with_capacity(2);
         if expanded {
-            primitives.push(Primitive::Quad {
-                rect: geometry.track,
-                color: Color {
+            primitives.push(Primitive::quad(
+                geometry.track,
+                Color {
                     a: 0.06,
                     ..self.scrollbar_color
                 },
-                corner_radius: 3.0,
-            });
+                3.0,
+            ));
         }
         let mut thumb = geometry.thumb;
         if !expanded {
             // Keep the hit target and content layout unchanged when the thumb narrows.
             thumb.min.x = thumb.max.x - thumb.size().width.min(3.0);
         }
-        primitives.push(Primitive::Quad {
-            rect: thumb,
-            color: Color {
+        primitives.push(Primitive::quad(
+            thumb,
+            Color {
                 a: if self.gesture.get().is_some() {
                     0.6
                 } else {
@@ -379,8 +379,8 @@ impl AnyView for ScrollViewport {
                 },
                 ..self.scrollbar_color
             },
-            corner_radius: 3.0,
-        });
+            3.0,
+        ));
         primitives
     }
 

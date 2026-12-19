@@ -7,7 +7,6 @@ use crate::text::TextMetrics;
 use crate::view::{AnyView, BuildCx, Component, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// Immediate, non-interactive hover help for an arbitrary single child.
 ///
@@ -223,24 +222,17 @@ impl AnyView for Hint {
             viewport.max.y - vertical_margin - height,
         );
         let rect = Rect::from_min_size(Point::new(x, y), Size::new(width, height));
-        let mut primitives = vec![Primitive::Quad {
-            rect,
-            color: self.background,
-            corner_radius: 4.0,
-        }];
-        primitives.extend(
-            lines
-                .into_iter()
-                .enumerate()
-                .map(|(i, text)| Primitive::Text {
-                    text: Arc::from(text),
-                    origin: Point::new(
-                        x + padding,
-                        y + vertical_padding + i as f32 * metrics.line_height,
-                    ),
-                    color: self.foreground,
-                }),
-        );
+        let mut primitives = vec![Primitive::quad(rect, self.background, 4.0)];
+        primitives.extend(lines.into_iter().enumerate().map(|(i, text)| {
+            Primitive::text(
+                text,
+                Point::new(
+                    x + padding,
+                    y + vertical_padding + i as f32 * metrics.line_height,
+                ),
+                self.foreground,
+            )
+        }));
         primitives
     }
 }

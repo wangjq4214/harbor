@@ -112,11 +112,7 @@ impl AnyView for SizedBox {
 
     fn paint_primitives(&self, rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
         match self.background {
-            Some(color) => vec![Primitive::Quad {
-                rect,
-                color,
-                corner_radius: 0.0,
-            }],
+            Some(color) => vec![Primitive::quad(rect, color, 0.0)],
             None => vec![],
         }
     }
@@ -163,12 +159,12 @@ mod tests {
         match &prims[0] {
             Primitive::Quad {
                 rect: r,
-                color: c,
-                corner_radius,
+                paint: crate::Paint::Solid(c),
+                corner_radii,
             } => {
                 assert_eq!(*r, rect);
                 assert_eq!(*c, Color::RED);
-                assert_eq!(*corner_radius, 0.0);
+                assert_eq!(*corner_radii, [0.0; 4]);
             }
             _ => panic!("expected Quad primitive"),
         }

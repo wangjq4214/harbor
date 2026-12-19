@@ -286,7 +286,7 @@ impl Terminal {
         let commit_started = Instant::now();
         screen.commit_resize(prepared_screen);
         pointer.commit_resize(prepared_pointer);
-        io.reset_scroll_snap();
+        io.set_suppress_scroll_snap(false);
         let commit_us = commit_started.elapsed().as_micros() as u64;
         Self::log_resize_transaction(
             current,

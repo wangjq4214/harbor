@@ -369,15 +369,9 @@ fn should_paint_decorated_box_in_background_child_border_order_with_child_clip_o
     // Assert
     let delta = rt.pending_delta().unwrap();
     assert_eq!(delta.added.len(), 3);
-    assert!(matches!(
-        delta.added[0].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
+    assert!(matches!(delta.added[0].primitive, Primitive::Quad { .. }));
     assert!(matches!(delta.added[1].primitive, Primitive::Quad { .. }));
-    assert!(matches!(
-        delta.added[2].primitive,
-        Primitive::RoundedBorder { .. }
-    ));
+    assert!(matches!(delta.added[2].primitive, Primitive::Border { .. }));
     assert!(delta.added[0].clips.is_empty());
     assert_eq!(delta.added[1].clips.len(), 1);
     assert_eq!(delta.added[1].clips[0].behavior(), ClipBehavior::HardEdge);
@@ -549,18 +543,12 @@ fn should_paint_external_surface_after_fill_with_child_clip_only() {
 
     let delta = rt.pending_delta().unwrap();
     assert_eq!(delta.added.len(), 3);
-    assert!(matches!(
-        delta.added[0].primitive,
-        Primitive::RoundedQuad { .. }
-    ));
+    assert!(matches!(delta.added[0].primitive, Primitive::Quad { .. }));
     assert!(matches!(
         delta.added[1].primitive,
         Primitive::External { .. }
     ));
-    assert!(matches!(
-        delta.added[2].primitive,
-        Primitive::RoundedBorder { .. }
-    ));
+    assert!(matches!(delta.added[2].primitive, Primitive::Border { .. }));
     assert!(delta.added[0].clips.is_empty());
     assert_eq!(delta.added[1].clips.len(), 1);
     assert_eq!(delta.added[1].clips[0].behavior(), ClipBehavior::HardEdge);

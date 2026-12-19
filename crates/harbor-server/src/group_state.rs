@@ -165,20 +165,13 @@ fn parse_persisted_groups(source: &str) -> Result<Vec<PersistedTabGroup>> {
         let raw_name = find_field(entry, "name")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| anyhow!("group entry missing string 'name'"))?;
-        let trimmed_name = raw_name.trim();
-        let name = if trimmed_name.is_empty() {
-            format!("Group {}", id.0)
-        } else {
-            trimmed_name.to_owned()
-        };
-        let default_directory = match find_field(entry, "default_directory") {
+        let name = normalize_group_name(raw_name, id);
+        let raw_dir = match find_field(entry, "default_directory") {
             None | Some(JsonValue::Null) => None,
-            Some(JsonValue::String(raw)) => {
-                let trimmed = raw.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-            }
+            Some(JsonValue::String(raw)) => Some(raw.clone()),
             Some(_) => bail!("group 'default_directory' must be string or null"),
         };
+        let default_directory = normalize_group_directory(raw_dir);
         let collapsed = find_field(entry, "collapsed")
             .and_then(JsonValue::as_bool)
             .ok_or_else(|| anyhow!("group entry missing boolean 'collapsed'"))?;
@@ -194,15 +187,34 @@ fn parse_persisted_groups(source: &str) -> Result<Vec<PersistedTabGroup>> {
     Ok(parsed)
 }
 
+pub(crate) fn normalize_group_name(raw: &str, id: GroupIdDto) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        format!("Group {}", id.0)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) fn normalize_group_directory(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
 fn find_field<'a>(fields: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
     fields.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
 }
+
+const MAX_JSON_DEPTH: usize = 32;
 
 #[derive(Debug)]
 enum JsonValue {
     Null,
     Bool(bool),
     UInt(u64),
+    OtherNumber,
     String(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
@@ -241,12 +253,14 @@ impl JsonValue {
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 fn parse_json(source: &str) -> Result<JsonValue> {
     let mut parser = JsonParser {
         bytes: source.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let value = parser.parse_value()?;
     parser.skip_ws();
@@ -295,7 +309,7 @@ impl<'a> JsonParser<'a> {
             b't' => self.parse_literal(b"true", JsonValue::Bool(true)),
             b'f' => self.parse_literal(b"false", JsonValue::Bool(false)),
             b'n' => self.parse_literal(b"null", JsonValue::Null),
-            b'0'..=b'9' => self.parse_uint().map(JsonValue::UInt),
+            b'-' | b'0'..=b'9' => self.parse_number(),
             other => bail!("unexpected JSON token '{}'", other as char),
         }
     }
@@ -309,26 +323,57 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_uint(&mut self) -> Result<u64> {
+    fn parse_number(&mut self) -> Result<JsonValue> {
         let start = self.pos;
-        if self.bytes.get(self.pos) == Some(&b'0') {
+        let negative = self.bytes.get(self.pos) == Some(&b'-');
+        if negative {
             self.pos += 1;
-            if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                bail!("leading zeros not allowed in JSON integer");
-            }
-            return Ok(0);
         }
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b.is_ascii_digit() {
+        match self.bytes.get(self.pos).copied() {
+            Some(b'0') => {
                 self.pos += 1;
-            } else {
-                break;
+                if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    bail!("leading zeros not allowed in JSON integer");
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    self.pos += 1;
+                }
+            }
+            _ => bail!("invalid JSON number at byte {}", self.pos),
+        }
+        let mut is_uint = !negative;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_uint = false;
+            self.pos += 1;
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                bail!("invalid JSON fraction at byte {}", self.pos);
+            }
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
             }
         }
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos])?;
-        slice
-            .parse::<u64>()
-            .with_context(|| format!("invalid JSON unsigned integer '{slice}'"))
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_uint = false;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                bail!("invalid JSON exponent at byte {}", self.pos);
+            }
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+        }
+        if is_uint {
+            let slice = std::str::from_utf8(&self.bytes[start..self.pos])?;
+            if let Ok(value) = slice.parse::<u64>() {
+                return Ok(JsonValue::UInt(value));
+            }
+        }
+        Ok(JsonValue::OtherNumber)
     }
 
     fn parse_string(&mut self) -> Result<String> {
@@ -407,6 +452,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<JsonValue> {
+        if self.depth >= MAX_JSON_DEPTH {
+            bail!("JSON nesting depth exceeds limit");
+        }
+        self.depth += 1;
+        let result = self.parse_array_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_array_inner(&mut self) -> Result<JsonValue> {
         self.expect_byte(b'[')?;
         let mut items = Vec::new();
         if self.peek() == Some(b']') {
@@ -427,6 +482,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<JsonValue> {
+        if self.depth >= MAX_JSON_DEPTH {
+            bail!("JSON nesting depth exceeds limit");
+        }
+        self.depth += 1;
+        let result = self.parse_object_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_object_inner(&mut self) -> Result<JsonValue> {
         self.expect_byte(b'{')?;
         let mut fields = Vec::new();
         if self.peek() == Some(b'}') {
@@ -546,5 +611,32 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn skips_unknown_negative_and_float_fields_and_rejects_excessive_nesting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tab-groups.json");
+        fs::write(
+            &path,
+            r#"{
+  "version": 1,
+  "extra_float": -12.5e+2,
+  "groups": [
+    { "id": 1, "name": "Dev", "default_directory": null, "collapsed": false, "order": -1 }
+  ]
+}"#,
+        )
+        .unwrap();
+        let loaded = load_persisted_groups(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "Dev");
+
+        let deep = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 4),
+            "]".repeat(MAX_JSON_DEPTH + 4)
+        );
+        assert!(parse_json(&deep).is_err());
     }
 }

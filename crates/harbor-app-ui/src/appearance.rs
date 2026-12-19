@@ -280,9 +280,19 @@ impl GlassAppearance {
         }
 
         if command_palette_style {
-            Self::command_palette()
+            Self {
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                input_fill: tokens.input_fill,
+                input_border: tokens.input_border,
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+                ..Self::command_palette()
+            }
         } else {
-            Self::default()
+            Self {
+                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
+                input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+                ..Self::default()
+            }
         }
     }
 
@@ -410,6 +420,7 @@ impl GlassAppearance {
     }
 
     /// Row-local glass, lighter than the panel and absent on idle suggestions.
+    #[cfg(test)]
     pub fn command_palette_row(foreground: Color, state: InteractionState) -> Option<Self> {
         Self::command_palette_row_for(ResolvedAppearance::default(), foreground, state)
     }
@@ -610,25 +621,6 @@ impl WithChildren for GlassPanel {
 }
 
 /// Shared centered modal glass/opaque dialog shell (`ModalOverlay` + `GlassPanel` + `Padding`).
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn modal_glass_dialog(
-    key: impl Into<String>,
-    max_width: f32,
-    max_height: Option<f32>,
-    vertical_padding: f32,
-    content: View,
-) -> View {
-    modal_dialog_with_appearance(
-        key,
-        max_width,
-        max_height,
-        vertical_padding,
-        ResolvedAppearance::default(),
-        content,
-    )
-}
-
 pub(crate) fn modal_dialog_with_appearance(
     key: impl Into<String>,
     max_width: f32,
@@ -801,17 +793,18 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::BackdropBlur {
+            Primitive::Backdrop {
                 sigma: 4.0,
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
+                material: None,
                 ..
             }
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedQuad { color, corner_radii, .. }
-                if Paint::Solid(color) == local.panel_fill && corner_radii == [20.0; 4])));
+            Primitive::Quad { paint, corner_radii, .. }
+                if paint == local.panel_fill && corner_radii == [20.0; 4])));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
+            Primitive::Border { paint: Paint::Solid(Color::WHITE), width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
     }
 
@@ -842,17 +835,18 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::BackdropBlur {
+            Primitive::Backdrop {
                 sigma: 4.0,
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
+                material: None,
                 ..
             }
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedQuad { color, corner_radii, .. }
-                if Paint::Solid(color) == local.panel_fill && corner_radii == [20.0; 4])));
+            Primitive::Quad { paint, corner_radii, .. }
+                if paint == local.panel_fill && corner_radii == [20.0; 4])));
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::RoundedBorder { color: Color::WHITE, width: 2.0, corner_radii, .. }
+            Primitive::Border { paint: Paint::Solid(Color::WHITE), width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
     }
 

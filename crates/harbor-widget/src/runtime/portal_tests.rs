@@ -17,11 +17,7 @@ impl AnyView for Target {
         constraints.constrain(Size::new(40.0, 30.0))
     }
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
-        vec![Primitive::Quad {
-            rect,
-            color: Color::RED,
-            corner_radius: 0.0,
-        }]
+        vec![Primitive::quad(rect, Color::RED, 0.0)]
     }
     fn hit_test(&self, point: Point, rect: Rect) -> bool {
         rect.contains(point)
@@ -36,7 +32,11 @@ fn red_rect(rt: &Runtime) -> Rect {
         .items()
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::Quad { rect, color, .. } if color == Color::RED => Some(rect),
+            Primitive::Quad {
+                rect,
+                paint: crate::Paint::Solid(color),
+                ..
+            } if color == Color::RED => Some(rect),
             _ => None,
         })
         .expect("escaped arbitrary content painted")
@@ -76,7 +76,7 @@ fn portal_at_root_and_beneath_clipping_parent_uses_root_geometry_and_hit_testing
                 matches!(
                     item.primitive,
                     Primitive::Quad {
-                        color: Color::RED,
+                        paint: crate::Paint::Solid(Color::RED),
                         ..
                     }
                 )
@@ -163,7 +163,7 @@ fn portal_lifetime_updates_and_remounts_without_layout_slots_or_stale_hits() {
             .find_map(|i| match i.primitive {
                 Primitive::Quad {
                     rect,
-                    color: Color::BLUE,
+                    paint: crate::Paint::Solid(Color::BLUE),
                     ..
                 } => Some(rect),
                 _ => None,

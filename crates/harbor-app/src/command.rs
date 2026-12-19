@@ -83,16 +83,114 @@ impl AppCommand {
     /// must pass through when the alternate screen is active.
     pub fn requires_primary_screen(&self) -> bool {
         matches!(
-            self,
-            Self::PageUp
-                | Self::PageDown
-                | Self::ScrollToTop
-                | Self::ScrollToBottom
-                | Self::PreviousPrompt
-                | Self::NextPrompt
-                | Self::CopyCommandOutput
-                | Self::ClearScrollback
+            availability_policy(*self),
+            AvailabilityPolicy::PrimaryScreen(_)
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AvailabilityPolicy {
+    Always,
+    ActiveTerminal,
+    PrimaryScreen(&'static str),
+    SearchOpen,
+    MultiPaneUnmaximized,
+    TabExists(TabId),
+    TabNumeric(TabIndex),
+    TabMultiple,
+    ActiveTabGroup,
+    Internal,
+}
+
+fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
+    match command {
+        AppCommand::ReloadConfiguration
+        | AppCommand::ExportDiagnostics
+        | AppCommand::OpenCommandPalette
+        | AppCommand::OpenProfileChooser
+        | AppCommand::Appearance(_)
+        | AppCommand::ZoomIn
+        | AppCommand::ZoomOut
+        | AppCommand::ZoomReset => AvailabilityPolicy::Always,
+        AppCommand::Tab(tab_cmd) => match tab_cmd {
+            TabCommand::New | TabCommand::NewInGroup(_) => AvailabilityPolicy::Always,
+            TabCommand::Numeric(index) => AvailabilityPolicy::TabNumeric(index),
+            TabCommand::Activate(id) | TabCommand::Close(id) => AvailabilityPolicy::TabExists(id),
+            TabCommand::Next | TabCommand::Previous => AvailabilityPolicy::TabMultiple,
+            TabCommand::CloseActive => AvailabilityPolicy::ActiveTerminal,
+        },
+        AppCommand::PreviousPrompt | AppCommand::NextPrompt | AppCommand::CopyCommandOutput => {
+            AvailabilityPolicy::PrimaryScreen(
+                "Shell integration workflows are unavailable in the alternate screen",
+            )
+        }
+        AppCommand::ClearScrollback => AvailabilityPolicy::PrimaryScreen(
+            "Clearing scrollback is unavailable in the alternate screen",
+        ),
+        AppCommand::PageUp
+        | AppCommand::PageDown
+        | AppCommand::ScrollToTop
+        | AppCommand::ScrollToBottom => {
+            AvailabilityPolicy::PrimaryScreen("Scrolling is unavailable in the alternate screen")
+        }
+        AppCommand::SearchClose | AppCommand::SearchNext | AppCommand::SearchPrevious => {
+            AvailabilityPolicy::SearchOpen
+        }
+        AppCommand::Pane(pane_cmd) => match pane_cmd {
+            PaneCommand::FocusLeft
+            | PaneCommand::FocusRight
+            | PaneCommand::FocusUp
+            | PaneCommand::FocusDown
+            | PaneCommand::ResizeLeft
+            | PaneCommand::ResizeRight
+            | PaneCommand::ResizeUp
+            | PaneCommand::ResizeDown
+            | PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
+            PaneCommand::SplitHorizontal
+            | PaneCommand::SplitVertical
+            | PaneCommand::Next
+            | PaneCommand::Previous
+            | PaneCommand::Maximize
+            | PaneCommand::Close
+            | PaneCommand::Focus(_) => AvailabilityPolicy::ActiveTerminal,
+        },
+        AppCommand::Group(group_cmd) => match group_cmd {
+            TabGroupCommand::OpenCreateEditor
+            | TabGroupCommand::OpenContextMenu { .. }
+            | TabGroupCommand::MoveTab { .. }
+            | TabGroupCommand::CreateFromTabs { .. }
+            | TabGroupCommand::CommitEditor
+            | TabGroupCommand::ClosePopup
+            | TabGroupCommand::OpenEditEditor(Some(_))
+            | TabGroupCommand::ToggleCollapse(Some(_))
+            | TabGroupCommand::TogglePersistent(Some(_))
+            | TabGroupCommand::Delete(Some(_)) => AvailabilityPolicy::Always,
+            TabGroupCommand::OpenEditEditor(None)
+            | TabGroupCommand::ToggleCollapse(None)
+            | TabGroupCommand::TogglePersistent(None)
+            | TabGroupCommand::Delete(None) => AvailabilityPolicy::ActiveTabGroup,
+        },
+        AppCommand::SaveCurrentSession
+        | AppCommand::Copy
+        | AppCommand::Paste
+        | AppCommand::ResetTerminal
+        | AppCommand::SearchOpen => AvailabilityPolicy::ActiveTerminal,
+        AppCommand::AdvanceQuickSave
+        | AppCommand::CommitQuickSave
+        | AppCommand::EditQuickSave
+        | AppCommand::CancelQuickSave
+        | AppCommand::ConfirmConfirmation
+        | AppCommand::CancelConfirmation
+        | AppCommand::LaunchProfile
+        | AppCommand::BackToCommands(_)
+        | AppCommand::CloseCommandPalette(_)
+        | AppCommand::CancelSplit(_)
+        | AppCommand::CopyOrInterrupt
+        | AppCommand::SearchChanged
+        | AppCommand::DismissNotification(_)
+        | AppCommand::RestartServer
+        | AppCommand::ExitHarbor => AvailabilityPolicy::Internal,
     }
 }
 
@@ -891,69 +989,22 @@ pub fn command_availability(
     context: CommandContext,
 ) -> Result<(), &'static str> {
     let active = snapshots.iter().find(|tab| tab.active);
-    match command {
-        AppCommand::ReloadConfiguration
-        | AppCommand::ExportDiagnostics
-        | AppCommand::OpenCommandPalette
-        | AppCommand::OpenProfileChooser
-        | AppCommand::Appearance(_)
-        | AppCommand::ZoomIn
-        | AppCommand::ZoomOut
-        | AppCommand::ZoomReset
-        | AppCommand::Tab(TabCommand::New | TabCommand::NewInGroup(_)) => Ok(()),
-        AppCommand::Tab(TabCommand::Numeric(index)) => {
-            let tab = snapshots
-                .get(index.to_zero_based())
-                .ok_or("Tab does not exist")?;
-            if tab.active {
-                Err("Tab is already active")
-            } else {
-                Ok(())
-            }
-        }
-        AppCommand::Tab(TabCommand::Activate(id) | TabCommand::Close(id)) => snapshots
-            .iter()
-            .any(|tab| tab.id == id)
-            .then_some(())
-            .ok_or("Tab no longer exists"),
-        AppCommand::Tab(TabCommand::Next | TabCommand::Previous) if snapshots.len() < 2 => {
-            Err("No other tab")
-        }
-        AppCommand::Tab(_) => active.map(|_| ()).ok_or("No active terminal"),
-        cmd if cmd.requires_primary_screen() => {
+    match availability_policy(command) {
+        AvailabilityPolicy::Always => Ok(()),
+        AvailabilityPolicy::ActiveTerminal => active.map(|_| ()).ok_or("No active terminal"),
+        AvailabilityPolicy::PrimaryScreen(alt_err) => {
             active.ok_or("No active terminal")?;
             if context.alternate_screen {
-                if matches!(
-                    cmd,
-                    AppCommand::PreviousPrompt
-                        | AppCommand::NextPrompt
-                        | AppCommand::CopyCommandOutput
-                ) {
-                    Err("Shell integration workflows are unavailable in the alternate screen")
-                } else if cmd == AppCommand::ClearScrollback {
-                    Err("Clearing scrollback is unavailable in the alternate screen")
-                } else {
-                    Err("Scrolling is unavailable in the alternate screen")
-                }
+                Err(alt_err)
             } else {
                 Ok(())
             }
         }
-        AppCommand::SearchClose | AppCommand::SearchNext | AppCommand::SearchPrevious => {
+        AvailabilityPolicy::SearchOpen => {
             active.ok_or("No active terminal")?;
             context.search_open.then_some(()).ok_or("Search is closed")
         }
-        AppCommand::Pane(
-            PaneCommand::FocusLeft
-            | PaneCommand::FocusRight
-            | PaneCommand::FocusUp
-            | PaneCommand::FocusDown
-            | PaneCommand::ResizeLeft
-            | PaneCommand::ResizeRight
-            | PaneCommand::ResizeUp
-            | PaneCommand::ResizeDown
-            | PaneCommand::ToggleBroadcastInput,
-        ) => {
+        AvailabilityPolicy::MultiPaneUnmaximized => {
             let tab = active.ok_or("No active terminal")?;
             if tab.pane_count <= 1 {
                 Err("Requires multiple panes")
@@ -963,32 +1014,33 @@ pub fn command_availability(
                 Ok(())
             }
         }
-        AppCommand::Pane(_) => active.map(|_| ()).ok_or("No active terminal"),
-        AppCommand::Group(cmd) => match cmd {
-            TabGroupCommand::OpenCreateEditor
-            | TabGroupCommand::OpenContextMenu { .. }
-            | TabGroupCommand::MoveTab { .. }
-            | TabGroupCommand::CreateFromTabs { .. }
-            | TabGroupCommand::CommitEditor
-            | TabGroupCommand::ClosePopup
-            | TabGroupCommand::OpenEditEditor(Some(_))
-            | TabGroupCommand::ToggleCollapse(Some(_))
-            | TabGroupCommand::TogglePersistent(Some(_))
-            | TabGroupCommand::Delete(Some(_)) => Ok(()),
-            TabGroupCommand::OpenEditEditor(None)
-            | TabGroupCommand::ToggleCollapse(None)
-            | TabGroupCommand::TogglePersistent(None)
-            | TabGroupCommand::Delete(None) => active
-                .and_then(|tab| tab.group_id)
-                .map(|_| ())
-                .ok_or("Active tab is not in a tab group"),
-        },
-        AppCommand::SaveCurrentSession
-        | AppCommand::Copy
-        | AppCommand::Paste
-        | AppCommand::ResetTerminal
-        | AppCommand::SearchOpen => active.map(|_| ()).ok_or("No active terminal"),
-        _ => Err("Command is not available in the palette"),
+        AvailabilityPolicy::TabExists(id) => snapshots
+            .iter()
+            .any(|tab| tab.id == id)
+            .then_some(())
+            .ok_or("Tab no longer exists"),
+        AvailabilityPolicy::TabNumeric(index) => {
+            let tab = snapshots
+                .get(index.to_zero_based())
+                .ok_or("Tab does not exist")?;
+            if tab.active {
+                Err("Tab is already active")
+            } else {
+                Ok(())
+            }
+        }
+        AvailabilityPolicy::TabMultiple => {
+            if snapshots.len() < 2 {
+                Err("No other tab")
+            } else {
+                active.map(|_| ()).ok_or("No active terminal")
+            }
+        }
+        AvailabilityPolicy::ActiveTabGroup => active
+            .and_then(|tab| tab.group_id)
+            .map(|_| ())
+            .ok_or("Active tab is not in a tab group"),
+        AvailabilityPolicy::Internal => Err("Command is not available in the palette"),
     }
 }
 
@@ -1710,6 +1762,27 @@ mod tests {
             assert_eq!(
                 command_availability(app_cmd, &[make_snap(2, false)], ctx),
                 Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn palette_visible_registry_commands_have_non_internal_availability_policy() {
+        for entry in command_registry() {
+            let policy = availability_policy(entry.command);
+            if entry.palette_visible {
+                assert_ne!(
+                    policy,
+                    AvailabilityPolicy::Internal,
+                    "palette-visible command {:?} must declare an explicit availability policy",
+                    entry.command
+                );
+            }
+            assert_eq!(
+                entry.command.requires_primary_screen(),
+                matches!(policy, AvailabilityPolicy::PrimaryScreen(_)),
+                "requires_primary_screen must agree with AvailabilityPolicy for {:?}",
+                entry.command
             );
         }
     }

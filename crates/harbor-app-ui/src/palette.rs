@@ -80,22 +80,6 @@ fn shortcut_badges(
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn render(
-    cx: &mut BuildCx,
-    controller: &WorkspaceUiController,
-    bindings: &ResolvedKeybindings,
-    palette: &PaletteState,
-) -> View {
-    render_with_appearance(
-        cx,
-        controller,
-        bindings,
-        palette,
-        controller.resolved_appearance(),
-    )
-}
-
 pub(crate) fn render_with_appearance(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,

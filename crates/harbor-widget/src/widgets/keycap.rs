@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(texts, vec!["Ctrl", "Shift", "K"]);
         let borders = added
             .iter()
-            .filter(|item| matches!(item.primitive, Primitive::RoundedBorder { .. }))
+            .filter(|item| matches!(item.primitive, Primitive::Border { .. }))
             .count();
         assert_eq!(borders, 3);
     }

@@ -2,7 +2,6 @@ use crate::ComponentExt as _;
 use crate::construction::{ChildConstructionError, Children, SingleChild, WithChildren};
 use crate::icon::LucideIcon;
 use crate::layout::{CrossAxisAlignment, LayoutConfigError};
-use crate::signal::Signal;
 use crate::theme::ControlStyle;
 use crate::view::{BuildCx, Component, View};
 use crate::widgets::{Button, Column, Row};
@@ -108,13 +107,12 @@ impl WithChildren for Disclosure {
 
 impl Component for Disclosure {
     fn build(&self, cx: &mut BuildCx) -> View {
-        let internal = cx.use_state(|| Signal::new_distinct(self.default_open));
+        let internal = cx.use_state(|| self.default_open);
         let is_open = if let Some(controlled) = self.open {
             controlled
         } else {
-            let signal = internal.read().clone();
-            cx.track(&signal);
-            *signal.read()
+            cx.track(&internal);
+            *internal.read()
         };
 
         let header_view = if let Some(custom) = &self.header {
@@ -130,7 +128,7 @@ impl Component for Disclosure {
                 .clone()
                 .unwrap_or_else(|| cx.theme().button.clone());
             let controlled = self.open.is_some();
-            let internal_signal = internal.read().clone();
+            let internal_signal = internal.clone();
             let on_toggle = self.on_toggle.clone();
             let button = Button::icon(icon, self.title.clone())
                 .style(style)
@@ -138,21 +136,20 @@ impl Component for Disclosure {
                 .disabled(self.disabled)
                 .on_click(move |_| {
                     let next = !is_open;
-                    if !controlled {
+                    if !controlled && *internal_signal.read() != next {
                         internal_signal.set(next);
                     }
                     if let Some(on_toggle) = &on_toggle {
                         on_toggle(next);
                     }
                 });
-            let button_view = if let Some(key) = &self.header_key {
-                button.keyed(key.clone()).build(cx)
-            } else {
-                button.build(cx)
-            };
             crate::view! {
                 Row::new() => {
-                    button_view;
+                    if let Some(key) = &self.header_key {
+                        button.keyed(key.clone());
+                    } else {
+                        button;
+                    }
                 }
             }
         };
@@ -244,5 +241,26 @@ mod tests {
                     Primitive::Text { text, .. } if text.as_ref() == "Hidden body"
                 ))
         );
+    }
+
+    #[test]
+    fn switching_between_custom_and_default_header_preserves_disclosure_hooks() {
+        let use_custom = crate::signal::Signal::new(false);
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(300, 160, 1.0));
+        let flag = use_custom.clone();
+        runtime.set_root(move |cx: &mut BuildCx| {
+            cx.track(&flag);
+            let mut d = Disclosure::new("Details");
+            if *flag.read() {
+                d = d.header(TextLabel::new("Custom header"));
+            }
+            d.build(cx)
+        });
+        runtime.update(Instant::now());
+        use_custom.set(true);
+        runtime.update(Instant::now());
+        use_custom.set(false);
+        runtime.update(Instant::now());
     }
 }

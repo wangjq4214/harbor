@@ -220,9 +220,13 @@ impl WorkspaceUiController {
 
     pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {
         if ratio.is_finite() {
-            self.pending_split_ratios
-                .borrow_mut()
-                .push((path, ratio.clamp(0.05, 0.95)));
+            self.pending_split_ratios.borrow_mut().push((
+                path,
+                ratio.clamp(
+                    harbor_config::SPLIT_RATIO_MIN,
+                    harbor_config::SPLIT_RATIO_MAX,
+                ),
+            ));
         }
     }
 

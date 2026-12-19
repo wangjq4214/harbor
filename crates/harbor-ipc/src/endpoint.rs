@@ -7,8 +7,6 @@ use crate::PROTOCOL_VERSION;
 /// Environment variable overriding the resolved Named Pipe path (primarily for isolated tests).
 pub const PIPE_ENV_VAR: &str = "HARBOR_IPC_PIPE";
 
-const PORTABLE_MARKER: &str = "harbor.portable";
-
 /// Installation isolation mode derived from the presence of `harbor.portable`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallMode {
@@ -40,9 +38,7 @@ pub fn resolve_pipe_name() -> PipeEndpoint {
 /// Pure, testable endpoint resolver given an executable path and user identity string.
 pub fn resolve_pipe_name_for(executable: Option<&Path>, user_identity: &str) -> PipeEndpoint {
     let user_hash = fnv1a64(user_identity.trim().to_ascii_lowercase().as_bytes());
-    if let Some(directory) = executable.and_then(Path::parent)
-        && directory.join(PORTABLE_MARKER).is_file()
-    {
+    if let Some(directory) = harbor_config::portable_dir_for(executable) {
         let canonical = canonical_directory_key(directory);
         let dir_hash = fnv1a64(canonical.as_bytes());
         return PipeEndpoint {
@@ -59,7 +55,7 @@ pub fn resolve_pipe_name_for(executable: Option<&Path>, user_identity: &str) -> 
     }
 }
 
-fn normalize_pipe_name(raw: &str) -> String {
+pub fn normalize_pipe_name(raw: &str) -> String {
     if raw.starts_with(r"\\.\pipe\") {
         raw.to_owned()
     } else {

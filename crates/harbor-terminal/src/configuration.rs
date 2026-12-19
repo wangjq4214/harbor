@@ -168,7 +168,7 @@ impl ConfigurationResize<'_> {
         if let Some((screen, pointer)) = self.prepared.take() {
             self.terminal.screen.commit_resize(screen);
             self.terminal.pointer.commit_resize(pointer);
-            self.terminal.io.reset_scroll_snap();
+            self.terminal.io.set_suppress_scroll_snap(false);
         }
         self.terminal.invalidate_update();
     }

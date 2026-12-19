@@ -620,7 +620,7 @@ impl FrameEncoder {
                         );
                     }
                 }
-                Primitive::Text { .. } | Primitive::ScaledText { .. } => {
+                Primitive::Text { .. } => {
                     quad_run.flush(renderer, pass);
                     if let Some(ref tr) = self.text_renderer {
                         tr.encode_item(pass, item.id);

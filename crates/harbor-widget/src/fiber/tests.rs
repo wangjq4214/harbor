@@ -198,11 +198,7 @@ impl AnyView for PhasePaintView {
         colors
             .iter()
             .copied()
-            .map(|color| crate::scene::primitive::Primitive::Quad {
-                rect,
-                color,
-                corner_radius: 0.0,
-            })
+            .map(|color| crate::scene::primitive::Primitive::quad(rect, color, 0.0))
             .collect()
     }
 }
@@ -881,7 +877,10 @@ fn paint_fiber_orders_phase_primitives_and_retains_after_ids() {
         first
             .iter()
             .map(|item| match item.primitive {
-                Primitive::Quad { color, .. } => color,
+                Primitive::Quad {
+                    paint: crate::Paint::Solid(color),
+                    ..
+                } => color,
                 _ => unreachable!("phase test emits only quads"),
             })
             .collect::<Vec<_>>(),
@@ -899,7 +898,10 @@ fn paint_fiber_orders_phase_primitives_and_retains_after_ids() {
         second
             .iter()
             .map(|item| match item.primitive {
-                Primitive::Quad { color, .. } => color,
+                Primitive::Quad {
+                    paint: crate::Paint::Solid(color),
+                    ..
+                } => color,
                 _ => unreachable!("phase test emits only quads"),
             })
             .collect::<Vec<_>>(),
@@ -1019,7 +1021,10 @@ fn paint_fiber_nested_column_correct_paint_order() {
     {
         assert_eq!(items[index].paint_order, index as u32, "child {index}");
         match &items[index].primitive {
-            Primitive::Quad { color, .. } => assert_eq!(*color, expected, "child {index}"),
+            Primitive::Quad {
+                paint: crate::Paint::Solid(color),
+                ..
+            } => assert_eq!(*color, expected, "child {index}"),
             _ => panic!("expected Quad for child {index}"),
         }
     }

@@ -16,7 +16,6 @@ use crate::{
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -501,13 +500,15 @@ impl AnyView for EditorView {
         runtime.reveal(rect.size().width);
         let origin = Point::new(rect.min.x - runtime.scroll, rect.min.y);
         let mut out = Vec::new();
-        let quad = |left: f32, right: f32, y: f32, height: f32, color| Primitive::Quad {
-            rect: Rect::from_min_size(
-                Point::new(origin.x + left, origin.y + y),
-                Size::new((right - left).max(0.0), height),
-            ),
-            color,
-            corner_radius: 0.0,
+        let quad = |left: f32, right: f32, y: f32, height: f32, color| {
+            Primitive::quad(
+                Rect::from_min_size(
+                    Point::new(origin.x + left, origin.y + y),
+                    Size::new((right - left).max(0.0), height),
+                ),
+                color,
+                0.0,
+            )
         };
         if let Some((left, right)) = runtime.selection {
             out.push(quad(
@@ -524,14 +525,14 @@ impl AnyView for EditorView {
             ));
         }
         let empty = runtime.display.is_empty();
-        out.push(Primitive::Text {
-            text: Arc::from(if empty {
+        out.push(Primitive::text(
+            if empty {
                 self.config.placeholder.as_str()
             } else {
                 &runtime.display
-            }),
+            },
             origin,
-            color: if empty {
+            if empty {
                 Color {
                     r: 0.5,
                     g: 0.5,
@@ -541,7 +542,7 @@ impl AnyView for EditorView {
             } else {
                 self.config.color
             },
-        });
+        ));
         if let Some((left, right)) = runtime.preedit {
             out.push(quad(
                 left,

@@ -62,7 +62,13 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. })),
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::Backdrop {
+                        material: Some(_),
+                        ..
+                    }
+                )),
             "opaque/high-contrast mode ({mode:?}) must not emit BackdropMaterial on palette"
         );
         assert!(
@@ -72,7 +78,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::RoundedQuad { color, .. } if color.a == 1.0
+                    Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a == 1.0
                 )),
             "opaque/high-contrast mode ({mode:?}) must paint solid opaque surfaces"
         );
@@ -81,7 +87,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::RoundedBorder { .. })),
+                .any(|item| matches!(item.primitive, Primitive::Border { .. })),
             "opaque/high-contrast mode ({mode:?}) must paint crisp borders"
         );
 
@@ -99,7 +105,13 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. })),
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::Backdrop {
+                        material: Some(_),
+                        ..
+                    }
+                )),
             "opaque/high-contrast confirmation must not emit BackdropMaterial"
         );
         assert!(
@@ -208,7 +220,11 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         let materials: Vec<[f32; 4]> = items
             .iter()
             .filter_map(|item| match item.primitive {
-                Primitive::BackdropMaterial { corner_radii, .. } => Some(corner_radii),
+                Primitive::Backdrop {
+                    corner_radii,
+                    material: Some(_),
+                    ..
+                } => Some(corner_radii),
                 _ => None,
             })
             .collect();
@@ -228,8 +244,8 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         assert!(
             items
                 .iter()
-                .all(|item| !matches!(item.primitive, Primitive::BackdropBlur { .. })),
-            "translucent {mode:?} command palette uses BackdropMaterial rather than bare BackdropBlur"
+                .all(|item| !matches!(item.primitive, Primitive::Backdrop { material: None, .. })),
+            "translucent {mode:?} command palette uses Backdrop material rather than bare blur"
         );
     }
 }

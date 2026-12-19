@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use harbor_config::{AppearanceSettings, Osc52WritePolicy, Palette, RawKeybindings};
+use harbor_config::{AppearanceSettings, Palette, RawKeybindings};
 use harbor_terminal::{
     Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
@@ -124,7 +124,6 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 focused_pane: PaneIdDto(1),
                 maximized_pane: None,
                 unread: false,
-                working_directory: None,
                 command_status: None,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
@@ -141,7 +140,6 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 topology: topology.clone(),
                 sessions: vec![SessionSnapshotDto {
                     session_id: SessionIdDto(1),
-                    title: "pwsh".to_owned(),
                     update_id: 1,
                     projection: initial_dto_clone,
                 }],
@@ -150,7 +148,6 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                     font_size: 14.0,
                     palette: Palette::default(),
                     appearance: AppearanceSettings::default(),
-                    osc52_write: Osc52WritePolicy::Allow,
                     raw_keybindings: RawKeybindings::default(),
                     profiles: std::collections::BTreeMap::new(),
                     diagnostics: Vec::new(),

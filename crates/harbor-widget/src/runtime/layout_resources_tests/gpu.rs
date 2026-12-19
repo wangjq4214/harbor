@@ -173,7 +173,7 @@ fn default_label_layout_matches_rendered_ui_advances_across_dpi() {
         let items = rt.scene_graph.items().to_vec();
         let mut checked = 0;
         for item in &items {
-            let Primitive::RoundedBorder { rect, .. } = item.primitive else {
+            let Primitive::Border { rect, .. } = item.primitive else {
                 continue;
             };
             let text = items.iter().find(|item| matches!(&item.primitive,
@@ -313,9 +313,9 @@ fn notification_wrapping_fills_real_ui_width_and_caps_details_across_dpi() {
                 .find_map(|item| match item.primitive {
                     Primitive::Quad {
                         rect,
-                        corner_radius: 6.0,
+                        corner_radii: [r, ..],
                         ..
-                    } => Some(rect),
+                    } if r == 6.0 => Some(rect),
                     _ => None,
                 })
                 .unwrap();
@@ -327,6 +327,7 @@ fn notification_wrapping_fills_real_ui_width_and_caps_details_across_dpi() {
                         text,
                         origin,
                         color,
+                        ..
                     } => Some((item.id, text.as_ref(), *origin, *color)),
                     _ => None,
                 })
@@ -434,6 +435,7 @@ fn uncapped_label_wrap_uses_rendered_advances_and_preserves_unicode_across_resiz
                         text,
                         origin,
                         color,
+                        ..
                     } => {
                         assert_eq!(*color, Color::GREEN);
                         Some((item.id, text.to_string(), *origin))

@@ -290,7 +290,7 @@ fn layout_only_resize_keeps_identity_and_color_covers_allocated_rectangle() {
         assert_eq!(rect.min, Point::ZERO);
         assert_eq!(rect.size(), Size::new((width as f32).min(440.0), 20.0));
         assert!(!runtime.arena().get(root).unwrap().is_focusable());
-        assert!(runtime.pending_delta().unwrap().added.iter().chain(&runtime.pending_delta().unwrap().modified).any(|item| matches!(item.primitive, harbor_widget::scene::primitive::Primitive::Quad { rect: painted, color, .. } if painted == rect && color == harbor_widget::scene::primitive::Color::RED)));
+        assert!(runtime.pending_delta().unwrap().added.iter().chain(&runtime.pending_delta().unwrap().modified).any(|item| matches!(item.primitive, harbor_widget::scene::primitive::Primitive::Quad { rect: painted, paint: harbor_widget::Paint::Solid(color), .. } if painted == rect && color == harbor_widget::scene::primitive::Color::RED)));
     }
 }
 

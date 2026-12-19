@@ -850,8 +850,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tracing-appender",
- "tracing-subscriber",
- "unicode-width",
  "wgpu",
  "windows",
  "windows-core",

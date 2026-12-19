@@ -9,8 +9,9 @@ use harbor_app::confirmation::ConfirmationOverlayState;
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::{
     ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _,
-    CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, Insets, KeyChord, LucideIcon,
-    MainAxisAlignment, Padding, Row, ScrollView, Separator, ShortcutMap, ThemeProvider,
+    CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, Insets, IntoChildView as _,
+    KeyChord, LineNumberedTextView, LucideIcon, MainAxisAlignment, Padding, Row, ScrollView,
+    Separator, ShortcutMap,
     input::event::{Key, Modifiers},
     view::{BuildCx, View},
 };
@@ -22,21 +23,11 @@ use harbor_widget::{
 };
 use std::sync::Arc;
 
-pub mod preview;
-use preview::PreviewContent;
-
-#[allow(dead_code)]
-pub(crate) fn render(
-    cx: &mut BuildCx,
-    ui: &WorkspaceUiController,
-    overlay: &ConfirmationOverlayState,
-    generation: u64,
-) -> View {
-    render_with_appearance(cx, ui, overlay, generation, ui.resolved_appearance())
-}
+#[cfg(test)]
+mod preview;
 
 pub(crate) fn render_with_appearance(
-    cx: &mut BuildCx,
+    _cx: &mut BuildCx,
     ui: &WorkspaceUiController,
     overlay: &ConfirmationOverlayState,
     generation: u64,
@@ -44,13 +35,9 @@ pub(crate) fn render_with_appearance(
 ) -> View {
     let overlay = overlay.clone();
     let ui = ui.clone();
-    let theme = design::theme_for(cx.theme(), appearance);
-    harbor_widget::view! {
-        ThemeProvider::new(theme).expect("valid application theme") => {
-            (move |cx: &mut BuildCx| panel(&overlay, cx, &ui, generation, appearance))
-                .keyed(format!("confirmation-owner-{generation}"));
-        }
-    }
+    (move |cx: &mut BuildCx| panel(&overlay, cx, &ui, generation, appearance))
+        .keyed(format!("confirmation-owner-{generation}"))
+        .into_child_view()
 }
 
 fn panel(
@@ -65,11 +52,12 @@ fn panel(
     let confirm_dispatch = dispatcher.clone();
     let tokens = ProductTokens::resolve(resolved_appearance);
     let glass = GlassAppearance::for_appearance(resolved_appearance, true);
-    let row_height = PreviewContent::row_height(&harbor_widget::runtime::DEFAULT_TEXT_METRICS);
+    let row_height =
+        LineNumberedTextView::row_height(&harbor_widget::runtime::DEFAULT_TEXT_METRICS);
     let cancel_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
     let confirm_style = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
 
-    let preview_content = PreviewContent::new(
+    let preview_content = LineNumberedTextView::new(
         Arc::clone(overlay.escaped_lines()),
         overlay.scroll_controller(),
         tokens.foreground,
@@ -491,7 +479,7 @@ mod tests {
             );
             assert!(
                 delta.added.iter().chain(&delta.modified).any(|item| {
-                    matches!(item.primitive, Primitive::RoundedBorder { rect, .. } if rect == frame_rect)
+                    matches!(item.primitive, Primitive::Border { rect, .. } if rect == frame_rect)
                 }),
                 "preview must render inside an inset rounded border"
             );

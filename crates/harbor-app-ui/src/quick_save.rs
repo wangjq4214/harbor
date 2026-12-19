@@ -15,25 +15,15 @@ use harbor_app::{
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Button, Checkbox, Column, ComponentExt as _,
     ConstrainedBox, CrossAxisAlignment, Disclosure, Expanded, Focus, FocusScope, FormField,
-    IconButton, Insets, KeyChord, LucideIcon, Padding, Portal, Row, ScrollView, SelectableText,
-    ShortcutMap, TextField,
+    IconButton, Insets, IntoChildView as _, KeyChord, LucideIcon, Padding, Portal, Row, ScrollView,
+    SelectableText, ShortcutMap, TextField,
     input::event::{Key, Modifiers},
     view::{BuildCx, View},
     widgets::text_label::TextLabel,
 };
 
-#[allow(dead_code)]
-pub(crate) fn render(
-    cx: &mut BuildCx,
-    ui: &WorkspaceUiController,
-    save: &QuickSaveState,
-    generation: u64,
-) -> View {
-    render_with_appearance(cx, ui, save, generation, ui.resolved_appearance())
-}
-
 pub(crate) fn render_with_appearance(
-    cx: &mut BuildCx,
+    _cx: &mut BuildCx,
     ui: &WorkspaceUiController,
     save: &QuickSaveState,
     generation: u64,
@@ -41,13 +31,9 @@ pub(crate) fn render_with_appearance(
 ) -> View {
     let save = save.clone();
     let ui = ui.clone();
-    let theme = design::theme_for(cx.theme(), appearance);
-    harbor_widget::view! {
-        harbor_widget::ThemeProvider::new(theme).expect("valid application theme") => {
-            (move |cx: &mut BuildCx| panel(&save, cx, &ui, generation, appearance))
-                .keyed(format!("quick-save-owner-{generation}"));
-        }
-    }
+    (move |cx: &mut BuildCx| panel(&save, cx, &ui, generation, appearance))
+        .keyed(format!("quick-save-owner-{generation}"))
+        .into_child_view()
 }
 
 /// Keep control characters inert without exposing Rust's Debug formatting.

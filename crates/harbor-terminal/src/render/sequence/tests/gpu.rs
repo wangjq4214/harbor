@@ -160,7 +160,8 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
                         height: 512,
                     },
                     image_formats: 0,
-                    rgba: [30, 30, 46, 255].repeat(512 * 512),
+                    rgba: harbor_text::linear_premultiplied_rgba([160, 128, 128, 255])
+                        .repeat(512 * 512),
                 },
                 runs: vec![],
             },
@@ -216,10 +217,10 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
     );
     let sample = &pixels[(40 * 256 + 30) * 4..(40 * 256 + 30) * 4 + 4];
     assert!(
-        sample[0].abs_diff(30) <= 1
-            && sample[1].abs_diff(30) <= 1
-            && sample[2].abs_diff(46) <= 1
+        sample[0].abs_diff(128) <= 1
+            && sample[1].abs_diff(128) <= 1
+            && sample[2].abs_diff(160) <= 1
             && sample[3] == 255,
-        "expected sRGB midtone (30, 30, 46, 255) without double gamma, got {sample:?}"
+        "expected sRGB midtone (128, 128, 160, 255) without double gamma, got {sample:?}"
     );
 }

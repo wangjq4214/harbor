@@ -11,6 +11,34 @@ pub enum ScrollbarHit {
     TrackAfter,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScrollbarMetrics {
+    pub is_alt: bool,
+    pub rows: usize,
+    pub scroll_count: usize,
+    pub view_offset: usize,
+}
+
+impl ScrollbarMetrics {
+    pub(crate) fn from_snapshot(snap: &TerminalSnapshot) -> Self {
+        Self {
+            is_alt: snap.is_alt,
+            rows: snap.rows,
+            scroll_count: snap.scroll_count,
+            view_offset: snap.view_offset,
+        }
+    }
+
+    pub(crate) fn from_screen(screen: &crate::screen::Screen) -> Self {
+        Self {
+            is_alt: screen.is_alt(),
+            rows: screen.rows(),
+            scroll_count: screen.scroll_count(),
+            view_offset: screen.view_offset(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollbarGeometry {
     track_top: f32,
@@ -20,8 +48,8 @@ struct ScrollbarGeometry {
 }
 
 impl ScrollbarGeometry {
-    fn compute(snap: &TerminalSnapshot, viewport: &RenderViewport) -> Option<Self> {
-        if snap.is_alt || snap.scroll_count == 0 {
+    fn compute(metrics: ScrollbarMetrics, viewport: &RenderViewport) -> Option<Self> {
+        if metrics.is_alt || metrics.scroll_count == 0 {
             return None;
         }
         let (origin_x, origin_y) = viewport.allocation_origin;
@@ -33,12 +61,12 @@ impl ScrollbarGeometry {
         if !track_height.is_finite() || track_height <= 0.0 {
             return None;
         }
-        let total_rows = snap.rows + snap.scroll_count;
-        let thumb_height = ((snap.rows as f32 / total_rows as f32) * track_height)
+        let total_rows = metrics.rows + metrics.scroll_count;
+        let thumb_height = ((metrics.rows as f32 / total_rows as f32) * track_height)
             .max(SCROLLBAR_MIN_THUMB_HEIGHT)
             .min(track_height);
         let scroll_fraction =
-            (1.0 - (snap.view_offset as f32 / snap.scroll_count as f32)).clamp(0.0, 1.0);
+            (1.0 - (metrics.view_offset as f32 / metrics.scroll_count as f32)).clamp(0.0, 1.0);
         let thumb_top = track_top + scroll_fraction * (track_height - thumb_height);
         let right = origin_x + alloc_w - SCROLLBAR_MARGIN;
         Some(Self {
@@ -55,12 +83,12 @@ impl ScrollbarGeometry {
     }
 }
 
-pub fn hit_test(
-    snap: &TerminalSnapshot,
+pub(crate) fn hit_test_metrics(
+    metrics: ScrollbarMetrics,
     viewport: &RenderViewport,
     point: (f32, f32),
 ) -> ScrollbarHit {
-    let Some(geometry) = ScrollbarGeometry::compute(snap, viewport) else {
+    let Some(geometry) = ScrollbarGeometry::compute(metrics, viewport) else {
         return ScrollbarHit::None;
     };
     let [left, top, right, bottom] = geometry.thumb_rect;
@@ -82,8 +110,16 @@ pub fn hit_test(
     }
 }
 
-pub fn offset_for_thumb(
+pub fn hit_test(
     snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    point: (f32, f32),
+) -> ScrollbarHit {
+    hit_test_metrics(ScrollbarMetrics::from_snapshot(snap), viewport, point)
+}
+
+pub(crate) fn offset_for_thumb_metrics(
+    metrics: ScrollbarMetrics,
     viewport: &RenderViewport,
     pointer_y: f32,
     grab_offset: f32,
@@ -91,7 +127,7 @@ pub fn offset_for_thumb(
     if !pointer_y.is_finite() || !grab_offset.is_finite() {
         return None;
     }
-    let geometry = ScrollbarGeometry::compute(snap, viewport)?;
+    let geometry = ScrollbarGeometry::compute(metrics, viewport)?;
     let movable = (geometry.track_bottom - geometry.track_top - geometry.thumb_height).max(0.0);
     if movable == 0.0 {
         return Some(0);
@@ -99,10 +135,25 @@ pub fn offset_for_thumb(
     let thumb_top =
         (pointer_y - grab_offset).clamp(geometry.track_top, geometry.track_top + movable);
     let fraction_from_bottom = 1.0 - ((thumb_top - geometry.track_top) / movable);
-    Some((fraction_from_bottom * snap.scroll_count as f32).round() as usize)
+    Some((fraction_from_bottom * metrics.scroll_count as f32).round() as usize)
+}
+
+pub fn offset_for_thumb(
+    snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    pointer_y: f32,
+    grab_offset: f32,
+) -> Option<usize> {
+    offset_for_thumb_metrics(
+        ScrollbarMetrics::from_snapshot(snap),
+        viewport,
+        pointer_y,
+        grab_offset,
+    )
 }
 
 #[cfg(feature = "renderer")]
 pub fn compute_thumb_rect(snap: &TerminalSnapshot, viewport: &RenderViewport) -> Option<[f32; 4]> {
-    ScrollbarGeometry::compute(snap, viewport).map(|geometry| geometry.thumb_rect)
+    ScrollbarGeometry::compute(ScrollbarMetrics::from_snapshot(snap), viewport)
+        .map(|geometry| geometry.thumb_rect)
 }

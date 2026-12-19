@@ -158,11 +158,7 @@ impl AnyView for Align {
 
     fn paint_primitives(&self, rect: Rect, _metrics: &TextMetrics) -> Vec<Primitive> {
         self.background
-            .map(|c| Primitive::Quad {
-                rect,
-                color: c,
-                corner_radius: 0.0,
-            })
+            .map(|c| Primitive::quad(rect, c, 0.0))
             .into_iter()
             .collect()
     }
@@ -322,7 +318,10 @@ mod tests {
         let prims = align.paint_primitives(rect, &crate::runtime::DEFAULT_TEXT_METRICS);
         assert_eq!(prims.len(), 1);
         match &prims[0] {
-            Primitive::Quad { color, .. } => assert_eq!(*color, Color::BLUE),
+            Primitive::Quad {
+                paint: crate::Paint::Solid(color),
+                ..
+            } => assert_eq!(*color, Color::BLUE),
             _ => panic!("expected Quad"),
         }
     }

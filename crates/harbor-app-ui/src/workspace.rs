@@ -382,24 +382,6 @@ fn terminal_panel(
     } }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn render_popup(
-    cx: &mut BuildCx,
-    controller: &WorkspaceUiController,
-    popup: ActivePopupRef<'_>,
-    bindings: &ResolvedKeybindings,
-    generation: u64,
-) -> View {
-    render_popup_with_appearance(
-        cx,
-        controller,
-        popup,
-        bindings,
-        generation,
-        controller.resolved_appearance(),
-    )
-}
-
 fn render_popup_with_appearance(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,

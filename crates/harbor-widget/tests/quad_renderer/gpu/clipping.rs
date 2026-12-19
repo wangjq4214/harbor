@@ -93,11 +93,11 @@ fn should_keep_unclipped_wrapper_pixels_in_cutout_when_child_clip_is_active() {
     let (device, queue) = gpu_device();
     let fill = SceneItem {
         id: 1,
-        primitive: Primitive::Quad {
-            rect: Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
-            color: Color::BLUE,
-            corner_radius: 0.0,
-        },
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            Color::BLUE,
+            0.0,
+        ),
         clips: Vec::new(),
         paint_order: 0,
     };

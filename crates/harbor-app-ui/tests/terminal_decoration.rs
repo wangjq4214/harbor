@@ -133,7 +133,11 @@ fn should_apply_four_dp_inset_with_opaque_fallback_when_no_backdrop() {
     let [item] = items.as_slice() else {
         panic!("one opaque root background quad");
     };
-    let Primitive::Quad { color, .. } = item.primitive else {
+    let Primitive::Quad {
+        paint: harbor_widget::Paint::Solid(color),
+        ..
+    } = item.primitive
+    else {
         panic!("opaque root background quad");
     };
     assert_opaque_fallback_color(color);
@@ -183,7 +187,12 @@ fn should_paint_dark_fallback_across_viewport_when_backdrop_is_unavailable() {
         let (runtime, _) = mounted_main_root(Some(viewport));
         let items = painted_items(&runtime);
         let first = items.first().expect("opaque root emits its fallback");
-        let Primitive::Quad { rect, color, .. } = &first.primitive else {
+        let Primitive::Quad {
+            rect,
+            paint: harbor_widget::Paint::Solid(color),
+            ..
+        } = &first.primitive
+        else {
             panic!("opaque fallback must paint before the shadow and terminal");
         };
         assert_eq!(*rect, expected_rect);
@@ -290,12 +299,15 @@ fn should_layout_and_paint_preset_tree_when_runtime_uses_default_viewport() {
                 Primitive::Quad { .. }
                     | Primitive::OuterShadow { .. }
                     | Primitive::External { .. }
-                    | Primitive::RoundedQuad { .. }
-                    | Primitive::RoundedBorder { .. }
+                    | Primitive::Border { .. }
             )
         })
         .expect("decoration or external primitive");
-    let Primitive::Quad { color, .. } = first else {
+    let Primitive::Quad {
+        paint: harbor_widget::Paint::Solid(color),
+        ..
+    } = first
+    else {
         panic!("first matching primitive must be the opaque base Quad")
     };
     assert_eq!(color.a, 1.0);
@@ -315,17 +327,19 @@ fn should_layout_and_paint_preset_tree_when_runtime_uses_default_viewport() {
     assert_eq!(color.a, 0.10);
     assert_eq!(*blur_radius, 1.0);
     assert_eq!(*occluder_rect, expected_child);
-    assert!(
-        !items
+    assert_eq!(
+        items
             .iter()
-            .any(|item| matches!(item.primitive, Primitive::RoundedQuad { .. })),
-        "no-fill decoration must not emit RoundedQuad"
+            .filter(|item| matches!(item.primitive, Primitive::Quad { .. }))
+            .count(),
+        1,
+        "only the opaque base Quad may emit; no-fill decoration must not emit an extra Quad"
     );
     assert!(
         !items
             .iter()
-            .any(|item| matches!(item.primitive, Primitive::RoundedBorder { .. })),
-        "no-border decoration must not emit RoundedBorder"
+            .any(|item| matches!(item.primitive, Primitive::Border { .. })),
+        "no-border decoration must not emit Border"
     );
 
     let external = items

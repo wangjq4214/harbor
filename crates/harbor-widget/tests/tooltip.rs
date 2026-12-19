@@ -61,9 +61,9 @@ fn hint_rect(runtime: &Runtime) -> Rect {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                corner_radius: 4.0,
+                corner_radii: [r, ..],
                 ..
-            } => Some(rect),
+            } if r == 4.0 => Some(rect),
             _ => None,
         })
         .expect("painted tooltip surface")
@@ -75,7 +75,7 @@ fn red_rect(runtime: &Runtime) -> Rect {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                color: Color::RED,
+                paint: harbor_widget::Paint::Solid(Color::RED),
                 ..
             } => Some(rect),
             _ => None,
@@ -248,7 +248,7 @@ fn portal_escapes_scroll_clip_and_target_scroll_hides_help_in_the_same_update() 
             matches!(
                 &item.primitive,
                 Primitive::Quad {
-                    color: Color::RED,
+                    paint: harbor_widget::Paint::Solid(Color::RED),
                     ..
                 }
             )
@@ -334,6 +334,7 @@ fn placement_clamps_right_bottom_and_small_viewports_at_multiple_scales() {
                 text,
                 origin,
                 color,
+                ..
             } = &item.primitive
             {
                 assert!(hint.contains(*origin));
@@ -472,7 +473,7 @@ fn transparent_control_theme_still_produces_opaque_readable_help() {
         items(&runtime)
             .into_iter()
             .any(|item| matches!(&item.primitive,
-        Primitive::Quad { color, .. } if *color == colors.background && color.a == 1.0))
+        Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if *color == colors.background && color.a == 1.0))
     );
     assert!(items(&runtime).into_iter().any(|item| matches!(&item.primitive,
         Primitive::Text { text, color, .. } if text.as_ref() == "Readable hint" && *color == colors.foreground)));
