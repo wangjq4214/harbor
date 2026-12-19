@@ -625,12 +625,6 @@ impl Text {
             {
                 let (cell_x, cell_y) = viewport.cell_pos(range.row, col);
                 let baseline = cell_y + self.metrics.ascent.ceil();
-                let grid_width = if cell.width == 1 && !cell.ch.is_ascii() {
-                    cell.grid_width()
-                } else {
-                    cell.width
-                };
-                let assigned_width = self.metrics.cell_width * f32::from(grid_width);
                 let is_icon = !is_ascii_ordinary
                     && super::nerd_icons::contains(cell.ch)
                     && !super::sequence::emoji_candidate(cell);
@@ -683,45 +677,18 @@ impl Text {
                     verts.extend(quad);
                     continue;
                 }
-                let mut glyph_left = cell_x + glyph.bearing_x as f32;
-                let glyph_bottom = baseline - glyph.bearing_y as f32;
-                let glyph_top = glyph_bottom - glyph.height as f32;
-                let mut glyph_right = glyph_left + glyph.width as f32;
-
-                if cell.attrs.contains(CellAttrs::ITALIC) {
-                    let offset = self.metrics.cell_width * 0.15;
-                    glyph_left += offset;
-                    glyph_right += offset;
-                }
-
-                // Non-collection ordinary glyphs retain their established policy.
-                clamp_horizontal_span(
-                    cell_x,
-                    glyph.width as f32,
-                    assigned_width,
-                    &mut glyph_left,
-                    &mut glyph_right,
-                );
-
                 let color =
                     effective_glyph_color(&self.palette, cell.fg, cell.bg, cell.attrs, selected);
 
-                // Never paint outside the unit's assigned cells.
-                if !append_clipped_glyph(
-                    verts,
+                verts.extend_from_slice(&ordinary_glyph_quad(
                     glyph,
-                    [glyph_left, glyph_top, glyph_right, glyph_bottom],
-                    [
-                        cell_x,
-                        cell_y,
-                        cell_x + assigned_width,
-                        cell_y + self.metrics.line_height,
-                    ],
+                    cell_x,
+                    baseline,
+                    self.metrics.cell_width,
+                    cell.attrs.contains(CellAttrs::ITALIC),
                     color,
                     (surf_w, surf_h),
-                ) {
-                    push_transparent_quad(verts);
-                }
+                ));
                 continue;
             }
             push_transparent_quad(verts);
@@ -1024,35 +991,27 @@ fn append_overlay_glyph(
     if glyph.width == 0 || glyph.height == 0 {
         return;
     }
-    let mut left = if center {
+    let left = if center {
         cell.x + (metrics.cell_width * cell.width as f32 - glyph.width as f32) * 0.5
     } else {
         cell.x + glyph.bearing_x as f32
     };
     let bottom = cell.baseline - glyph.bearing_y as f32;
     let top = bottom - glyph.height as f32;
-    let assigned_width = metrics.cell_width * cell.width as f32;
-    let mut right = left + glyph.width as f32;
-    clamp_horizontal_span(
-        cell.x,
-        glyph.width as f32,
-        assigned_width,
-        &mut left,
-        &mut right,
-    );
-    append_clipped_glyph(
-        vertices,
-        glyph,
-        [left, top, right, bottom],
-        [
-            cell.x,
-            cell.baseline - metrics.ascent.ceil(),
-            cell.x + assigned_width,
-            cell.baseline - metrics.ascent.ceil() + metrics.line_height,
-        ],
+    let right = left + glyph.width as f32;
+    vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
+        left,
+        top,
+        right,
+        bottom,
+        glyph.uv.left,
+        glyph.uv.top,
+        glyph.uv.right,
+        glyph.uv.bottom,
         cell.color,
-        cell.surface,
-    );
+        cell.surface.0,
+        cell.surface.1,
+    ));
 }
 
 fn push_transparent_quad(verts: &mut Vec<TexturedVertex>) {
@@ -1065,57 +1024,39 @@ fn push_transparent_quad(verts: &mut Vec<TexturedVertex>) {
     ));
 }
 
-fn clamp_horizontal_span(
-    cell_x: f32,
-    glyph_width: f32,
-    assigned_width: f32,
-    left: &mut f32,
-    right: &mut f32,
-) {
-    if glyph_width > assigned_width && assigned_width > 0.0 {
-        *left = cell_x;
-        *right = cell_x + assigned_width;
-    }
-}
-
-fn append_clipped_glyph(
-    verts: &mut Vec<TexturedVertex>,
+fn ordinary_glyph_quad(
     glyph: &harbor_text::AtlasGlyph,
-    glyph_rect: [f32; 4],
-    clip_rect: [f32; 4],
+    cell_x: f32,
+    baseline: f32,
+    cell_width: f32,
+    italic: bool,
     color: [f32; 4],
     surface: (f32, f32),
-) -> bool {
-    let [glyph_left, glyph_top, glyph_right, glyph_bottom] = glyph_rect;
-    let [bound_left, bound_top, bound_right, bound_bottom] = clip_rect;
-    let clip_left = glyph_left.max(bound_left);
-    let clip_right = glyph_right.min(bound_right);
-    let clip_top = glyph_top.max(bound_top);
-    let clip_bottom = glyph_bottom.min(bound_bottom);
-    if clip_left >= clip_right || clip_top >= clip_bottom {
-        return false;
+) -> [TexturedVertex; 6] {
+    let mut glyph_left = cell_x + glyph.bearing_x as f32;
+    let glyph_bottom = baseline - glyph.bearing_y as f32;
+    let glyph_top = glyph_bottom - glyph.height as f32;
+    let mut glyph_right = glyph_left + glyph.width as f32;
+
+    if italic {
+        let offset = cell_width * 0.15;
+        glyph_left += offset;
+        glyph_right += offset;
     }
-    let span = glyph_right - glyph_left;
-    let u = |x: f32| {
-        glyph.uv.left + (glyph.uv.right - glyph.uv.left) * (x - glyph_left) / span.max(1.0)
-    };
-    let v = |y: f32| {
-        glyph.uv.top + (glyph.uv.bottom - glyph.uv.top) * (y - glyph_top) / glyph.height as f32
-    };
-    verts.extend_from_slice(&TexturedVertex::from_pixel_rect(
-        clip_left,
-        clip_top,
-        clip_right,
-        clip_bottom,
-        u(clip_left),
-        v(clip_top),
-        u(clip_right),
-        v(clip_bottom),
+
+    TexturedVertex::from_pixel_rect(
+        glyph_left,
+        glyph_top,
+        glyph_right,
+        glyph_bottom,
+        glyph.uv.left,
+        glyph.uv.top,
+        glyph.uv.right,
+        glyph.uv.bottom,
         color,
         surface.0,
         surface.1,
-    ));
-    true
+    )
 }
 
 /// GPU atlas upload decision derived from a CPU [`harbor_text::RasterizeResult`].
@@ -1509,5 +1450,57 @@ mod tests {
             effective_glyph_color(&custom, Color::Named(1), Color::Default, inverse, true),
             sel_fg.components()
         );
+    }
+
+    #[test]
+    fn ordinary_wide_glyph_preserves_native_aspect_ratio_without_horizontal_squeezing() {
+        let glyph = harbor_text::AtlasGlyph {
+            key: GlyphKey::new(
+                FaceId::PRIMARY,
+                GlyphId::new(1),
+                FontSize::new(22.0).expect("valid test font size"),
+                FontStyle::REGULAR,
+            ),
+            uv: harbor_text::AtlasUv {
+                left: 0.1,
+                top: 0.2,
+                right: 0.3,
+                bottom: 0.4,
+            },
+            width: 15,
+            height: 15,
+            bearing_x: -1,
+            bearing_y: -1,
+            advance_width: 13.0,
+            atlas_x: 0,
+            atlas_y: 0,
+        };
+        let cell_x = 26.0;
+        let baseline = 24.0;
+        let cell_width = 13.0;
+        let surface = (200.0, 100.0);
+
+        let verts = ordinary_glyph_quad(
+            &glyph, cell_x, baseline, cell_width, false, [1.0; 4], surface,
+        );
+
+        let mut left = f32::INFINITY;
+        let mut top = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for v in verts {
+            let x = (v.position[0] + 1.0) * surface.0 * 0.5;
+            let y = (1.0 - v.position[1]) * surface.1 * 0.5;
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+
+        assert!((left - (cell_x + glyph.bearing_x as f32)).abs() < 0.001);
+        assert!(((right - left) - glyph.width as f32).abs() < 0.001);
+        assert!(((bottom - top) - glyph.height as f32).abs() < 0.001);
+        assert_eq!(verts[0].tex_coords, [glyph.uv.left, glyph.uv.top]);
+        assert_eq!(verts[2].tex_coords, [glyph.uv.right, glyph.uv.bottom]);
     }
 }
