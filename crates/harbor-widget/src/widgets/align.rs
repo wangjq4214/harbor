@@ -13,6 +13,7 @@ pub struct Align {
     background: Option<Color>,
     child: Option<View>,
     insets: Insets,
+    loose: bool,
 }
 
 impl Align {
@@ -22,7 +23,15 @@ impl Align {
             background: None,
             insets: Insets::all(0.0),
             child: None,
+            loose: false,
         }
+    }
+
+    /// Loosens parent minimum constraints for the aligned child so it can size
+    /// naturally inside a tight overlay container (such as `Expanded` -> `Stack`).
+    pub fn loose(mut self) -> Self {
+        self.loose = true;
+        self
     }
 
     /// Insets the available alignment bounds. Each side is validated independently.
@@ -105,7 +114,12 @@ impl AnyView for Align {
             bottom,
             left,
         } = self.insets;
-        constraints.deflate(Size::new(left + right, top + bottom))
+        let deflated = constraints.deflate(Size::new(left + right, top + bottom));
+        if self.loose {
+            BoxConstraints::loose(deflated.max)
+        } else {
+            deflated
+        }
     }
 
     fn layout_children(
@@ -335,5 +349,29 @@ mod tests {
         // With loose constraints, Align fills max
         assert_eq!(own, Size::new(800.0, 600.0));
         assert_eq!(positions[0], Point::ZERO);
+    }
+
+    #[test]
+    fn align_loosens_tight_parent_constraints_for_child() {
+        let align = Align::new(crate::Alignment2D::new(
+            crate::PositionAlignment::Center,
+            crate::PositionAlignment::Start,
+        ))
+        .insets(Insets {
+            top: 10.0,
+            right: 12.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .unwrap();
+        let tight = BoxConstraints::tight(Size::new(800.0, 600.0));
+        assert_eq!(
+            align.child_constraints(tight),
+            BoxConstraints::tight(Size::new(776.0, 590.0))
+        );
+        assert_eq!(
+            align.loose().child_constraints(tight),
+            BoxConstraints::loose(Size::new(776.0, 590.0))
+        );
     }
 }

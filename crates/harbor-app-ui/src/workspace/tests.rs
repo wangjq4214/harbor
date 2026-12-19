@@ -414,8 +414,32 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
         })
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(texts.contains("BROADCAST"));
-    assert!(texts.contains("Turn off"));
+    assert!(texts.contains("Broadcast"));
+
+    let has_backdrop_material = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .any(|item| matches!(item.primitive, Primitive::BackdropMaterial { .. }));
+    assert!(
+        has_backdrop_material,
+        "expected BackdropMaterial primitive for glass broadcast pill"
+    );
+
+    let has_icon =
+        |target: harbor_widget::LucideIcon| {
+            delta.added.iter().chain(&delta.modified).any(
+                |item| matches!(item.primitive, Primitive::Icon { icon, .. } if icon == target),
+            )
+        };
+    assert!(
+        has_icon(harbor_widget::LucideIcon::Radio),
+        "expected Radio icon primitive"
+    );
+    assert!(
+        has_icon(harbor_widget::LucideIcon::X),
+        "expected X close icon primitive"
+    );
 
     let warning =
         crate::appearance::design_system::ProductTokens::resolve(ResolvedAppearance::default())
@@ -424,7 +448,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
         matches!(
             item.primitive,
             Primitive::RoundedBorder { color, width, .. }
-                if width >= 1.5
+                if width >= 1.0
                     && (color.r - warning.r).abs() < 1e-4
                     && (color.g - warning.g).abs() < 1e-4
                     && (color.b - warning.b).abs() < 1e-4
@@ -432,20 +456,46 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     });
     assert!(has_warning_border, "expected warning border primitives");
 
-    let button_rect = fiber_ids(&rt)
-        .into_iter()
-        .find_map(|id| {
-            let fiber = rt.arena().get(id)?;
-            if fiber
-                .key()
-                .is_some_and(|k| k.text() == "broadcast-turn-off-button")
-            {
-                fiber.layout_rect()
-            } else {
-                None
-            }
-        })
-        .expect("broadcast-turn-off-button rect");
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+    let surface_rect = keyed_rect(&rt, "terminal-surface");
+    let banner_rect = keyed_rect(&rt, "broadcast-warning-banner");
+    assert!(
+        banner_rect.size().height <= 40.0,
+        "expected compact pill height, got {}",
+        banner_rect.size().height
+    );
+    assert!(
+        banner_rect.size().width < surface_rect.size().width * 0.5,
+        "expected compact pill width, got {} vs surface {}",
+        banner_rect.size().width,
+        surface_rect.size().width
+    );
+    assert!(
+        (banner_rect.min.y - (surface_rect.min.y + 10.0)).abs() <= 1.0,
+        "expected top inset ~10dp, got {} vs surface top {}",
+        banner_rect.min.y,
+        surface_rect.min.y
+    );
+    let banner_center_x = (banner_rect.min.x + banner_rect.max.x) * 0.5;
+    let surface_center_x = (surface_rect.min.x + surface_rect.max.x) * 0.5;
+    assert!(
+        (banner_center_x - surface_center_x).abs() <= 1.0,
+        "expected horizontally centered pill, got {banner_center_x} vs {surface_center_x}"
+    );
+
+    let button_rect = keyed_rect(&rt, "broadcast-turn-off-button");
     let center = Point::new(
         (button_rect.min.x + button_rect.max.x) * 0.5,
         (button_rect.min.y + button_rect.max.y) * 0.5,

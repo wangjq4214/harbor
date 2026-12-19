@@ -173,6 +173,13 @@ fn triangle_outline_distance(
     return abs(sd_tri - corner_radius) - 1.0;
 }
 
+fn horizontal_arc_distance(q: vec2<f32>, radius: f32) -> f32 {
+    // Symmetric 45-degree circular arc centered at origin in the first quadrant (`q = abs(p - 12)`).
+    let endpoint = vec2<f32>(radius * 0.70710678, radius * 0.70710678);
+    let d = select(length(q - endpoint), abs(length(q) - radius), q.x >= q.y);
+    return d - 1.0;
+}
+
 fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
     if mode == 3u {
         return min(
@@ -221,6 +228,14 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
                 segment_distance(p, vec2<f32>(12.0, 9.0), vec2<f32>(12.0, 13.0)),
                 length(p - vec2<f32>(12.0, 17.0)) - 1.0,
             ),
+        );
+    }
+    if mode == 12u {
+        let q = abs(p - vec2<f32>(12.0, 12.0));
+        let center_ring = abs(length(q) - 2.0) - 1.0;
+        return min(
+            center_ring,
+            min(horizontal_arc_distance(q, 6.0), horizontal_arc_distance(q, 10.0)),
         );
     }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.

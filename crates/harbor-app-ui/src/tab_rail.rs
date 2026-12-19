@@ -733,9 +733,13 @@ fn command_status_badge(
 }
 
 fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
-    let decoration = Badge::tinted_decoration(tokens.warning, Some(tokens.warning), 4.0)
-        .expect("valid broadcast badge style");
-    Badge::text("BC")
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast)
+        .then_some(tokens.warning);
+    let decoration =
+        Badge::tinted_decoration(tokens.warning, border, 4.0).expect("valid broadcast badge style");
+    Badge::icon(LucideIcon::Radio)
+        .icon_size(12.0)
+        .expect("valid broadcast badge icon size")
         .decoration(decoration)
         .foreground(tokens.warning)
         .expect("valid broadcast badge color")

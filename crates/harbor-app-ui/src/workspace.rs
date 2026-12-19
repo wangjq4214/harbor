@@ -2,7 +2,11 @@
 
 pub use crate::appearance::TerminalDecorationPreset;
 use crate::{
-    appearance::design_system::{self as design, ControlRole, ProductTokens},
+    appearance::{
+        GlassAppearance,
+        design_system::{self as design, ProductTokens},
+        popup_icon_button_style,
+    },
     notifications::configuration_notification_with_appearance,
     tab_rail::tab_rail,
 };
@@ -15,9 +19,9 @@ use harbor_app::{
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Badge, Border, BorderRadius, BoxDecoration, Button, ClipBehavior,
-    ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, Focus, FocusScope,
-    Icon, Insets, KeyChord, LucideIcon, Row, ShortcutMap, SplitPane, ThemeProvider,
+    ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
+    CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, Focus, FocusScope, Icon, IconButton,
+    Insets, KeyChord, LucideIcon, PositionAlignment, Row, ShortcutMap, SplitPane, ThemeProvider,
     input::event::{Key, Modifiers},
     scene::primitive::Color,
     view::{BuildCx, Component, View},
@@ -220,8 +224,20 @@ fn build_pane_layout(
             let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
             let container = if broadcast_active {
                 let tokens = ProductTokens::resolve(appearance);
-                let decoration = TerminalDecorationPreset::decoration_for(appearance)
-                    .border(Border::all(tokens.warning, 2.0).expect("valid broadcast border"));
+                let border = if appearance.opaque_surfaces() {
+                    Border::all(tokens.warning, 2.0)
+                } else {
+                    Border::all(
+                        Color {
+                            a: 0.60,
+                            ..tokens.warning
+                        },
+                        1.25,
+                    )
+                }
+                .expect("valid broadcast border");
+                let decoration =
+                    TerminalDecorationPreset::decoration_for(appearance).border(border);
                 DecoratedBox::new(decoration).clip_behavior(ClipBehavior::AntiAlias)
             } else {
                 TerminalDecorationPreset::container_for(appearance)
@@ -261,51 +277,51 @@ fn broadcast_warning_banner(
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
     let dispatcher = controller.dispatcher();
-    let button_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
-    let badge_decoration = Badge::tinted_decoration(tokens.warning, Some(tokens.warning), 4.0)
-        .expect("valid broadcast badge decoration");
-    let banner_decoration = BoxDecoration::new()
-        .try_color(Color {
-            a: if appearance.opaque_surfaces() {
-                0.20
-            } else {
-                0.14
-            },
-            ..tokens.warning
-        })
-        .expect("valid broadcast banner fill")
-        .border(Border::all(tokens.warning, 1.5).expect("valid broadcast banner border"))
-        .border_radius(BorderRadius::all(6.0).expect("valid broadcast banner radius"));
+    let mut close_style = popup_icon_button_style(cx, appearance);
+    close_style.min_height = 24.0;
+    close_style.icon_size = 14.0;
+    close_style.horizontal_padding = 5.0;
+    close_style.radius = 12.0;
+    let glass = GlassAppearance::broadcast_pill_for(appearance);
     harbor_widget::view! {
-        Padding::new(Insets { top: 0.0, right: 0.0, bottom: 4.0, left: 0.0 })
-            .expect("valid broadcast banner padding")
-            .keyed("broadcast-warning-banner") => {
-            DecoratedBox::new(banner_decoration).clip_behavior(ClipBehavior::AntiAlias) => {
-                Padding::new(Insets { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
-                    .expect("valid broadcast inner padding") => {
+        Align::new(Alignment2D::new(
+            PositionAlignment::Center,
+            PositionAlignment::Start,
+        ))
+            .loose()
+            .insets(Insets {
+                top: 10.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 12.0,
+            })
+            .expect("valid broadcast pill alignment insets") => {
+            glass.glass_panel().keyed("broadcast-warning-banner") => {
+                Padding::new(Insets {
+                    top: 3.0,
+                    right: 6.0,
+                    bottom: 3.0,
+                    left: 12.0,
+                })
+                .expect("valid broadcast inner padding") => {
                     Row::with_options(FlexOptions {
                         gap: 8.0,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
-                        Icon::new(LucideIcon::TriangleAlert)
-                            .size(16.0)
-                            .expect("valid warning icon size")
+                        Icon::new(LucideIcon::Radio)
+                            .size(15.0)
+                            .expect("valid broadcast icon size")
                             .foreground(tokens.warning)
-                            .expect("valid warning icon color");
-                        Badge::text("BROADCAST")
-                            .decoration(badge_decoration)
-                            .foreground(tokens.warning)
-                            .expect("valid broadcast badge color");
-                        Expanded::new() => {
-                            TextLabel::new("Input is sent to all panes in this tab")
-                                .foreground(tokens.foreground)
-                                .expect("valid broadcast banner text color")
-                                .ellipsis();
-                        }
-                        Button::text("Turn off")
-                            .style(button_style)
-                            .expect("valid broadcast button style")
+                            .expect("valid broadcast icon color");
+                        TextLabel::new("Broadcast")
+                            .foreground(tokens.foreground)
+                            .expect("valid broadcast pill text color");
+                        IconButton::new(LucideIcon::X, "Turn off broadcast input")
+                            .style(close_style)
+                            .expect("valid broadcast close button style")
+                            .icon_size(14.0)
+                            .expect("valid broadcast close icon size")
                             .on_click(move |_| {
                                 dispatcher.dispatch(AppCommandRequest {
                                     command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
@@ -334,19 +350,21 @@ fn terminal_panel(
 ) -> View {
     harbor_widget::view! { Expanded::new() => {
         harbor_widget::Column::new() => {
-            if active_broadcast {
-                broadcast_warning_banner(cx, controller, appearance);
-            }
             Expanded::new().keyed("terminal-surface") => {
-                controller.allocation_observer() => {
-                    if let Some(layout) = layout {
-                        build_pane_layout(cx, layout, controller, appearance, active_broadcast);
-                    } else if let Some(active_bridge) = active_bridge {
-                        TerminalDecorationPreset::container_for(appearance) => {
-                            Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
+                Stack::new() => {
+                    controller.allocation_observer() => {
+                        if let Some(layout) = layout {
+                            build_pane_layout(cx, layout, controller, appearance, active_broadcast);
+                        } else if let Some(active_bridge) = active_bridge {
+                            TerminalDecorationPreset::container_for(appearance) => {
+                                Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
+                            }
+                        } else {
+                            harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
                         }
-                    } else {
-                        harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
+                    }
+                    if active_broadcast {
+                        broadcast_warning_banner(cx, controller, appearance);
                     }
                 }
             }
