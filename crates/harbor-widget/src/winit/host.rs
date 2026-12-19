@@ -547,25 +547,22 @@ impl WinitWindowHost {
     /// Cancels all input ownership before replacing or gating an input subtree.
     pub fn cancel_active_input_ownership(&mut self) -> HostIdleOutcome {
         self.adapter.quarantine_active_pointers();
-        let mut effects = self
+        let effects = self
             .runtime
             .cancel_active_input_ownership(crate::layout::Point::ZERO);
-        effects.merge(self.runtime.take_pending_effects());
-        self.apply_runtime_effects(effects)
+        self.finish_runtime_turn(effects)
     }
 
     /// Requests focus for one stable application-owned focus target.
     pub fn request_focus(&mut self, handle: &FocusHandle) -> HostIdleOutcome {
-        let mut effects = self.runtime.request_focus(handle);
-        effects.merge(self.runtime.take_pending_effects());
-        self.apply_runtime_effects(effects)
+        let effects = self.runtime.request_focus(handle);
+        self.finish_runtime_turn(effects)
     }
 
     /// Removes focus without exposing the underlying runtime.
     pub fn clear_focus(&mut self) -> HostIdleOutcome {
         self.runtime.clear_focus();
-        let effects = self.runtime.take_pending_effects();
-        self.apply_runtime_effects(effects)
+        self.finish_runtime_turn(RuntimeEffects::default())
     }
 
     /// Applies a command-generated clipboard write through the native effect boundary.
@@ -629,8 +626,7 @@ impl WinitWindowHost {
                 });
                 self.runtime.clear_root();
                 effects.merge(self.runtime.update(Instant::now()));
-                effects.merge(self.runtime.take_pending_effects());
-                let outcome = self.apply_runtime_effects(effects);
+                let outcome = self.finish_runtime_turn(effects);
                 // The old library may unload only after every Runtime-owned reference is gone.
                 drop(barrier);
                 tracing::info!(generation, "prepared widget host for hot reload");
@@ -669,7 +665,7 @@ impl WinitWindowHost {
                         );
                         self.runtime.clear_root();
                         let effects = self.runtime.update(Instant::now());
-                        return self.apply_runtime_effects(effects);
+                        return self.finish_runtime_turn(effects);
                     }
                 };
                 effects = self.presenter.fold_effects(effects);
@@ -822,6 +818,11 @@ impl WinitWindowHost {
         let effects = self.presenter.fold_effects(effects);
         let wait = self.apply_folded_effects(effects);
         self.idle_outcome(wait)
+    }
+
+    fn finish_runtime_turn(&mut self, mut effects: RuntimeEffects) -> HostIdleOutcome {
+        effects.merge(self.runtime.take_pending_effects());
+        self.apply_runtime_effects(effects)
     }
 
     fn redraw(&mut self) -> HostFrameOutcome {

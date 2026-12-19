@@ -11,6 +11,7 @@ mod core_tests;
 #[path = "render/cursor_blink.rs"]
 pub mod cursor_blink;
 mod damage;
+
 #[cfg(test)]
 #[path = "terminal/engine_tests.rs"]
 mod engine_tests;
@@ -609,14 +610,7 @@ impl Terminal {
         {
             pointer::PointerAction::ForwardMouse { outcome, reported } => {
                 let wrote = if let Some(reported) = reported {
-                    if modes.mouse_tracking == MouseTrackingMode::Disabled {
-                        self.io.handle_current_event(
-                            &mut self.screen,
-                            TerminalEvent::Pointer(reported),
-                        )?
-                    } else {
-                        self.io.write_mouse_event(reported, modes)?
-                    }
+                    self.io.write_mouse_event(reported, modes)?
                 } else {
                     false
                 };
@@ -931,35 +925,12 @@ impl Terminal {
         if self.screen.is_alt() || self.screen.scroll_count() == 0 {
             return false;
         }
-        self.screen
-            .set_external_anchor_interest(self.pointer.has_selection_state());
-        let before_projection = self
-            .screen
-            .tracks_content_anchors()
-            .then(|| self.screen.content_projection().ok())
-            .flatten();
-        self.screen.erase_display(3);
-        if self.screen.tracks_content_anchors() {
-            match self
-                .screen
-                .finish_anchor_mutations(before_projection.as_ref())
-            {
-                Ok((mutations, projection)) => {
-                    self.pointer.reconcile_selection(&mutations, &projection);
-                }
-                Err(error) => {
-                    tracing::error!(
-                        generation = error.generation,
-                        column = error.column,
-                        kind = ?error.kind,
-                        "content anchor reconciliation failed during clear_scrollback"
-                    );
-                    self.pointer.clear();
-                }
-            }
-        } else {
-            self.screen.discard_anchor_mutations();
-        }
+        with_anchor_reconciliation(
+            &mut self.screen,
+            &mut self.pointer,
+            "clear_scrollback",
+            |screen| screen.erase_display(3),
+        );
         self.io.set_suppress_scroll_snap(false);
         true
     }
@@ -1000,6 +971,41 @@ fn retain_geometry_changed(
     let grid = viewport.compute_grid_size();
     viewport != current_viewport || grid != current_grid
 }
+#[inline]
+pub(crate) fn with_anchor_reconciliation<R>(
+    screen: &mut Screen,
+    pointer: &mut pointer::PointerInteraction,
+    context: &'static str,
+    f: impl FnOnce(&mut Screen) -> R,
+) -> R {
+    screen.set_external_anchor_interest(pointer.has_selection_state());
+    let before_projection = screen
+        .tracks_content_anchors()
+        .then(|| screen.content_projection().ok())
+        .flatten();
+    let result = f(screen);
+    if screen.tracks_content_anchors() {
+        match screen.finish_anchor_mutations(before_projection.as_ref()) {
+            Ok((mutations, projection)) => {
+                pointer.reconcile_selection(&mutations, &projection);
+            }
+            Err(error) => {
+                tracing::error!(
+                    generation = error.generation,
+                    column = error.column,
+                    kind = ?error.kind,
+                    context,
+                    "content anchor reconciliation failed"
+                );
+                pointer.clear();
+            }
+        }
+    } else {
+        screen.discard_anchor_mutations();
+    }
+    result
+}
+
 #[cfg(test)]
 mod retain_geometry_tests {
     use super::*;

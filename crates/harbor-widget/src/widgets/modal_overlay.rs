@@ -1,13 +1,9 @@
 use crate::construction::{ChildConstructionError, Children, SingleChild, WithChildren};
-use crate::input::event::{Key, Modifiers};
 use crate::layout::{Alignment2D, Insets, LayoutConfigError};
 use crate::scene::primitive::Color;
 use crate::theme::ColorConfigError;
 use crate::view::{BuildCx, Component, View};
-use crate::widgets::{
-    ActionHandler, ActionOutcome, ConstrainedBox, FocusScope, KeyChord, ModalBarrier, Portal,
-    ShortcutMap, Stack, align::Align,
-};
+use crate::widgets::{ConstrainedBox, FocusScope, Portal, align::Align};
 use std::rc::Rc;
 
 /// Domain-agnostic modal overlay shell: `Portal` + optional `ModalBarrier` +
@@ -114,7 +110,10 @@ impl WithChildren for ModalOverlay {
 }
 
 impl Component for ModalOverlay {
-    fn build(&self, _cx: &mut BuildCx) -> View {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let Some(inner) = self.child.clone() else {
+            return Portal::new().build(cx);
+        };
         let mut constraints = ConstrainedBox::new();
         if let Some(max_width) = self.max_width {
             constraints = constraints.max_width(max_width);
@@ -122,72 +121,39 @@ impl Component for ModalOverlay {
         if let Some(max_height) = self.max_height {
             constraints = constraints.max_height(max_height);
         }
-        let inner = self.child.clone();
-        let scoped = if self.dismiss_on_escape
-            && let Some(on_dismiss) = self.on_dismiss.clone()
-        {
-            crate::view! {
-                FocusScope::new().modal(true) => {
-                    ActionHandler::new(move |_: DismissModalOverlayAction| {
-                        on_dismiss();
-                        ActionOutcome::Consumed
-                    }) => {
-                        ShortcutMap::new().bind(
-                            KeyChord::new(Key::Escape, Modifiers::default()),
-                            DismissModalOverlayAction,
-                        ) => {
-                            if let Some(inner) = inner {
-                                inner;
-                            }
-                        }
-                    }
-                }
+        let inner = super::overlay_shell::wrap_escape_dismiss(
+            inner,
+            self.dismiss_on_escape,
+            self.on_dismiss.clone(),
+        );
+        let scoped = crate::view! {
+            FocusScope::new().modal(true) => {
+                inner;
             }
-        } else {
-            crate::view! {
-                FocusScope::new().modal(true) => {
-                    if let Some(inner) = inner {
-                        inner;
-                    }
+        };
+        let aligned = crate::view! {
+            Align::new(self.alignment).insets(self.insets).expect("validated modal overlay insets") => {
+                constraints => {
+                    scoped;
                 }
             }
         };
-
-        let barrier = self.barrier.then(|| {
-            let mut barrier = ModalBarrier::new()
-                .color(self.barrier_color)
-                .expect("validated modal overlay barrier color")
-                .block_scroll(self.block_scroll);
-            if let Some(on_dismiss) = self.on_dismiss.clone() {
-                barrier = barrier.on_dismiss(move || on_dismiss());
-            }
-            barrier
-        });
-
-        crate::view! {
-            Portal::new() => {
-                Stack::new() => {
-                    if let Some(barrier) = barrier {
-                        barrier;
-                    }
-                    Align::new(self.alignment).insets(self.insets).expect("validated modal overlay insets") => {
-                        constraints => {
-                            scoped;
-                        }
-                    }
-                }
-            }
-        }
+        super::overlay_shell::portal_overlay_shell(
+            self.barrier,
+            self.barrier_color,
+            self.block_scroll,
+            self.on_dismiss.clone(),
+            aligned,
+        )
     }
 }
-
-#[derive(Clone, Copy)]
-struct DismissModalOverlayAction;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::event::{KeyboardEvent, PointerButton, PointerEvent, PointerPhase, UiEvent};
+    use crate::input::event::{
+        Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase, UiEvent,
+    };
     use crate::layout::Point;
     use crate::renderer::Viewport;
     use crate::runtime::Runtime;

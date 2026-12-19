@@ -7,7 +7,7 @@ use harbor_app::{
 };
 use harbor_widget::{
     Button, Column, ComponentExt as _, CrossAxisAlignment, Icon, LucideIcon, MainAxisAlignment,
-    Row, Separator, ThemeProvider,
+    Row, Separator,
     view::{BuildCx, View},
 };
 
@@ -20,7 +20,6 @@ pub(crate) fn panel(
     let restart_dispatch = controller.dispatcher();
     let exit_dispatch = controller.dispatcher();
     let tokens = ProductTokens::resolve(appearance);
-    let theme = design::theme_for(cx.theme(), appearance);
     let secondary = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
     let primary = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
     let content = harbor_widget::view! {
@@ -71,17 +70,12 @@ pub(crate) fn panel(
             }
         }
     };
-    let dialog = crate::appearance::modal_dialog_with_appearance(
+    crate::appearance::modal_dialog_with_appearance(
         "disconnect-overlay",
         480.0,
         None,
         16.0,
         appearance,
         content,
-    );
-    harbor_widget::view! {
-        ThemeProvider::new(theme).expect("valid application theme") => {
-            dialog;
-        }
-    }
+    )
 }

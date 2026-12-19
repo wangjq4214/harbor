@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::appearance::design_system::{self as design, ProductTokens};
+use crate::appearance::design_system::{self as design, InteractiveRowStyleSpec, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_drag::{TAB_DRAG_THRESHOLD_DP, TabDragVisual, TabDropTarget},
@@ -12,10 +12,9 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
-    Dispatcher, DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets,
-    InteractionState, InteractiveRegion, LayoutObserver, LucideIcon, Row, ScrollView, Separator,
-    SizedBox, Stack,
+    ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure, Dispatcher,
+    DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState,
+    InteractiveRegion, LayoutObserver, LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
     layout::{Point, Rect, Size},
     scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
@@ -580,60 +579,17 @@ fn rail_drag_listener(
 }
 
 fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {
-    let mut style = cx.theme().button.clone();
-    let foreground = tokens.foreground;
-    let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
-    let tint = |alpha| Color {
-        a: alpha,
-        ..foreground
-    };
-    let colors = |alpha, border| ControlColors {
-        background: if is_hc && alpha > 0.0 {
-            Color {
-                a: alpha,
-                ..tokens.accent
-            }
-        } else {
-            tint(alpha)
+    design::interactive_row_style(
+        cx,
+        tokens,
+        InteractiveRowStyleSpec {
+            foreground: tokens.foreground,
+            min_height: 34.0,
+            horizontal_padding: if compact { 3.0 } else { 6.0 },
+            hc_border_width: 1.5,
+            hc_selected_border: true,
         },
-        border,
-        foreground,
-    };
-    style.min_height = 34.0;
-    style.horizontal_padding = if compact { 3.0 } else { 6.0 };
-    style.border_width = if is_hc { 1.5 } else { 0.0 };
-    style.radius = design::RAIL_ROW_RADIUS;
-    style.normal_backdrop = None;
-    style.selected_backdrop = None;
-    style.hovered_backdrop = None;
-    style.normal = colors(0.0, Color::TRANSPARENT);
-    style.hovered = colors(
-        tokens.rail_hover_alpha,
-        if is_hc {
-            tokens.border_subtle
-        } else {
-            Color::TRANSPARENT
-        },
-    );
-    style.pressed = colors(
-        tokens.rail_pressed_alpha,
-        if is_hc {
-            tokens.border_strong
-        } else {
-            Color::TRANSPARENT
-        },
-    );
-    style.selected = colors(
-        tokens.rail_selected_alpha,
-        if is_hc {
-            tokens.border_strong
-        } else {
-            Color::TRANSPARENT
-        },
-    );
-    style.focus_ring = tokens.focus_ring;
-    style.pressed_feedback = !tokens.appearance.reduced_motion;
-    style
+    )
 }
 
 fn rail_action(

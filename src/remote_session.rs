@@ -111,7 +111,6 @@ impl RemoteSessionCoordinator {
             &gpu,
             format,
             font_settings,
-            initial.config.palette,
             backdrop_available,
             initial.topology.clone(),
             ipc.writer_handle(),
@@ -188,7 +187,7 @@ impl RemoteSessionCoordinator {
             family: config.font_family.clone(),
             size: config.font_size,
         };
-        self.panes.apply_config(config.palette, next_fonts);
+        self.panes.apply_config(next_fonts);
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui.publish_keybindings(resolved.keybindings);
         self.workspace_ui.publish_profiles(config.profiles.clone());
@@ -552,7 +551,6 @@ mod tests {
                 family: None,
                 size: 14.0,
             },
-            Default::default(),
             false,
             harbor_ipc::protocol::WorkspaceTopologyDto {
                 groups: Vec::new(),
@@ -566,13 +564,10 @@ mod tests {
         .expect("init remote pane registry");
 
         let before = registry.metrics();
-        registry.apply_config(
-            Default::default(),
-            FontSettings {
-                family: None,
-                size: 24.0,
-            },
-        );
+        registry.apply_config(FontSettings {
+            family: None,
+            size: 24.0,
+        });
         let after = registry.metrics();
         assert!(
             after.line_height > before.line_height,
@@ -643,7 +638,6 @@ mod tests {
             queue,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             baseline.clone(),
-            Default::default(),
             false,
             harbor_ipc::protocol::WorkspaceTopologyDto {
                 groups: Vec::new(),
@@ -663,7 +657,7 @@ mod tests {
         assert!(registry.metrics().line_height > base_metrics.line_height);
 
         // Reloading config (even with identical baseline font.size) clears runtime zoom override.
-        registry.apply_config(Default::default(), baseline.clone());
+        registry.apply_config(baseline.clone());
         assert_eq!(registry.font_size(), 24.0);
         assert_eq!(registry.runtime_font_size(), None);
         assert_eq!(registry.metrics().line_height, base_metrics.line_height);

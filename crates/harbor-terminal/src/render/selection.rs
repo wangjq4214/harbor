@@ -161,14 +161,13 @@ impl Selection {
         }
     }
 
-    /// Builds solid-color quad vertices for all cells covered by the selection.
-    fn build_vertices(
+    /// Builds solid-color quad vertices for all cells covered by the visible selection.
+    fn build_vertices_from_visible(
         &self,
-        snap: &TerminalSnapshot,
+        visible: VisibleSelection,
         viewport: &RenderViewport,
-        bounds: SelectionBounds,
     ) -> Vec<ColoredVertex> {
-        build_selection_vertices(self.color, snap, viewport, bounds)
+        build_selection_vertices_from_visible(self.color, visible, viewport)
     }
 
     pub fn invalidate_projection(&mut self) {
@@ -195,6 +194,20 @@ impl Selection {
         snap: Option<&TerminalSnapshot>,
         viewport: &RenderViewport,
     ) {
+        let visible = snap.and_then(|snap| {
+            self.bounds
+                .and_then(|bounds| VisibleSelection::from_snapshot(snap, bounds))
+        });
+        self.prepare_with_visible(gpu, snap, visible, viewport);
+    }
+
+    pub(super) fn prepare_with_visible(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: Option<&TerminalSnapshot>,
+        visible: Option<VisibleSelection>,
+        viewport: &RenderViewport,
+    ) {
         let Some(snap) = snap else {
             self.quads.clear();
             self.last_projection = None;
@@ -218,8 +231,8 @@ impl Selection {
         }
         self.dirty = false;
 
-        if let Some(bounds) = self.bounds {
-            let verts = self.build_vertices(snap, viewport, bounds);
+        if let Some(visible) = visible {
+            let verts = self.build_vertices_from_visible(visible, viewport);
             self.quads.write(gpu, &verts);
         } else {
             self.quads.clear();
@@ -231,15 +244,11 @@ impl Selection {
     }
 }
 
-fn build_selection_vertices(
+fn build_selection_vertices_from_visible(
     color: Rgba,
-    snap: &TerminalSnapshot,
+    visible: VisibleSelection,
     viewport: &RenderViewport,
-    bounds: SelectionBounds,
 ) -> Vec<ColoredVertex> {
-    let Some(visible) = VisibleSelection::from_snapshot(snap, bounds) else {
-        return Vec::new();
-    };
     let (surf_w, surf_h) = viewport.surface_dimensions();
     let visible_rows = visible.end_row - visible.start_row + 1;
     let mut verts = Vec::with_capacity(visible_rows * visible.cols * 6);
@@ -269,6 +278,18 @@ fn build_selection_vertices(
 mod tests {
     use super::*;
     use crate::Terminal;
+
+    fn build_selection_vertices(
+        color: Rgba,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+        bounds: SelectionBounds,
+    ) -> Vec<ColoredVertex> {
+        let Some(visible) = VisibleSelection::from_snapshot(snap, bounds) else {
+            return Vec::new();
+        };
+        build_selection_vertices_from_visible(color, visible, viewport)
+    }
 
     fn viewport() -> RenderViewport {
         RenderViewport {

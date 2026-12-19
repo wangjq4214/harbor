@@ -18,11 +18,12 @@ fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_mu
             runtime.set_root(move |cx: &mut BuildCx| {
                 let state = root.store.watch(cx).clone();
                 let palette = state.popups.get::<palette::PaletteState>().unwrap();
-                let panel = crate::palette::render(
+                let panel = crate::palette::render_with_appearance(
                     cx,
                     &root,
                     &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
                     palette,
+                    harbor_app::workspace::ResolvedAppearance::default(),
                 );
                 Stack::new()
                     .push_child(View::leaf(TestBackdrop))
@@ -323,12 +324,13 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
             let root = controller.clone();
             runtime.set_root(move |cx: &mut BuildCx| {
                 let state = root.store.watch(cx).clone();
-                let panel = render_popup(
+                let panel = render_popup_with_appearance(
                     cx,
                     &root,
                     state.popups.active_ref().unwrap(),
                     &validate_keybindings(&harbor_config::RawKeybindings::default()).unwrap(),
                     state.popups.generation().unwrap(),
+                    harbor_app::workspace::ResolvedAppearance::default(),
                 );
                 Stack::new()
                     .push_child(View::leaf(TestBackdrop))
@@ -677,8 +679,26 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 let root = controller.clone();
                 runtime.set_root(move |cx: &mut BuildCx| {
                     let state = root.store.watch(cx).clone();
-                    let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-                    let panel = crate::confirmation::render(cx, &root, overlay, generation);
+                    let overlay = state
+                        .popups
+                        .get::<ConfirmationOverlayState>()
+                        .unwrap()
+                        .clone();
+                    let appearance = harbor_app::workspace::ResolvedAppearance::default();
+                    let theme = crate::appearance::design_system::theme_for(cx.theme(), appearance);
+                    let root_for_child = root.clone();
+                    let panel = harbor_widget::ThemeProvider::new(theme)
+                        .expect("valid application theme")
+                        .child(move |cx: &mut BuildCx| {
+                            crate::confirmation::render_with_appearance(
+                                cx,
+                                &root_for_child,
+                                &overlay,
+                                generation,
+                                appearance,
+                            )
+                        })
+                        .build(cx);
                     Stack::new()
                         .push_child(View::leaf(TestBackdrop))
                         .push_child(panel)
@@ -796,8 +816,26 @@ fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_wid
     let root = controller.clone();
     runtime.set_root(move |cx: &mut BuildCx| {
         let state = root.store.watch(cx).clone();
-        let overlay = state.popups.get::<ConfirmationOverlayState>().unwrap();
-        let panel = crate::confirmation::render(cx, &root, overlay, generation);
+        let overlay = state
+            .popups
+            .get::<ConfirmationOverlayState>()
+            .unwrap()
+            .clone();
+        let appearance = harbor_app::workspace::ResolvedAppearance::default();
+        let theme = crate::appearance::design_system::theme_for(cx.theme(), appearance);
+        let root_for_child = root.clone();
+        let panel = harbor_widget::ThemeProvider::new(theme)
+            .expect("valid application theme")
+            .child(move |cx: &mut BuildCx| {
+                crate::confirmation::render_with_appearance(
+                    cx,
+                    &root_for_child,
+                    &overlay,
+                    generation,
+                    appearance,
+                )
+            })
+            .build(cx);
         Stack::new()
             .push_child(View::leaf(TestBackdrop))
             .push_child(panel)

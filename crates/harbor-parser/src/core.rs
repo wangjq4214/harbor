@@ -288,9 +288,9 @@ impl Parser {
                 handler.execute(byte);
             }
             _ => {
-                let intermediates = self.csi.intermediates().to_vec();
+                let (intermediates, len) = self.copy_intermediates();
                 if !self.csi.malformed() {
-                    handler.esc_dispatch(&intermediates, byte);
+                    handler.esc_dispatch(&intermediates[..len], byte);
                 }
                 self.clear_csi();
                 self.enter_ground();
@@ -412,14 +412,23 @@ impl Parser {
         }
     }
 
+    #[inline]
+    fn copy_intermediates(&self) -> ([u8; crate::params::MAX_INTERMEDIATES], usize) {
+        let src = self.csi.intermediates();
+        let mut buf = [0u8; crate::params::MAX_INTERMEDIATES];
+        let len = src.len().min(buf.len());
+        buf[..len].copy_from_slice(&src[..len]);
+        (buf, len)
+    }
+
     fn csi_dispatch_final<H: VtHandler>(&mut self, handler: &mut H, action: u8) {
         self.csi.finalize_params();
         let params = self.csi.params();
-        let intermediates = self.csi.intermediates().to_vec();
+        let (intermediates, len) = self.copy_intermediates();
         let private_marker = self.csi.private_marker();
         let malformed = self.csi.malformed();
         if !malformed {
-            handler.csi_dispatch(&params, &intermediates, action, private_marker);
+            handler.csi_dispatch(&params, &intermediates[..len], action, private_marker);
         }
         self.clear_csi();
         self.enter_ground();
@@ -605,7 +614,7 @@ impl Parser {
     fn dcs_hook<H: VtHandler>(&mut self, handler: &mut H, action: u8) {
         self.csi.finalize_params();
         let params = self.csi.params();
-        let intermediates = self.csi.intermediates().to_vec();
+        let (intermediates, len) = self.copy_intermediates();
         let ignore = self.csi.malformed();
         self.clear_csi();
         if ignore {
@@ -613,7 +622,7 @@ impl Parser {
             self.dcs_ignoring = true;
             self.state = State::DcsIgnore;
         } else {
-            handler.dcs_hook(&params, &intermediates, action);
+            handler.dcs_hook(&params, &intermediates[..len], action);
             self.hooked = true;
             self.dcs_ignoring = false;
             self.state = State::DcsPassthrough;

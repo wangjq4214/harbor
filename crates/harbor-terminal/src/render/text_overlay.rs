@@ -169,15 +169,17 @@ impl CellOverlays {
                     .copied()
                     .filter(|&row| self.rows[row].glyphs.iter().any(|g| g.changed(view.atlas))),
             );
-            let mut sel_delta = Vec::new();
-            VisibleSelection::push_delta_dirty_ranges(
-                self.applied_selection,
-                self.selection,
-                snap.rows,
-                snap.cols,
-                &mut sel_delta,
-            );
-            touched.extend(sel_delta.into_iter().map(|r| r.row));
+            if self.applied_selection != self.selection {
+                let mut sel_delta = Vec::new();
+                VisibleSelection::push_delta_dirty_ranges(
+                    self.applied_selection,
+                    self.selection,
+                    snap.rows,
+                    snap.cols,
+                    &mut sel_delta,
+                );
+                touched.extend(sel_delta.into_iter().map(|r| r.row));
+            }
         }
         for row in touched {
             #[cfg(test)]

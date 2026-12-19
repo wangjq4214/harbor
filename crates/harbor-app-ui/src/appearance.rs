@@ -621,25 +621,6 @@ impl WithChildren for GlassPanel {
 }
 
 /// Shared centered modal glass/opaque dialog shell (`ModalOverlay` + `GlassPanel` + `Padding`).
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn modal_glass_dialog(
-    key: impl Into<String>,
-    max_width: f32,
-    max_height: Option<f32>,
-    vertical_padding: f32,
-    content: View,
-) -> View {
-    modal_dialog_with_appearance(
-        key,
-        max_width,
-        max_height,
-        vertical_padding,
-        ResolvedAppearance::default(),
-        content,
-    )
-}
-
 pub(crate) fn modal_dialog_with_appearance(
     key: impl Into<String>,
     max_width: f32,

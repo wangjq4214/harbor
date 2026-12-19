@@ -849,21 +849,7 @@ fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto>
     }
 }
 
-fn normalize_group_name(raw: &str, id: GroupIdDto) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        format!("Group {}", id.0)
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn normalize_group_directory(raw: Option<String>) -> Option<String> {
-    raw.and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
-}
+use crate::group_state::{normalize_group_directory, normalize_group_name};
 
 #[derive(Clone, Copy, Debug)]
 struct NormRect {

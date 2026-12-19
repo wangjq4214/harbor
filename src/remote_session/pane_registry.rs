@@ -14,7 +14,7 @@ use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
 use harbor_app::workspace::WorkspaceUiController;
-use harbor_config::{FontSettings, Palette};
+use harbor_config::FontSettings;
 use harbor_ipc::protocol::{
     ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, RailItemDto,
     SessionIdDto, SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
@@ -103,7 +103,6 @@ pub(super) struct RemotePaneRegistry {
     font_settings: FontSettings,
     runtime_font_size: Option<f32>,
     metrics: TextMetrics,
-    palette: Palette,
     backdrop_available: bool,
     topology: WorkspaceTopologyDto,
     panes: HashMap<SessionIdDto, RemotePaneEntry>,
@@ -118,7 +117,6 @@ impl RemotePaneRegistry {
         gpu: &SharedGpu,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
-        palette: Palette,
         backdrop_available: bool,
         topology: WorkspaceTopologyDto,
         writer: Arc<Mutex<Option<IpcClient>>>,
@@ -129,7 +127,6 @@ impl RemotePaneRegistry {
             gpu.queue().clone(),
             format,
             font_settings,
-            palette,
             backdrop_available,
             topology,
             writer,
@@ -143,7 +140,6 @@ impl RemotePaneRegistry {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
-        palette: Palette,
         backdrop_available: bool,
         topology: WorkspaceTopologyDto,
         writer: Arc<Mutex<Option<IpcClient>>>,
@@ -159,7 +155,6 @@ impl RemotePaneRegistry {
             font_settings,
             runtime_font_size: None,
             metrics,
-            palette,
             backdrop_available,
             topology,
             panes: HashMap::new(),
@@ -202,8 +197,7 @@ impl RemotePaneRegistry {
         id
     }
 
-    pub(super) fn apply_config(&mut self, palette: Palette, next_fonts: FontSettings) {
-        self.palette = palette;
+    pub(super) fn apply_config(&mut self, next_fonts: FontSettings) {
         self.configured_font_settings = next_fonts.clone();
         self.runtime_font_size = None;
         let _ = self.apply_effective_fonts(next_fonts);

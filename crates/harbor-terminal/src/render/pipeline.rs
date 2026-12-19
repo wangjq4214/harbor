@@ -353,7 +353,8 @@ impl TerminalRenderPipeline {
             .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport, tint);
         self.highlights.reproject_if_needed(gpu, viewport);
         self.selection.set_bounds(update.selection);
-        self.selection.prepare(gpu, Some(snap), &viewport);
+        self.selection
+            .prepare_with_visible(gpu, Some(snap), visible_selection, &viewport);
         self.boxes.set_selection(visible_selection);
         self.boxes
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);

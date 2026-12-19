@@ -363,12 +363,14 @@ impl PipeWriter {
     }
 }
 
-fn overlapped_read(
+fn overlapped_io(
     shared: &SharedPipeHandle,
     event: &OwnedHandle,
-    buf: &mut [u8],
+    is_empty: bool,
+    start_io: impl FnOnce(HANDLE, &mut OVERLAPPED) -> windows::core::Result<()>,
+    on_closed: fn() -> io::Result<usize>,
 ) -> io::Result<usize> {
-    if buf.is_empty() {
+    if is_empty {
         return Ok(0);
     }
     if shared.closed.load(Ordering::Acquire) {
@@ -382,22 +384,12 @@ fn overlapped_read(
         hEvent: ev,
         ..Default::default()
     };
-    let len = buf.len().min(u32::MAX as usize);
-    // SAFETY: `shared.raw()` is valid and `buf[..len]` + `overlapped` remain live until `GetOverlappedResult`.
-    let res = unsafe {
-        ReadFile(
-            shared.raw(),
-            Some(&mut buf[..len]),
-            None,
-            Some(&mut overlapped),
-        )
-    };
     let mut pending = false;
-    if let Err(err) = res {
+    if let Err(err) = start_io(shared.raw(), &mut overlapped) {
         let code = win32_err_code(&err);
         if code != ERROR_IO_PENDING.0 {
             if is_pipe_closed_code(code) {
-                return Ok(0);
+                return on_closed();
             }
             return Err(io::Error::from_raw_os_error(code as i32));
         }
@@ -409,24 +401,24 @@ fn overlapped_read(
         // SAFETY: Both event handles remain valid while `self`/`shared` is borrowed.
         let wait = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
         if wait.0 == WAIT_OBJECT_0.0 + 1 || shared.closed.load(Ordering::Acquire) {
-            // SAFETY: Cancel and drain the pending overlapped I/O before `overlapped`/`buf` leave scope.
+            // SAFETY: Cancel and drain the pending overlapped I/O before `overlapped`/buffer leave scope.
             unsafe {
                 let _ = CancelIoEx(shared.raw(), Some(&overlapped));
                 let mut transferred = 0u32;
                 let _ = GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true);
             }
-            return Ok(0);
+            return on_closed();
         }
     }
 
     let mut transferred = 0u32;
-    // SAFETY: Waits until the overlapped read completes or is cancelled via `CancelIoEx`.
+    // SAFETY: Waits until the overlapped operation completes or is cancelled via `CancelIoEx`.
     match unsafe { GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true) } {
         Ok(()) => Ok(transferred as usize),
         Err(err) => {
             let code = win32_err_code(&err);
             if is_pipe_closed_code(code) {
-                Ok(0)
+                on_closed()
             } else {
                 Err(io::Error::from_raw_os_error(code as i32))
             }
@@ -434,68 +426,40 @@ fn overlapped_read(
     }
 }
 
+fn overlapped_read(
+    shared: &SharedPipeHandle,
+    event: &OwnedHandle,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    let len = buf.len().min(u32::MAX as usize);
+    overlapped_io(
+        shared,
+        event,
+        buf.is_empty(),
+        |raw, overlapped| {
+            // SAFETY: `raw` is valid and `buf[..len]` + `overlapped` remain live until `GetOverlappedResult`.
+            unsafe { ReadFile(raw, Some(&mut buf[..len]), None, Some(overlapped)) }
+        },
+        || Ok(0),
+    )
+}
+
 fn overlapped_write(
     shared: &SharedPipeHandle,
     event: &OwnedHandle,
     buf: &[u8],
 ) -> io::Result<usize> {
-    if buf.is_empty() {
-        return Ok(0);
-    }
-    if shared.closed.load(Ordering::Acquire) {
-        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"));
-    }
-    let ev = HANDLE(event.as_raw_handle());
-    // SAFETY: `ev` is a valid manual-reset event.
-    unsafe { ResetEvent(ev) }.map_err(io::Error::from)?;
-
-    let mut overlapped = OVERLAPPED {
-        hEvent: ev,
-        ..Default::default()
-    };
     let len = buf.len().min(u32::MAX as usize);
-    // SAFETY: `shared.raw()` is valid and `buf[..len]` + `overlapped` remain live until `GetOverlappedResult`.
-    let res = unsafe { WriteFile(shared.raw(), Some(&buf[..len]), None, Some(&mut overlapped)) };
-    let mut pending = false;
-    if let Err(err) = res {
-        let code = win32_err_code(&err);
-        if code != ERROR_IO_PENDING.0 {
-            if is_pipe_closed_code(code) {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe broken"));
-            }
-            return Err(io::Error::from_raw_os_error(code as i32));
-        }
-        pending = true;
-    }
-
-    if pending {
-        let events = [ev, shared.close_event_raw()];
-        // SAFETY: Both event handles remain valid while `self`/`shared` is borrowed.
-        let wait = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
-        if wait.0 == WAIT_OBJECT_0.0 + 1 || shared.closed.load(Ordering::Acquire) {
-            // SAFETY: Cancel and drain the pending overlapped I/O before `overlapped`/`buf` leave scope.
-            unsafe {
-                let _ = CancelIoEx(shared.raw(), Some(&overlapped));
-                let mut transferred = 0u32;
-                let _ = GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true);
-            }
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"));
-        }
-    }
-
-    let mut transferred = 0u32;
-    // SAFETY: Waits until the overlapped write completes or is cancelled.
-    match unsafe { GetOverlappedResult(shared.raw(), &overlapped, &mut transferred, true) } {
-        Ok(()) => Ok(transferred as usize),
-        Err(err) => {
-            let code = win32_err_code(&err);
-            if is_pipe_closed_code(code) {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe broken"))
-            } else {
-                Err(io::Error::from_raw_os_error(code as i32))
-            }
-        }
-    }
+    overlapped_io(
+        shared,
+        event,
+        buf.is_empty(),
+        |raw, overlapped| {
+            // SAFETY: `raw` is valid and `buf[..len]` + `overlapped` remain live until `GetOverlappedResult`.
+            unsafe { WriteFile(raw, Some(&buf[..len]), None, Some(overlapped)) }
+        },
+        || Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe broken")),
+    )
 }
 
 impl Read for PipeStream {

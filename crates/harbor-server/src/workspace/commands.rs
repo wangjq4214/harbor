@@ -15,7 +15,6 @@ use harbor_terminal::{
 };
 
 use super::ServerWorkspace;
-use crate::config_watch::config_dto_from_load;
 
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
@@ -345,9 +344,18 @@ impl ServerWorkspace {
         loaded: SettingsLoad,
         now: Instant,
     ) -> (ConfigUpdateDto, Vec<ServerMessage>) {
-        let dto = config_dto_from_load(&loaded);
         self.settings = loaded.settings;
-        self.config_diagnostics = dto.diagnostics.clone();
+        self.config_diagnostics = loaded
+            .diagnostics
+            .iter()
+            .map(|d| {
+                (
+                    d.level == harbor_config::DiagnosticLevel::Error,
+                    d.message.clone(),
+                )
+            })
+            .collect();
+        let dto = self.config_dto();
 
         let mut updates = Vec::new();
         let delivery = self.clipboard_delivery();
