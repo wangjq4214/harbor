@@ -9,8 +9,8 @@ use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::GroupEditorSubmission;
 use harbor_ipc::protocol::{
-    ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, ScrollActionDto, SearchStepDto,
-    SessionIdDto, TabActionDto, TabIdDto,
+    ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, ScrollActionDto,
+    SearchStepDto, SessionIdDto, SplitBranchDto, TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -166,8 +166,46 @@ impl RemoteSessionCoordinator {
                     | PaneCommand::ResizeLeft
                     | PaneCommand::ResizeRight
                     | PaneCommand::ResizeUp
-                    | PaneCommand::ResizeDown
-                    | PaneCommand::ToggleBroadcastInput => {}
+                    | PaneCommand::ResizeDown => {
+                        let action = match cmd {
+                            PaneCommand::FocusLeft => {
+                                PaneActionDto::FocusDirection(PaneDirectionDto::Left)
+                            }
+                            PaneCommand::FocusRight => {
+                                PaneActionDto::FocusDirection(PaneDirectionDto::Right)
+                            }
+                            PaneCommand::FocusUp => {
+                                PaneActionDto::FocusDirection(PaneDirectionDto::Up)
+                            }
+                            PaneCommand::FocusDown => {
+                                PaneActionDto::FocusDirection(PaneDirectionDto::Down)
+                            }
+                            PaneCommand::ResizeLeft => {
+                                PaneActionDto::ResizeDirection(PaneDirectionDto::Left)
+                            }
+                            PaneCommand::ResizeRight => {
+                                PaneActionDto::ResizeDirection(PaneDirectionDto::Right)
+                            }
+                            PaneCommand::ResizeUp => {
+                                PaneActionDto::ResizeDirection(PaneDirectionDto::Up)
+                            }
+                            PaneCommand::ResizeDown => {
+                                PaneActionDto::ResizeDirection(PaneDirectionDto::Down)
+                            }
+                            _ => unreachable!(),
+                        };
+                        self.ipc.send(&ClientMessage::PaneAction(action));
+                        if from_palette {
+                            self.workspace_ui
+                                .report_palette_result(request.command, Ok(()));
+                            merge_wait(
+                                &mut result.wait,
+                                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                            );
+                            merge_wait(&mut result.wait, host.request_frame().wait);
+                        }
+                    }
+                    PaneCommand::ToggleBroadcastInput => {}
                 },
                 AppCommand::Group(cmd) => match cmd {
                     TabGroupCommand::OpenCreateEditor => {
@@ -694,6 +732,25 @@ impl RemoteSessionCoordinator {
             if event_loop.exiting() {
                 result.close_window = true;
                 break;
+            }
+        }
+        if !self.workspace_ui.is_disconnected() {
+            for (path, ratio) in self.workspace_ui.drain_split_ratios() {
+                let path = path
+                    .into_iter()
+                    .map(|is_second| {
+                        if is_second {
+                            SplitBranchDto::Second
+                        } else {
+                            SplitBranchDto::First
+                        }
+                    })
+                    .collect();
+                self.ipc
+                    .send(&ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
+                        path,
+                        ratio,
+                    }));
             }
         }
         result

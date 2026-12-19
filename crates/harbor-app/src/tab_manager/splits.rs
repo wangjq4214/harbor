@@ -114,7 +114,12 @@ impl TabManager {
     pub fn active_layout(&self) -> Option<crate::pane_layout::PaneLayout> {
         use crate::pane_layout::{PaneLayout, PaneTree};
         let tab = self.tabs.iter().find(|tab| Some(tab.id) == self.active)?;
-        fn project(tabs: &TabManager, tab: &TerminalTab, tree: &PaneTree) -> Option<PaneLayout> {
+        fn project(
+            tabs: &TabManager,
+            tab: &TerminalTab,
+            tree: &PaneTree,
+            path: Vec<bool>,
+        ) -> Option<PaneLayout> {
             Some(match tree {
                 PaneTree::Leaf(id) => {
                     let pane = tab.panes.iter().find(|pane| pane.id == *id)?;
@@ -136,12 +141,19 @@ impl TabManager {
                     ratio,
                     first,
                     second,
-                } => PaneLayout::Split {
-                    axis: *axis,
-                    ratio: ratio.clone(),
-                    first: Box::new(project(tabs, tab, first)?),
-                    second: Box::new(project(tabs, tab, second)?),
-                },
+                } => {
+                    let mut first_path = path.clone();
+                    first_path.push(false);
+                    let mut second_path = path.clone();
+                    second_path.push(true);
+                    PaneLayout::Split {
+                        path,
+                        axis: *axis,
+                        ratio: ratio.clone(),
+                        first: Box::new(project(tabs, tab, first, first_path)?),
+                        second: Box::new(project(tabs, tab, second, second_path)?),
+                    }
+                }
             })
         }
         project(
@@ -149,6 +161,7 @@ impl TabManager {
             tab,
             &tab.maximized
                 .map_or_else(|| tab.tree.clone(), PaneTree::Leaf),
+            Vec::new(),
         )
     }
 

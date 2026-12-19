@@ -220,6 +220,7 @@ fn build_pane_layout(
             }
         }
         PaneLayout::Split {
+            path,
             axis,
             ratio,
             first,
@@ -227,7 +228,13 @@ fn build_pane_layout(
         } => {
             let first = build_pane_layout(cx, first, ui, appearance);
             let second = build_pane_layout(cx, second, ui, appearance);
-            SplitPane::new(*axis, ratio.clone(), first, second).build(cx)
+            let ui_for_commit = ui.clone();
+            let path_for_commit = path.clone();
+            SplitPane::new(*axis, ratio.clone(), first, second)
+                .on_ratio_commit(move |committed| {
+                    ui_for_commit.record_split_ratio(path_for_commit.clone(), committed);
+                })
+                .build(cx)
         }
     }
 }
