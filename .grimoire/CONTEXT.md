@@ -6,7 +6,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 
 | Domain | File | Entry Count |
 | --- | --- | ---: |
-| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 13 |
+| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 14 |
 
 ## Widget & Desktop Architecture
 
@@ -266,3 +266,10 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 - **Relationships:**
   - belongs to Harbor Server
   - references Harbor Client
+
+### Attention Navigation
+- **Definition:** Server-tracked per-pane attention state triggered on a non-focused pane by `OSC 7501` `waiting_input` or `error`, an `OSC 9`/`OSC 777` notification, or `OSC 9;4` `error`/`paused`, and cleared when the pane is focused or activated. Exposed via `app.next-attention-pane` (default `Ctrl+Shift+A`) cycling pending-attention panes in tab-rail + pane order and auto-expanding collapsed `Tab Group`s containing the target tab ([ADR 0127](./adr/0127-agent-progress-status-notifications-and-attention-navigation.md)).
+- **Relationships:**
+  - references Tab Group
+  - references Application Keybindings
+  - references Harbor Server
