@@ -2,107 +2,137 @@ use super::*;
 
 fn copy_fixture(rows: usize, cols: usize) -> NormalBuf {
     let mut buf = NormalBuf::with_max_scrollback(rows, cols, 0);
-    for index in 0..buf.cells.len() {
-        let mut cell = match index % 5 {
-            0 => {
-                let mut cell = Cell {
-                    ch: '界',
-                    width: 2,
-                    protected: true,
-                    ..Cell::default()
-                };
-                cell.set_suffix(format!("\u{301}{index}\u{200d}\u{1f680}"));
-                cell
-            }
-            1 => Cell::wide_continuation_of(&buf.cells[index - 1]),
-            2 => {
-                let mut cell = Cell {
-                    ch: '\u{301}',
-                    isolated_mark: true,
-                    ..Cell::default()
-                };
-                cell.set_suffix(format!("\u{fe0f}{index}"));
-                cell
-            }
-            3 => {
-                let mut cell = Cell::default();
-                cell.apply_sgr(41);
-                cell.apply_sgr(4);
-                cell.set_hyperlink(Some(crate::model::HyperlinkId::from_nonzero(
-                    std::num::NonZeroU32::new(index as u32 + 1).unwrap(),
-                )));
-                cell
-            }
-            _ => Cell::default(),
-        };
-        if index % 3 == 0 {
-            cell.discard_text_extension('\u{200d}');
-        }
-        buf.cell_state[index] = if index % 5 == 4 {
-            CellState::erase(&cell)
-        } else {
-            CellState::explicit(&cell)
-        };
-        buf.cells[index] = cell;
-    }
+    let mut prev_cell = Cell::default();
     for row in 0..rows {
-        buf.row_metadata[row].logical_start = row * 10;
-        buf.row_metadata[row].logical_atom_start = row * 7;
-        buf.row_metadata[row].soft_wrapped = row % 2 != 0;
-        buf.row_metadata[row].head_truncated = row % 3 == 0;
-        buf.recompute_ring_row_extent(row);
+        let idx = buf.live_row_idx(row);
+        let (page_idx, row_in_page) = NormalBuf::page_coords(idx);
+        for col in 0..cols {
+            let index = row * cols + col;
+            let mut cell = match index % 5 {
+                0 => {
+                    let mut cell = Cell {
+                        ch: '界',
+                        width: 2,
+                        protected: true,
+                        ..Cell::default()
+                    };
+                    cell.set_suffix(format!("\u{301}{index}\u{200d}\u{1f680}"));
+                    cell
+                }
+                1 => Cell::wide_continuation_of(&prev_cell),
+                2 => {
+                    let mut cell = Cell {
+                        ch: '\u{301}',
+                        isolated_mark: true,
+                        ..Cell::default()
+                    };
+                    cell.set_suffix(format!("\u{fe0f}{index}"));
+                    cell
+                }
+                3 => {
+                    let mut cell = Cell::default();
+                    cell.apply_sgr(41);
+                    cell.apply_sgr(4);
+                    cell.set_hyperlink(Some(crate::model::HyperlinkId::from_nonzero(
+                        std::num::NonZeroU32::new(index as u32 + 1).unwrap(),
+                    )));
+                    cell
+                }
+                _ => Cell::default(),
+            };
+            if index % 3 == 0 {
+                cell.discard_text_extension('\u{200d}');
+            }
+            prev_cell = cell.clone();
+            let state = if index % 5 == 4 {
+                CellState::erase(&cell)
+            } else {
+                CellState::explicit(&cell)
+            };
+            let cell_offset = row_in_page * cols + col;
+            buf.pages[page_idx].cell_state[cell_offset] = state;
+            buf.pages[page_idx].cells[cell_offset] = cell;
+        }
+        let meta = &mut buf.pages[page_idx].meta.row_metadata[row_in_page];
+        meta.logical_start = row * 10;
+        meta.logical_atom_start = row * 7;
+        meta.soft_wrapped = row % 2 != 0;
+        meta.head_truncated = row % 3 == 0;
+        buf.recompute_row_extent_at(idx);
     }
     buf.clear_dirty();
     buf
 }
 
+fn live_row_snapshot(
+    buf: &NormalBuf,
+    display_row: usize,
+) -> (Vec<Cell>, Vec<CellState>, RowMetadata, u64) {
+    let idx = buf.live_row_idx(display_row);
+    let (page_idx, row_in_page) = NormalBuf::page_coords(idx);
+    let page = &buf.pages[page_idx];
+    let start = row_in_page * buf.cols;
+    (
+        page.cells[start..start + buf.cols].to_vec(),
+        page.cell_state[start..start + buf.cols].to_vec(),
+        page.meta.row_metadata[row_in_page],
+        page.meta.row_versions[row_in_page],
+    )
+}
+
 #[test]
-fn copy_linear_range_matches_snapshot_in_both_directions_and_preserves_state() {
-    let base = copy_fixture(2, 5);
+fn copy_row_cols_matches_snapshot_in_both_directions_and_preserves_state() {
+    let base = copy_fixture(2, 6);
     let old_snapshot = base.snapshot_cells();
-    for start in 0..=base.cells.len() {
-        for end in start..=base.cells.len() {
-            let count = end - start;
-            for dst in 0..=base.cells.len() - count {
-                let mut actual = base.clone();
-                let mut expected_cells = base.cells.clone();
-                let mut expected_state = base.cell_state.clone();
-                expected_cells[dst..dst + count].clone_from_slice(&base.cells[start..end]);
-                expected_state.copy_within(start..end, dst);
-
-                actual.copy_linear_range(start, end, dst);
-
-                assert_eq!(actual.cells, expected_cells);
-                assert_eq!(actual.cell_state, expected_state);
-                let snapshot = actual.snapshot_cells();
-                let mut revision = base.content_revision;
-                for row in 0..base.total_rows {
-                    let touched =
-                        count > 0 && row >= dst / base.cols && row <= (dst + count - 1) / base.cols;
-                    let mut metadata = base.row_metadata[row];
-                    if touched {
-                        revision += 1;
-                        metadata.meaningful_extent = expected_state
-                            [row * base.cols..(row + 1) * base.cols]
+    let cols = base.cols();
+    for target_row in 0..base.rows() {
+        for start in 0..=cols {
+            for end in start..=cols {
+                let count = end - start;
+                for dst in 0..=cols - count {
+                    let mut actual = base.clone();
+                    let (mut expected_cells, mut expected_state, mut expected_meta, _) =
+                        live_row_snapshot(&base, target_row);
+                    let src_cells = expected_cells[start..end].to_vec();
+                    let src_state = expected_state[start..end].to_vec();
+                    expected_cells[dst..dst + count].clone_from_slice(&src_cells);
+                    expected_state[dst..dst + count].copy_from_slice(&src_state);
+                    if count > 0 {
+                        expected_meta.meaningful_extent = expected_state
                             .iter()
                             .rposition(|state| state.is_meaningful())
                             .map_or(0, |col| col + 1);
                     }
-                    assert_eq!(actual.row_metadata[row], metadata);
-                    assert_eq!(
-                        actual.row_versions[row],
+
+                    actual.copy_row_cols(target_row, start..end, dst);
+
+                    let snapshot = actual.snapshot_cells();
+                    let mut revision = base.content_revision;
+                    for row in 0..base.rows() {
+                        let touched = count > 0 && row == target_row;
+                        let (actual_cells, actual_state, actual_meta, actual_ver) =
+                            live_row_snapshot(&actual, row);
+                        let (base_cells, base_state, base_meta, base_ver) =
+                            live_row_snapshot(&base, row);
                         if touched {
-                            revision
+                            revision += 1;
+                            assert_eq!(actual_cells, expected_cells);
+                            assert_eq!(actual_state, expected_state);
+                            assert_eq!(actual_meta, expected_meta);
+                            assert_eq!(actual_ver, revision);
                         } else {
-                            base.row_versions[row]
+                            assert_eq!(actual_cells, base_cells);
+                            assert_eq!(actual_state, base_state);
+                            assert_eq!(actual_meta, base_meta);
+                            assert_eq!(actual_ver, base_ver);
                         }
-                    );
-                }
-                assert_eq!(actual.content_revision, revision);
-                assert_eq!(actual.dirty_ranges(), base.dirty_ranges());
-                for index in 0..base.cells.len() {
-                    assert_eq!(snapshot[index], expected_cells[index]);
-                    assert_eq!(old_snapshot[index], base.cells[index]);
+                        for col in 0..cols {
+                            assert_eq!(snapshot[row * cols + col], actual_cells[col]);
+                            assert_eq!(old_snapshot[row * cols + col], base_cells[col]);
+                        }
+                    }
+                    assert_eq!(actual.content_revision, revision);
+                    assert_eq!(actual.dirty_ranges(), base.dirty_ranges());
                 }
             }
         }
@@ -110,48 +140,51 @@ fn copy_linear_range_matches_snapshot_in_both_directions_and_preserves_state() {
 }
 
 #[test]
-fn copy_ring_rows_matches_snapshot_for_all_small_ring_overlaps() {
-    for total in 1..=8 {
-        let base = copy_fixture(total, 3);
+fn copy_live_rows_matches_snapshot_for_all_small_overlaps() {
+    for rows in 1..=8 {
+        let base = copy_fixture(rows, 3);
         let old_snapshot = base.snapshot_cells();
-        for src in 0..total {
-            for count in 0..total {
-                for dst in 0..total {
+        for src in 0..rows {
+            for count in 0..=(rows - src) {
+                for dst in 0..=(rows - count) {
                     let mut actual = base.clone();
-                    let mut expected_cells = base.cells.clone();
-                    let mut expected_state = base.cell_state.clone();
-                    let mut expected_metadata = base.row_metadata.clone();
-                    let mut expected_versions = base.row_versions.clone();
-                    for offset in 0..count {
-                        let from = (src + offset) % total;
-                        let to = (dst + offset) % total;
-                        expected_cells[to * 3..to * 3 + 3]
-                            .clone_from_slice(&base.cells[from * 3..from * 3 + 3]);
-                        expected_state[to * 3..to * 3 + 3]
-                            .copy_from_slice(&base.cell_state[from * 3..from * 3 + 3]);
-                        expected_metadata[to] = base.row_metadata[from];
-                        expected_versions[to] = base.content_revision + offset as u64 + 1;
+                    let mut expected: Vec<_> =
+                        (0..rows).map(|r| live_row_snapshot(&base, r)).collect();
+                    let src_rows: Vec<_> = (0..count)
+                        .map(|offset| live_row_snapshot(&base, src + offset))
+                        .collect();
+                    for (offset, (cells, states, meta, _)) in src_rows.into_iter().enumerate() {
+                        expected[dst + offset].0 = cells;
+                        expected[dst + offset].1 = states;
+                        expected[dst + offset].2 = meta;
+                        if src != dst {
+                            expected[dst + offset].3 = base.content_revision + offset as u64 + 1;
+                        }
                     }
 
-                    actual.copy_ring_rows(src, (src + count) % total, dst);
+                    actual.copy_live_rows(src, count, dst);
 
-                    assert_eq!(actual.cells, expected_cells);
-                    assert_eq!(actual.cell_state, expected_state);
-                    assert_eq!(actual.row_metadata, expected_metadata);
-                    assert_eq!(actual.row_versions, expected_versions);
-                    assert_eq!(
-                        actual.content_revision,
+                    for r in 0..rows {
+                        let got = live_row_snapshot(&actual, r);
+                        assert_eq!(got, expected[r]);
+                    }
+                    let expected_rev = if count > 0 && src != dst {
                         base.content_revision + count as u64
-                    );
+                    } else {
+                        base.content_revision
+                    };
+                    assert_eq!(actual.content_revision, expected_rev);
                     assert_eq!(actual.content_generation, base.content_generation);
                     assert_eq!(actual.dirty_ranges(), base.dirty_ranges());
                     assert_eq!(actual.history_content_bytes(), base.history_content_bytes());
                     assert_eq!(actual.history_start(), base.history_start());
-                    assert_eq!(actual.visible_start(), base.visible_start());
                     let snapshot = actual.snapshot_cells();
-                    for index in 0..base.cells.len() {
-                        assert_eq!(snapshot[index], expected_cells[index]);
-                        assert_eq!(old_snapshot[index], base.cells[index]);
+                    for r in 0..rows {
+                        let (base_cells, _, _, _) = live_row_snapshot(&base, r);
+                        for col in 0..3 {
+                            assert_eq!(snapshot[r * 3 + col], expected[r].0[col]);
+                            assert_eq!(old_snapshot[r * 3 + col], base_cells[col]);
+                        }
                     }
                 }
             }
@@ -194,7 +227,7 @@ fn cells_iter_yields_row_major() {
     let mut buf = NormalBuf::new(2, 3);
     for i in 0..6 {
         let ch = (b'a' + i as u8) as char;
-        buf.cells[buf.visible_start * buf.cols + i].ch = ch;
+        buf.cell_mut(i / 3, i % 3).ch = ch;
     }
     let collected: Vec<(usize, usize, char)> = buf.cells().collect();
     assert_eq!(collected.len(), 6);
@@ -209,12 +242,12 @@ fn cells_iter_yields_row_major() {
 #[test]
 fn scroll_up_full_screen_advances_ring() {
     let mut buf = NormalBuf::new(2, 3);
-    let old_start = buf.visible_start;
+    let old_start = buf.live_row_idx(0);
     buf.scroll_up_full_screen(1, Cell::default());
     assert_eq!(
-        buf.visible_start,
-        (old_start + 1) % buf.total_rows,
-        "ring head should advance by 1"
+        buf.live_row_idx(0),
+        old_start + 1,
+        "live start should advance by 1"
     );
     assert!(buf.scroll_count >= 1, "scrollback should increase");
     assert_eq!(buf.dirty_rows().len(), 2, "all rows should be dirty");
@@ -302,7 +335,7 @@ fn cells_iter_exact_size() {
 #[test]
 fn history_storage_tracks_retained_rows_not_the_configured_limit() {
     let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
-    assert!(buf.cells.capacity() < 400 * 80);
+    assert!(buf.allocated_cell_capacity() < 400 * 80);
     assert_eq!(buf.display_to_ring(0), 4000);
     assert_eq!(
         buf.live_row_metadata(0).logical_line_id,
@@ -328,9 +361,9 @@ fn history_storage_tracks_retained_rows_not_the_configured_limit() {
         );
     }
     buf.resize(6, 100);
-    assert!(buf.cells.capacity() < 400 * 100);
+    assert!(buf.allocated_cell_capacity() < 400 * 100);
     let prepared = buf.prepare_history_limits(buf.history_limits()).unwrap();
-    assert!(prepared.cells.capacity() < 400 * 100);
+    assert!(prepared.allocated_cell_capacity() < 400 * 100);
     assert_eq!(prepared.scroll_count(), 120);
 }
 
@@ -372,11 +405,11 @@ fn batched_and_single_row_scrolls_produce_equal_buffers() {
 #[test]
 fn clear_scrollback_shrinks_storage_while_preserving_live_rows_and_ids() {
     let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
-    let initial_capacity = buf.cells.capacity();
-    for _ in 0..120 {
+    let initial_capacity = buf.allocated_cell_capacity();
+    for _ in 0..(PAGE_ROWS + 60) {
         buf.scroll_up_full_screen(1, Cell::default());
     }
-    assert!(buf.cells.capacity() > initial_capacity);
+    assert!(buf.allocated_cell_capacity() > initial_capacity);
 
     for row in 0..4 {
         buf.write_meaningful_cell(
@@ -398,7 +431,7 @@ fn clear_scrollback_shrinks_storage_while_preserving_live_rows_and_ids() {
 
     assert_eq!(buf.scroll_count(), 0);
     assert_eq!(buf.history_start(), expected_history_start);
-    assert!(buf.cells.capacity() <= initial_capacity);
+    assert!(buf.allocated_cell_capacity() <= initial_capacity);
     for row in 0..4 {
         assert_eq!(buf.cell(row, 0).ch, char::from(b'0' + row as u8));
         assert_eq!(buf.live_row_metadata(row).logical_line_id, live_ids[row]);
@@ -418,16 +451,16 @@ fn clear_scrollback_shrinks_storage_while_preserving_live_rows_and_ids() {
 #[test]
 fn reset_all_retained_shrinks_storage_and_keeps_logical_id_sequence() {
     let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
-    let initial_capacity = buf.cells.capacity();
-    for _ in 0..120 {
+    let initial_capacity = buf.allocated_cell_capacity();
+    for _ in 0..(PAGE_ROWS + 60) {
         buf.scroll_up_full_screen(1, Cell::default());
     }
-    assert!(buf.cells.capacity() > initial_capacity);
+    assert!(buf.allocated_cell_capacity() > initial_capacity);
     let base_id = buf.live_row_metadata(3).logical_line_id.0 + 1;
 
     buf.reset_all_retained();
 
-    assert!(buf.cells.capacity() <= initial_capacity);
+    assert!(buf.allocated_cell_capacity() <= initial_capacity);
     assert_eq!(buf.scroll_count(), 0);
     assert_eq!(buf.history_start(), 0);
     assert_eq!(buf.display_to_ring(0), 4000);
@@ -628,48 +661,52 @@ fn should_clear_wrapped_flags_on_blanked_rows_when_scroll_up_full_screen() {
 }
 
 #[test]
-fn copy_ring_rows_snapshots_source_and_wraps_destination_after_rotation() {
-    let mut buf = NormalBuf::new(2, 3);
-    let total = buf.total_rows();
-    buf.scroll_up_full_screen(1, Cell::default());
-    assert_eq!(buf.visible_start(), total - 1, "ring must be rotated");
-
-    let src_start = total - 2;
-    let src_end = 1;
-    for (offset, ch) in ['a', 'b', 'c'].into_iter().enumerate() {
-        let ring_row = (src_start + offset) % total;
-        let index = ring_row * buf.cols + offset;
-        let cell = Cell {
-            ch,
+fn copy_live_rows_snapshots_source_across_page_boundary() {
+    let mut buf = NormalBuf::with_max_scrollback(6, 3, PAGE_ROWS + 100);
+    for _ in 0..(PAGE_ROWS - 2) {
+        buf.scroll_up_full_screen(1, Cell::default());
+    }
+    assert_eq!(
+        buf.page_count(),
+        2,
+        "live rows must straddle page 0 and page 1"
+    );
+    for row in 0..6 {
+        let mut cell = Cell {
+            ch: char::from(b'a' + row as u8),
             ..Cell::default()
         };
-        buf.cell_state[index] = CellState::explicit(&cell);
-        buf.cells[index] = cell;
-        buf.row_metadata[ring_row].logical_start = 10 + offset;
-        buf.row_metadata[ring_row].soft_wrapped = offset != 0;
-        buf.recompute_ring_row_extent(ring_row);
+        cell.set_suffix(format!("\u{301}{row}"));
+        buf.write_meaningful_cell(row, row % 3, cell);
+        let idx = buf.live_row_idx(row);
+        buf.row_metadata_mut(idx).logical_start = 10 + row;
+        buf.row_metadata_mut(idx).soft_wrapped = row % 2 != 0;
     }
-    let expected: Vec<_> = (0..3)
-        .map(|offset| {
-            let ring_row = (src_start + offset) % total;
-            let start = ring_row * buf.cols;
-            (
-                buf.cells[start..start + buf.cols].to_vec(),
-                buf.cell_state[start..start + buf.cols].to_vec(),
-                buf.row_metadata[ring_row],
-            )
-        })
-        .collect();
 
-    let dst = total - 1;
-    buf.copy_ring_rows(src_start, src_end, dst);
+    // Upward overlapping move across page boundary (page 1 -> page 0).
+    let mut upward = buf.clone();
+    let expected_up: Vec<_> = (1..5).map(|r| live_row_snapshot(&upward, r)).collect();
+    let base_rev = upward.content_revision;
+    upward.copy_live_rows(1, 4, 0);
+    for (offset, (cells, states, meta, _)) in expected_up.into_iter().enumerate() {
+        let got = live_row_snapshot(&upward, offset);
+        assert_eq!(got.0, cells);
+        assert_eq!(got.1, states);
+        assert_eq!(got.2, meta);
+        assert_eq!(got.3, base_rev + offset as u64 + 1);
+    }
 
-    for (offset, (cells, states, metadata)) in expected.into_iter().enumerate() {
-        let ring_row = (dst + offset) % total;
-        let start = ring_row * buf.cols;
-        assert_eq!(&buf.cells[start..start + buf.cols], cells.as_slice());
-        assert_eq!(&buf.cell_state[start..start + buf.cols], states.as_slice());
-        assert_eq!(buf.row_metadata[ring_row], metadata);
+    // Downward overlapping move across page boundary (page 0 -> page 1).
+    let mut downward = buf;
+    let expected_down: Vec<_> = (0..4).map(|r| live_row_snapshot(&downward, r)).collect();
+    let base_rev = downward.content_revision;
+    downward.copy_live_rows(0, 4, 2);
+    for (offset, (cells, states, meta, _)) in expected_down.into_iter().enumerate() {
+        let got = live_row_snapshot(&downward, 2 + offset);
+        assert_eq!(got.0, cells);
+        assert_eq!(got.1, states);
+        assert_eq!(got.2, meta);
+        assert_eq!(got.3, base_rev + offset as u64 + 1);
     }
 }
 
@@ -889,5 +926,98 @@ fn retained_rows_are_bounded_and_generation_ordered_after_rotation() {
         assert_eq!(row.generation, buf.history_start() + index as u64);
         assert_eq!(row.cells.len(), buf.cols());
         assert_eq!(row.cell_state.len(), buf.cols());
+    }
+}
+
+#[test]
+fn paged_steady_state_reuses_pages_across_multiple_boundaries() {
+    let mut buf = NormalBuf::with_max_scrollback(4, 16, 100);
+    let max_steady_pages = 104usize.div_ceil(PAGE_ROWS) + 1;
+    for i in 0..500usize {
+        buf.write_meaningful_cell(
+            0,
+            0,
+            Cell {
+                ch: char::from(b'A' + (i % 26) as u8),
+                ..Cell::default()
+            },
+        );
+        buf.scroll_up_full_screen(1, Cell::default());
+        assert!(
+            buf.page_count() <= max_steady_pages,
+            "page_count={} exceeded steady bound {max_steady_pages} at step {i}",
+            buf.page_count()
+        );
+    }
+    assert_eq!(buf.scroll_count(), 100);
+    assert_eq!(buf.history_start(), 400);
+    for offset in 0..100usize {
+        let ch = char::from(b'A' + ((400 + offset) % 26) as u8);
+        assert_eq!(
+            buf.cell_at_generation(400 + offset as u64, 0).unwrap().ch,
+            ch
+        );
+    }
+}
+
+#[test]
+fn clear_scrollback_and_byte_eviction_shrink_pages_immediately() {
+    let mut buf = NormalBuf::with_max_scrollback(4, 16, PAGE_ROWS * 4);
+    for _ in 0..(PAGE_ROWS * 3 + 10) {
+        buf.scroll_up_full_screen(1, Cell::default());
+    }
+    assert!(buf.page_count() >= 4);
+    buf.clear_scrollback();
+    assert_eq!(buf.scroll_count(), 0);
+    assert!(buf.page_count() <= 2);
+
+    let mut byte_capped = NormalBuf::with_history_limits(
+        4,
+        16,
+        HistoryLimits {
+            max_rows: PAGE_ROWS * 4,
+            max_bytes: 64,
+        },
+    );
+    for i in 0..(PAGE_ROWS * 3) {
+        for col in 0..16 {
+            byte_capped.write_meaningful_cell(
+                0,
+                col,
+                Cell {
+                    ch: char::from(b'a' + (i % 26) as u8),
+                    ..Cell::default()
+                },
+            );
+        }
+        byte_capped.scroll_up_full_screen(1, Cell::default());
+        assert!(
+            byte_capped.page_count() <= 2,
+            "byte-capped eviction should pop front pages immediately (got {} at step {i})",
+            byte_capped.page_count()
+        );
+    }
+    assert!(byte_capped.history_content_bytes() <= 64);
+}
+
+#[test]
+fn scroll_up_with_single_visible_row_and_zero_scrollback_wraps_pages() {
+    let mut buf = NormalBuf::with_max_scrollback(1, 4, 0);
+    for i in 0..(PAGE_ROWS * 3) {
+        let ch = char::from(b'0' + (i % 10) as u8);
+        buf.write_meaningful_cell(
+            0,
+            0,
+            Cell {
+                ch,
+                ..Cell::default()
+            },
+        );
+        assert_eq!(buf.cell(0, 0).ch, ch);
+        buf.scroll_up_full_screen(1, Cell::default());
+        assert_eq!(buf.page_count(), 1);
+        assert_eq!(buf.scroll_count(), 0);
+        assert_eq!(buf.history_start(), (i + 1) as u64);
+        assert_eq!(buf.cell(0, 0).ch, ' ');
     }
 }

@@ -13,10 +13,22 @@ use std::time::Instant;
 /// suffix heaps, allocator overhead, native/font/GPU resources and temporaries.
 fn backing_bytes(buf: &NormalBuf) -> [usize; 4] {
     [
-        buf.cells.capacity() * size_of::<Cell>(),
-        buf.cell_state.capacity() * size_of::<CellState>(),
-        buf.row_metadata.capacity() * size_of::<RowMetadata>(),
-        buf.row_versions.capacity() * size_of::<u64>(),
+        buf.pages
+            .iter()
+            .map(|page| page.cells.capacity() * size_of::<Cell>())
+            .sum(),
+        buf.pages
+            .iter()
+            .map(|page| page.cell_state.capacity() * size_of::<CellState>())
+            .sum(),
+        buf.pages
+            .iter()
+            .map(|page| page.meta.row_metadata.len() * size_of::<RowMetadata>())
+            .sum(),
+        buf.pages
+            .iter()
+            .map(|page| page.meta.row_versions.len() * size_of::<u64>())
+            .sum(),
     ]
 }
 

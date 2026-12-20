@@ -1524,3 +1524,125 @@ fn cpr_coordinates_report_live_cursor_row_while_scrolled_up() {
     assert!(screen.view_offset() > 0);
     assert_eq!(screen.cpr_coordinates(), (2, 4));
 }
+
+fn assert_screen_write_equivalence(mut batched: Screen, mut single: Screen, bytes: &[u8]) {
+    batched.write_ascii_bytes(bytes);
+    for &b in bytes {
+        single.write_char(b as char);
+    }
+    assert_eq!(batched.cursor_x(), single.cursor_x());
+    assert_eq!(batched.cursor_y(), single.cursor_y());
+    assert_eq!(batched.pending_wrap(), single.pending_wrap());
+    assert_eq!(
+        batched.active.cursor.last_clamped_write,
+        single.active.cursor.last_clamped_write
+    );
+    assert_eq!(
+        batched.active.normal.dirty_ranges(),
+        single.active.normal.dirty_ranges()
+    );
+    for row in 0..batched.rows() {
+        assert_eq!(
+            batched.active.normal.live_row_metadata(row),
+            single.active.normal.live_row_metadata(row)
+        );
+        for col in 0..batched.cols() {
+            assert_eq!(batched.cell(row, col), single.cell(row, col));
+            assert_eq!(
+                batched.active.normal.cell_state(row, col),
+                single.active.normal.cell_state(row, col)
+            );
+        }
+    }
+}
+
+#[test]
+fn write_ascii_bytes_matches_write_char_for_styled_spaces_and_dirty_ranges() {
+    let mut batched = Screen::new(3, 12);
+    // Test plain spaces vs non-spaces and styled spaces (bg, underline, inverse).
+    batched.write_ascii_bytes(b"a b ");
+    let mut single = Screen::new(3, 12);
+    for &b in b"a b " {
+        single.write_char(b as char);
+    }
+    assert_eq!(
+        batched.active.normal.dirty_ranges(),
+        single.active.normal.dirty_ranges()
+    );
+    for col in 0..12 {
+        assert_eq!(batched.cell(0, col), single.cell(0, col));
+        assert_eq!(
+            batched.active.normal.cell_state(0, col),
+            single.active.normal.cell_state(0, col)
+        );
+    }
+
+    batched.active.normal.clear_dirty();
+    single.active.normal.clear_dirty();
+    for s in [&mut batched, &mut single] {
+        s.set_sgr_slice(&[Some(41), Some(4), Some(7)]);
+    }
+    assert_screen_write_equivalence(batched, single, b"x y ");
+}
+
+#[test]
+fn write_ascii_bytes_matches_write_char_overwriting_wide_glyphs_mid_run() {
+    let mut batched = Screen::new(2, 10);
+    batched.set_cursor_position(0, 3);
+    batched.write_char('界');
+    batched.set_cursor_position(0, 0);
+    batched.active.normal.clear_dirty();
+
+    let mut single = Screen::new(2, 10);
+    single.set_cursor_position(0, 3);
+    single.write_char('界');
+    single.set_cursor_position(0, 0);
+    single.active.normal.clear_dirty();
+
+    assert_screen_write_equivalence(batched, single, b"abcdef");
+}
+
+#[test]
+fn write_ascii_bytes_matches_write_char_for_autowrap_and_decawm_off() {
+    let batched_wrap = Screen::new(3, 6);
+    let single_wrap = Screen::new(3, 6);
+    assert_screen_write_equivalence(batched_wrap, single_wrap, b"1234567890abcd");
+
+    let mut batched_nowrap = Screen::new(3, 6);
+    batched_nowrap.set_private_mode(7, false);
+    let mut single_nowrap = Screen::new(3, 6);
+    single_nowrap.set_private_mode(7, false);
+    assert_screen_write_equivalence(batched_nowrap, single_nowrap, b"1234567890");
+}
+
+#[test]
+fn write_ascii_bytes_matches_write_char_for_special_graphics_irm_and_margins() {
+    // DEC Special Graphics (b'0').
+    let mut batched_gfx = Screen::new(2, 8);
+    batched_gfx.designate_g0(b'0');
+    let mut single_gfx = Screen::new(2, 8);
+    single_gfx.designate_g0(b'0');
+    assert_screen_write_equivalence(batched_gfx, single_gfx, b"lqkx");
+
+    // Insert mode (IRM).
+    let mut batched_irm = Screen::new(2, 8);
+    let mut single_irm = Screen::new(2, 8);
+    for s in [&mut batched_irm, &mut single_irm] {
+        s.write_ascii_bytes(b"ABCD");
+        s.set_cursor_position(0, 1);
+        s.active.cursor.modes.insert = true;
+        s.active.normal.clear_dirty();
+    }
+    assert_screen_write_equivalence(batched_irm, single_irm, b"xy");
+
+    // Left/right margins (DECLRMM).
+    let mut batched_margin = Screen::new(2, 10);
+    let mut single_margin = Screen::new(2, 10);
+    for s in [&mut batched_margin, &mut single_margin] {
+        s.set_private_mode(69, true);
+        s.set_left_right_margins(3, 6); // 1-based: cols 2..=5
+        s.set_cursor_position(0, 2);
+        s.active.normal.clear_dirty();
+    }
+    assert_screen_write_equivalence(batched_margin, single_margin, b"1234567");
+}

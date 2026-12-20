@@ -454,19 +454,15 @@ impl CellOps {
         if Self::has_boundary_wide(normal, cursor.cursor.y, left, right) {
             return false;
         }
-        let ring_row = normal.storage_row(cursor.cursor.y);
-        let row_start = ring_row * normal.cols();
-
-        let src_start = row_start + col;
-        let src_end = row_start + right - n + 1;
-        let dst = row_start + col + n;
-        if src_start < src_end {
-            normal.copy_linear_range(src_start, src_end, dst);
+        let row = cursor.cursor.y;
+        let src_end = right + 1 - n;
+        if col < src_end {
+            normal.copy_row_cols(row, col..src_end, col + n);
         }
 
-        normal.fill_linear_range_with(row_start + col, row_start + col + n, pen_state.erase_cell());
-        Self::normalize_row_region(pen_state, normal, cursor.cursor.y, left, right);
-        normal.repair_following_soft_chain(cursor.cursor.y);
+        normal.fill_row_cols(row, col..(col + n), pen_state.erase_cell());
+        Self::normalize_row_region(pen_state, normal, row, left, right);
+        normal.repair_following_soft_chain(row);
         true
     }
 
@@ -491,25 +487,22 @@ impl CellOps {
         if Self::has_boundary_wide(normal, cursor.cursor.y, left, right) {
             return false;
         }
+        let row = cursor.cursor.y;
         let (delete_start, delete_end) =
-            Self::normalize_touched_range(normal, cursor.cursor.y, col, col + n, left, right);
+            Self::normalize_touched_range(normal, row, col, col + n, left, right);
         let delete_width = delete_end - delete_start;
-        let ring_row = normal.storage_row(cursor.cursor.y);
-        let row_start = ring_row * normal.cols();
-        let src_start = row_start + delete_end;
-        let src_end = row_start + right + 1;
-        let dst = row_start + delete_start;
-        if src_start < src_end {
-            normal.copy_linear_range(src_start, src_end, dst);
+        let src_end = right + 1;
+        if delete_end < src_end {
+            normal.copy_row_cols(row, delete_end..src_end, delete_start);
         }
-        let blank_start = row_start + right + 1 - delete_width;
-        normal.fill_linear_range_with(
-            blank_start,
-            blank_start + delete_width,
+        let blank_start = right + 1 - delete_width;
+        normal.fill_row_cols(
+            row,
+            blank_start..(blank_start + delete_width),
             pen_state.erase_cell(),
         );
-        Self::normalize_row_region(pen_state, normal, cursor.cursor.y, left, right);
-        normal.repair_following_soft_chain(cursor.cursor.y);
+        Self::normalize_row_region(pen_state, normal, row, left, right);
+        normal.repair_following_soft_chain(row);
         true
     }
 
@@ -537,12 +530,7 @@ impl CellOps {
             }
             return;
         }
-        let tr = normal.total_rows();
-        let vis = normal.visible_start();
-        let src_start = (vis + top + n) % tr;
-        let src_end = (vis + bottom + 1) % tr;
-        let dst = (vis + top) % tr;
-        normal.copy_ring_rows(src_start, src_end, dst);
+        normal.copy_live_rows(top + n, max_n - n, top);
         normal.sever_soft_wrap(top);
         for i in 0..n {
             normal.fill_row_with(bottom - i, pen_state.erase_cell());
@@ -574,12 +562,7 @@ impl CellOps {
             }
             return;
         }
-        let tr = normal.total_rows();
-        let vis = normal.visible_start();
-        let src_start = (vis + top) % tr;
-        let src_end = (vis + bottom - n + 1) % tr;
-        let dst = (vis + top + n) % tr;
-        normal.copy_ring_rows(src_start, src_end, dst);
+        normal.copy_live_rows(top, max_n - n, top + n);
         normal.sever_soft_wrap(top + n);
         for i in 0..n {
             normal.fill_row_with(top + i, pen_state.erase_cell());
