@@ -7,7 +7,7 @@ use harbor_text::{
     RasterizeResult,
 };
 use hashbrown::{HashMap, HashSet};
-use wgpu::util::DeviceExt;
+
 /// Glyph atlas shared by Widget runtimes on the UI/render thread.
 ///
 /// The texture and bind group remain stable for the lifetime of the atlas. The
@@ -25,7 +25,7 @@ pub struct WidgetTextAtlas {
 
 impl WidgetTextAtlas {
     /// Creates an empty Widget atlas and its fixed-size GPU texture.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, fonts: FontBook) -> Self {
+    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue, fonts: FontBook) -> Self {
         let atlas = GlyphAtlas::new();
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget glyph atlas bind group layout"),
@@ -48,25 +48,21 @@ impl WidgetTextAtlas {
                 },
             ],
         });
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("widget glyph atlas texture"),
-                size: wgpu::Extent3d {
-                    width: MAX_ATLAS_SIZE,
-                    height: MAX_ATLAS_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+        // The CPU atlas is empty; wgpu already guarantees zeroed texels.
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("widget glyph atlas texture"),
+            size: wgpu::Extent3d {
+                width: MAX_ATLAS_SIZE,
+                height: MAX_ATLAS_SIZE,
+                depth_or_array_layers: 1,
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            atlas.pixels(),
-        );
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("widget glyph atlas sampler"),
