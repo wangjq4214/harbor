@@ -11,3 +11,149 @@ fn rendered_bridge_replays_hidden_output_and_retained_resize_after_skipped_frame
         ..metrics()
     }));
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
+    use harbor_terminal::SharedTerminalRenderResources;
+    use harbor_widget::scene::primitive::ExternalDrawGpu;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+
+    let fonts_14 = harbor_terminal::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 14.0,
+    })
+    .expect("14pt fonts");
+    let metrics_14 = TextMetrics::from_font_metrics(fonts_14.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts_14, metrics_14)
+        .expect("shared render resources");
+
+    let mut term = Terminal::new_headless(4, 16);
+    term.put_str("lazy-tab");
+    let update = term.read_update(std::time::Instant::now());
+
+    let acks = Arc::new(Mutex::new(Vec::new()));
+    let acks_cb = Arc::clone(&acks);
+    let (bridge, remote) = TerminalWidgetBridge::new_remote(
+        91u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+        Arc::new(move |id| acks_cb.lock().unwrap().push(id)),
+        Arc::new(|| {}),
+    );
+    remote.apply_projection(5, update.projection().clone(), true);
+    assert!(!bridge.has_renderer());
+    assert!(!bridge.detach_renderer());
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("remote lazy bridge target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ctx = context(
+        Rect::from_min_size(Point::ZERO, Size::new(200.0, 140.0)),
+        (256, 256),
+        1.0,
+    );
+    let draw = |mode| {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("remote lazy bridge pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            (bridge.handler)(
+                91u64.into(),
+                &ctx,
+                ExternalDrawGpu::new(&device, &queue, format),
+                &mut pass,
+                mode,
+            );
+        }
+        queue.submit([encoder.finish()]);
+    };
+
+    // Drawing while detached is a safe no-op and sends no ack.
+    draw(ExternalDrawMode::Retain);
+    assert!(acks.lock().unwrap().is_empty());
+
+    // Attach shared pipeline, draw once, and verify update acked.
+    let pipeline = TerminalRenderPipeline::new_with_shared(
+        gpu,
+        (200, 140),
+        shared.clone(),
+        update.projection(),
+    )
+    .expect("attach shared pipeline");
+    bridge.attach_renderer(pipeline);
+    assert!(bridge.has_renderer());
+    draw(ExternalDrawMode::Retain);
+    assert_eq!(*acks.lock().unwrap(), vec![5]);
+
+    // Detach drops the pipeline immediately; second detach is false.
+    assert!(bridge.detach_renderer());
+    assert!(!bridge.has_renderer());
+    assert!(!bridge.detach_renderer());
+
+    // Swap fonts atomically on shared resources, re-attach, mark dirty, and draw once.
+    let fonts_22 = harbor_terminal::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 22.0,
+    })
+    .expect("22pt fonts");
+    let candidate = shared
+        .prepare_font_swap(gpu, fonts_22)
+        .expect("prepare swap");
+    shared.commit_font_swap(candidate);
+    let swapped_metrics = shared.metrics();
+    assert!(swapped_metrics.line_height > metrics_14.line_height);
+
+    let reattached = TerminalRenderPipeline::new_with_shared(
+        gpu,
+        (200, 140),
+        shared.clone(),
+        &remote.latest_projection().expect("cached projection"),
+    )
+    .expect("reattach shared pipeline");
+    bridge.attach_renderer(reattached);
+    remote.mark_dirty();
+    draw(ExternalDrawMode::Retain);
+
+    // Same update_id must not re-ack, and renderer metrics match swapped font.
+    assert_eq!(*acks.lock().unwrap(), vec![5]);
+    {
+        let arc = bridge.renderer();
+        let guard = arc.lock().unwrap();
+        let r = guard.as_ref().expect("still attached");
+        assert_eq!(r.metrics().line_height, swapped_metrics.line_height);
+    }
+
+    bridge.retire();
+    assert!(!bridge.has_renderer());
+}

@@ -24,4 +24,4 @@ Focused unit/mounted tests cover the visible catalog, and native checks observed
 | `E8` | Integrated palette-initiated multiline paste confirmation completion and destination focus |
 | `E9` | Late-result / root-replacement / focus-loss races in native desktop execution |
 
-**Known historical observation:** terminal text behind the palette and overlapping notifications reduced readability; a later material change alone does not establish resolution. See [troubleshooting](../../docs/app/troubleshooting.md#current-limitations). Appearance switching remains deferred under #156.
+**Known historical observation:** terminal text behind the palette and overlapping notifications reduced readability; a later material change alone does not establish resolution. See [troubleshooting](../../docs/app/troubleshooting.md#current-limitations). Appearance switching was delivered separately under [ADR 0121](../adr/0121-application-appearance-presets-and-accessibility-fallbacks.md).

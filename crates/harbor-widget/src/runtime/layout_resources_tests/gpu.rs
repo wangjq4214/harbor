@@ -566,3 +566,74 @@ fn mixed_local_text_scales_use_matching_raster_metrics_and_encode_across_dpi() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
+    let (device, queue) = gpu_device();
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    rt.init_text_renderer(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)
+        .unwrap();
+
+    {
+        let atlas = rt.encoder.text_atlas.as_ref().unwrap().borrow();
+        assert_eq!(atlas.texture_side(), 512);
+        assert_eq!(atlas.revision(), 0);
+    }
+
+    let mut child = rt.create_child_runtime(&device, wgpu::TextureFormat::Bgra8Unorm);
+    let viewport = Viewport::new(800, 600, 1.0);
+    child.set_viewport(viewport.clone());
+    child.set_root(TextLabel::new("Child label"));
+    child.update(Instant::now());
+    child.prepare_text(&queue);
+    encode(&mut child, &device, &queue, viewport.clone());
+    let child_bind_group_before = child
+        .encoder
+        .text_renderer
+        .as_ref()
+        .unwrap()
+        .resource_handles()
+        .1;
+
+    // Render enough distinct glyphs at large local scales to overflow 512x512.
+    let glyphs: String = ('!'..='~').chain('¡'..='ÿ').collect();
+    let mut col = crate::Column::new();
+    for scale in [2.5, 3.0, 3.5] {
+        col = col.push_child(TextLabel::new(glyphs.clone()).scale(scale).unwrap());
+    }
+    rt.set_viewport(viewport.clone());
+    rt.set_root(col);
+    rt.update(Instant::now());
+    rt.prepare_text(&queue);
+    encode(&mut rt, &device, &queue, viewport.clone());
+
+    let (side_after, rev_after) = {
+        let atlas = rt.encoder.text_atlas.as_ref().unwrap().borrow();
+        (atlas.texture_side(), atlas.revision())
+    };
+    assert!(
+        side_after >= 1024,
+        "expected WidgetTextAtlas to grow beyond 512, got {side_after}"
+    );
+    assert!(
+        rev_after >= 1,
+        "expected WidgetTextAtlas revision to increment on growth, got {rev_after}"
+    );
+
+    // Child runtime sharing the same WidgetTextAtlas must pick up the new BindGroup and rebuild UVs.
+    child.prepare_text(&queue);
+    encode(&mut child, &device, &queue, viewport);
+    let child_bind_group_after = child
+        .encoder
+        .text_renderer
+        .as_ref()
+        .unwrap()
+        .resource_handles()
+        .1;
+    assert_ne!(
+        child_bind_group_before, child_bind_group_after,
+        "child TextRenderer must receive recreated BindGroup after atlas growth"
+    );
+}

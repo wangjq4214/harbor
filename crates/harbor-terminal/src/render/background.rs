@@ -58,6 +58,29 @@ impl Background {
         tint: [f32; 4],
         palette: Palette,
     ) -> Self {
+        let mut scratch = Vec::new();
+        let mut layer = Self::new_with_viewport_and_staging(
+            gpu,
+            pipeline,
+            viewport,
+            snap,
+            tint,
+            palette,
+            &mut scratch,
+        );
+        layer.staging = scratch;
+        layer
+    }
+
+    pub(super) fn new_with_viewport_and_staging(
+        gpu: TerminalGpuAccess<'_>,
+        pipeline: Arc<wgpu::RenderPipeline>,
+        viewport: &RenderViewport,
+        snap: &TerminalSnapshot,
+        tint: [f32; 4],
+        palette: Palette,
+        staging: &mut Vec<ColoredVertex>,
+    ) -> Self {
         let rows = snap.rows;
         let cols = snap.cols;
         let max_vertices = rows * cols * 6;
@@ -80,10 +103,9 @@ impl Background {
             staging: Vec::new(),
         };
 
-        let mut verts = std::mem::take(&mut layer.staging);
-        layer.append_all_vertices(snap, viewport, &mut verts);
-        gpu.write_buffer(&layer.vertex_buffer, 0, bytemuck::cast_slice(&verts));
-        layer.staging = verts;
+        staging.clear();
+        layer.append_all_vertices(snap, viewport, staging);
+        gpu.write_buffer(&layer.vertex_buffer, 0, bytemuck::cast_slice(staging));
         layer.upload_full_rect(gpu, viewport);
         layer.dirty = false;
         layer
@@ -226,6 +248,20 @@ impl Background {
         viewport: &RenderViewport,
         tint: [f32; 4],
     ) {
+        let mut verts = std::mem::take(&mut self.staging);
+        self.prepare_with_dirty_and_staging(gpu, snap, dirty_ranges, viewport, tint, &mut verts);
+        self.staging = verts;
+    }
+
+    pub(super) fn prepare_with_dirty_and_staging(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        dirty_ranges: &[DirtyRange],
+        viewport: &RenderViewport,
+        tint: [f32; 4],
+        verts: &mut Vec<ColoredVertex>,
+    ) {
         let resized = snap.rows != self.rows || snap.cols != self.cols;
         let tint_changed = tint != self.tint;
         if tint_changed {
@@ -261,13 +297,12 @@ impl Background {
             }
         }
 
-        let mut verts = std::mem::take(&mut self.staging);
         verts.clear();
 
         if plan.mode == UploadMode::Full {
             tracing::trace!("rebuilding background draw batch (full)");
-            self.append_all_vertices(snap, viewport, &mut verts);
-            gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&verts));
+            self.append_all_vertices(snap, viewport, verts);
+            gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(verts));
         } else {
             tracing::trace!("rebuilding background draw batch (incremental)");
             for range in dirty_ranges {
@@ -279,7 +314,7 @@ impl Background {
                     snap,
                     viewport,
                     &self.palette,
-                    &mut verts,
+                    verts,
                 );
                 let offset = (range.row * snap.cols + range.start_col)
                     * 6
@@ -287,11 +322,10 @@ impl Background {
                 gpu.write_buffer(
                     &self.vertex_buffer,
                     offset as u64,
-                    bytemuck::cast_slice(&verts),
+                    bytemuck::cast_slice(verts),
                 );
             }
         }
-        self.staging = verts;
 
         if rebuild_full_rect {
             self.upload_full_rect(gpu, viewport);

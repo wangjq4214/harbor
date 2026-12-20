@@ -11,7 +11,7 @@ Durable project terminology, non-obvious architectural decisions, and active acc
 
 ## Acceptance Baseline
 
-The owner confirms that existing delivered specifications are implemented and accepted. Most historical specs have been retired to code and `docs/`; `.grimoire/spec/` retains only specs tracking explicit unresolved Windows desktop or remote acceptance obligations ([`0030-command-palette.md`](./spec/0030-command-palette.md) and [`0056-pane-workspace.md`](./spec/0056-pane-workspace.md)).
+The owner confirms that existing delivered specifications are implemented and accepted. Most historical specs have been retired to code and `docs/`; `.grimoire/spec/` retains only specs tracking explicit unresolved Windows desktop or remote acceptance obligations ([`0030-command-palette.md`](./spec/0030-command-palette.md), [`0056-pane-workspace.md`](./spec/0056-pane-workspace.md), and [`0066-multi-pane-render-memory-optimization.md`](./spec/0066-multi-pane-render-memory-optimization.md)).
 
 ## Lifecycle
 

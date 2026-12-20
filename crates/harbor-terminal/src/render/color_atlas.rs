@@ -6,6 +6,7 @@ use harbor_text::{
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
+pub(super) const MIN_COLOR_ATLAS_SIDE: u32 = 256;
 pub(super) const COLOR_ATLAS_SIDE: u32 = 1024;
 pub(super) const COLOR_CACHE_ENTRIES: usize = 128;
 
@@ -29,19 +30,38 @@ pub(super) struct CachedPresentation {
     pub outcome: CachedOutcome,
 }
 
-/// Keeps only the bounded currently requested set. Tiles are owned once here,
-/// never retained as native Arc results (which also carry shaping diagnostics).
-#[derive(Default)]
+/// Keeps only the bounded currently requested set across active pane owners.
+/// Tiles are owned once here, never retained as native Arc results.
 pub(super) struct ColorAtlas {
     pub entries: HashMap<SequenceRequest, CachedPresentation>,
     pub pixels: Vec<u8>,
     pub revision: u64,
+    side: u32,
     generation: Option<PresentationGeneration>,
     x: u32,
     y: u32,
     shelf_height: u32,
     placed: usize,
-    active: Vec<SequenceRequest>,
+    owner_active: Vec<(u64, Vec<SequenceRequest>)>,
+    union_scratch: Vec<SequenceRequest>,
+}
+
+impl Default for ColorAtlas {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            pixels: Vec::new(),
+            revision: 0,
+            side: MIN_COLOR_ATLAS_SIDE,
+            generation: None,
+            x: 0,
+            y: 0,
+            shelf_height: 0,
+            placed: 0,
+            owner_active: Vec::new(),
+            union_scratch: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -51,8 +71,40 @@ pub(super) struct AtlasChanges {
 }
 
 impl ColorAtlas {
+    pub fn side(&self) -> u32 {
+        self.side
+    }
+
+    pub fn clear_all(&mut self) {
+        self.entries.clear();
+        self.owner_active.clear();
+        self.union_scratch.clear();
+        self.pixels.clear();
+        self.side = MIN_COLOR_ATLAS_SIDE;
+        self.generation = None;
+        self.reset();
+    }
+
+    pub fn release_owner(&mut self, owner_id: u64) {
+        self.owner_active.retain(|(id, _)| *id != owner_id);
+        let owner_active = &self.owner_active;
+        self.entries
+            .retain(|r, _| owner_active.iter().any(|(_, reqs)| reqs.contains(r)));
+    }
+
+    #[cfg(test)]
     pub fn sync<'a>(
         &mut self,
+        requests: impl IntoIterator<Item = &'a SequenceRequest>,
+        generation: PresentationGeneration,
+        present: impl FnMut(&SequenceRequest) -> SequencePresentation,
+    ) -> AtlasChanges {
+        self.sync_owner(0, requests, generation, present)
+    }
+
+    pub fn sync_owner<'a>(
+        &mut self,
+        owner_id: u64,
         requests: impl IntoIterator<Item = &'a SequenceRequest>,
         generation: PresentationGeneration,
         mut present: impl FnMut(&SequenceRequest) -> SequencePresentation,
@@ -60,13 +112,23 @@ impl ColorAtlas {
         let mut changes = AtlasChanges::default();
         if self.generation != Some(generation) {
             self.entries.clear();
+            self.owner_active.clear();
+            self.pixels.clear();
+            self.side = MIN_COLOR_ATLAS_SIDE;
             self.reset();
             self.generation = Some(generation);
             changes.full = true;
         }
-        // Keep only this call's first admitted requests. Stable entries retain
+        // Keep only this owner's first admitted requests. Stable entries retain
         // their source strings; replacements drop previous identities.
-        let mut active = std::mem::take(&mut self.active);
+        let mut owner_active = std::mem::take(&mut self.owner_active);
+        let owner_idx = if let Some(idx) = owner_active.iter().position(|(id, _)| *id == owner_id) {
+            idx
+        } else {
+            owner_active.push((owner_id, Vec::new()));
+            owner_active.len() - 1
+        };
+        let mut active = std::mem::take(&mut owner_active[owner_idx].1);
         let mut count = 0;
         let mut hashes = [0; COLOR_CACHE_ENTRIES];
         for request in requests {
@@ -93,8 +155,11 @@ impl ColorAtlas {
             }
         }
         active.truncate(count);
+        owner_active[owner_idx].1 = active;
+
         let before = self.entries.len();
-        self.entries.retain(|r, _| active.contains(r));
+        self.entries
+            .retain(|r, _| owner_active.iter().any(|(_, reqs)| reqs.contains(r)));
         if before != self.entries.len() {
             // A previously budget-rejected tile is not a native negative result.
             // Retry it when other active requests release retained pixel storage.
@@ -114,13 +179,29 @@ impl ColorAtlas {
             }
             changes.full = true;
         }
+
+        let mut union_scratch = std::mem::take(&mut self.union_scratch);
+        let combined: &[SequenceRequest] = if owner_active.len() == 1 {
+            &owner_active[0].1
+        } else {
+            union_scratch.clear();
+            for (_, reqs) in &owner_active {
+                for req in reqs {
+                    if !union_scratch.contains(req) {
+                        union_scratch.push(req.clone());
+                    }
+                }
+            }
+            &union_scratch
+        };
+
         let mut bytes: usize = self
             .entries
             .values()
             .filter_map(|e| e.tile.as_ref())
             .map(|t| t.rgba.len())
             .sum();
-        for request in &active {
+        for request in combined {
             if self.entries.contains_key(request) {
                 continue;
             }
@@ -147,7 +228,7 @@ impl ColorAtlas {
                 },
             );
         }
-        for request in &active {
+        for request in combined {
             let entry = &self.entries[request];
             if entry.tile.is_none() || entry.attempted {
                 continue;
@@ -158,26 +239,36 @@ impl ColorAtlas {
                 changes.added.push(request.clone());
             } else {
                 // All previously issued UVs are invalid. Rebuild every retained
-                // reference in one prepare; anything that still does not fit falls back.
-                self.reset();
-                for e in self.entries.values_mut() {
-                    e.placement = None;
-                    e.attempted = true;
-                }
-                for r in &active {
-                    if let Some(t) = self.entries[r].tile.as_ref() {
-                        let bounds = t.bounds;
-                        if let Some(p) = self.pack(bounds.width, bounds.height) {
-                            self.blit(r, p);
+                // reference in one prepare, growing up to COLOR_ATLAS_SIDE if needed.
+                loop {
+                    self.reset();
+                    for e in self.entries.values_mut() {
+                        e.placement = None;
+                        e.attempted = true;
+                    }
+                    let mut all_fit = true;
+                    for r in combined {
+                        if let Some(t) = self.entries[r].tile.as_ref() {
+                            let bounds = t.bounds;
+                            if let Some(p) = self.pack(bounds.width, bounds.height) {
+                                self.blit(r, p);
+                            } else {
+                                all_fit = false;
+                            }
                         }
                     }
+                    if all_fit || self.side >= COLOR_ATLAS_SIDE {
+                        break;
+                    }
+                    self.side = (self.side * 2).min(COLOR_ATLAS_SIDE);
                 }
                 changes.full = true;
                 changes.added.clear();
                 break;
             }
         }
-        self.active = active;
+        self.owner_active = owner_active;
+        self.union_scratch = union_scratch;
         changes
     }
 
@@ -192,15 +283,15 @@ impl ColorAtlas {
 
     fn pack(&mut self, width: u32, height: u32) -> Option<Placement> {
         let (w, h) = (width + 2, height + 2); // Transparent filter gutter.
-        if self.placed >= COLOR_CACHE_ENTRIES || w > COLOR_ATLAS_SIDE || h > COLOR_ATLAS_SIDE {
+        if self.placed >= COLOR_CACHE_ENTRIES || w > self.side || h > self.side {
             return None;
         }
-        if self.x + w > COLOR_ATLAS_SIDE {
+        if self.x + w > self.side {
             self.y += self.shelf_height;
             self.x = 0;
             self.shelf_height = 0;
         }
-        if self.y + h > COLOR_ATLAS_SIDE {
+        if self.y + h > self.side {
             return None;
         }
         let p = Placement {
@@ -214,15 +305,15 @@ impl ColorAtlas {
     }
 
     fn blit(&mut self, request: &SequenceRequest, p: Placement) {
-        if self.pixels.is_empty() {
-            self.pixels
-                .resize((COLOR_ATLAS_SIDE * COLOR_ATLAS_SIDE * 4) as usize, 0);
+        let needed = (self.side * self.side * 4) as usize;
+        if self.pixels.len() != needed {
+            self.pixels.resize(needed, 0);
         }
         let e = self.entries.get_mut(request).unwrap();
         let tile = e.tile.as_ref().unwrap();
         let width = tile.bounds.width as usize * 4;
         for row in 0..tile.bounds.height as usize {
-            let dst = ((p.y as usize + row) * COLOR_ATLAS_SIDE as usize + p.x as usize) * 4;
+            let dst = ((p.y as usize + row) * self.side as usize + p.x as usize) * 4;
             self.pixels[dst..dst + width]
                 .copy_from_slice(&tile.rgba[row * width..(row + 1) * width]);
         }
@@ -253,26 +344,26 @@ mod tests {
             generation,
             outcome: SequenceOutcome::Unsupported(UnsupportedReason::MissingGlyph),
         });
-        let ptr = atlas.active[0].source.as_ptr();
+        let ptr = atlas.owner_active[0].1[0].source.as_ptr();
         let (_, stats) = crate::primary_reflow::allocation_probe::measure(|| {
             for _ in 0..128 {
                 atlas.sync(&stable, generation, |_| panic!("already cached"));
             }
         });
         assert_eq!(stats.calls, 0);
-        assert_eq!(atlas.active[0].source.as_ptr(), ptr);
+        assert_eq!(atlas.owner_active[0].1[0].source.as_ptr(), ptr);
         for turn in 0..256 {
             let next = [request(turn)];
             atlas.sync(&next, generation, |_| SequencePresentation {
                 generation,
                 outcome: SequenceOutcome::Unsupported(UnsupportedReason::MissingGlyph),
             });
-            assert_eq!(atlas.active, next);
+            assert_eq!(atlas.owner_active[0].1, next);
             assert_eq!(atlas.entries.len(), 1);
-            assert!(atlas.active.capacity() <= COLOR_CACHE_ENTRIES);
+            assert!(atlas.owner_active[0].1.capacity() <= COLOR_CACHE_ENTRIES);
         }
         atlas.sync(std::iter::empty(), generation, |_| panic!("no requests"));
-        assert!(atlas.active.is_empty());
+        assert!(atlas.owner_active[0].1.is_empty());
         assert!(atlas.entries.is_empty());
     }
     fn generation() -> PresentationGeneration {
@@ -449,7 +540,8 @@ mod tests {
         assert!(a.revision > revision);
         let new = a.entries[&request(127)].placement.unwrap();
         assert_ne!((old.x, old.y), (new.x, new.y));
-        let pixel = |p: Placement| ((p.y * COLOR_ATLAS_SIDE + p.x) * 4) as usize;
+        let side = a.side();
+        let pixel = |p: Placement| ((p.y * side + p.x) * 4) as usize;
         assert_eq!(a.pixels[pixel(new)], 128);
         assert_eq!(a.pixels[pixel(old)], 0);
         assert_eq!(a.entries.len(), 2);
@@ -488,5 +580,50 @@ mod tests {
             CachedOutcome::Complete(harbor_text::CompleteKind::Monochrome)
         );
         assert!(a.entries[&request(0)].placement.is_some());
+    }
+
+    #[test]
+    fn color_atlas_starts_lazy_and_grows_by_powers_of_two_up_to_max() {
+        let mut a = ColorAtlas::default();
+        assert_eq!(a.side(), MIN_COLOR_ATLAS_SIDE);
+        assert!(a.pixels.is_empty());
+
+        let first = a.sync(&[request(0)], generation(), |_| tile(64));
+        assert!(first.full);
+        assert_eq!(a.side(), 256);
+        assert_eq!(a.pixels.len(), 256 * 256 * 4);
+
+        // Enough 120x120 tiles to overflow 256x256 -> grows to 512x512.
+        let reqs_512: Vec<_> = (0..5).map(request).collect();
+        let rev_before = a.revision;
+        let grown_512 = a.sync(&reqs_512, generation(), |_| tile(120));
+        assert!(grown_512.full);
+        assert!(a.revision > rev_before);
+        assert_eq!(a.side(), 512);
+        assert_eq!(a.pixels.len(), 512 * 512 * 4);
+
+        // Request a 512x512 tile (needs 514 with gutter) -> grows to 1024x1024.
+        let rev_512 = a.revision;
+        let grown_1024 = a.sync(&[request(99)], generation(), |_| tile(512));
+        assert!(grown_1024.full);
+        assert!(a.revision > rev_512);
+        assert_eq!(a.side(), COLOR_ATLAS_SIDE);
+        assert_eq!(
+            a.pixels.len(),
+            (COLOR_ATLAS_SIDE * COLOR_ATLAS_SIDE * 4) as usize
+        );
+    }
+
+    #[test]
+    fn multi_owner_retains_peers_and_release_drops_only_owner() {
+        let mut a = ColorAtlas::default();
+        a.sync_owner(1, &[request(1)], generation(), |_| tile(32));
+        a.sync_owner(2, &[request(2)], generation(), |_| tile(32));
+        assert!(a.entries.contains_key(&request(1)));
+        assert!(a.entries.contains_key(&request(2)));
+
+        a.release_owner(1);
+        assert!(!a.entries.contains_key(&request(1)));
+        assert!(a.entries.contains_key(&request(2)));
     }
 }

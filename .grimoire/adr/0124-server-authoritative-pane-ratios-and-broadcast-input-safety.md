@@ -1,6 +1,6 @@
 # Server-Authoritative Pane Ratios and Broadcast Input Safety
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-19
 **Extends:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md)
 

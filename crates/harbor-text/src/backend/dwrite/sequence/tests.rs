@@ -382,3 +382,39 @@ fn byte_budget_evicts_before_entry_limit_and_releases_on_invalidation() {
     let stats = s.sequence_cache_stats();
     assert_eq!((stats.shapes, stats.rasters, stats.pixel_bytes), (0, 0, 0));
 }
+
+#[test]
+fn multiple_font_books_on_same_thread_share_one_offscreen_device() {
+    std::thread::spawn(|| {
+        let first = state();
+        let second = state();
+        let req = request("♥");
+        assert!(matches!(
+            first.present_sequence(&req).outcome,
+            SequenceOutcome::Complete { .. }
+        ));
+        assert!(matches!(
+            second.present_sequence(&req).outcome,
+            SequenceOutcome::Complete { .. }
+        ));
+        assert_eq!(first.sequence_cache_stats().offscreen_creations, 1);
+        assert_eq!(second.sequence_cache_stats().offscreen_creations, 0);
+        let first_offscreen = first
+            .sequence
+            .borrow()
+            .offscreen
+            .as_ref()
+            .map(Rc::clone)
+            .expect("first presenter should hold shared offscreen");
+        let second_offscreen = second
+            .sequence
+            .borrow()
+            .offscreen
+            .as_ref()
+            .map(Rc::clone)
+            .expect("second presenter should hold shared offscreen");
+        assert!(Rc::ptr_eq(&first_offscreen, &second_offscreen));
+    })
+    .join()
+    .expect("shared offscreen thread should not panic");
+}

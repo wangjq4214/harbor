@@ -120,6 +120,13 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references ExternalSurface
   - references Terminal
 
+### Shared Terminal Render Resources
+- **Definition:** Per-window frontend render resource bundle sharing `FontBook` (with a shared D3D11 WARP + Direct2D offscreen presenter), dynamic power-of-two `GlyphAtlas` / `ColorAtlas` textures, `wgpu::RenderPipeline`s, CPU staging scratch, and a window-wide Kitty image VRAM LRU budget across all panes, paired with active-tab-only lazy GPU pane lifecycle ([ADR 0125](./adr/0125-shared-terminal-render-resources-and-lazy-pane-lifecycle.md)).
+- **Relationships:**
+  - belongs to Harbor Client
+  - references Terminal
+  - references Emoji Sequence Presentation
+
 ### Emoji Sequence Presentation
 - **Definition:** DirectWrite whole-unit sequence shaping and Direct2D offscreen color tiles feeding a separate bounded wgpu color atlas while keeping ordinary monospace text on the R8 path ([ADR 0054](./adr/0054-color-emoji-offscreen-presentation.md)). Uniform fitting/clipping never alters model width or copied text; right-edge two-cell promotion wraps even when DECAWM is disabled ([ADR 0105](./adr/0105-two-cell-sequence-promotion-wraps-with-decawm-disabled.md)).
 

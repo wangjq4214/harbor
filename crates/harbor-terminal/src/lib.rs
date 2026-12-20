@@ -64,9 +64,9 @@ pub use parser::TerminalParser;
 pub use pointer::PointerInteraction;
 #[cfg(feature = "render-pipeline")]
 pub use render::{
-    Background, Cursor, Decoration, ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES, Scrollbar, Selection,
-    TerminalGpuAccess, TerminalRenderPipeline, Text, UploadMode, UploadPlan, UploadPolicy,
-    alpha_mode_supports_transparency,
+    Background, Cursor, Decoration, ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES, PreparedFontSwap,
+    Scrollbar, Selection, SharedTerminalRenderResources, TerminalGpuAccess, TerminalRenderPipeline,
+    Text, UploadMode, UploadPlan, UploadPolicy, alpha_mode_supports_transparency,
 };
 pub use screen::{
     AltScreenAction, Cell, CellAttrs, CharacterProtection, CursorShape, CursorStyleArg, Screen,

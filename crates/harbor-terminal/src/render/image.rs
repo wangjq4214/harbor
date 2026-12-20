@@ -1,7 +1,10 @@
 //! GPU texture cache and two-band (`z < 0`, `z >= 0`) clipped image layer.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wgpu::util::DeviceExt;
 
@@ -151,33 +154,23 @@ struct ImageDrawCall {
     vertex_count: u32,
 }
 
-/// GPU-resident Kitty static image layer with a `128 MiB` LRU texture cache
-/// and deterministic below-text (`z < 0`) / above-text (`z >= 0`) draw passes.
-pub struct ImageLayer {
-    pipeline: wgpu::RenderPipeline,
+static NEXT_IMAGE_OWNER: AtomicU64 = AtomicU64::new(1);
+
+/// Window-shared GPU texture cache with a `128 MiB` LRU eviction budget across panes.
+pub(super) struct SharedImageCache {
+    pipeline: Arc<wgpu::RenderPipeline>,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     vram_budget: usize,
-    textures: HashMap<u32, CachedGpuTexture>,
+    textures: HashMap<(u64, u32), CachedGpuTexture>,
     total_vram_bytes: usize,
     lru_tick: u64,
-    vertex_buffer: VertexBuffer<TexturedVertex>,
-    below_draws: Vec<ImageDrawCall>,
-    above_draws: Vec<ImageDrawCall>,
 }
 
-impl ImageLayer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self::with_vram_budget(device, format, MAX_GPU_IMAGE_VRAM_BYTES)
-    }
-
-    pub fn with_vram_budget(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        vram_budget: usize,
-    ) -> Self {
+impl SharedImageCache {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, vram_budget: usize) -> Self {
         let bind_group_layout = create_texture_bind_group_layout(device);
-        let pipeline = textured_pipeline(
+        let pipeline = Arc::new(textured_pipeline(
             device,
             format,
             &bind_group_layout,
@@ -185,7 +178,7 @@ impl ImageLayer {
             "fs_main",
             wgpu::BlendState::ALPHA_BLENDING,
             "kitty image pipeline",
-        );
+        ));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("kitty image sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -203,9 +196,6 @@ impl ImageLayer {
             textures: HashMap::new(),
             total_vram_bytes: 0,
             lru_tick: 0,
-            vertex_buffer: VertexBuffer::new(device),
-            below_draws: Vec::new(),
-            above_draws: Vec::new(),
         }
     }
 
@@ -217,33 +207,21 @@ impl ImageLayer {
         self.textures.len()
     }
 
-    pub fn below_draw_count(&self) -> usize {
-        self.below_draws.len()
+    pub fn clear_owner(&mut self, owner_id: u64) {
+        self.textures.retain(|&(id, _), tex| {
+            let keep = id != owner_id;
+            if !keep {
+                self.total_vram_bytes = self.total_vram_bytes.saturating_sub(tex.vram_bytes);
+            }
+            keep
+        });
     }
 
-    pub fn above_draw_count(&self) -> usize {
-        self.above_draws.len()
-    }
-
-    /// Drops all GPU textures and pending draw calls immediately.
-    pub fn clear(&mut self) {
-        self.textures.clear();
-        self.total_vram_bytes = 0;
-        self.below_draws.clear();
-        self.above_draws.clear();
-        self.vertex_buffer.clear();
-    }
-
-    /// Clears staged draw lists without dropping cached GPU textures (e.g. viewport change).
-    pub fn invalidate_draws(&mut self) {
-        self.below_draws.clear();
-        self.above_draws.clear();
-        self.vertex_buffer.clear();
-    }
-
-    /// Evicts any cached GPU texture whose `(image_id, revision)` is no longer retained.
-    pub fn retain_images(&mut self, mut keep: impl FnMut(u32, u64) -> bool) {
-        self.textures.retain(|&id, tex| {
+    pub fn retain_owner_images(&mut self, owner_id: u64, mut keep: impl FnMut(u32, u64) -> bool) {
+        self.textures.retain(|&(owner, id), tex| {
+            if owner != owner_id {
+                return true;
+            }
             let retained = keep(id, tex.revision);
             if !retained {
                 self.total_vram_bytes = self.total_vram_bytes.saturating_sub(tex.vram_bytes);
@@ -252,99 +230,16 @@ impl ImageLayer {
         });
     }
 
-    /// Uploads missing textures within the VRAM LRU budget and stages ordered quads.
-    pub fn prepare(
-        &mut self,
-        gpu: TerminalGpuAccess<'_>,
-        descriptors: &[ImagePlacementDescriptor],
-        viewport: &RenderViewport,
-        mut resolve_image: impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
-    ) {
-        self.below_draws.clear();
-        self.above_draws.clear();
-
-        if descriptors.is_empty() {
-            self.vertex_buffer.clear();
-            return;
-        }
-
-        let surf_w = viewport.surface_size.0.max(1) as f32;
-        let surf_h = viewport.surface_size.1.max(1) as f32;
-        let mut vertices = Vec::with_capacity(descriptors.len() * 6);
-
-        for desc in descriptors {
-            let Some(quad) = compute_clipped_quad(desc, viewport) else {
-                continue;
-            };
-            if !self.ensure_uploaded(gpu, desc.image_id, desc.image_revision, &mut resolve_image) {
-                continue;
-            }
-
-            let vertex_start = vertices.len() as u32;
-            vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
-                quad.left,
-                quad.top,
-                quad.right,
-                quad.bottom,
-                quad.u0,
-                quad.v0,
-                quad.u1,
-                quad.v1,
-                [1.0, 1.0, 1.0, 1.0],
-                surf_w,
-                surf_h,
-            ));
-            let call = ImageDrawCall {
-                image_id: desc.image_id,
-                vertex_start,
-                vertex_count: 6,
-            };
-            match desc.z_band {
-                PlacementZBand::BelowText => self.below_draws.push(call),
-                PlacementZBand::AboveText => self.above_draws.push(call),
-            }
-        }
-
-        if vertices.is_empty() {
-            self.vertex_buffer.clear();
-        } else {
-            self.vertex_buffer.write(gpu, &vertices);
-        }
-    }
-
-    /// Draws all `z < 0` placements (above cell backgrounds, below terminal text).
-    pub fn draw_below_text(&self, pass: &mut wgpu::RenderPass) {
-        self.draw_list(pass, &self.below_draws);
-    }
-
-    /// Draws all `z >= 0` placements (above terminal text and decorations).
-    pub fn draw_above_text(&self, pass: &mut wgpu::RenderPass) {
-        self.draw_list(pass, &self.above_draws);
-    }
-
-    fn draw_list(&self, pass: &mut wgpu::RenderPass, draws: &[ImageDrawCall]) {
-        for call in draws {
-            let Some(tex) = self.textures.get(&call.image_id) else {
-                continue;
-            };
-            self.vertex_buffer.draw_range(
-                pass,
-                &self.pipeline,
-                Some(&tex.bind_group),
-                call.vertex_start,
-                call.vertex_count,
-            );
-        }
-    }
-
     fn ensure_uploaded(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
+        owner_id: u64,
         image_id: u32,
         image_revision: u64,
         resolve_image: &mut impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
     ) -> bool {
-        if let Some(existing) = self.textures.get_mut(&image_id)
+        let key = (owner_id, image_id);
+        if let Some(existing) = self.textures.get_mut(&key)
             && existing.revision == image_revision
         {
             self.lru_tick = self.lru_tick.wrapping_add(1);
@@ -368,20 +263,20 @@ impl ImageLayer {
             return false;
         }
 
-        if let Some(old) = self.textures.remove(&image_id) {
+        if let Some(old) = self.textures.remove(&key) {
             self.total_vram_bytes = self.total_vram_bytes.saturating_sub(old.vram_bytes);
         }
 
         while self.total_vram_bytes.saturating_add(needed_bytes) > self.vram_budget {
-            let Some(victim_id) = self
+            let Some(victim_key) = self
                 .textures
                 .iter()
-                .min_by_key(|&(&id, tex)| (tex.last_used_tick, id))
-                .map(|(&id, _)| id)
+                .min_by_key(|&(&k, tex)| (tex.last_used_tick, k))
+                .map(|(&k, _)| k)
             else {
                 break;
             };
-            if let Some(victim) = self.textures.remove(&victim_id) {
+            if let Some(victim) = self.textures.remove(&victim_key) {
                 self.total_vram_bytes = self.total_vram_bytes.saturating_sub(victim.vram_bytes);
             }
         }
@@ -428,7 +323,7 @@ impl ImageLayer {
         self.lru_tick = self.lru_tick.wrapping_add(1);
         self.total_vram_bytes += needed_bytes;
         self.textures.insert(
-            image_id,
+            key,
             CachedGpuTexture {
                 revision: image_revision,
                 vram_bytes: needed_bytes,
@@ -438,6 +333,184 @@ impl ImageLayer {
             },
         );
         true
+    }
+}
+
+/// GPU-resident Kitty static image layer referencing a shared `128 MiB` LRU texture cache
+/// and owning deterministic below-text (`z < 0`) / above-text (`z >= 0`) draw passes.
+pub struct ImageLayer {
+    owner_id: u64,
+    shared: Rc<RefCell<SharedImageCache>>,
+    vertex_buffer: VertexBuffer<TexturedVertex>,
+    below_draws: Vec<ImageDrawCall>,
+    above_draws: Vec<ImageDrawCall>,
+}
+
+impl Drop for ImageLayer {
+    fn drop(&mut self) {
+        self.shared.borrow_mut().clear_owner(self.owner_id);
+    }
+}
+
+impl ImageLayer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::with_vram_budget(device, format, MAX_GPU_IMAGE_VRAM_BYTES)
+    }
+
+    pub fn with_vram_budget(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        vram_budget: usize,
+    ) -> Self {
+        let shared = Rc::new(RefCell::new(SharedImageCache::new(
+            device,
+            format,
+            vram_budget,
+        )));
+        Self::new_shared(device, shared)
+    }
+
+    pub(super) fn new_shared(device: &wgpu::Device, shared: Rc<RefCell<SharedImageCache>>) -> Self {
+        Self {
+            owner_id: NEXT_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
+            shared,
+            vertex_buffer: VertexBuffer::new(device),
+            below_draws: Vec::new(),
+            above_draws: Vec::new(),
+        }
+    }
+
+    pub fn vram_bytes(&self) -> usize {
+        self.shared.borrow().vram_bytes()
+    }
+
+    pub fn cached_texture_count(&self) -> usize {
+        self.shared.borrow().cached_texture_count()
+    }
+
+    pub fn below_draw_count(&self) -> usize {
+        self.below_draws.len()
+    }
+
+    pub fn above_draw_count(&self) -> usize {
+        self.above_draws.len()
+    }
+
+    /// Drops this layer's GPU textures and pending draw calls immediately.
+    pub fn clear(&mut self) {
+        self.shared.borrow_mut().clear_owner(self.owner_id);
+        self.below_draws.clear();
+        self.above_draws.clear();
+        self.vertex_buffer.clear();
+    }
+
+    /// Clears staged draw lists without dropping cached GPU textures (e.g. viewport change).
+    pub fn invalidate_draws(&mut self) {
+        self.below_draws.clear();
+        self.above_draws.clear();
+        self.vertex_buffer.clear();
+    }
+
+    /// Evicts any cached GPU texture for this pane whose `(image_id, revision)` is no longer retained.
+    pub fn retain_images(&mut self, keep: impl FnMut(u32, u64) -> bool) {
+        self.shared
+            .borrow_mut()
+            .retain_owner_images(self.owner_id, keep);
+    }
+
+    /// Uploads missing textures within the VRAM LRU budget and stages ordered quads.
+    pub fn prepare(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        descriptors: &[ImagePlacementDescriptor],
+        viewport: &RenderViewport,
+        mut resolve_image: impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
+    ) {
+        self.below_draws.clear();
+        self.above_draws.clear();
+
+        if descriptors.is_empty() {
+            self.vertex_buffer.clear();
+            return;
+        }
+
+        let surf_w = viewport.surface_size.0.max(1) as f32;
+        let surf_h = viewport.surface_size.1.max(1) as f32;
+        let mut vertices = Vec::with_capacity(descriptors.len() * 6);
+
+        {
+            let mut shared = self.shared.borrow_mut();
+            for desc in descriptors {
+                let Some(quad) = compute_clipped_quad(desc, viewport) else {
+                    continue;
+                };
+                if !shared.ensure_uploaded(
+                    gpu,
+                    self.owner_id,
+                    desc.image_id,
+                    desc.image_revision,
+                    &mut resolve_image,
+                ) {
+                    continue;
+                }
+
+                let vertex_start = vertices.len() as u32;
+                vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
+                    quad.left,
+                    quad.top,
+                    quad.right,
+                    quad.bottom,
+                    quad.u0,
+                    quad.v0,
+                    quad.u1,
+                    quad.v1,
+                    [1.0, 1.0, 1.0, 1.0],
+                    surf_w,
+                    surf_h,
+                ));
+                let call = ImageDrawCall {
+                    image_id: desc.image_id,
+                    vertex_start,
+                    vertex_count: 6,
+                };
+                match desc.z_band {
+                    PlacementZBand::BelowText => self.below_draws.push(call),
+                    PlacementZBand::AboveText => self.above_draws.push(call),
+                }
+            }
+        }
+
+        if vertices.is_empty() {
+            self.vertex_buffer.clear();
+        } else {
+            self.vertex_buffer.write(gpu, &vertices);
+        }
+    }
+
+    /// Draws all `z < 0` placements (above cell backgrounds, below terminal text).
+    pub fn draw_below_text(&self, pass: &mut wgpu::RenderPass) {
+        self.draw_list(pass, &self.below_draws);
+    }
+
+    /// Draws all `z >= 0` placements (above terminal text and decorations).
+    pub fn draw_above_text(&self, pass: &mut wgpu::RenderPass) {
+        self.draw_list(pass, &self.above_draws);
+    }
+
+    fn draw_list(&self, pass: &mut wgpu::RenderPass, draws: &[ImageDrawCall]) {
+        let shared = self.shared.borrow();
+        for call in draws {
+            let Some(tex) = shared.textures.get(&(self.owner_id, call.image_id)) else {
+                continue;
+            };
+            self.vertex_buffer.draw_range(
+                pass,
+                &shared.pipeline,
+                Some(&tex.bind_group),
+                call.vertex_start,
+                call.vertex_count,
+            );
+        }
     }
 }
 
@@ -559,9 +632,11 @@ mod tests {
         });
         assert_eq!(layer.vram_bytes(), 32);
         assert_eq!(layer.cached_texture_count(), 2);
-        assert!(layer.textures.contains_key(&1));
-        assert!(!layer.textures.contains_key(&2));
-        assert!(layer.textures.contains_key(&3));
+        let shared = layer.shared.borrow();
+        assert!(shared.textures.contains_key(&(layer.owner_id, 1)));
+        assert!(!shared.textures.contains_key(&(layer.owner_id, 2)));
+        assert!(shared.textures.contains_key(&(layer.owner_id, 3)));
+        drop(shared);
 
         layer.clear();
         assert_eq!(layer.vram_bytes(), 0);

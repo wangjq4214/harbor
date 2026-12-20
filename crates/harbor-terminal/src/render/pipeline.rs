@@ -1,6 +1,7 @@
 use super::box_drawing::BoxDrawing;
 use super::image::ImageLayer;
 use super::selection::VisibleSelection;
+use super::shared::SharedTerminalRenderResources;
 use crate::TerminalProjection;
 use crate::damage::DirtyRange;
 use crate::graphics::{DecodedImage, ImagePlacementDescriptor};
@@ -22,6 +23,8 @@ fn validate_raster_scale(scale: f32) -> anyhow::Result<()> {
 
 /// Encapsulates the GPU rendering pipeline components for the terminal.
 pub struct TerminalRenderPipeline {
+    shared: SharedTerminalRenderResources,
+    last_font_revision: u64,
     viewport: RenderViewport,
     background: Background,
     text: Text,
@@ -46,34 +49,44 @@ impl TerminalRenderPipeline {
         metrics: TextMetrics,
         update: &TerminalProjection,
     ) -> anyhow::Result<Self> {
-        Self::new_at_scale(gpu, initial_surface_size, font_book, metrics, update, 1.0)
+        let shared = SharedTerminalRenderResources::new(gpu, font_book, metrics)?;
+        Self::new_with_shared(gpu, initial_surface_size, shared, update)
     }
 
-    fn new_at_scale(
+    pub fn new_with_shared(
         gpu: TerminalGpuAccess<'_>,
         initial_surface_size: (u32, u32),
-        font_book: FontBook,
-        metrics: TextMetrics,
+        shared: SharedTerminalRenderResources,
+        update: &TerminalProjection,
+    ) -> anyhow::Result<Self> {
+        Self::new_with_shared_at_scale(gpu, initial_surface_size, shared, update, 1.0)
+    }
+
+    fn new_with_shared_at_scale(
+        gpu: TerminalGpuAccess<'_>,
+        initial_surface_size: (u32, u32),
+        shared: SharedTerminalRenderResources,
         update: &TerminalProjection,
         raster_scale: f32,
     ) -> anyhow::Result<Self> {
+        let metrics = shared.metrics();
         let viewport = RenderViewport::with_surface(
             metrics.cell_width,
             metrics.line_height,
             initial_surface_size,
             initial_surface_size,
         );
-        Self::new_with_viewport(gpu, viewport, font_book, metrics, update, raster_scale)
+        Self::new_with_shared_viewport(gpu, viewport, shared, update, raster_scale)
     }
 
-    fn new_with_viewport(
+    fn new_with_shared_viewport(
         gpu: TerminalGpuAccess<'_>,
         viewport: RenderViewport,
-        font_book: FontBook,
-        metrics: TextMetrics,
+        shared: SharedTerminalRenderResources,
         update: &TerminalProjection,
         raster_scale: f32,
     ) -> anyhow::Result<Self> {
+        let metrics = shared.metrics();
         anyhow::ensure!(
             super::decoration::valid_metrics(&metrics),
             "invalid terminal text metrics"
@@ -90,29 +103,38 @@ impl TerminalRenderPipeline {
             valid_projection(&viewport, (snap.rows, snap.cols), &metrics),
             "invalid terminal viewport projection"
         );
-        let colored_quad_pipeline = Arc::new(crate::render::gpu::create_colored_quad_pipeline(
-            gpu.device(),
-            gpu.format(),
-            "terminal colored-quad pipeline",
-        ));
-        let background = Background::new_with_viewport(
-            gpu,
-            Arc::clone(&colored_quad_pipeline),
-            &viewport,
-            snap,
-            tint,
-            palette,
-        );
-        let mut text = Text::new_at_scale(
-            gpu,
-            font_book,
-            metrics,
-            snap,
-            &viewport,
-            palette,
-            raster_scale,
-        )?;
-        text.set_colored_pipeline(Arc::clone(&colored_quad_pipeline));
+
+        let (
+            last_font_revision,
+            colored_quad_pipeline,
+            scrollbar_pipeline,
+            image_cache,
+            background,
+        ) = {
+            let mut state = shared.inner.borrow_mut();
+            let colored_quad_pipeline = Arc::clone(&state.colored_quad_pipeline);
+            let scrollbar_pipeline = Arc::clone(&state.scrollbar_pipeline);
+            let image_cache = std::rc::Rc::clone(&state.image_cache);
+            let background = Background::new_with_viewport_and_staging(
+                gpu,
+                Arc::clone(&colored_quad_pipeline),
+                &viewport,
+                snap,
+                tint,
+                palette,
+                &mut state.colored_staging,
+            );
+            (
+                state.font_revision,
+                colored_quad_pipeline,
+                scrollbar_pipeline,
+                image_cache,
+                background,
+            )
+        };
+
+        let text =
+            Text::new_with_shared(gpu, shared.clone(), snap, &viewport, palette, raster_scale)?;
         let decoration = Decoration::new_with_viewport(
             gpu,
             Arc::clone(&colored_quad_pipeline),
@@ -126,10 +148,12 @@ impl TerminalRenderPipeline {
         let selection = Selection::new(gpu, Arc::clone(&colored_quad_pipeline), palette.selection);
         let cursor =
             Cursor::new_with_pipeline(gpu, Arc::clone(&colored_quad_pipeline), palette.cursor);
-        let scrollbar = Scrollbar::new(gpu, snap, &viewport);
-        let images = ImageLayer::new(gpu.device(), gpu.format());
+        let scrollbar = Scrollbar::new_with_pipeline(gpu, scrollbar_pipeline, snap, &viewport);
+        let images = ImageLayer::new_shared(gpu.device(), image_cache);
 
         Ok(Self {
+            shared,
+            last_font_revision,
             viewport,
             background,
             text,
@@ -145,6 +169,31 @@ impl TerminalRenderPipeline {
             raster_scale,
             grid: (snap.rows, snap.cols),
         })
+    }
+
+    pub fn shared_resources(&self) -> &SharedTerminalRenderResources {
+        &self.shared
+    }
+
+    pub fn sync_shared_fonts(&mut self) {
+        let (font_rev, metrics) = {
+            let state = self.shared.inner.borrow();
+            (state.font_revision, state.metrics)
+        };
+        if self.last_font_revision == font_rev {
+            return;
+        }
+        self.last_font_revision = font_rev;
+        self.viewport.cell_width = metrics.cell_width;
+        self.viewport.line_height = metrics.line_height;
+        self.text.sync_shared_fonts();
+        self.decoration.set_metrics(metrics);
+        self.background.invalidate_projection();
+        self.boxes.invalidate_projection();
+        self.highlights.invalidate_projection();
+        self.images.invalidate_draws();
+        self.selection.invalidate_projection();
+        self.cursor.invalidate_projection();
     }
     /// Installs a prepared replacement for single-renderer callers.
     pub fn replace_fonts(
@@ -176,8 +225,9 @@ impl TerminalRenderPipeline {
             let mut viewport = self.viewport;
             viewport.cell_width = metrics.cell_width;
             viewport.line_height = metrics.line_height;
+            let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
             let mut replacement =
-                Self::new_with_viewport(gpu, viewport, fonts, metrics, update, self.raster_scale)?;
+                Self::new_with_shared_viewport(gpu, viewport, shared, update, self.raster_scale)?;
             anyhow::ensure!(
                 replacement.prepare(gpu, update, false),
                 "invalid replacement grid projection"
@@ -322,6 +372,7 @@ impl TerminalRenderPipeline {
         update: &TerminalProjection,
         blink_visible: bool,
     ) -> bool {
+        self.sync_shared_fonts();
         let snap = &update.snapshot;
         if !self.can_prepare(gpu, update) {
             return false;
@@ -349,8 +400,17 @@ impl TerminalRenderPipeline {
             std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
         };
         let tint = update.appearance.clear_rgba(update.backdrop_available);
-        self.background
-            .prepare_with_dirty(gpu, snap, &dirty_ranges, &viewport, tint);
+        {
+            let mut state = self.shared.inner.borrow_mut();
+            self.background.prepare_with_dirty_and_staging(
+                gpu,
+                snap,
+                &dirty_ranges,
+                &viewport,
+                tint,
+                &mut state.colored_staging,
+            );
+        }
         self.highlights.reproject_if_needed(gpu, viewport);
         self.selection.set_bounds(update.selection);
         self.selection

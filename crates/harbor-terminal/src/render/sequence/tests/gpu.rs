@@ -43,7 +43,7 @@ fn gpu_color_upload_is_untinted_linear_premultiplied_and_cell_bounded() {
         let entry = &atlas.entries[&request];
         let p = entry.placement.unwrap();
         let tile = entry.tile.as_ref().unwrap();
-        let side = COLOR_ATLAS_SIDE as f32;
+        let side = atlas.side() as f32;
         // Green per-vertex tint must NOT alter a baked red tile, even for a
         // monochrome tile whose current foreground was already rasterized.
         let quad = fitted_quad(
@@ -59,7 +59,7 @@ fn gpu_color_upload_is_untinted_linear_premultiplied_and_cell_bounded() {
             [0.0, 1.0, 0.0, 1.0],
         )
         .unwrap();
-        let color = ColorGpu::new(gpu);
+        let color = ColorGpu::new(gpu, &atlas);
         color.upload_full(gpu, &atlas);
         let mut quads = VertexBuffer::new(&device);
         quads.write(gpu, &quad);
@@ -110,7 +110,7 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
         &Palette::default(),
         1.0,
     );
-    assert!(layer.atlas.pixels.is_empty());
+    assert!(layer.color.borrow().atlas.pixels.is_empty());
     assert!(layer.tile_cells.contains(&0));
     assert_eq!(snap.cells[0].raw_text(), source);
     assert_eq!(snap.cells[0].grid_width(), 2);
@@ -170,7 +170,7 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
     let entry = &atlas.entries[&request];
     let p = entry.placement.unwrap();
     let tile = entry.tile.as_ref().unwrap();
-    let side = COLOR_ATLAS_SIDE as f32;
+    let side = atlas.side() as f32;
     let quad = fitted_quad(
         tile.bounds,
         [
@@ -184,7 +184,7 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
         [1.0; 4],
     )
     .unwrap();
-    let color = ColorGpu::new(gpu);
+    let color = ColorGpu::new(gpu, &atlas);
     color.upload_full(gpu, &atlas);
     let mut quads = VertexBuffer::new(&device);
     quads.write(gpu, &quad);

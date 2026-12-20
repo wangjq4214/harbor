@@ -469,6 +469,11 @@ impl Decoration {
         self.dirty = true;
     }
 
+    pub(super) fn set_metrics(&mut self, metrics: TextMetrics) {
+        self.metrics = metrics;
+        self.invalidate_projection();
+    }
+
     pub(crate) fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
         self.dirty = true;

@@ -77,6 +77,7 @@ pub(super) fn draw_local_projection<'pass>(
     let Ok(mut term) = terminal.lock() else {
         return;
     };
+    renderer.sync_shared_fonts();
     if renderer.raster_scale() != target.scale_factor {
         let resource_update = term.read_update(std::time::Instant::now());
         match sync_dpi_scale(
@@ -144,6 +145,7 @@ pub(super) fn draw_remote_projection<'pass>(
     let Ok(mut state) = remote.state.lock() else {
         return;
     };
+    renderer.sync_shared_fonts();
     let Some((update_id, ref projection, _)) = state.projection else {
         return;
     };

@@ -1,7 +1,6 @@
 //! Widget-owned glyph atlas and GPU texture resources.
 
 use crate::signal::RuntimeId;
-use harbor_text::atlas::MAX_ATLAS_SIZE;
 use harbor_text::{
     AtlasGlyph, FontBook, FontSize, FontStyle, GlyphAtlas, GlyphKey, GlyphResolution,
     RasterizeResult,
@@ -10,23 +9,27 @@ use hashbrown::{HashMap, HashSet};
 
 /// Glyph atlas shared by Widget runtimes on the UI/render thread.
 ///
-/// The texture and bind group remain stable for the lifetime of the atlas. The
-/// revision changes only when an atlas repack invalidates previously issued UVs.
+/// The texture and bind group are recreated when the backing atlas grows. The
+/// revision changes whenever growth or a repack invalidates previously issued UVs.
 pub struct WidgetTextAtlas {
+    device: wgpu::Device,
     fonts: FontBook,
     atlas: GlyphAtlas,
     texture: wgpu::Texture,
+    sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
+    texture_side: u32,
     active_glyphs: HashMap<RuntimeId, HashSet<GlyphKey>>,
     revision: u64,
     measured_advances: HashMap<GlyphKey, f32>,
 }
 
 impl WidgetTextAtlas {
-    /// Creates an empty Widget atlas and its fixed-size GPU texture.
+    /// Creates an empty Widget atlas and its dynamic power-of-two GPU texture.
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue, fonts: FontBook) -> Self {
         let atlas = GlyphAtlas::new();
+        let texture_side = atlas.side();
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget glyph atlas bind group layout"),
             entries: &[
@@ -48,22 +51,6 @@ impl WidgetTextAtlas {
                 },
             ],
         });
-        // The CPU atlas is empty; wgpu already guarantees zeroed texels.
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("widget glyph atlas texture"),
-            size: wgpu::Extent3d {
-                width: MAX_ATLAS_SIZE,
-                height: MAX_ATLAS_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("widget glyph atlas sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -73,27 +60,19 @@ impl WidgetTextAtlas {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("widget glyph atlas bind group"),
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        // The CPU atlas is empty; wgpu already guarantees zeroed texels.
+        let (texture, bind_group) =
+            create_texture_and_bind_group(device, &bind_group_layout, &sampler, texture_side);
 
         Self {
+            device: device.clone(),
             fonts,
             atlas,
             texture,
+            sampler,
             bind_group_layout,
             bind_group,
+            texture_side,
             active_glyphs: HashMap::new(),
             revision: 0,
             measured_advances: HashMap::new(),
@@ -165,6 +144,18 @@ impl WidgetTextAtlas {
                 AtlasUploadKind::None => {}
                 AtlasUploadKind::Incremental => self.upload_glyphs(queue, &result.new_keys),
                 AtlasUploadKind::Full => {
+                    let side = self.atlas.side();
+                    if side != self.texture_side {
+                        let (texture, bind_group) = create_texture_and_bind_group(
+                            &self.device,
+                            &self.bind_group_layout,
+                            &self.sampler,
+                            side,
+                        );
+                        self.texture = texture;
+                        self.bind_group = bind_group;
+                        self.texture_side = side;
+                    }
                     self.upload_full(queue);
                     self.revision = self
                         .revision
@@ -199,7 +190,18 @@ impl WidgetTextAtlas {
         &self.bind_group
     }
 
+    #[cfg(test)]
+    pub(crate) fn texture_side(&self) -> u32 {
+        self.texture_side
+    }
+
+    #[cfg(test)]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     fn upload_full(&self, queue: &wgpu::Queue) {
+        let side = self.atlas.side();
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -209,19 +211,20 @@ impl WidgetTextAtlas {
             },
             self.atlas.pixels(),
             wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(MAX_ATLAS_SIZE),
-                rows_per_image: Some(MAX_ATLAS_SIZE),
+                bytes_per_row: Some(side),
+                rows_per_image: Some(side),
                 offset: 0,
             },
             wgpu::Extent3d {
-                width: MAX_ATLAS_SIZE,
-                height: MAX_ATLAS_SIZE,
+                width: side,
+                height: side,
                 depth_or_array_layers: 1,
             },
         );
     }
 
     fn upload_glyphs(&self, queue: &wgpu::Queue, new_keys: &[GlyphKey]) {
+        let side = self.atlas.side();
         for key in new_keys {
             let Some(glyph) = self.atlas.glyph(*key) else {
                 continue;
@@ -234,7 +237,7 @@ impl WidgetTextAtlas {
             let mut tile_data = vec![0u8; (padded_bytes_per_row * glyph.height) as usize];
             let pixels = self.atlas.pixels();
             for row in 0..glyph.height {
-                let src_offset = ((glyph.atlas_y + row) * MAX_ATLAS_SIZE + glyph.atlas_x) as usize;
+                let src_offset = ((glyph.atlas_y + row) * side + glyph.atlas_x) as usize;
                 let dst_offset = (row * padded_bytes_per_row) as usize;
                 tile_data[dst_offset..dst_offset + glyph.width as usize]
                     .copy_from_slice(&pixels[src_offset..src_offset + glyph.width as usize]);
@@ -265,6 +268,44 @@ impl WidgetTextAtlas {
             );
         }
     }
+}
+
+fn create_texture_and_bind_group(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    side: u32,
+) -> (wgpu::Texture, wgpu::BindGroup) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("widget glyph atlas texture"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("widget glyph atlas bind group"),
+        layout: bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    (texture, bind_group)
 }
 
 fn collect_unique_chars<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<char> {

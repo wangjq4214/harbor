@@ -1,4 +1,5 @@
 use crate::model::TerminalSnapshot;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use harbor_config::{SCROLLBAR_BORDER_RADIUS, SCROLLBAR_COLOR};
@@ -162,7 +163,7 @@ impl ScrollbarUploadKey {
 
 /// Scrollbar component: renders a rounded-rectangle thumb on the right edge.
 pub struct Scrollbar {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Arc<wgpu::RenderPipeline>,
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -178,8 +179,23 @@ impl Scrollbar {
         snap: &TerminalSnapshot,
         viewport: &RenderViewport,
     ) -> Self {
-        let pipeline = Self::create_pipeline(gpu.device(), gpu.format());
+        let pipeline = Self::create_shared_pipeline(gpu.device(), gpu.format());
+        Self::new_with_pipeline(gpu, pipeline, snap, viewport)
+    }
 
+    pub(super) fn create_shared_pipeline(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> Arc<wgpu::RenderPipeline> {
+        Arc::new(Self::create_pipeline(device, format))
+    }
+
+    pub(super) fn new_with_pipeline(
+        gpu: TerminalGpuAccess<'_>,
+        pipeline: Arc<wgpu::RenderPipeline>,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+    ) -> Self {
         let rect = compute_thumb_rect(snap, viewport);
         let initial_vertices = build_vertices(rect, viewport);
         let vertex_buffer = gpu::create_colored_vertex_buffer(gpu.device(), &initial_vertices);

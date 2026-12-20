@@ -7,6 +7,7 @@ use crate::font::FontBook;
 use harbor_config::FONT_SIZE;
 
 const ATLAS_PADDING: u32 = 1;
+pub const MIN_ATLAS_SIZE: u32 = 512;
 pub const MAX_ATLAS_SIZE: u32 = 2048;
 
 // Compatibility path retained for callers that historically imported the key
@@ -107,11 +108,18 @@ impl RasterizedGlyph {
     }
 }
 
+enum AddOutcome {
+    Incremental,
+    Grew,
+    Full,
+}
+
 /// Shelf-packed placement and pixel storage for the CPU atlas.
 ///
 /// This component has no knowledge of character resolution or font backends.
 /// It owns all mutable layout state, including full rebuilds.
 struct AtlasStore {
+    side: u32,
     height: u32,
     pixels: Vec<u8>,
     glyphs: HashMap<GlyphKey, AtlasGlyph>,
@@ -121,11 +129,16 @@ struct AtlasStore {
 impl AtlasStore {
     fn new() -> Self {
         Self {
-            height: MAX_ATLAS_SIZE,
-            pixels: vec![0; (MAX_ATLAS_SIZE * MAX_ATLAS_SIZE) as usize],
+            side: MIN_ATLAS_SIZE,
+            height: MIN_ATLAS_SIZE,
+            pixels: vec![0; (MIN_ATLAS_SIZE * MIN_ATLAS_SIZE) as usize],
             glyphs: HashMap::new(),
             shelves: Vec::new(),
         }
+    }
+
+    fn side(&self) -> u32 {
+        self.side
     }
 
     fn glyph(&self, key: GlyphKey) -> Option<&AtlasGlyph> {
@@ -134,19 +147,33 @@ impl AtlasStore {
 
     fn rebuild(&mut self, mut glyphs: Vec<RasterizedGlyph>) {
         glyphs.sort_by_key(|glyph| Reverse(glyph.bounds.height));
-        self.glyphs.clear();
-        self.pixels.fill(0);
-        self.shelves.clear();
+        loop {
+            self.glyphs.clear();
+            self.pixels.fill(0);
+            self.shelves.clear();
 
-        for glyph in &glyphs {
-            if !self.try_pack(glyph) {
-                tracing::warn!("atlas full during full rebuild; dropping glyphs");
+            let mut all_fit = true;
+            for glyph in &glyphs {
+                if !self.try_pack(glyph) {
+                    all_fit = false;
+                    break;
+                }
+            }
+            if all_fit {
                 break;
             }
+            if self.side < MAX_ATLAS_SIZE {
+                self.side = (self.side * 2).min(MAX_ATLAS_SIZE);
+                self.pixels = vec![0; (self.side * self.side) as usize];
+                continue;
+            }
+            tracing::warn!("atlas full during full rebuild; dropping glyphs");
+            break;
         }
         self.height = self.shelves.last().map_or(1, |s| s.y + s.height);
     }
 
+    #[cfg(test)]
     fn add_incremental(&mut self, glyphs: &[RasterizedGlyph]) -> bool {
         for glyph in glyphs {
             if !self.try_pack(glyph) {
@@ -154,6 +181,58 @@ impl AtlasStore {
             }
         }
         self.height = self.shelves.last().map_or(1, |s| s.y + s.height);
+        true
+    }
+
+    fn add_incremental_or_grow(&mut self, glyphs: &[RasterizedGlyph]) -> AddOutcome {
+        let mut grew = false;
+        for glyph in glyphs {
+            while !self.try_pack(glyph) {
+                if !self.grow() {
+                    return AddOutcome::Full;
+                }
+                grew = true;
+            }
+        }
+        self.height = self.shelves.last().map_or(1, |s| s.y + s.height);
+        if grew {
+            AddOutcome::Grew
+        } else {
+            AddOutcome::Incremental
+        }
+    }
+
+    fn grow(&mut self) -> bool {
+        if self.side >= MAX_ATLAS_SIZE {
+            return false;
+        }
+        let old_side = self.side;
+        let new_side = (old_side * 2).min(MAX_ATLAS_SIZE);
+        let mut new_pixels = vec![0u8; (new_side * new_side) as usize];
+        let used_rows = self
+            .shelves
+            .last()
+            .map_or(0, |s| s.y + s.height)
+            .min(old_side) as usize;
+        let old_stride = old_side as usize;
+        let new_stride = new_side as usize;
+        for row in 0..used_rows {
+            let src_start = row * old_stride;
+            let dst_start = row * new_stride;
+            new_pixels[dst_start..dst_start + old_stride]
+                .copy_from_slice(&self.pixels[src_start..src_start + old_stride]);
+        }
+        self.pixels = new_pixels;
+        self.side = new_side;
+        let side_f = new_side as f32;
+        for glyph in self.glyphs.values_mut() {
+            glyph.uv = AtlasUv {
+                left: glyph.atlas_x as f32 / side_f,
+                top: glyph.atlas_y as f32 / side_f,
+                right: (glyph.atlas_x + glyph.width) as f32 / side_f,
+                bottom: (glyph.atlas_y + glyph.height) as f32 / side_f,
+            };
+        }
         true
     }
 
@@ -183,8 +262,9 @@ impl AtlasStore {
         if self.pack_onto_existing_shelf(glyph) {
             return true;
         }
+        let gw = glyph.bounds.width as u32 + ATLAS_PADDING;
         let shelf_y = self.shelves.last().map_or(0, |s| s.y + s.height);
-        if shelf_y + glyph.bounds.height as u32 > MAX_ATLAS_SIZE {
+        if gw > self.side || shelf_y + glyph.bounds.height as u32 > self.side {
             return false;
         }
         self.start_new_shelf(glyph);
@@ -195,7 +275,7 @@ impl AtlasStore {
         let gw = glyph.bounds.width as u32 + ATLAS_PADDING;
         let gh = glyph.bounds.height as u32;
         for index in 0..self.shelves.len() {
-            if self.shelves[index].height < gh || self.shelves[index].next_x + gw > MAX_ATLAS_SIZE {
+            if self.shelves[index].height < gh || self.shelves[index].next_x + gw > self.side {
                 continue;
             }
             let x = self.shelves[index].next_x;
@@ -221,15 +301,16 @@ impl AtlasStore {
     }
 
     fn insert_placement(&mut self, glyph: &RasterizedGlyph, x: u32, y: u32) {
+        let side = self.side as f32;
         self.glyphs.insert(
             glyph.key,
             AtlasGlyph {
                 key: glyph.key,
                 uv: AtlasUv {
-                    left: x as f32 / MAX_ATLAS_SIZE as f32,
-                    top: y as f32 / MAX_ATLAS_SIZE as f32,
-                    right: (x + glyph.bounds.width as u32) as f32 / MAX_ATLAS_SIZE as f32,
-                    bottom: (y + glyph.bounds.height as u32) as f32 / MAX_ATLAS_SIZE as f32,
+                    left: x as f32 / side,
+                    top: y as f32 / side,
+                    right: (x + glyph.bounds.width as u32) as f32 / side,
+                    bottom: (y + glyph.bounds.height as u32) as f32 / side,
                 },
                 width: glyph.bounds.width as u32,
                 height: glyph.bounds.height as u32,
@@ -244,7 +325,7 @@ impl AtlasStore {
 
     fn blit_glyph(&mut self, glyph: &RasterizedGlyph, x: u32, y: u32) {
         for row in 0..glyph.bounds.height {
-            let dst_start = ((y + row as u32) * MAX_ATLAS_SIZE + x) as usize;
+            let dst_start = ((y + row as u32) * self.side + x) as usize;
             let src_start = row * glyph.bounds.width;
             self.pixels[dst_start..dst_start + glyph.bounds.width]
                 .copy_from_slice(&glyph.bitmap[src_start..src_start + glyph.bounds.width]);
@@ -262,6 +343,7 @@ pub struct GlyphAtlas {
     store: AtlasStore,
     font_size: FontSize,
     ascii_cache: [Option<AtlasGlyph>; 95],
+    revision: u64,
 }
 
 impl Default for GlyphAtlas {
@@ -277,6 +359,7 @@ impl GlyphAtlas {
             store: AtlasStore::new(),
             font_size: FontSize::new(FONT_SIZE).expect("default font size must be valid"),
             ascii_cache: [None; 95],
+            revision: 0,
         }
     }
 
@@ -419,26 +502,39 @@ impl GlyphAtlas {
             "rasterizing new glyphs"
         );
 
-        if !self.store.add_incremental(&new_glyphs) {
-            tracing::debug!("atlas full; evicting and rebuilding");
-            let all_keys: Vec<GlyphKey> = retained_keys(self)
-                .into_iter()
-                .chain(new_keys.iter().copied())
-                .collect();
-            self.rebuild_by_keys(fonts, &all_keys);
-            return RasterizeResult {
-                new_keys: all_keys,
-                evicted: true,
-            };
-        }
-
-        if size == self.font_size {
-            self.refresh_ascii_cache();
-        }
-
-        RasterizeResult {
-            new_keys,
-            evicted: false,
+        match self.store.add_incremental_or_grow(&new_glyphs) {
+            AddOutcome::Incremental => {
+                if size == self.font_size {
+                    self.refresh_ascii_cache();
+                }
+                RasterizeResult {
+                    new_keys,
+                    evicted: false,
+                }
+            }
+            AddOutcome::Grew => {
+                self.revision = self
+                    .revision
+                    .checked_add(1)
+                    .expect("glyph atlas revision overflow");
+                self.refresh_ascii_cache();
+                RasterizeResult {
+                    new_keys,
+                    evicted: true,
+                }
+            }
+            AddOutcome::Full => {
+                tracing::debug!("atlas full; evicting and rebuilding");
+                let all_keys: Vec<GlyphKey> = retained_keys(self)
+                    .into_iter()
+                    .chain(new_keys.iter().copied())
+                    .collect();
+                self.rebuild_by_keys(fonts, &all_keys);
+                RasterizeResult {
+                    new_keys: all_keys,
+                    evicted: true,
+                }
+            }
         }
     }
 
@@ -478,6 +574,10 @@ impl GlyphAtlas {
             .map(|key| RasterizedGlyph::rasterize(fonts, key))
             .collect();
         self.store.rebuild(glyphs);
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .expect("glyph atlas revision overflow");
         self.refresh_ascii_cache();
 
         tracing::debug!(
@@ -525,6 +625,18 @@ impl GlyphAtlas {
 
     pub fn height(&self) -> u32 {
         self.store.height()
+    }
+
+    pub fn side(&self) -> u32 {
+        self.store.side()
+    }
+
+    pub fn width(&self) -> u32 {
+        self.store.side()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
