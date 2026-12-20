@@ -12,11 +12,11 @@ fn packed_startup_rows_match_a_full_atlas_upload() {
     engine.put_str("Agjpq_09\r\nWXYZ");
     let update = engine.read_update(Instant::now());
     let (layer, _) = text(gpu, &update.snapshot);
-    let side = layer.atlas.side();
-    assert!(layer.atlas.height() < side);
+    let side = layer.with_scalar_atlas(|a| a.side());
+    assert!(layer.with_scalar_atlas(|a| a.height()) < side);
 
     let initial = read_draw(&device, &queue, |pass| layer.draw(pass));
-    layer.gpu_atlas.upload_rows(&queue, &layer.atlas, side);
+    layer.upload_scalar_rows_for_test(&queue, side);
     let full = read_draw(&device, &queue, |pass| layer.draw(pass));
     assert!(
         full != read_draw(&device, &queue, |_| {}),
@@ -36,8 +36,8 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
     let (mut layer, viewport) = text(gpu, &first.snapshot);
     let preedit = Preedit::new("AB", None);
     layer.prepare_with_dirty(gpu, &first.snapshot, &[], &viewport, Some(&preedit));
-    let pixels = layer.atlas.pixels().to_vec();
-    let glyph = *layer.atlas.glyph_by_char('A').unwrap();
+    let pixels = layer.with_scalar_atlas(|a| a.pixels().to_vec());
+    let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
     let bytes_per_cell = 6 * std::mem::size_of::<TexturedVertex>();
     let mut previous_cells = layer.rows * layer.cols;
     let mut previous_buffer = layer.vertex_buffer.clone();
@@ -69,8 +69,11 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
         previous_buffer = layer.vertex_buffer.clone();
         assert!(!layer.is_dirty());
         layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
-        assert_eq!(layer.atlas.pixels(), pixels);
-        let now = layer.atlas.glyph_by_char('A').unwrap();
+        assert_eq!(
+            layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()),
+            true
+        );
+        let now = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
         assert_eq!((now.atlas_x, now.atlas_y), (glyph.atlas_x, glyph.atlas_y));
         let (mut fresh, _) = text(gpu, &update.snapshot);
         fresh.prepare_with_dirty(gpu, &update.snapshot, &[], &viewport, Some(&preedit));
@@ -95,10 +98,10 @@ fn resize_discovers_history_suffixes_and_preedit_without_damage() {
     let initial = engine.read_update(Instant::now());
     let (mut layer, viewport) = text(gpu, &initial.snapshot);
     assert!(
-        layer.atlas.glyph_by_char('e').is_none(),
+        layer.with_scalar_atlas(|a| a.glyph_by_char('e').is_none()),
         "history starts outside the visible atlas"
     );
-    let old = *layer.atlas.glyph_by_char('A').unwrap();
+    let old = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
     engine.resize(4, 8);
     let update = engine.read_update(Instant::now());
     let preedit = Preedit::new("Q", None);
@@ -107,11 +110,11 @@ fn resize_discovers_history_suffixes_and_preedit_without_damage() {
     layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
     for ch in ['e', '\u{301}', 'Q'] {
         assert!(
-            layer.atlas.glyph_by_char(ch).is_some(),
+            layer.with_scalar_atlas(|a| a.glyph_by_char(ch).is_some()),
             "missing required {ch}"
         );
     }
-    let new = layer.atlas.glyph_by_char('A').unwrap();
+    let new = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
     assert_eq!((new.atlas_x, new.atlas_y), (old.atlas_x, old.atlas_y));
     let (mut fresh, _) = text(gpu, &update.snapshot);
     fresh.prepare_with_dirty(gpu, &update.snapshot, &[], &viewport, Some(&preedit));
@@ -147,7 +150,7 @@ fn scalar_uploads_preserve_incremental_full_and_noop_plans() {
     snap.cells[2 * 16 + 5].ch = 'A';
     snap.cells[2 * 16 + 6].ch = 'B';
     snap.cells[16 + 3].ch = 'Z';
-    assert!(layer.atlas.glyph_by_char('Z').is_none());
+    assert!(layer.with_scalar_atlas(|a| a.glyph_by_char('Z').is_none()));
     let local = [
         DirtyRange {
             row: 2,
@@ -168,7 +171,7 @@ fn scalar_uploads_preserve_incremental_full_and_noop_plans() {
             ((16 + 3) * bytes_per_cell, bytes_per_cell)
         ]
     );
-    assert!(layer.atlas.glyph_by_char('Z').is_some());
+    assert!(layer.with_scalar_atlas(|a| a.glyph_by_char('Z').is_some()));
     assert_fresh(&layer, &snap);
 
     snap.cells[3 * 16 + 2].ch = 'A';
@@ -211,28 +214,33 @@ fn scalar_repack_invalidates_all_vertex_uvs_even_for_local_damage() {
     let old_positions: Vec<_> = ['A', 'B']
         .iter()
         .map(|&ch| {
-            let glyph = layer.atlas.glyph_by_char(ch).unwrap();
+            let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char(ch).unwrap());
             (glyph.atlas_x, glyph.atlas_y)
         })
         .collect();
 
     // Rebuild real atlas placements, then inject the same invalidation result
     // that pressure-driven eviction supplies to the renderer.
-    layer.atlas.rebuild(
-        &layer.fonts,
-        &[
-            'A', 'B', 'Á', 'g', 'm', 'Q', 'j', 'M', 'W', 'x', '~', 'Å', 'É', '中',
-        ],
-    );
+    let shared = layer.shared_for_test();
+    {
+        let mut state_ref = shared.inner.borrow_mut();
+        let state = &mut *state_ref;
+        state.scalar_atlas.rebuild(
+            &state.fonts,
+            &[
+                'A', 'B', 'Á', 'g', 'm', 'Q', 'j', 'M', 'W', 'x', '~', 'Å', 'É', '中',
+            ],
+        );
+    }
     let new_positions: Vec<_> = ['A', 'B']
         .iter()
         .map(|&ch| {
-            let glyph = layer.atlas.glyph_by_char(ch).unwrap();
+            let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char(ch).unwrap());
             (glyph.atlas_x, glyph.atlas_y)
         })
         .collect();
     assert_ne!(old_positions, new_positions);
-    let key = layer.atlas.glyph_by_char('A').unwrap().key;
+    let key = layer.with_scalar_atlas(|a| a.glyph_by_char('A').unwrap().key);
     layer.apply_rasterize_result(
         gpu,
         harbor_text::RasterizeResult {
@@ -283,7 +291,7 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
     snap.cells[4].ch = 'B';
     snap.cells[5].ch = '中';
     let (mut layer, viewport) = text(gpu, &snap);
-    let spacing_glyph = layer.atlas.glyph_by_char('B').unwrap();
+    let spacing_glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char('B').unwrap());
     assert!(spacing_glyph.width > 0 && spacing_glyph.height > 0);
     assert!(!layer.sequences.tile_cells.contains(&0));
     assert!(!layer.sequences.tile_cells.contains(&1));
@@ -309,29 +317,22 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
             surface: viewport.surface_dimensions(),
             width: cell.grid_width(),
         };
-        for &(ch, center) in glyphs {
-            append_overlay_glyph(
-                &layer.atlas,
-                &layer.metrics,
-                &mut expected,
-                ch,
-                &view,
-                center,
-            );
-        }
+        layer.with_scalar_atlas(|atlas| {
+            for &(ch, center) in glyphs {
+                append_overlay_glyph(atlas, &layer.metrics, &mut expected, ch, &view, center);
+            }
+        });
     }
     assert_eq!(count as usize, expected.len());
     let reference_buffer = crate::render::gpu::create_vertex_buffer(&device, &expected);
     let reference = read_draw(&device, &queue, |pass| {
-        pass.set_pipeline(&layer.pipeline);
-        pass.set_bind_group(0, &layer.gpu_atlas.bind_group, &[]);
-        pass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
-        pass.draw(0..(snap.rows * snap.cols * 6) as u32, 0..1);
+        layer.draw_text_pipeline_with_buffer(
+            pass,
+            &layer.vertex_buffer,
+            (snap.rows * snap.cols * 6) as u32,
+        );
         layer.sequences.draw(pass);
-        pass.set_pipeline(&layer.pipeline);
-        pass.set_bind_group(0, &layer.gpu_atlas.bind_group, &[]);
-        pass.set_vertex_buffer(0, reference_buffer.slice(..));
-        pass.draw(0..expected.len() as u32, 0..1);
+        layer.draw_text_pipeline_with_buffer(pass, &reference_buffer, expected.len() as u32);
     });
     assert_eq!(mixed_pixels, reference);
 
@@ -403,30 +404,41 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
     pipeline.prepare(gpu, &update, false);
     let viewport = pipeline.viewport();
     let pixels = read_draw(&device, &queue, |p| pipeline.draw(p));
-    let atlas_pixels = pipeline.text_for_test().atlas.pixels().to_vec();
+    let atlas_pixels = pipeline
+        .text_for_test()
+        .with_scalar_atlas(|a| a.pixels().to_vec());
     let vertices = pipeline
         .text_for_test()
         .build_all_vertices(&update.snapshot, &viewport);
-    let scalar_pipeline = pipeline.text_for_test().pipeline.clone();
-    let scalar_texture = pipeline.text_for_test().gpu_atlas._texture.clone();
+    let scalar_pipeline = pipeline.text_for_test().pipeline_for_test();
+    let scalar_texture = pipeline.text_for_test().scalar_texture();
     let scalar_buffer = pipeline.text_for_test().vertex_buffer.clone();
     assert!(engine.acknowledge_update(&update));
     let update = engine.read_update(Instant::now());
     for scale in [1.25, 1.5, 2.0, 1.5, 1.0] {
-        let generation = pipeline.text_for_test().fonts.presentation_generation();
+        let generation = pipeline
+            .text_for_test()
+            .with_fonts(|f| f.presentation_generation());
         assert!(pipeline.sync_raster_scale(gpu, scale, &update).unwrap());
-        assert_eq!(pipeline.text_for_test().pipeline, scalar_pipeline);
-        assert_eq!(pipeline.text_for_test().gpu_atlas._texture, scalar_texture);
+        assert_eq!(
+            pipeline.text_for_test().pipeline_for_test(),
+            scalar_pipeline
+        );
+        assert_eq!(pipeline.text_for_test().scalar_texture(), scalar_texture);
         assert_eq!(pipeline.text_for_test().vertex_buffer, scalar_buffer);
         pipeline.prepare(gpu, &update, false);
         assert_eq!(metric_values(pipeline.metrics()), metric_values(&metrics));
         assert_eq!(pipeline.viewport(), viewport);
-        assert_eq!(pipeline.text_for_test().fonts.size(), 16.0);
-        let current_generation = pipeline.text_for_test().fonts.presentation_generation();
+        assert_eq!(pipeline.text_for_test().with_fonts(|f| f.size()), 16.0);
+        let current_generation = pipeline
+            .text_for_test()
+            .with_fonts(|f| f.presentation_generation());
         assert_eq!(current_generation.session, generation.session);
         assert!(current_generation.revision > generation.revision);
         assert!(
-            pipeline.text_for_test().atlas.pixels() == atlas_pixels,
+            pipeline
+                .text_for_test()
+                .with_scalar_atlas(|a| a.pixels() == atlas_pixels.as_slice()),
             "CPU scalar atlas changed at scale {scale}"
         );
         let current_vertices = pipeline
@@ -447,19 +459,28 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
         assert_eq!(stats.color_atlas_bytes, 0);
         assert!(!pipeline.sync_raster_scale(gpu, scale, &update).unwrap());
         assert_eq!(
-            pipeline.text_for_test().fonts.presentation_generation(),
+            pipeline
+                .text_for_test()
+                .with_fonts(|f| f.presentation_generation()),
             current_generation
         );
     }
-    let generation = pipeline.text_for_test().fonts.presentation_generation();
+    let generation = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     for scale in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
         assert!(pipeline.sync_raster_scale(gpu, scale, &update).is_err());
         assert_eq!(pipeline.raster_scale(), 1.0);
         assert_eq!(
-            pipeline.text_for_test().fonts.presentation_generation(),
+            pipeline
+                .text_for_test()
+                .with_fonts(|f| f.presentation_generation()),
             generation
         );
-        assert_eq!(pipeline.text_for_test().pipeline, scalar_pipeline);
+        assert_eq!(
+            pipeline.text_for_test().pipeline_for_test(),
+            scalar_pipeline
+        );
     }
 }
 
@@ -475,7 +496,9 @@ fn appearance_dpi_and_font_session_replace_tiles_without_mutating_engine_source(
     let metrics = TextMetrics::from_font_metrics(f.font_metrics());
     let mut pipeline = TerminalRenderPipeline::new(gpu, (256, 128), f, metrics, &update).unwrap();
     pipeline.prepare(gpu, &update, false);
-    let before = pipeline.text_for_test().fonts.presentation_generation();
+    let before = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     // A DPI-only update must refresh sequence caches without engine damage.
     assert!(engine.acknowledge_update(&update));
     let update = engine.read_update(Instant::now());
@@ -488,48 +511,45 @@ fn appearance_dpi_and_font_session_replace_tiles_without_mutating_engine_source(
     assert!(
         pipeline
             .text_for_test()
-            .sequences
-            .atlas
-            .entries
-            .keys()
-            .all(|r| r.foreground == [0, 255, 0, 128])
+            .with_color_atlas(|a| { a.entries.keys().all(|r| r.foreground == [0, 255, 0, 128]) })
     );
     assert!(pipeline.sync_raster_scale(gpu, 2.0, &update).unwrap());
     pipeline.prepare(gpu, &update, false);
-    let after_dpi = pipeline.text_for_test().fonts.presentation_generation();
+    let after_dpi = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     assert_eq!(after_dpi.session, before.session);
     assert!(after_dpi.revision > before.revision);
-    assert!(
+    assert!(pipeline.text_for_test().with_fonts(|f| {
         !pipeline
             .text_for_test()
             .sequences
-            .atlas_generation_changed(&pipeline.text_for_test().fonts)
-    );
+            .atlas_generation_changed(f)
+    }));
     assert_eq!(metric_values(pipeline.metrics()), metric_values(&metrics));
-    assert_eq!(pipeline.text_for_test().fonts.size(), 16.0);
-    assert!(!pipeline.text_for_test().sequences.atlas.entries.is_empty());
+    assert_eq!(pipeline.text_for_test().with_fonts(|f| f.size()), 16.0);
     assert!(
-        pipeline
+        !pipeline
             .text_for_test()
-            .sequences
-            .atlas
-            .entries
+            .with_color_atlas(|a| a.entries.is_empty())
+    );
+    assert!(pipeline.text_for_test().with_color_atlas(|a| {
+        a.entries
             .keys()
             .all(|r| r.dpi.get() == 192.0 && r.size.get() == 8.0 && r.raster_size() == 16.0)
-    );
+    }));
     assert!(!pipeline.sync_raster_scale(gpu, 2.0, &update).unwrap());
-    let generation = pipeline.text_for_test().fonts.presentation_generation();
+    let generation = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     pipeline
-        .text_mut_for_test()
-        .fonts
-        .invalidate_presentations();
+        .text_for_test()
+        .with_fonts(|f| f.invalidate_presentations());
     assert!(pipeline.prepare(gpu, &update, false));
     assert!(
         pipeline
             .text_for_test()
-            .fonts
-            .presentation_generation()
-            .revision
+            .with_fonts(|f| f.presentation_generation().revision)
             > generation.revision
     );
     pipeline.replace_fonts(gpu, fonts(), &update).unwrap();
@@ -537,22 +557,16 @@ fn appearance_dpi_and_font_session_replace_tiles_without_mutating_engine_source(
     assert_ne!(
         pipeline
             .text_for_test()
-            .fonts
-            .presentation_generation()
-            .session,
+            .with_fonts(|f| f.presentation_generation().session),
         generation.session
     );
     assert_eq!(pipeline.raster_scale(), 2.0);
     assert_eq!(metric_values(pipeline.metrics()), metric_values(&metrics));
-    assert_eq!(pipeline.text_for_test().fonts.size(), 16.0);
+    assert_eq!(pipeline.text_for_test().with_fonts(|f| f.size()), 16.0);
     assert!(
         pipeline
             .text_for_test()
-            .sequences
-            .atlas
-            .entries
-            .keys()
-            .all(|r| r.raster_size() == 16.0)
+            .with_color_atlas(|a| { a.entries.keys().all(|r| r.raster_size() == 16.0) })
     );
     assert!(pipeline.sync_raster_scale(gpu, f32::NAN, &update).is_err());
     assert_eq!(
@@ -577,10 +591,14 @@ fn unsupported_sequence_keeps_a_fitted_leading_glyph_and_source_then_overwrites_
         !layer.sequences.tile_cells.contains(&0),
         "usable leading glyph fallback uses R8"
     );
-    assert!(layer.sequences.atlas.entries.values().any(|e| matches!(
-        e.outcome,
-        crate::render::color_atlas::CachedOutcome::Unsupported(_)
-    )));
+    assert!(layer.with_color_atlas(|a| {
+        a.entries.values().any(|e| {
+            matches!(
+                e.outcome,
+                crate::render::color_atlas::CachedOutcome::Unsupported(_)
+            )
+        })
+    }));
     let actual = read_draw(&device, &queue, |p| layer.draw(p));
     assert_ne!(actual, read_draw(&device, &queue, |_| {}));
     assert_eq!(snap.cells[0].raw_text(), "👩‍A");
@@ -640,41 +658,49 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         pipeline.decoration_for_test().draw(pass)
     });
     let before_all = read_draw(&device, &queue, |pass| pipeline.draw(pass));
-    let generation = pipeline.text_for_test().fonts.presentation_generation();
-    let old_text_pipeline = pipeline.text_for_test().pipeline.clone();
+    let generation = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
+    let old_text_pipeline = pipeline.text_for_test().pipeline_for_test();
     // Same-metrics replacement changes session/resources but not geometry/pixels.
     pipeline.replace_fonts(gpu, fonts(), &update).unwrap();
     assert_eq!(metric_values(pipeline.metrics()), metric_values(&m));
     assert_ne!(
         pipeline
             .text_for_test()
-            .fonts
-            .presentation_generation()
-            .session,
+            .with_fonts(|f| f.presentation_generation().session),
         generation.session
     );
-    assert_ne!(pipeline.text_for_test().pipeline, old_text_pipeline);
+    assert_ne!(
+        pipeline.text_for_test().pipeline_for_test(),
+        old_text_pipeline
+    );
     assert_eq!(
         read_draw(&device, &queue, |pass| pipeline.draw(pass)),
         before_all
     );
-    let atlas = pipeline.text_for_test().gpu_atlas._texture.clone();
+    let atlas = pipeline.text_for_test().scalar_texture();
     let buffer = pipeline.text_for_test().vertex_buffer.clone();
-    let scalar_pipeline = pipeline.text_for_test().pipeline.clone();
+    let scalar_pipeline = pipeline.text_for_test().pipeline_for_test();
     // Even extremely small/large accepted DPI identities leave physical pixels alone.
     for scale in [f32::from_bits(1), 1.25, 1.5, 2.0, f32::MAX / 192.0, 1.0] {
         assert!(pipeline.sync_raster_scale(gpu, scale, &update).unwrap());
         assert_eq!(pipeline.viewport(), view);
         assert_eq!(metric_values(pipeline.metrics()), metric_values(&m));
-        assert_eq!(pipeline.text_for_test().gpu_atlas._texture, atlas);
+        assert_eq!(pipeline.text_for_test().scalar_texture(), atlas);
         assert_eq!(pipeline.text_for_test().vertex_buffer, buffer);
-        assert_eq!(pipeline.text_for_test().pipeline, scalar_pipeline);
+        assert_eq!(
+            pipeline.text_for_test().pipeline_for_test(),
+            scalar_pipeline
+        );
         assert_eq!(
             read_draw(&device, &queue, |pass| pipeline.draw(pass)),
             before_all
         );
     }
-    let generation = pipeline.text_for_test().fonts.presentation_generation();
+    let generation = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     for scale in [
         f32::NAN,
         f32::INFINITY,
@@ -686,10 +712,12 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert!(pipeline.sync_raster_scale(gpu, scale, &update).is_err());
         assert_eq!(pipeline.raster_scale(), 1.0);
         assert_eq!(
-            pipeline.text_for_test().fonts.presentation_generation(),
+            pipeline
+                .text_for_test()
+                .with_fonts(|f| f.presentation_generation()),
             generation
         );
-        assert_eq!(pipeline.text_for_test().gpu_atlas._texture, atlas);
+        assert_eq!(pipeline.text_for_test().scalar_texture(), atlas);
     }
     let changed_fonts = || {
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
@@ -725,9 +753,12 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     );
     assert_eq!(pipeline.viewport().cell_width, changed_metrics.cell_width);
     assert_eq!(pipeline.viewport().line_height, changed_metrics.line_height);
-    assert_ne!(pipeline.text_for_test().gpu_atlas._texture, atlas);
+    assert_ne!(pipeline.text_for_test().scalar_texture(), atlas);
     assert_ne!(pipeline.text_for_test().vertex_buffer, buffer);
-    assert_ne!(pipeline.text_for_test().pipeline, scalar_pipeline);
+    assert_ne!(
+        pipeline.text_for_test().pipeline_for_test(),
+        scalar_pipeline
+    );
     assert_ne!(
         read_draw(&device, &queue, |pass| pipeline.text_for_test().draw(pass)),
         before_text
@@ -763,10 +794,12 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     // Capture all public presentation and scalar resource identity before errors.
     let valid_view = pipeline.viewport();
     let valid_metrics = metric_values(pipeline.metrics());
-    let valid_atlas = pipeline.text_for_test().gpu_atlas._texture.clone();
-    let valid_pipeline = pipeline.text_for_test().pipeline.clone();
+    let valid_atlas = pipeline.text_for_test().scalar_texture();
+    let valid_pipeline = pipeline.text_for_test().pipeline_for_test();
     let valid_buffer = pipeline.text_for_test().vertex_buffer.clone();
-    let valid_generation = pipeline.text_for_test().fonts.presentation_generation();
+    let valid_generation = pipeline
+        .text_for_test()
+        .with_fonts(|f| f.presentation_generation());
     let valid_pixels = read_draw(&device, &queue, |pass| pipeline.draw(pass));
     // Rejected resource preparation: malformed/oversized grids fail before publish.
     for (rows, cols) in [(0, 10), (usize::MAX, 10), (3, usize::MAX)] {
@@ -776,11 +809,13 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert!(pipeline.replace_fonts(gpu, fonts(), &invalid).is_err());
         assert_eq!(pipeline.viewport(), valid_view);
         assert_eq!(metric_values(pipeline.metrics()), valid_metrics);
-        assert_eq!(pipeline.text_for_test().gpu_atlas._texture, valid_atlas);
-        assert_eq!(pipeline.text_for_test().pipeline, valid_pipeline);
+        assert_eq!(pipeline.text_for_test().scalar_texture(), valid_atlas);
+        assert_eq!(pipeline.text_for_test().pipeline_for_test(), valid_pipeline);
         assert_eq!(pipeline.text_for_test().vertex_buffer, valid_buffer);
         assert_eq!(
-            pipeline.text_for_test().fonts.presentation_generation(),
+            pipeline
+                .text_for_test()
+                .with_fonts(|f| f.presentation_generation()),
             valid_generation
         );
         assert_eq!(
@@ -791,7 +826,9 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert!(pipeline.sync_raster_scale(gpu, 2.0, &invalid).is_err());
         assert_eq!(pipeline.raster_scale(), 1.5);
         assert_eq!(
-            pipeline.text_for_test().fonts.presentation_generation(),
+            pipeline
+                .text_for_test()
+                .with_fonts(|f| f.presentation_generation()),
             valid_generation
         );
     }
@@ -804,11 +841,13 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     assert!(error.to_string().contains("resource preparation failed"));
     assert_eq!(pipeline.viewport(), valid_view);
     assert_eq!(metric_values(pipeline.metrics()), valid_metrics);
-    assert_eq!(pipeline.text_for_test().gpu_atlas._texture, valid_atlas);
-    assert_eq!(pipeline.text_for_test().pipeline, valid_pipeline);
+    assert_eq!(pipeline.text_for_test().scalar_texture(), valid_atlas);
+    assert_eq!(pipeline.text_for_test().pipeline_for_test(), valid_pipeline);
     assert_eq!(pipeline.text_for_test().vertex_buffer, valid_buffer);
     assert_eq!(
-        pipeline.text_for_test().fonts.presentation_generation(),
+        pipeline
+            .text_for_test()
+            .with_fonts(|f| f.presentation_generation()),
         valid_generation
     );
     assert_eq!(

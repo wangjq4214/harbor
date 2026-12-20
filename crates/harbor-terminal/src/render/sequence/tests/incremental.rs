@@ -63,22 +63,20 @@ fn assert_reference(
         .filter(|r| seen.insert(r.clone()))
         .take(COLOR_CACHE_ENTRIES)
         .collect();
-    fresh
-        .atlas
-        .sync(&requests, fonts.presentation_generation(), |r| {
-            let outcome = match layer.atlas.entries.get(r) {
-                Some(e) if e.tile.is_some() => SequenceOutcome::Complete {
-                    kind: CompleteKind::Color,
-                    tile: e.tile.clone().unwrap(),
-                    runs: vec![],
-                },
-                _ => SequenceOutcome::Unsupported(harbor_text::UnsupportedReason::MissingGlyph),
-            };
-            SequencePresentation {
-                generation: fonts.presentation_generation(),
-                outcome,
-            }
-        });
+    fresh.sync_atlas_for_test(&requests, fonts.presentation_generation(), |r| {
+        let outcome = match layer.color.borrow().atlas.entries.get(r) {
+            Some(e) if e.tile.is_some() => SequenceOutcome::Complete {
+                kind: CompleteKind::Color,
+                tile: e.tile.clone().unwrap(),
+                runs: vec![],
+            },
+            _ => SequenceOutcome::Unsupported(harbor_text::UnsupportedReason::MissingGlyph),
+        };
+        SequencePresentation {
+            generation: fonts.presentation_generation(),
+            outcome,
+        }
+    });
     fresh.prepare(
         gpu,
         fonts,
@@ -317,14 +315,12 @@ fn placement_repack_updates_untouched_sequence_without_scalar_damage() {
         .collect();
     requests[127] = sequence_request(&snap.cells[16], &fonts, &palette, 1.0).unwrap();
     let mut layer = SequenceLayer::default();
-    layer
-        .atlas
-        .sync(&requests, fonts.presentation_generation(), |_| {
-            tile(&fonts, 16)
-        });
+    layer.sync_atlas_for_test(&requests, fonts.presentation_generation(), |_| {
+        tile(&fonts, 16)
+    });
     layer.prepare(gpu, &fonts, &scalar, &snap, &viewport(), &palette, 1.0);
     let old = bytes(&layer.rows[1].vertices).to_vec();
-    let revision = layer.atlas.revision;
+    let revision = layer.color.borrow().atlas.revision;
     snap.cells[0] = cell("👩‍💻");
     let extra = layer.prepare_with_dirty(
         gpu,
@@ -338,7 +334,7 @@ fn placement_repack_updates_untouched_sequence_without_scalar_damage() {
         false,
         false,
     );
-    assert!(layer.atlas.revision > revision);
+    assert!(layer.color.borrow().atlas.revision > revision);
     assert!(sequence_work().built_rows.contains(&1));
     assert_ne!(bytes(&layer.rows[1].vertices), old);
     assert!(
@@ -347,7 +343,7 @@ fn placement_repack_updates_untouched_sequence_without_scalar_damage() {
     );
     assert_eq!(
         sequence_work().texture_bytes,
-        (COLOR_ATLAS_SIDE * COLOR_ATLAS_SIDE * 4) as usize
+        layer.color.borrow().atlas.pixels.len()
     );
     assert_reference(gpu, &fonts, &scalar, &snap, &layer);
 }
@@ -373,11 +369,9 @@ fn capacity_release_retries_fallback_on_an_untouched_row() {
             .map(|&idx| sequence_request(&snap.cells[idx], &fonts, &palette, 1.0).unwrap())
             .collect();
         let mut layer = SequenceLayer::default();
-        layer
-            .atlas
-            .sync(&requests, fonts.presentation_generation(), |_| {
-                tile(&fonts, 512)
-            });
+        layer.sync_atlas_for_test(&requests, fonts.presentation_generation(), |_| {
+            tile(&fonts, 512)
+        });
         layer.prepare(gpu, &fonts, &scalar, &snap, &viewport(), &palette, 1.0);
         assert_eq!(
             layer.rows[1].cells[0].resolved,
@@ -462,15 +456,20 @@ fn duplicates_and_oversize_do_not_block_row_major_promotion() {
     let later = sequence_request(&snap.cells[161], &fonts, &palette, 1.0).unwrap();
     assert_eq!(accepted.len(), COLOR_CACHE_ENTRIES);
     let mut layer = SequenceLayer::default();
-    layer
-        .atlas
-        .sync(&accepted, fonts.presentation_generation(), |_| {
-            tile(&fonts, 8)
-        });
+    layer.sync_atlas_for_test(&accepted, fonts.presentation_generation(), |_| {
+        tile(&fonts, 8)
+    });
     layer.prepare(gpu, &fonts, &scalar, &snap, &viewport(), &palette, 1.0);
-    assert_eq!(layer.atlas.entries.len(), COLOR_CACHE_ENTRIES);
-    assert!(accepted.iter().all(|r| layer.atlas.entries.contains_key(r)));
-    assert!(!layer.atlas.entries.contains_key(&later));
+    assert_eq!(
+        layer.color.borrow().atlas.entries.len(),
+        COLOR_CACHE_ENTRIES
+    );
+    assert!(
+        accepted
+            .iter()
+            .all(|r| layer.color.borrow().atlas.entries.contains_key(r))
+    );
+    assert!(!layer.color.borrow().atlas.entries.contains_key(&later));
     assert!(layer.rows[0].cells[32].request.is_none());
     assert!(matches!(
         layer.rows[1].cells[0].resolved,
@@ -478,7 +477,7 @@ fn duplicates_and_oversize_do_not_block_row_major_promotion() {
     ));
     assert_eq!(layer.rows[1].cells[1].resolved, Some(Resolved::Missing));
 
-    let revision = layer.atlas.revision;
+    let revision = layer.color.borrow().atlas.revision;
     snap.cells[33] = Cell::default();
     layer.prepare_with_dirty(
         gpu,
@@ -492,10 +491,20 @@ fn duplicates_and_oversize_do_not_block_row_major_promotion() {
         false,
         false,
     );
-    assert_eq!(layer.atlas.entries.len(), COLOR_CACHE_ENTRIES);
-    assert!(!layer.atlas.entries.contains_key(&accepted[1]));
-    assert!(layer.atlas.entries.contains_key(&later));
-    assert!(layer.atlas.revision > revision);
+    assert_eq!(
+        layer.color.borrow().atlas.entries.len(),
+        COLOR_CACHE_ENTRIES
+    );
+    assert!(
+        !layer
+            .color
+            .borrow()
+            .atlas
+            .entries
+            .contains_key(&accepted[1])
+    );
+    assert!(layer.color.borrow().atlas.entries.contains_key(&later));
+    assert!(layer.color.borrow().atlas.revision > revision);
     assert!(sequence_work().built_rows.contains(&1));
     assert!(matches!(
         layer.rows[1].cells[1].resolved,
@@ -522,13 +531,11 @@ fn admission_overflow_promotes_untouched_rows_and_churn_stays_bounded() {
         .map(|col| sequence_request(&snap.cells[col], &fonts, &palette, 1.0).unwrap())
         .collect();
     let mut layer = SequenceLayer::default();
-    layer
-        .atlas
-        .sync(&requests, fonts.presentation_generation(), |_| {
-            tile(&fonts, 16)
-        });
+    layer.sync_atlas_for_test(&requests, fonts.presentation_generation(), |_| {
+        tile(&fonts, 16)
+    });
     layer.prepare(gpu, &fonts, &scalar, &snap, &viewport(), &palette, 1.0);
-    assert_eq!(layer.atlas.entries.len(), 128);
+    assert_eq!(layer.color.borrow().atlas.entries.len(), 128);
     assert_eq!(layer.rows[1].cells[0].resolved, Some(Resolved::Missing));
     for col in 0..128 {
         snap.cells[col] = Cell::default();
@@ -567,9 +574,11 @@ fn admission_overflow_promotes_untouched_rows_and_churn_stays_bounded() {
             false,
         );
         assert_eq!(layer.rows.iter().map(|r| r.cells.len()).sum::<usize>(), 2);
-        assert_eq!(layer.atlas.entries.len(), 2);
+        assert_eq!(layer.color.borrow().atlas.entries.len(), 2);
         assert!(
             layer
+                .color
+                .borrow()
                 .atlas
                 .entries
                 .values()

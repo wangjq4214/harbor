@@ -14,7 +14,9 @@ fn nerd_icons_native_overflow_and_retained_overlay_neighbor_updates() {
     assert!(renderer.prepare(gpu, &initial, true));
     assert!(engine.acknowledge_update(&initial));
     let view = renderer.viewport();
-    let glyph = renderer.text_for_test().atlas.glyph_by_char(ICON).unwrap();
+    let glyph = renderer
+        .text_for_test()
+        .with_scalar_atlas(|a| *a.glyph_by_char(ICON).unwrap());
     let (native_width, native_height) = (glyph.width as f32, glyph.height as f32);
     let native_left = glyph.bearing_x as f32;
     let native_top = metrics.ascent.ceil() - glyph.bearing_y as f32 - native_height;

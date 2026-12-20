@@ -15,6 +15,7 @@ pub mod image;
 pub mod pipeline;
 pub mod scrollbar;
 pub mod selection;
+pub mod shared;
 pub mod text;
 
 pub use background::Background;
@@ -29,4 +30,5 @@ pub use layout::{PreeditGlyph, PreeditLayout, RenderViewport, layout_preedit};
 pub use pipeline::TerminalRenderPipeline;
 pub use scrollbar::{Scrollbar, ScrollbarHit, hit_test, offset_for_thumb};
 pub use selection::Selection;
+pub use shared::{PreparedFontSwap, SharedTerminalRenderResources};
 pub use text::Text;

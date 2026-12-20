@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0066](../../spec/0066-multi-pane-render-memory-optimization.md), [ADR 0125](../../adr/0125-shared-terminal-render-resources-and-lazy-pane-lifecycle.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -39,11 +39,11 @@ Convert `ColorAtlas` to dynamic power-of-two sizing (`256/512 → 1024`) and int
 
 ## Acceptance
 
-- [ ] `ColorAtlas` starts at `<= 512×512` (lazy on first emoji) and grows by powers of two up to `1024×1024` (`COLOR_ATLAS_SIDE`) with GPU texture resize.
-- [ ] Multiple `TerminalRenderPipeline` instances sharing one `SharedTerminalRenderResources` share a single `FontBook`, single scalar/color GPU atlas texture, single set of `wgpu::RenderPipeline`s, and shared staging scratch.
-- [ ] When Pane A triggers a glyph/color atlas growth or repack, Pane B detects the revision increment and rebuilds its vertex UVs before rendering without stale glyphs.
-- [ ] Shared Kitty image cache enforces the `128 MiB` `MAX_GPU_IMAGE_VRAM_BYTES` LRU ceiling across all panes combined, and retiring/clearing one pane drops only that pane's textures.
-- [ ] `harbor-terminal` unit tests and `dx12-warp` GPU tests pass.
+- [x] `ColorAtlas` starts at `<= 512×512` (lazy on first emoji) and grows by powers of two up to `1024×1024` (`COLOR_ATLAS_SIDE`) with GPU texture resize.
+- [x] Multiple `TerminalRenderPipeline` instances sharing one `SharedTerminalRenderResources` share a single `FontBook`, single scalar/color GPU atlas texture, single set of `wgpu::RenderPipeline`s, and shared staging scratch.
+- [x] When Pane A triggers a glyph/color atlas growth or repack, Pane B detects the revision increment and rebuilds its vertex UVs before rendering without stale glyphs.
+- [x] Shared Kitty image cache enforces the `128 MiB` `MAX_GPU_IMAGE_VRAM_BYTES` LRU ceiling across all panes combined, and retiring/clearing one pane drops only that pane's textures.
+- [x] `harbor-terminal` unit tests and `dx12-warp` GPU tests pass.
 
 ## Out of Scope
 

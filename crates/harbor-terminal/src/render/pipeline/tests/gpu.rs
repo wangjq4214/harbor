@@ -785,3 +785,183 @@ fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_over
         "expected restored Mocha Red #F38BA8 after clearing selection, got {col1_restored:?}"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_swap() {
+    use crate::render::text::sequence_tests::read_draw;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = || {
+        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+            family: Some("Consolas".into()),
+            size: 16.0,
+        })
+        .unwrap()
+    };
+    let initial_fonts = fonts();
+    let metrics = TextMetrics::from_font_metrics(initial_fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, initial_fonts, metrics).unwrap();
+
+    let mut term_a = Terminal::new_headless(4, 16);
+    term_a.put_str("PaneA\r\n1234");
+    let proj_a0 = term_a.read_update(Instant::now());
+    let mut pane_a =
+        TerminalRenderPipeline::new_with_shared(gpu, (256, 128), shared.clone(), &proj_a0).unwrap();
+    assert!(pane_a.prepare(gpu, &proj_a0, false));
+    assert!(term_a.acknowledge_update(&proj_a0));
+
+    let mut term_b = Terminal::new_headless(4, 16);
+    term_b.put_str("PaneB\r\nWXYZ");
+    let proj_b0 = term_b.read_update(Instant::now());
+    let mut pane_b =
+        TerminalRenderPipeline::new_with_shared(gpu, (256, 128), shared.clone(), &proj_b0).unwrap();
+    assert!(pane_b.prepare(gpu, &proj_b0, false));
+    assert!(term_b.acknowledge_update(&proj_b0));
+
+    // Both panes share identical resource handles, textures, and pipelines.
+    assert!(pane_a.shared_resources().ptr_eq(pane_b.shared_resources()));
+    assert_eq!(
+        pane_a.text_for_test().scalar_texture(),
+        pane_b.text_for_test().scalar_texture()
+    );
+    assert!(Arc::ptr_eq(
+        &pane_a.text_for_test().pipeline_for_test(),
+        &pane_b.text_for_test().pipeline_for_test()
+    ));
+    assert_eq!(shared.scalar_atlas_side(), 512);
+
+    // Trigger scalar GlyphAtlas growth (512 -> 1024+) from pane_a by packing many CJK glyphs.
+    let cjk_batch: String = (0x4E00u32..0x5800u32).filter_map(char::from_u32).collect();
+    let rev_before = shared.scalar_atlas_revision();
+    let mut term_a_big = Terminal::new_headless(60, 80);
+    term_a_big.put_str(&cjk_batch);
+    let proj_a1 = term_a_big.read_update(Instant::now());
+    assert!(pane_a.prepare(gpu, &proj_a1, false));
+    assert!(
+        shared.scalar_atlas_side() >= 1024,
+        "expected shared scalar atlas to grow >= 1024, got {}",
+        shared.scalar_atlas_side()
+    );
+    assert!(shared.scalar_atlas_revision() > rev_before);
+
+    // Pane B receives an empty-damage update and must detect the revision bump,
+    // rebuild UVs against the grown texture, and match a fresh render.
+    let proj_b1 = term_b.read_update(Instant::now());
+    assert!(matches!(
+        proj_b1.damage,
+        UpdateDamage::Ranges(ref r) if r.is_empty()
+    ));
+    assert!(pane_b.prepare(gpu, &proj_b1, false));
+    let mut fresh_b =
+        TerminalRenderPipeline::new(gpu, (256, 128), fonts(), metrics, &proj_b1).unwrap();
+    assert!(fresh_b.prepare(gpu, &proj_b1, false));
+    assert_eq!(
+        read_draw(&device, &queue, |p| pane_b.draw(p)),
+        read_draw(&device, &queue, |p| fresh_b.draw(p))
+    );
+
+    // Single atomic font swap on SharedTerminalRenderResources updates both panes.
+    let swapped_fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        family: Some("Consolas".into()),
+        size: 20.0,
+    })
+    .unwrap();
+    let swapped_metrics = TextMetrics::from_font_metrics(swapped_fonts.font_metrics());
+    let candidate = shared.prepare_font_swap(gpu, swapped_fonts).unwrap();
+    shared.commit_font_swap(candidate);
+    assert_eq!(shared.font_revision(), 1);
+    assert_eq!(shared.scalar_atlas_side(), 512);
+
+    assert!(pane_b.prepare(gpu, &proj_b1, false));
+    assert_eq!(pane_b.metrics().cell_width, swapped_metrics.cell_width);
+    assert_eq!(pane_b.viewport().cell_width, swapped_metrics.cell_width);
+    let swapped_fonts_fresh = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        family: Some("Consolas".into()),
+        size: 20.0,
+    })
+    .unwrap();
+    let mut fresh_swapped = TerminalRenderPipeline::new(
+        gpu,
+        (256, 128),
+        swapped_fonts_fresh,
+        swapped_metrics,
+        &proj_b1,
+    )
+    .unwrap();
+    assert!(fresh_swapped.prepare(gpu, &proj_b1, false));
+    assert_eq!(
+        read_draw(&device, &queue, |p| pane_b.draw(p)),
+        read_draw(&device, &queue, |p| fresh_swapped.draw(p))
+    );
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_shared_kitty_image_cache_evicts_across_panes_and_clear_isolates_owner() {
+    use crate::graphics::{DecodedImage, ImagePlacementDescriptor, PlacementZBand};
+    use crate::render::image::{ImageLayer, SharedImageCache};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+
+    let shared_cache = Rc::new(RefCell::new(SharedImageCache::new(&device, format, 32)));
+    let mut pane_a = ImageLayer::new_shared(&device, Rc::clone(&shared_cache));
+    let mut pane_b = ImageLayer::new_shared(&device, Rc::clone(&shared_cache));
+    let viewport = RenderViewport::with_surface(10.0, 20.0, (100, 100), (100, 100));
+
+    let desc = |id: u32, col: i32| ImagePlacementDescriptor {
+        image_id: id,
+        image_revision: 1,
+        placement_id: id,
+        placement_order: u64::from(id),
+        z_index: 0,
+        z_band: PlacementZBand::AboveText,
+        row: 0,
+        col,
+        cols: 1,
+        rows: 1,
+        cell_x_offset: 0,
+        cell_y_offset: 0,
+        src_x: 0,
+        src_y: 0,
+        src_width: 2,
+        src_height: 2,
+        image_width: 2,
+        image_height: 2,
+        clip_row_start: 0,
+        clip_row_end: 5,
+        clip_col_start: 0,
+        clip_col_end: 10,
+    };
+
+    let img = Arc::new(DecodedImage {
+        width: 2,
+        height: 2,
+        rgba: vec![200; 16],
+    });
+
+    // Both panes use image_id = 1 (16 bytes each -> 32 bytes total, no ID collision).
+    pane_a.prepare(gpu, &[desc(1, 0)], &viewport, |_, _| Some(Arc::clone(&img)));
+    pane_b.prepare(gpu, &[desc(1, 1)], &viewport, |_, _| Some(Arc::clone(&img)));
+    assert_eq!(shared_cache.borrow().vram_bytes(), 32);
+    assert_eq!(shared_cache.borrow().cached_texture_count(), 2);
+
+    // Pane A uploads image_id = 2 -> evicts Pane A's image 1 (oldest LRU tick) across shared cache.
+    pane_a.prepare(gpu, &[desc(2, 2)], &viewport, |_, _| Some(Arc::clone(&img)));
+    assert_eq!(shared_cache.borrow().vram_bytes(), 32);
+    assert_eq!(shared_cache.borrow().cached_texture_count(), 2);
+
+    // Clearing Pane A drops only Pane A's texture, preserving Pane B's texture.
+    pane_a.clear();
+    assert_eq!(shared_cache.borrow().vram_bytes(), 16);
+    assert_eq!(shared_cache.borrow().cached_texture_count(), 1);
+    drop(pane_b);
+    assert_eq!(shared_cache.borrow().vram_bytes(), 0);
+    assert_eq!(shared_cache.borrow().cached_texture_count(), 0);
+}

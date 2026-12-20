@@ -48,23 +48,26 @@ fn fragmented_heart_and_zwj_replace_old_pixels_and_converge_after_erase() {
                     layer.sequences.tile_cells.contains(&0),
                     "named installed Windows fixture must produce a complete tile"
                 );
-                assert!(layer.sequences.atlas.entries.values().any(|e| e.outcome
-                    == crate::render::color_atlas::CachedOutcome::Complete(
-                        harbor_text::CompleteKind::Color
-                    )));
+                assert!(
+                    layer.with_color_atlas(|a| a.entries.values().any(|e| e.outcome
+                        == crate::render::color_atlas::CachedOutcome::Complete(
+                            harbor_text::CompleteKind::Color
+                        )))
+                );
                 assert_ne!(actual, previous, "complete source replaces prior artwork");
-                let request = layer
-                    .sequences
-                    .atlas
-                    .entries
-                    .keys()
-                    .find(|r| r.source == update.snapshot.cell(0, 0).raw_text())
-                    .unwrap();
+                let request = layer.with_color_atlas(|a| {
+                    a.entries
+                        .keys()
+                        .find(|r| r.source == update.snapshot.cell(0, 0).raw_text())
+                        .unwrap()
+                        .clone()
+                });
                 eprintln!(
                     "complete request {}: {:?}",
-                    request.source, layer.sequences.atlas.entries[request].outcome
+                    request.source,
+                    layer.with_color_atlas(|a| a.entries[&request].outcome)
                 );
-                let calls = layer.fonts.sequence_cache_stats();
+                let calls = layer.with_fonts(|f| f.sequence_cache_stats());
                 layer.prepare_with_dirty(
                     gpu,
                     &update.snapshot,
@@ -73,11 +76,11 @@ fn fragmented_heart_and_zwj_replace_old_pixels_and_converge_after_erase() {
                     None,
                 );
                 assert_eq!(
-                    layer.fonts.sequence_cache_stats().shape_calls,
+                    layer.with_fonts(|f| f.sequence_cache_stats().shape_calls),
                     calls.shape_calls
                 );
                 assert_eq!(
-                    layer.fonts.sequence_cache_stats().raster_calls,
+                    layer.with_fonts(|f| f.sequence_cache_stats().raster_calls),
                     calls.raster_calls
                 );
             }
@@ -118,19 +121,23 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
     snap.cells[0].push_suffix('\u{301}');
     // Keep the already resolved tile outcome: extending this synthetic source
     // and rerunning native shaping could legitimately select scalar fallback.
-    layer.cell_overlays.prepare(
-        gpu,
-        &snap,
-        OverlayView {
-            atlas: &layer.atlas,
-            metrics: &layer.metrics,
-            palette: &layer.palette,
-            viewport: &viewport,
-        },
-        &layer.sequences.tile_cells,
-        &[],
-        true,
-    );
+    let shared = layer.shared_for_test();
+    {
+        let state = shared.inner.borrow();
+        layer.cell_overlays.prepare(
+            gpu,
+            &snap,
+            OverlayView {
+                atlas: &state.scalar_atlas,
+                metrics: &layer.metrics,
+                palette: &layer.palette,
+                viewport: &viewport,
+            },
+            &layer.sequences.tile_cells,
+            &[],
+            true,
+        );
+    }
     layer.prepare_preedit(gpu, None, &snap, &viewport);
     assert_eq!(layer.cell_overlays.count(), 0);
     snap.cells[0].attrs.set(CellAttrs::CONCEAL);
@@ -164,10 +171,11 @@ fn preedit_paints_above_complete_tiles_at_an_overlapping_cursor() {
     // An explicit scalar overlay drawn after a sequence-only frame is the reference.
     let expected = read_draw(&device, &queue, |pass| {
         layer.sequences.draw(pass);
-        pass.set_pipeline(&layer.pipeline);
-        pass.set_bind_group(0, &layer.gpu_atlas.bind_group, &[]);
-        pass.set_vertex_buffer(0, layer.ime_overlay.buffer().slice(..));
-        pass.draw(0..layer.ime_overlay.count(), 0..1);
+        layer.draw_text_pipeline_with_buffer(
+            pass,
+            layer.ime_overlay.buffer(),
+            layer.ime_overlay.count(),
+        );
     });
     assert_eq!(actual, expected);
     assert_ne!(actual, before);

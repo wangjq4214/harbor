@@ -51,7 +51,7 @@ fn rect(verts: &[TexturedVertex], surface: (f32, f32)) -> [f32; 4] {
 }
 
 fn assert_geometry(layer: &Text, snap: &TerminalSnapshot, view: &RenderViewport) -> [f32; 4] {
-    let glyph = layer.atlas.glyph_by_char(ICON).unwrap();
+    let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char(ICON).unwrap());
     let vertices = layer.build_range_vertices(
         &DirtyRange {
             row: 0,

@@ -358,31 +358,29 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
     snap.cells[16].fg = Color::Rgb(255, 0, 0);
     mark(&mut snap, 2, 0, "\u{327}");
     let (mut layer, viewport) = text(gpu, &snap);
-    let mut requests: Vec<_> = layer.sequences.atlas.entries.keys().cloned().collect();
+    let mut requests: Vec<_> = layer.with_color_atlas(|a| a.entries.keys().cloned().collect());
     assert_eq!(requests.len(), 2);
     requests.sort_by_key(|r| r.foreground == [255, 0, 0, 255]);
-    layer.sequences = Default::default();
+    let presentation_gen = layer.with_fonts(|f| f.presentation_generation());
+    layer.with_color_atlas_mut(|a| a.clear_all());
     layer
         .sequences
-        .atlas
-        .sync(&requests, layer.fonts.presentation_generation(), |_| {
-            SequencePresentation {
-                generation: layer.fonts.presentation_generation(),
-                outcome: SequenceOutcome::Complete {
-                    kind: CompleteKind::Color,
-                    tile: PresentationTile {
-                        bounds: TileBounds {
-                            left: 0,
-                            top: 0,
-                            width: 512,
-                            height: 512,
-                        },
-                        image_formats: 0,
-                        rgba: [128, 0, 0, 128].repeat(512 * 512),
+        .sync_atlas_for_test(&requests, presentation_gen, |_| SequencePresentation {
+            generation: presentation_gen,
+            outcome: SequenceOutcome::Complete {
+                kind: CompleteKind::Color,
+                tile: PresentationTile {
+                    bounds: TileBounds {
+                        left: 0,
+                        top: 0,
+                        width: 512,
+                        height: 512,
                     },
-                    runs: vec![],
+                    image_formats: 0,
+                    rgba: [128, 0, 0, 128].repeat(512 * 512),
                 },
-            }
+                runs: vec![],
+            },
         });
     layer.invalidate_projection();
     prepare(&mut layer, gpu, &snap, &[], &viewport, None);
@@ -412,27 +410,24 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
         "suppression clears drawings without uploading unaffected rows"
     );
     let mut full = CellOverlays::default();
-    full.prepare(
-        gpu,
-        &snap,
-        OverlayView {
-            atlas: &layer.atlas,
-            metrics: &layer.metrics,
-            palette: &layer.palette,
-            viewport: &viewport,
-        },
-        &layer.sequences.tile_cells,
-        &[],
-        true,
-    );
+    layer.with_scalar_atlas(|atlas| {
+        full.prepare(
+            gpu,
+            &snap,
+            OverlayView {
+                atlas,
+                metrics: &layer.metrics,
+                palette: &layer.palette,
+                viewport: &viewport,
+            },
+            &layer.sequences.tile_cells,
+            &[],
+            true,
+        );
+    });
     let actual = read_draw(&device, &queue, |p| layer.draw(p));
     let expected = read_draw(&device, &queue, |p| {
-        p.set_pipeline(&layer.pipeline);
-        p.set_bind_group(0, &layer.gpu_atlas.bind_group, &[]);
-        p.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
-        p.draw(0..(snap.rows * snap.cols * 6) as u32, 0..1);
-        layer.sequences.draw(p);
-        full.draw(p, &layer.pipeline, &layer.gpu_atlas.bind_group);
+        layer.draw_with_custom_overlays(p, &full, (snap.rows * snap.cols * 6) as u32);
     });
     assert_pixels_equal(&actual, &expected, 1.0);
 }
