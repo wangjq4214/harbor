@@ -4,17 +4,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harbor_terminal::{
-    RenderTarget, RenderViewport, Terminal, TerminalEvent, TerminalFocusEvent, TerminalGpuAccess,
-    TerminalRenderPipeline, TerminalSize, TextMetrics,
+    DirtyRange, MouseTrackingMode, RenderTarget, RenderViewport, Terminal, TerminalEvent,
+    TerminalFocusEvent, TerminalGpuAccess, TerminalRenderPipeline, TerminalSize, TerminalSnapshot,
+    TextMetrics, implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
 };
-use harbor_widget::effects::ImeEffect;
-use harbor_widget::input::event::{FocusEvent, UiEvent};
+use harbor_widget::effects::{CursorShape, ImeEffect};
+use harbor_widget::input::event::{
+    FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerPhase, UiEvent,
+};
 use harbor_widget::input::event_ctx::EventHandled;
 use harbor_widget::scene::primitive::{
     ExternalDrawContext, ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalScheduleDemand,
     ExternalScheduleFn,
 };
-use harbor_widget::widgets::external_surface::{ExternalInputFn, ExternalSurface};
+use harbor_widget::widgets::external_surface::{
+    ExternalCursorFn, ExternalInputFn, ExternalSurface,
+};
 
 use harbor_widget::layout::{Point, Rect};
 use harbor_widget::renderer::Viewport;
@@ -183,6 +188,115 @@ enum BridgeBackend {
     },
 }
 
+/// Tracks transient link-hover feedback (pointer cursor and hover underline spans)
+/// independently of terminal screen attributes.
+#[derive(Default)]
+struct TerminalHoverState {
+    last_position: Option<(f32, f32)>,
+    ctrl_held: bool,
+    pointer_down: bool,
+    cursor: Option<CursorShape>,
+    underline_spans: Vec<DirtyRange>,
+}
+
+impl TerminalHoverState {
+    fn clear_feedback(&mut self) -> bool {
+        self.cursor = None;
+        if self.underline_spans.is_empty() {
+            false
+        } else {
+            self.underline_spans.clear();
+            true
+        }
+    }
+
+    fn clear_all(&mut self) -> bool {
+        self.last_position = None;
+        self.ctrl_held = false;
+        self.pointer_down = false;
+        self.clear_feedback()
+    }
+
+    fn set_feedback(
+        &mut self,
+        cursor: Option<CursorShape>,
+        underline_spans: Vec<DirtyRange>,
+    ) -> bool {
+        self.cursor = cursor;
+        if self.underline_spans != underline_spans {
+            self.underline_spans = underline_spans;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn evaluate_hover(
+    snapshot: &TerminalSnapshot,
+    viewport: RenderViewport,
+    input_scale: f32,
+    position: (f32, f32),
+    ctrl_held: bool,
+) -> (Option<CursorShape>, Vec<DirtyRange>) {
+    if snapshot.input_modes.mouse_tracking != MouseTrackingMode::Disabled {
+        return (None, Vec::new());
+    }
+    let Some((row, col)) = visible_cell_at_position(
+        position,
+        input_scale,
+        snapshot.rows,
+        snapshot.cols,
+        &viewport,
+    ) else {
+        return (None, Vec::new());
+    };
+    if osc8_hyperlink_at(snapshot, row, col).is_some() {
+        return (Some(CursorShape::Pointer), Vec::new());
+    }
+    if ctrl_held && let Some(matched) = implicit_url_at(snapshot, row, col) {
+        return (Some(CursorShape::Pointer), matched.spans);
+    }
+    (None, Vec::new())
+}
+
+fn evaluate_hover_for_backend(
+    backend: &BridgeBackend,
+    renderer: &Mutex<Option<TerminalRenderPipeline>>,
+    position: (f32, f32),
+    ctrl_held: bool,
+) -> (Option<CursorShape>, Vec<DirtyRange>) {
+    match backend {
+        BridgeBackend::Local { terminal, .. } => {
+            let Ok(renderer_guard) = renderer.lock() else {
+                return (None, Vec::new());
+            };
+            let Some(pipeline) = renderer_guard.as_ref() else {
+                return (None, Vec::new());
+            };
+            let viewport = pipeline.viewport();
+            let scale = pipeline.raster_scale();
+            drop(renderer_guard);
+            let Ok(term) = terminal.lock() else {
+                return (None, Vec::new());
+            };
+            let snapshot = term.screen().terminal_snapshot();
+            evaluate_hover(&snapshot, viewport, scale, position, ctrl_held)
+        }
+        BridgeBackend::Remote { handle, .. } => {
+            let Ok(state) = handle.state.lock() else {
+                return (None, Vec::new());
+            };
+            let (Some((_, proj, _)), Some((viewport, scale))) =
+                (state.projection.as_ref(), state.last_viewport)
+            else {
+                return (None, Vec::new());
+            };
+            evaluate_hover(&proj.snapshot, viewport, scale, position, ctrl_held)
+        }
+    }
+}
+
 /// Component that owns the widget draw id and embeds a shared [`Terminal`] or remote projection via [`ExternalSurface`].
 #[derive(Clone)]
 pub struct TerminalWidgetBridge {
@@ -198,6 +312,8 @@ pub struct TerminalWidgetBridge {
     ime: Arc<ExternalImeFn>,
     on_input: Arc<ExternalInputFn>,
     on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn>,
+    cursor: Arc<ExternalCursorFn>,
+    hover: Arc<Mutex<TerminalHoverState>>,
     renderer: Arc<Mutex<Option<TerminalRenderPipeline>>>,
 }
 
@@ -304,6 +420,7 @@ impl TerminalWidgetBridge {
         gate_active: Arc<AtomicBool>,
     ) -> Self {
         let retired = Arc::new(AtomicBool::new(false));
+        let hover = Arc::new(Mutex::new(TerminalHoverState::default()));
         #[cfg(any(test, feature = "test-support"))]
         let activity: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
         #[cfg(any(test, feature = "test-support"))]
@@ -314,6 +431,7 @@ impl TerminalWidgetBridge {
         let draw_retired = Arc::clone(&retired);
         let draw_backend = backend.clone();
         let draw_renderer = renderer.clone();
+        let draw_hover = Arc::clone(&hover);
         // ExternalDrawFn is UI-thread local; both resources have this tab's lifetime.
         #[allow(clippy::arc_with_non_send_sync)]
         let handler: Arc<ExternalDrawFn<'static>> =
@@ -331,6 +449,10 @@ impl TerminalWidgetBridge {
                         // Headless bridges and inactive-tab bridges have no GPU pipeline attached.
                         return;
                     };
+                    let hover_underline = draw_hover
+                        .lock()
+                        .map(|h| h.underline_spans.clone())
+                        .unwrap_or_default();
                     let gpu = TerminalGpuAccess::new(
                         external_gpu.device(),
                         external_gpu.queue(),
@@ -344,6 +466,7 @@ impl TerminalWidgetBridge {
                         } => draw_local_projection(
                             terminal,
                             decorations,
+                            &hover_underline,
                             renderer,
                             gpu,
                             target,
@@ -357,6 +480,7 @@ impl TerminalWidgetBridge {
                             ..
                         } => draw_remote_projection(
                             handle,
+                            &hover_underline,
                             on_ack.as_ref(),
                             on_request_sync.as_ref(),
                             renderer,
@@ -433,6 +557,8 @@ impl TerminalWidgetBridge {
 
         let input_retired = Arc::clone(&retired);
         let input_backend = backend.clone();
+        let input_hover = Arc::clone(&hover);
+        let input_renderer = Arc::clone(&renderer);
         #[allow(clippy::arc_with_non_send_sync)]
         let on_input: Arc<ExternalInputFn> = Arc::new(move |event, ctx| {
             if input_retired.load(Ordering::Acquire)
@@ -440,9 +566,148 @@ impl TerminalWidgetBridge {
             {
                 return EventHandled::Handled;
             }
+            if let UiEvent::PointerBoundary(boundary) = event {
+                if boundary.kind == PointerBoundaryKind::Leave {
+                    let underline_changed = input_hover.lock().is_ok_and(|mut h| {
+                        h.last_position = None;
+                        h.pointer_down = false;
+                        h.clear_feedback()
+                    });
+                    if underline_changed {
+                        if let BridgeBackend::Remote { handle, .. } = &input_backend {
+                            handle.mark_dirty();
+                        }
+                        ctx.invalidate_paint();
+                    }
+                }
+                return EventHandled::Handled;
+            }
+
+            let hover_underline_changed = match event {
+                UiEvent::Pointer(p) => {
+                    let Ok(mut h) = input_hover.lock() else {
+                        return EventHandled::Ignored;
+                    };
+                    h.ctrl_held = p.modifiers.ctrl;
+                    match p.phase {
+                        PointerPhase::Down => {
+                            h.pointer_down = true;
+                            h.last_position = Some((p.position.x, p.position.y));
+                            h.clear_feedback()
+                        }
+                        PointerPhase::Cancel => {
+                            h.pointer_down = false;
+                            h.clear_feedback()
+                        }
+                        PointerPhase::Up => {
+                            h.pointer_down = false;
+                            h.last_position = Some((p.position.x, p.position.y));
+                            let ctrl = h.ctrl_held;
+                            drop(h);
+                            let (cursor, spans) = evaluate_hover_for_backend(
+                                &input_backend,
+                                &input_renderer,
+                                (p.position.x, p.position.y),
+                                ctrl,
+                            );
+                            input_hover
+                                .lock()
+                                .is_ok_and(|mut h| h.set_feedback(cursor, spans))
+                        }
+                        PointerPhase::Move => {
+                            h.last_position = Some((p.position.x, p.position.y));
+                            if h.pointer_down {
+                                h.clear_feedback()
+                            } else {
+                                let ctrl = h.ctrl_held;
+                                drop(h);
+                                let (cursor, spans) = evaluate_hover_for_backend(
+                                    &input_backend,
+                                    &input_renderer,
+                                    (p.position.x, p.position.y),
+                                    ctrl,
+                                );
+                                input_hover
+                                    .lock()
+                                    .is_ok_and(|mut h| h.set_feedback(cursor, spans))
+                            }
+                        }
+                        PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
+                            h.clear_feedback()
+                        }
+                    }
+                }
+                UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) => {
+                    let is_ctrl_key = matches!(key, Key::ControlLeft | Key::ControlRight);
+                    let next_ctrl = modifiers.ctrl || is_ctrl_key;
+                    let Ok(mut h) = input_hover.lock() else {
+                        return EventHandled::Ignored;
+                    };
+                    if h.ctrl_held != next_ctrl || is_ctrl_key {
+                        h.ctrl_held = next_ctrl;
+                        if !h.pointer_down
+                            && let Some(pos) = h.last_position
+                        {
+                            drop(h);
+                            let (cursor, spans) = evaluate_hover_for_backend(
+                                &input_backend,
+                                &input_renderer,
+                                pos,
+                                next_ctrl,
+                            );
+                            input_hover
+                                .lock()
+                                .is_ok_and(|mut h| h.set_feedback(cursor, spans))
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers, .. }) => {
+                    let is_ctrl_key = matches!(key, Key::ControlLeft | Key::ControlRight);
+                    let next_ctrl = if is_ctrl_key { false } else { modifiers.ctrl };
+                    let Ok(mut h) = input_hover.lock() else {
+                        return EventHandled::Ignored;
+                    };
+                    if h.ctrl_held != next_ctrl || is_ctrl_key {
+                        h.ctrl_held = next_ctrl;
+                        if !h.pointer_down
+                            && let Some(pos) = h.last_position
+                        {
+                            drop(h);
+                            let (cursor, spans) = evaluate_hover_for_backend(
+                                &input_backend,
+                                &input_renderer,
+                                pos,
+                                next_ctrl,
+                            );
+                            input_hover
+                                .lock()
+                                .is_ok_and(|mut h| h.set_feedback(cursor, spans))
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                UiEvent::Focus(FocusEvent::Lost) => {
+                    input_hover.lock().is_ok_and(|mut h| h.clear_all())
+                }
+                _ => false,
+            };
+
             let wheel = is_terminal_wheel(event);
             let key_wakes = wakes_redraw_for_routed_input(event);
             let Some(mapped) = terminal_event_from_ui_event(event.clone()) else {
+                if hover_underline_changed {
+                    if let BridgeBackend::Remote { handle, .. } = &input_backend {
+                        handle.mark_dirty();
+                    }
+                    ctx.invalidate_paint();
+                }
                 return EventHandled::Ignored;
             };
 
@@ -467,16 +732,35 @@ impl TerminalWidgetBridge {
                     key_wakes || blink_redraw
                 }
             };
-            if invalidate {
+            if invalidate || hover_underline_changed {
+                if hover_underline_changed
+                    && let BridgeBackend::Remote { handle, .. } = &input_backend
+                {
+                    handle.mark_dirty();
+                }
                 ctx.invalidate_paint();
             }
             EventHandled::Handled
         });
 
+        let cursor_hover = Arc::clone(&hover);
+        let cursor_retired = Arc::clone(&retired);
+        #[allow(clippy::arc_with_non_send_sync)]
+        let cursor: Arc<ExternalCursorFn> = Arc::new(move || {
+            if cursor_retired.load(Ordering::Acquire) {
+                return None;
+            }
+            cursor_hover.lock().ok().and_then(|h| h.cursor)
+        });
+
         let unmount_backend = backend.clone();
+        let unmount_hover = Arc::clone(&hover);
         #[allow(clippy::arc_with_non_send_sync)]
         let on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn> =
             Arc::new(move || {
+                if let Ok(mut h) = unmount_hover.lock() {
+                    h.clear_all();
+                }
                 let lost = TerminalEvent::Focus(TerminalFocusEvent::Lost);
                 match &unmount_backend {
                     BridgeBackend::Local { terminal, .. } => {
@@ -506,6 +790,8 @@ impl TerminalWidgetBridge {
             ime,
             on_input,
             on_unmount,
+            cursor,
+            hover,
             renderer,
         }
     }
@@ -565,6 +851,9 @@ impl TerminalWidgetBridge {
     /// Revokes all retained callbacks; unmount alone deliberately does not do this.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
+        if let Ok(mut h) = self.hover.lock() {
+            h.clear_all();
+        }
         self.set_decorations(Vec::new());
         if let BridgeBackend::Remote { handle, .. } = &self.backend {
             handle.clear_images();
@@ -638,6 +927,7 @@ pub fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
         .ime_with(Arc::clone(&bridge.ime))
         .on_input(Arc::clone(&bridge.on_input))
         .on_unmount(Arc::clone(&bridge.on_unmount))
+        .cursor_with(Arc::clone(&bridge.cursor))
 }
 
 /// Attach product focus intent without making the generic surface interpret pane IDs.

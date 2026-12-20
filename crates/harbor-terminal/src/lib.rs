@@ -16,6 +16,7 @@ mod damage;
 #[path = "terminal/engine_tests.rs"]
 mod engine_tests;
 pub mod graphics;
+mod implicit_link;
 mod input;
 pub use configuration::{
     ConfigurationResize, ResizeGroupError, resize_configuration_group,
@@ -48,6 +49,9 @@ pub use cursor_blink::CursorBlinkState;
 pub use harbor_config::Color;
 use harbor_pty::PtyEndpoints;
 pub use harbor_text::{AtlasGlyph, FontBook, TextMetrics, load_system_fonts, load_system_ui_fonts};
+pub use implicit_link::{
+    ImplicitUrlMatch, implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
+};
 use io::TerminalIo;
 pub use layout::RenderViewport;
 pub use model::should_confirm_multiline;

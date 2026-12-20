@@ -25,6 +25,53 @@ fn unmount_keeps_session_but_retirement_revokes_retained_callbacks() {
     assert!((bridge.ime)(bridge.draw_id(), &context).is_none());
 }
 
+#[test]
+fn evaluate_hover_handles_osc8_ctrl_url_plain_hover_and_vt_mouse_reporting() {
+    let mut terminal = Terminal::new_headless(2, 30);
+    terminal.put_str("https://example.test");
+    let snap = terminal.screen().terminal_snapshot();
+    let viewport = RenderViewport::with_padding(10.0, 20.0, 0.0);
+
+    // Plain hover over bare URL produces no cursor or underline.
+    assert_eq!(
+        evaluate_hover(&snap, viewport, 1.0, (15.0, 5.0), false),
+        (None, Vec::new())
+    );
+    // Ctrl+hover over bare URL produces pointer cursor and underline span.
+    let (cursor, spans) = evaluate_hover(&snap, viewport, 1.0, (15.0, 5.0), true);
+    assert_eq!(cursor, Some(CursorShape::Pointer));
+    assert_eq!(
+        spans,
+        vec![DirtyRange {
+            row: 0,
+            start_col: 0,
+            end_col: 20,
+        }]
+    );
+
+    // OSC 8 hyperlink shows pointer cursor even without Ctrl, without duplicate hover underline.
+    let mut osc8_term = Terminal::new_headless(2, 30);
+    osc8_term.put_str("\x1b]8;;https://override.test\x07https://example.test\x1b]8;;\x07");
+    let osc8_snap = osc8_term.screen().terminal_snapshot();
+    assert_eq!(
+        evaluate_hover(&osc8_snap, viewport, 1.0, (15.0, 5.0), false),
+        (Some(CursorShape::Pointer), Vec::new())
+    );
+    assert_eq!(
+        evaluate_hover(&osc8_snap, viewport, 1.0, (15.0, 5.0), true),
+        (Some(CursorShape::Pointer), Vec::new())
+    );
+
+    // VT mouse reporting suppresses hover feedback.
+    let mut vt_term = Terminal::new_headless(2, 30);
+    vt_term.put_str("\x1b[?1000hhttps://example.test");
+    let vt_snap = vt_term.screen().terminal_snapshot();
+    assert_eq!(
+        evaluate_hover(&vt_snap, viewport, 1.0, (15.0, 5.0), true),
+        (None, Vec::new())
+    );
+}
+
 use super::*;
 use harbor_terminal::{
     Preedit, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,

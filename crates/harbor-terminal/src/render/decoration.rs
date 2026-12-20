@@ -97,11 +97,22 @@ impl<'a> DecorationCell<'a> {
     }
 }
 
+#[cfg(test)]
 fn effective_underline(
     cell: &crate::Cell,
     snap: &TerminalSnapshot,
     row: usize,
     col: usize,
+) -> UnderlineStyle {
+    effective_underline_with_hover(cell, snap, row, col, false)
+}
+
+fn effective_underline_with_hover(
+    cell: &crate::Cell,
+    snap: &TerminalSnapshot,
+    row: usize,
+    col: usize,
+    hovered: bool,
 ) -> UnderlineStyle {
     if cell.attrs.contains(CellAttrs::CONCEAL) {
         return UnderlineStyle::Off;
@@ -109,6 +120,9 @@ fn effective_underline(
     let explicit = cell.attrs.underline_style();
     if explicit != UnderlineStyle::Off {
         return explicit;
+    }
+    if hovered {
+        return UnderlineStyle::Single;
     }
     // A continuation has a space scalar but belongs to its non-space wide lead.
     let non_space =
@@ -142,9 +156,25 @@ fn underline_cell_vertices_with_selection(
     col: usize,
     selected: bool,
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
+    underline_cell_vertices_with_selection_and_hover(
+        metrics, snap, viewport, palette, row, col, selected, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn underline_cell_vertices_with_selection_and_hover(
+    metrics: &TextMetrics,
+    snap: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
+    hovered: bool,
+) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
     let mut out = [ColoredVertex::default(); UNDERLINE_VERTICES_PER_CELL];
     let cell = snap.cell(row, col);
-    let style = effective_underline(cell, snap, row, col);
+    let style = effective_underline_with_hover(cell, snap, row, col, hovered);
     if style == UnderlineStyle::Off {
         return out;
     }
@@ -413,6 +443,7 @@ pub struct Decoration {
     metrics: TextMetrics,
     palette: Palette,
     selection: Option<VisibleSelection>,
+    hover_underline: Vec<DirtyRange>,
     dirty: bool,
     // Retain a valid projection through invalidation, but not a rejected preparation.
     viewport: Option<RenderViewport>,
@@ -458,6 +489,7 @@ impl Decoration {
             metrics,
             palette,
             selection: None,
+            hover_underline: Vec::new(),
             dirty: true,
             viewport: None,
         };
@@ -483,6 +515,14 @@ impl Decoration {
         self.selection = selection;
     }
 
+    pub(super) fn set_hover_underline(&mut self, ranges: &[DirtyRange]) {
+        if self.hover_underline != ranges {
+            self.hover_underline.clear();
+            self.hover_underline.extend_from_slice(ranges);
+            self.dirty = true;
+        }
+    }
+
     pub fn prepare_with_dirty(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
@@ -504,25 +544,25 @@ impl Decoration {
             || dirty_ranges
                 .iter()
                 .any(|r| r.row >= snap.rows || r.start_col > r.end_col || r.end_col > snap.cols);
+        let hover_underline = &self.hover_underline;
+        let selection = self.selection;
+        let metrics = &self.metrics;
+        let palette = &self.palette;
         self.underline
             .prepare(gpu, snap.rows, dirty_ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
-                    if effective_underline(snap.cell(row, col), snap, row, col)
+                    let hovered = hover_underline
+                        .iter()
+                        .any(|r| r.row == row && col >= r.start_col && col < r.end_col);
+                    if effective_underline_with_hover(snap.cell(row, col), snap, row, col, hovered)
                         != UnderlineStyle::Off
                     {
-                        let selected = self
-                            .selection
-                            .is_some_and(|selection| selection.contains(row, col));
+                        let selected =
+                            selection.is_some_and(|selection| selection.contains(row, col));
                         gpu::ColoredRows::append(
                             vertices,
-                            &underline_cell_vertices_with_selection(
-                                &self.metrics,
-                                snap,
-                                viewport,
-                                &self.palette,
-                                row,
-                                col,
-                                selected,
+                            &underline_cell_vertices_with_selection_and_hover(
+                                metrics, snap, viewport, palette, row, col, selected, hovered,
                             ),
                         );
                     }
@@ -722,5 +762,41 @@ mod tests {
 
         assert_eq!(underline[0].color, expected);
         assert_eq!(strikethrough[0].color, expected);
+    }
+
+    #[test]
+    fn hover_underline_emits_single_underline_unless_concealed_or_explicitly_styled() {
+        let mut terminal = Terminal::new_headless(1, 3);
+        terminal.put_str("a\x1b[8mb\x1b[28m\x1b[4:3mc");
+        let snap = terminal.screen().terminal_snapshot();
+        let metrics = test_metrics();
+        let viewport = test_viewport();
+        let palette = Palette::default();
+
+        // Plain cell: Off without hover, Single with hover.
+        assert_eq!(
+            effective_underline_with_hover(snap.cell(0, 0), &snap, 0, 0, false),
+            UnderlineStyle::Off
+        );
+        assert_eq!(
+            effective_underline_with_hover(snap.cell(0, 0), &snap, 0, 0, true),
+            UnderlineStyle::Single
+        );
+        let hovered_verts = underline_cell_vertices_with_selection_and_hover(
+            &metrics, &snap, &viewport, &palette, 0, 0, false, true,
+        );
+        assert_ne!(hovered_verts[0].position, [0.0, 0.0]);
+        assert_eq!(hovered_verts[6].position, [0.0, 0.0]);
+
+        // Concealed cell remains suppressed even on hover.
+        assert_eq!(
+            effective_underline_with_hover(snap.cell(0, 1), &snap, 0, 1, true),
+            UnderlineStyle::Off
+        );
+        // Explicit SGR underline style is preserved.
+        assert_eq!(
+            effective_underline_with_hover(snap.cell(0, 2), &snap, 0, 2, true),
+            UnderlineStyle::Curly
+        );
     }
 }

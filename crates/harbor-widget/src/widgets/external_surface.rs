@@ -42,6 +42,9 @@ pub type ExternalInputFn = dyn Fn(&UiEvent, &mut EventCtx) -> EventHandled;
 /// Callback invoked when an external-paint leaf leaves the mounted tree.
 pub type ExternalUnmountFn = dyn Fn();
 
+/// Callback returning the dynamic pointer cursor shape for an external-paint leaf.
+pub type ExternalCursorFn = dyn Fn() -> Option<crate::effects::CursorShape>;
+
 /// A focusable widget that delegates painting to an externally-owned
 /// renderer identified by [`ExternalDrawId`].
 ///
@@ -56,6 +59,7 @@ pub struct ExternalSurface {
     ime: Option<Arc<crate::scene::primitive::ExternalImeFn>>,
     on_input: Option<Arc<ExternalInputFn>>,
     on_unmount: Option<Arc<ExternalUnmountFn>>,
+    cursor: Option<Arc<ExternalCursorFn>>,
     child: Option<View>,
 }
 
@@ -68,6 +72,7 @@ impl ExternalSurface {
             schedule: None,
             on_input: None,
             on_unmount: None,
+            cursor: None,
             child: None,
         }
     }
@@ -105,6 +110,12 @@ impl ExternalSurface {
     /// deferred external drain.
     pub fn on_input(mut self, on_input: Arc<ExternalInputFn>) -> Self {
         self.on_input = Some(on_input);
+        self
+    }
+
+    /// Sets a dynamic pointer-cursor provider queried while hovered.
+    pub fn cursor_with(mut self, cursor: Arc<ExternalCursorFn>) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -207,6 +218,14 @@ impl AnyView for ExternalSurface {
         if let Some(on_unmount) = &self.on_unmount {
             on_unmount();
         }
+    }
+
+    fn pointer_cursor(&self) -> Option<crate::effects::CursorShape> {
+        self.cursor.as_ref().and_then(|cursor| cursor())
+    }
+
+    fn accepts_pointer_boundaries(&self) -> bool {
+        self.cursor.is_some()
     }
 }
 
@@ -496,5 +515,111 @@ mod tests {
 
         // Assert
         assert_eq!(result, EventHandled::Ignored);
+    }
+
+    #[test]
+    fn dynamic_cursor_updates_on_move_modifier_and_leave() {
+        use crate::effects::{CursorEffect, CursorShape};
+        use crate::input::event::PointerEvent;
+        use crate::input::event::{PointerBoundaryEvent, PointerBoundaryKind, PointerButton};
+        use crate::renderer::Viewport;
+        use crate::runtime::Runtime;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Instant;
+
+        let cursor = Rc::new(Cell::new(None::<CursorShape>));
+        let cursor_for_input = Rc::clone(&cursor);
+        let cursor_for_query = Rc::clone(&cursor);
+        #[allow(clippy::arc_with_non_send_sync)]
+        let surface = ExternalSurface::new(9)
+            .on_input(Arc::new(move |event, _ctx| {
+                match event {
+                    UiEvent::Pointer(p) if p.phase == PointerPhase::Move => {
+                        cursor_for_input.set(p.modifiers.ctrl.then_some(CursorShape::Pointer));
+                    }
+                    UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                        key: Key::ControlLeft,
+                        ..
+                    }) => {
+                        cursor_for_input.set(Some(CursorShape::Pointer));
+                    }
+                    UiEvent::Keyboard(KeyboardEvent::KeyUp {
+                        key: Key::ControlLeft,
+                        ..
+                    }) => {
+                        cursor_for_input.set(None);
+                    }
+                    UiEvent::PointerBoundary(b) if b.kind == PointerBoundaryKind::Leave => {
+                        cursor_for_input.set(None);
+                    }
+                    _ => {}
+                }
+                EventHandled::Handled
+            }))
+            .cursor_with(Arc::new(move || cursor_for_query.get()));
+
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(200, 100, 1.0));
+        runtime.set_root(surface);
+        runtime.update(Instant::now());
+
+        // Plain move -> no cursor change.
+        let fx = runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(10.0, 10.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(fx.cursor, None);
+
+        // Ctrl+move -> Pointer cursor on the same turn.
+        let mut ctrl_move = PointerEvent::new(
+            Point::new(12.0, 10.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        );
+        ctrl_move.modifiers.ctrl = true;
+        let fx = runtime.dispatch(UiEvent::Pointer(ctrl_move));
+        assert_eq!(fx.cursor, Some(CursorEffect::Set(CursorShape::Pointer)));
+
+        // Pointer leave -> Reset.
+        let fx = runtime.dispatch(UiEvent::PointerBoundary(PointerBoundaryEvent {
+            pointer_id: 1,
+            position: None,
+            kind: PointerBoundaryKind::Leave,
+        }));
+        assert_eq!(fx.cursor, Some(CursorEffect::Reset));
+
+        // Focus + Ctrl KeyDown -> Pointer, KeyUp -> Reset.
+        let _ = runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(10.0, 10.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        let _ = runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(10.0, 10.0),
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )));
+        let _ = runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(10.0, 10.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        let fx = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+            Key::ControlLeft,
+            Modifiers::default(),
+        )));
+        assert_eq!(fx.cursor, Some(CursorEffect::Set(CursorShape::Pointer)));
+        let fx = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+            Key::ControlLeft,
+            Modifiers::default(),
+        )));
+        assert_eq!(fx.cursor, Some(CursorEffect::Reset));
     }
 }

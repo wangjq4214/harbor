@@ -13,12 +13,13 @@ Treat every output byte as untrusted, including output from local files, build t
 | Title OSC `0/1/2` | Validated title/reset event | Treat as untrusted display metadata; do not make it an identity/security indicator or execute it. |
 | OSC `7` | Validated working-directory URI metadata | Do not chdir, read files, access the network or map a remote hostname to local authority automatically. |
 | OSC `8` | Bounded cell-linked URI attribute; pointer interaction can request activation | Require the intended user action and current session/target; validate scheme/path policy at execution. Parsing, hover and rendering must not fetch/open targets. |
+| Implicit `http://`/`https://` URLs | Visible-viewport-only detection (including visible soft-wrapped rows); Ctrl+hover underline/pointer cursor and Ctrl+Click activation; explicit OSC 8 takes precedence | Same host URI/path validation and execution boundary as OSC 8; never scan full scrollback history. |
 | OSC `52` | Typed, bounded clipboard write candidate | Authorize the originating live session and current foreground context, then use an explicit host clipboard effect. |
 | OSC `133` | Prompt/command lifecycle markers and optional exit-code metadata | Do not execute commands, inject input or treat the markers as authenticated shell identity. |
 | Read-model `ActionTarget` | Neutral navigation/URI/file data | Validate content plus session/query lifetime, then independently authorize any action. |
 | Paste/input | Mode-aware input encoding | Obtain clipboard text/user consent at the host boundary and apply paste policy before delivery. Bracketed paste is framing, not a shell-execution sandbox. |
 
-The terminal's safe hyperlink activation path accepts http/https/mailto/file schemes; that allowlist alone does not make a URI safe. A `file:` link can refer to a remote or sensitive location, and a displayed label need not equal its target. Use structured OS-opening APIs, not string interpolation into a shell command. Custom hosts may choose a stricter policy or disable activation entirely.
+The terminal's safe hyperlink activation path accepts `http`/`https`/`mailto`/`file` schemes; Harbor's Windows host additionally enforces a local-only `file:` policy rejecting remote authorities (e.g. `file://remotehost/...`), UNC paths (`\\server\share`), `file:////server/share`, `file:///\\server\share`, percent-encoded leading backslashes (`%5c`), and control characters before invoking `ShellExecuteW`. That allowlist alone does not make a URI safe, and a displayed label need not equal its target. Use structured OS-opening APIs, not string interpolation into a shell command. Custom hosts may choose a stricter policy or disable activation entirely.
 
 SGR conceal hides presentation, **not** retained text, selection copy or search. Never use it to redact secrets. Snapshots, read pages, URI metadata and host logs can contain sensitive source data even when the visible glyphs are hidden.
 
