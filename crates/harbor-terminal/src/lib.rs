@@ -306,6 +306,11 @@ impl Terminal {
     pub fn blink_visible_at(&self, now: Instant) -> bool {
         !self.focused || self.blink.phase_visible(now)
     }
+
+    /// Whether this terminal currently holds input focus.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
     /// Whether retained projection or logical pointer mapping needs a live frame.
     /// A scale-only DPI change keeps physical geometry but changes input coordinates.
     pub fn retained_geometry_changed(

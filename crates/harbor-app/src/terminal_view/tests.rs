@@ -1631,9 +1631,18 @@ fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
         Arc::new(|| {}),
     );
     handle.apply_projection(1, steady_update.projection().clone(), true);
+    handle.mark_presented_for_test(1, now);
     let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
     let _ = (bridge.on_input)(&UiEvent::Focus(FocusEvent::Gained), &mut ctx);
-    assert_eq!((bridge.schedule)(43.into(), now).deadline, None);
+    let focused_demand = (bridge.schedule)(43.into(), now);
+    assert!(focused_demand.redraw_now);
+    assert_eq!(focused_demand.deadline, None);
+    handle.mark_presented_for_test(1, now);
+    assert!(!(bridge.schedule)(43.into(), now).redraw_now);
+    let _ = (bridge.on_input)(&UiEvent::Focus(FocusEvent::Lost), &mut ctx);
+    let lost_demand = (bridge.schedule)(43.into(), now);
+    assert!(lost_demand.redraw_now);
+    assert_eq!(lost_demand.deadline, None);
 
     let mut hidden_term = Terminal::new_headless(4, 12);
     hidden_term.put_bytes(b"\x1b[?25l");

@@ -50,12 +50,13 @@ fn prepare_projection_and_images(
     grid_changed: bool,
     projection: &TerminalProjection,
     blink_visible: bool,
+    focused: bool,
     err_message: &str,
     has_image: impl FnMut(u32, u64) -> bool,
     fetch_image: impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
 ) -> bool {
     if !renderer.sync_viewport(viewport, grid_changed)
-        || !renderer.prepare(gpu, projection, blink_visible)
+        || !renderer.prepare_with_focus(gpu, projection, blink_visible, focused)
     {
         tracing::warn!("{err_message}");
         return false;
@@ -113,6 +114,7 @@ pub(super) fn draw_local_projection<'pass>(
             grid_changed || projection_grid_changed,
             &update,
             term.blink_visible_at(now),
+            term.is_focused(),
             "terminal projection preparation rejected; update retained",
             |id, _rev| term.image_data(id).is_some(),
             |id, _rev| term.image_data(id),
@@ -173,12 +175,14 @@ pub(super) fn draw_remote_projection<'pass>(
         });
     let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
     let blink_changed = state.last_blink_visible != Some(blink_visible);
+    let focused_changed = state.last_focused != Some(state.focused);
     let update_changed = state.last_prepared_update_id != Some(update_id);
     let needs_prepare = mode == ExternalDrawMode::Live
         || update_changed
         || grid_changed
         || viewport_changed
         || blink_changed
+        || focused_changed
         || state.dirty;
 
     let prepared_update_id = if needs_prepare {
@@ -189,6 +193,7 @@ pub(super) fn draw_remote_projection<'pass>(
             grid_changed,
             projection,
             blink_visible,
+            state.focused,
             "remote terminal projection preparation rejected",
             |id, rev| {
                 state
@@ -209,6 +214,7 @@ pub(super) fn draw_remote_projection<'pass>(
         state.last_prepared_update_id = Some(update_id);
         state.last_viewport = Some((viewport, target.scale_factor));
         state.last_blink_visible = Some(blink_visible);
+        state.last_focused = Some(state.focused);
         state.blink.take_pending_redraw();
         state.dirty = false;
         update_changed.then_some(update_id)

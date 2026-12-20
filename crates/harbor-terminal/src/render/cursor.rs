@@ -22,8 +22,9 @@ fn should_render_cursor(
     snap: &TerminalSnapshot,
     blink_visible: bool,
     preedit_active: bool,
+    focused: bool,
 ) -> bool {
-    !preedit_active && snap.cursor_visible && (!snap.cursor_blink || blink_visible)
+    focused && !preedit_active && snap.cursor_visible && (!snap.cursor_blink || blink_visible)
 }
 
 /// Concrete GPU cursor projection; blink timing belongs to the engine.
@@ -88,12 +89,24 @@ impl Cursor {
         preedit_active: bool,
         blink_visible: bool,
     ) {
+        self.prepare_with_focus(gpu, snap, viewport, preedit_active, blink_visible, true);
+    }
+
+    pub fn prepare_with_focus(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: Option<&TerminalSnapshot>,
+        viewport: &RenderViewport,
+        preedit_active: bool,
+        blink_visible: bool,
+        focused: bool,
+    ) {
         let Some(snap) = snap else {
             self.last_cursor = None;
             return;
         };
 
-        let visible = should_render_cursor(snap, blink_visible, preedit_active);
+        let visible = should_render_cursor(snap, blink_visible, preedit_active, focused);
         let state = LastCursorState {
             x: snap.cursor_x,
             y: snap.cursor_y,
@@ -203,21 +216,84 @@ mod tests {
     #[test]
     fn preedit_and_dectcem_control_rendered_cursor_visibility() {
         let mut terminal = Terminal::new_headless(3, 3);
-        assert!(should_render_cursor(&terminal.snapshot(), true, false));
-        assert!(!should_render_cursor(&terminal.snapshot(), false, false));
-        assert!(!should_render_cursor(&terminal.snapshot(), true, true));
-        assert!(!should_render_cursor(&terminal.snapshot(), false, true));
+        assert!(should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            false,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            false,
+            false,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            true,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            false,
+            true,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            false,
+            false
+        ));
 
         terminal.put_bytes(b"\x1b[2 q");
-        assert!(should_render_cursor(&terminal.snapshot(), false, false));
-        assert!(!should_render_cursor(&terminal.snapshot(), false, true));
+        assert!(should_render_cursor(
+            &terminal.snapshot(),
+            false,
+            false,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            false,
+            true,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            false,
+            false
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            false,
+            false,
+            false
+        ));
 
         terminal.put_bytes(b"\x1b[?25l");
-        assert!(!should_render_cursor(&terminal.snapshot(), true, false));
-        assert!(!should_render_cursor(&terminal.snapshot(), true, true));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            false,
+            true
+        ));
+        assert!(!should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            true,
+            true
+        ));
 
         terminal.put_bytes(b"\x1b[?25h");
-        assert!(should_render_cursor(&terminal.snapshot(), true, false));
+        assert!(should_render_cursor(
+            &terminal.snapshot(),
+            true,
+            false,
+            true
+        ));
     }
 
     #[test]
@@ -303,11 +379,24 @@ mod tests {
         let snap = terminal.snapshot();
 
         // Act + Assert — blinking visible phase
-        assert!(should_render_cursor(&snap, blink.phase_visible(t0), false));
+        assert!(should_render_cursor(
+            &snap,
+            blink.phase_visible(t0),
+            false,
+            true
+        ));
         // blinking hidden phase
         assert!(!should_render_cursor(
             &snap,
             blink.phase_visible(hidden_at),
+            false,
+            true
+        ));
+        // unfocused hides even in visible phase
+        assert!(!should_render_cursor(
+            &snap,
+            blink.phase_visible(t0),
+            false,
             false
         ));
         terminal.put_bytes(b"\x1b[2 q"); // steady: draw even when phase would be hidden
@@ -315,6 +404,14 @@ mod tests {
         assert!(should_render_cursor(
             &steady,
             blink.phase_visible(hidden_at),
+            false,
+            true
+        ));
+        // unfocused hides steady cursors as well
+        assert!(!should_render_cursor(
+            &steady,
+            blink.phase_visible(hidden_at),
+            false,
             false
         ));
     }

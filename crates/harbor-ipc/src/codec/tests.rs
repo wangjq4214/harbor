@@ -265,6 +265,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             ratio: 0.35,
         }),
         ClientMessage::PaneAction(PaneActionDto::ToggleBroadcastInput),
+        ClientMessage::PaneAction(PaneActionDto::Focus(PaneIdDto(1))),
         ClientMessage::LaunchProfile {
             profile_id: "dev".to_owned(),
             in_new_tab: true,
@@ -482,7 +483,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 10);
+    assert_eq!(crate::PROTOCOL_VERSION, 11);
 
     for status in [
         CommandStatusDto::Running,

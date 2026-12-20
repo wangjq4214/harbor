@@ -1002,6 +1002,7 @@ impl_enum_codec!(PaneActionDto, "PaneActionDto" {
     7 => ResizeDirection(PaneDirectionDto),
     8 => SetSplitRatio { path: Vec<SplitBranchDto>, ratio: f32 },
     9 => ToggleBroadcastInput,
+    10 => Focus(PaneIdDto),
 });
 
 impl_enum_codec!(ScrollActionDto, "ScrollActionDto" {

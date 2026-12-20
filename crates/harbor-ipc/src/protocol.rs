@@ -638,6 +638,7 @@ pub enum PaneActionDto {
         ratio: f32,
     },
     ToggleBroadcastInput,
+    Focus(PaneIdDto),
 }
 
 /// Scrollback commands sent by the frontend.

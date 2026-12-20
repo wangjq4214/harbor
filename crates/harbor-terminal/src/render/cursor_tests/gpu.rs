@@ -370,6 +370,21 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
         snap.cursor_x = 1;
         cursor.prepare(gpu, Some(&snap), &view, false, false);
         assert_eq!(cursor_pixels(&device, &queue, &cursor), visible);
+
+        // Unfocused panes hide both blinking and steady cursors and reappear on refocus.
+        snap.cursor_blink = true;
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, true, false);
+        assert_blank(&cursor_pixels(&device, &queue, &cursor));
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, true, true);
+        assert_eq!(cursor_pixels(&device, &queue, &cursor), visible);
+
+        snap.cursor_blink = false;
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, true, false);
+        assert_blank(&cursor_pixels(&device, &queue, &cursor));
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, false, false);
+        assert_blank(&cursor_pixels(&device, &queue, &cursor));
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, false, true);
+        assert_eq!(cursor_pixels(&device, &queue, &cursor), visible);
     }
 
     #[test]
