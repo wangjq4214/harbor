@@ -41,6 +41,6 @@ Host（宿主层）: 窗口、剪贴板、IME、渲染表面、调度、呈现
 
 ## 安装与导览
 
-请参阅 [crate README](../../../crates/harbor-widget/README.md) 了解路径依赖与 feature 开关。核心运行时默认不启用任何 feature；原生窗口宿主需要启用 `winit`。
+请参阅 [crate README](../../../crates/harbor-widget/README.md) 了解路径依赖与 feature 开关。独立构建默认启用 wgpu 的默认后端；原生窗口宿主需要启用 `winit`。
 
 相关文档：[文档首页](../README.md)、[应用指南](../app/README.md) 与 [终端核心](../terminal/README.md)。

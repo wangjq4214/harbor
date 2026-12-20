@@ -14,9 +14,9 @@ harbor-config = { path = "crates/harbor-config" }
 harbor-diagnostics = { path = "crates/harbor-diagnostics" }
 harbor-parser = { path = "crates/harbor-parser" }
 harbor-pty = { path = "crates/harbor-pty" }
-harbor-terminal = { path = "crates/harbor-terminal" }
+harbor-terminal = { path = "crates/harbor-terminal", default-features = false }
 harbor-text = { path = "crates/harbor-text" }
-harbor-widget = { path = "crates/harbor-widget" }
+harbor-widget = { path = "crates/harbor-widget", default-features = false }
 harbor-app = { path = "crates/harbor-app" }
 harbor-app-ui = { path = "crates/harbor-app-ui" }
 harbor-ipc = { path = "crates/harbor-ipc" }
@@ -51,7 +51,8 @@ toml = "0.9"
 toml_edit = "0.25"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-wgpu = "30.0"
+# The window host selects native backends. Standalone renderers retain wgpu defaults.
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = "0.8.9"
 winit = { version = "0.30", features = ["rwh_06"] }
@@ -66,7 +67,7 @@ hot-lib-reloader = "0.8.2"
 # workspace crates
 harbor-config = { workspace = true }
 harbor-diagnostics = { workspace = true }
-harbor-terminal = { workspace = true }
+harbor-terminal = { workspace = true, features = ["render-pipeline"] }
 harbor-app = { workspace = true }
 harbor-app-ui = { workspace = true }
 harbor-ipc = { workspace = true }

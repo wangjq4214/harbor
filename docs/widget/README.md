@@ -41,6 +41,6 @@ Host: window, clipboard, IME, surface, scheduling, presentation
 
 ## Install and orient
 
-Use the [crate README](../../crates/harbor-widget/README.md) for path dependencies and feature flags. Core has no default features; native hosting uses `winit`.
+Use the [crate README](../../crates/harbor-widget/README.md) for path dependencies and feature flags. Standalone builds enable wgpu's default backends; native hosting uses `winit`.
 
 Related guides: [Docs home](../README.md), [Application](../app/README.md), and [Terminal core](../terminal/README.md).

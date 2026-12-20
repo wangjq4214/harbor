@@ -5,7 +5,9 @@ edition = "2024"
 
 [features]
 default = ["renderer"]
-renderer = ["dep:wgpu", "dep:pollster"]
+renderer = ["render-pipeline", "wgpu/default"]
+# Hosts that already select their own wgpu backends need only the pipeline.
+render-pipeline = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
 harbor-parser = { workspace = true }

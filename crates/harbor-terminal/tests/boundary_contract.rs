@@ -1,4 +1,4 @@
-#![cfg(feature = "renderer")]
+#![cfg(feature = "render-pipeline")]
 
 //! External contract tests for terminal-owned boundary types.
 //!
