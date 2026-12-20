@@ -241,7 +241,10 @@ impl NormalBuf {
         // cache follows generations and row versions, not physical offsets.
         let oldest = (self.visible_start + self.total_rows - self.scroll_count) % self.total_rows;
         // Reduce relocations for sustained output, but never exceed the row budget.
-        let total = self.visible_rows + required.max(capacity * 4).min(self.max_scrollback);
+        let total = self.visible_rows
+            + required
+                .max(capacity.saturating_mul(4))
+                .min(self.max_scrollback);
         let extra = total - self.total_rows;
         self.cells.reserve_exact(extra * self.cols);
         self.cell_state.reserve_exact(extra * self.cols);
@@ -370,17 +373,49 @@ impl NormalBuf {
         self.view_offset = self.view_offset.min(self.scroll_count);
     }
 
+    fn shrink_storage_vecs(&mut self, target_total: usize) {
+        self.cells.truncate(target_total * self.cols);
+        self.cell_state.truncate(target_total * self.cols);
+        self.row_metadata.truncate(target_total);
+        self.row_versions.truncate(target_total);
+
+        self.cells.shrink_to_fit();
+        self.cell_state.shrink_to_fit();
+        self.row_metadata.shrink_to_fit();
+        self.row_versions.shrink_to_fit();
+
+        self.total_rows = target_total;
+    }
+
     /// Erases saved rows without moving or replacing the live grid or its identities.
     pub(crate) fn clear_scrollback(&mut self) {
-        if self.scroll_count == 0 {
-            return;
-        }
+        let had_scrollback = self.scroll_count > 0;
         while self.scroll_count > 0 {
             self.evict_oldest_history_row();
         }
         debug_assert_eq!(self.history_bytes, 0);
         self.view_offset = 0;
-        self.mark_all_dirty();
+
+        let target_total = Self::history_capacity(0, self.max_scrollback) + self.visible_rows;
+        if self.total_rows > target_total {
+            self.cells.rotate_left(self.visible_start * self.cols);
+            self.cell_state.rotate_left(self.visible_start * self.cols);
+            self.row_metadata.rotate_left(self.visible_start);
+            self.row_versions.rotate_left(self.visible_start);
+
+            self.shrink_storage_vecs(target_total);
+
+            let live_cells = self.visible_rows * self.cols;
+            self.cells[live_cells..].fill(Cell::default());
+            self.cell_state[live_cells..].fill(CellState::default());
+            self.row_versions[self.visible_rows..].fill(0);
+
+            self.visible_start = 0;
+        }
+
+        if had_scrollback {
+            self.mark_all_dirty();
+        }
     }
 
     pub(crate) fn fill_is_meaningful(cell: Cell) -> bool {
@@ -1208,6 +1243,10 @@ impl NormalBuf {
 
     /// RIS replacement of every retained ring slot without rewinding the allocator.
     pub(crate) fn reset_all_retained(&mut self) {
+        let target_total = Self::history_capacity(0, self.max_scrollback) + self.visible_rows;
+        if self.total_rows > target_total {
+            self.shrink_storage_vecs(target_total);
+        }
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
         self.producer_live_boundary = None;

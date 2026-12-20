@@ -235,6 +235,9 @@ impl GpuGlyphAtlas {
     }
 
     fn upload_rows(&self, queue: &wgpu::Queue, atlas: &GlyphAtlas, height: u32) {
+        if height == 0 {
+            return;
+        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self._texture,

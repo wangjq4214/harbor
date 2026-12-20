@@ -100,7 +100,7 @@ image = { workspace = true }
 winresource = "0.1"
 
 [features]
-default = []
+default = ["backend-dx12"]
 backend-dx12 = ["harbor-widget/backend-dx12"]
 backend-vulkan = ["harbor-widget/backend-vulkan"]
 dhat-heap = ["dep:dhat"]

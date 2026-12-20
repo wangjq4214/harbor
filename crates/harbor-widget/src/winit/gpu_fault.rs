@@ -151,7 +151,10 @@ impl GpuMonitor {
 }
 
 fn native_device_fault(device: &wgpu::Device) -> Option<GpuFault> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
     {
         // SAFETY: read-only COM status query while the HAL guard keeps the device
         // alive. No raw resources are destroyed/mutated and no handles escape.
@@ -167,7 +170,10 @@ fn native_device_fault(device: &wgpu::Device) -> Option<GpuFault> {
             });
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    )))]
     let _ = device;
     None
 }

@@ -41,7 +41,7 @@ A Git dependency can be used by replacing `path` with this repository's Git URL 
 | `backend-dx12`   | No      | Selects the DX12 backend policy used by Harbor's host integration.           |
 | `backend-vulkan` | No      | Selects the Vulkan backend policy used by Harbor's host integration.         |
 
-Standalone builds retain wgpu's default backends. Native window integration still requires `winit`. On Windows, Harbor disables the widget's default features so the standard client links only DX12. The `backend-vulkan` feature enables Vulkan support and selects it at runtime; enabling both backend features allows both.
+Standalone builds retain wgpu's default backends. Native window integration still requires `winit`. On Windows, Harbor disables the widget's default features and enables `backend-dx12` by default so the standard client links only DX12; building Harbor with `--no-default-features --features backend-vulkan` links only Vulkan, and adding `--features backend-vulkan` to the default build links and allows both.
 
 ## Quick start: build a component tree
 
