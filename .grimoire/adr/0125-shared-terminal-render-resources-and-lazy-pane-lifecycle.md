@@ -1,6 +1,6 @@
 # Shared Terminal Render Resources and Lazy Pane Lifecycle
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-20
 
 ## Context

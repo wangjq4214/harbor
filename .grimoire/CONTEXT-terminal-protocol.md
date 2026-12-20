@@ -42,7 +42,7 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references XTGETTCAP
 
 ### Kitty Keyboard Protocol
-- **Definition:** Transport-gated progressive keyboard enhancement (`CSI > / < / = / ? u`) targeting all 5 Kitty flags (`1 | 2 | 4 | 8 | 16`), advertising only implemented bits and accepting only **Native Windows VT Input** (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`). Primary and alternate buffers own separate bounded mode stacks cleared on `RIS`/session exit, while rich keyboard metadata flows across `harbor-widget`, `harbor-app`, `harbor-ipc` (`PROTOCOL_VERSION` 4, introduced in v2), and `harbor-terminal` behind [Application Keybindings](./CONTEXT.md#application-keybindings) and [Confirmation Input Gate](./CONTEXT.md#confirmation-input-gate) ([ADR 0117](./adr/0117-transport-gated-kitty-keyboard-protocol.md)).
+- **Definition:** Transport-gated progressive keyboard enhancement (`CSI > / < / = / ? u`) targeting all 5 Kitty flags (`1 | 2 | 4 | 8 | 16`), advertising only implemented bits and accepting only **Native Windows VT Input** (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`). Primary and alternate buffers own separate bounded mode stacks cleared on `RIS`/session exit, while rich keyboard metadata flows across `harbor-widget`, `harbor-app`, `harbor-ipc` (introduced in `PROTOCOL_VERSION` 2), and `harbor-terminal` behind [Application Keybindings](./CONTEXT.md#application-keybindings) and [Confirmation Input Gate](./CONTEXT.md#confirmation-input-gate) ([ADR 0117](./adr/0117-transport-gated-kitty-keyboard-protocol.md)).
 - **Relationships:**
   - references Alternate-Screen Buffer Isolation
   - references Application Keybindings
@@ -50,7 +50,7 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Local IPC Transport
 
 ### Kitty Graphics Protocol
-- **Definition:** Transport-gated static direct-transfer (`t=d`, `m=0/1`, `f=24/32/100`, `o=z`, `a=q/t/T/p/d`) Kitty APC graphics accepted strictly on **Native Windows VT Input** and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`; `t=f/t/s`, animation, and Unicode placeholders excluded). Streaming Kitty APC framing bypasses `MAX_STRING_BYTES = 4096` without leaking text; GPU-independent `ImageStore`/`PlacementModel` enforce per-image (`16 MiB` / `4096×4096`) and per-session (`64 MiB` / `128` images / `256` placements LRU) bounds while `harbor-ipc` (`PROTOCOL_VERSION` 4, introduced in v3) syncs blobs incrementally to a `128 MiB` GPU LRU `ImageLayer` ([ADR 0118](./adr/0118-transport-gated-static-kitty-graphics.md)).
+- **Definition:** Transport-gated static direct-transfer (`t=d`, `m=0/1`, `f=24/32/100`, `o=z`, `a=q/t/T/p/d`) Kitty APC graphics accepted strictly on **Native Windows VT Input** and **direct WSL** (Classic Console Input and `tmux` unsupported; SSH `NOT RUN`; `t=f/t/s`, animation, and Unicode placeholders excluded). Streaming Kitty APC framing bypasses `MAX_STRING_BYTES = 4096` without leaking text; GPU-independent `ImageStore`/`PlacementModel` enforce per-image (`16 MiB` / `4096×4096`) and per-session (`64 MiB` / `128` images / `256` placements LRU) bounds while `harbor-ipc` (introduced in `PROTOCOL_VERSION` 3) syncs blobs incrementally to a `128 MiB` GPU LRU `ImageLayer` ([ADR 0118](./adr/0118-transport-gated-static-kitty-graphics.md)).
 - **Relationships:**
   - references Alternate-Screen Buffer Isolation
   - references Terminal
@@ -58,7 +58,7 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Local IPC Transport
 
 ### Shell Integration Workflows
-- **Definition:** Primary-buffer bounded OSC 133 command-anchor tracking (`A`/`B`/`C`/`D`, 256-record cap via `ContentAnchor`), prompt navigation, focus/selection-first command-output highlight & copy, tab-rail/corner exit-status badge (no terminal-row rendering changes, hidden when OSC 133 absent), and split-only OSC 7 local directory inheritance for default shells (`[shell].directory` > validated local OSC 7 > fallback; `NewTab` keeps default directory) coordinated across `harbor-ipc` `PROTOCOL_VERSION` 4 ([ADR 0119](./adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md)).
+- **Definition:** Primary-buffer bounded OSC 133 command-anchor tracking (`A`/`B`/`C`/`D`, 256-record cap via `ContentAnchor`), prompt navigation, focus/selection-first command-output highlight & copy, tab-rail/corner exit-status badge (no terminal-row rendering changes, hidden when OSC 133 absent), and split-only OSC 7 local directory inheritance for default shells (`[shell].directory` > validated local OSC 7 > fallback; `NewTab` keeps default directory) coordinated across `harbor-ipc` (introduced in `PROTOCOL_VERSION` 4) ([ADR 0119](./adr/0119-shell-integration-command-anchors-and-workflows.md), [ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md)).
 - **Relationships:**
   - references Content Anchor
   - references Alternate-Screen Buffer Isolation
