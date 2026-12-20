@@ -80,7 +80,7 @@ impl CellState {
 }
 
 /// Semantic view of one retained ring row in generation order.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RetainedRow<'a> {
     pub(crate) generation: u64,
     pub(crate) metadata: RowMetadata,
@@ -94,8 +94,7 @@ pub(crate) struct RetainedRow<'a> {
 /// Visible rows occupy `visible_rows` consecutive rows in the ring starting
 /// at `visible_start`.  When the viewport is at the live bottom
 /// (`view_offset == 0`), the ring head advances O(1) on full-screen scroll
-/// — no cell copies, just a pointer bump and blank-fill of the newly
-/// exposed row(s).
+/// except when growing the physical ring to accommodate more history.
 #[derive(Clone, Debug)]
 pub struct NormalBuf {
     /// Ring buffer: `total_rows * cols` cells — accessible via helper methods.
@@ -112,7 +111,7 @@ pub struct NormalBuf {
     snapshot_cache: std::cell::RefCell<crate::snapshot::SnapshotCache>,
     /// Next never-before-issued logical line identity.
     next_logical_line_id: u64,
-    /// Ring capacity in rows = `max_scrollback + visible_rows`.
+    /// Allocated rows, bounded by `max_scrollback + visible_rows`.
     total_rows: usize,
     /// Viewport height (visible row count).
     visible_rows: usize,
@@ -120,6 +119,8 @@ pub struct NormalBuf {
     cols: usize,
     /// Ring index of the first visible display row.
     visible_start: usize,
+    /// Public ring coordinates are independent of backing storage growth.
+    logical_visible_start: usize,
     /// Number of saved scrollback rows (0 ..= max_scrollback).
     scroll_count: usize,
     /// View offset from live bottom: 0 = bottom (live), >0 = scrolled back.
@@ -137,18 +138,14 @@ pub struct NormalBuf {
     producer_live_boundary: Option<ProducerLiveBoundary>,
 }
 
-// Buffer equality describes storage/content, not read-model provenance. Detached
-// preparations of the same input must stay deterministic despite fresh identities.
+// Compare retained content in generation order, not spare capacity or physical
+// offsets: identical scrolls can grow the ring differently when batched.
 impl PartialEq for NormalBuf {
     fn eq(&self, other: &Self) -> bool {
-        self.cells == other.cells
-            && self.cell_state == other.cell_state
-            && self.row_metadata == other.row_metadata
-            && self.next_logical_line_id == other.next_logical_line_id
-            && self.total_rows == other.total_rows
+        self.next_logical_line_id == other.next_logical_line_id
             && self.visible_rows == other.visible_rows
             && self.cols == other.cols
-            && self.visible_start == other.visible_start
+            && self.logical_visible_start == other.logical_visible_start
             && self.scroll_count == other.scroll_count
             && self.view_offset == other.view_offset
             && self.damage_tracker == other.damage_tracker
@@ -157,6 +154,7 @@ impl PartialEq for NormalBuf {
             && self.history_bytes == other.history_bytes
             && self.history_start == other.history_start
             && self.producer_live_boundary == other.producer_live_boundary
+            && self.retained_rows().eq(other.retained_rows())
     }
 }
 impl Eq for NormalBuf {}
@@ -216,49 +214,51 @@ impl NormalBuf {
 
     pub fn with_history_limits(rows: usize, cols: usize, limits: HistoryLimits) -> Self {
         assert!(limits.is_valid(), "invalid history limits");
-        let max_scrollback = limits.max_rows;
         let rows = rows.max(1);
         let cols = cols.max(1);
-        let total_rows = max_scrollback
+        let logical_rows = limits
+            .max_rows
             .checked_add(rows)
             .expect("terminal row count overflow");
-        let cell_count = total_rows
+        logical_rows
             .checked_mul(cols)
             .expect("terminal cell count overflow");
-        let next_logical_line_id =
-            u64::try_from(total_rows).expect("terminal row count exceeds logical ID space");
-        let row_metadata = (0..total_rows)
-            .map(|id| RowMetadata {
-                logical_line_id: LogicalLineId(id as u64),
-                logical_start: 0,
-                logical_atom_start: 0,
-                meaningful_extent: 0,
-                soft_wrapped: false,
-                head_truncated: false,
-            })
-            .collect();
-        Self {
-            total_rows,
-            cells: vec![Cell::default(); cell_count],
-            cell_state: vec![CellState::default(); cell_count],
-            row_metadata,
-            content_generation: crate::read_model::fresh_identity(),
-            content_revision: 0,
-            row_versions: vec![0; total_rows],
-            snapshot_cache: Default::default(),
-            next_logical_line_id,
-            visible_rows: rows,
-            cols,
-            visible_start: max_scrollback,
-            scroll_count: 0,
-            max_scrollback,
-            max_history_bytes: limits.max_bytes,
-            history_bytes: 0,
-            view_offset: 0,
-            history_start: 0,
-            producer_live_boundary: None,
-            damage_tracker: DamageTracker::new(rows, cols),
+        Self::allocate_detached(rows, rows, cols, limits, 0, 0, 0)
+            .expect("allocate initial terminal ring")
+    }
+
+    fn history_capacity(retained: usize, limit: usize) -> usize {
+        retained.max(16).next_power_of_two().min(limit)
+    }
+
+    fn grow_history(&mut self, required: usize) {
+        let capacity = self.total_rows - self.visible_rows;
+        if required <= capacity || capacity == self.max_scrollback {
+            return;
         }
+
+        // Linearize in generation order before changing the modulus. The snapshot
+        // cache follows generations and row versions, not physical offsets.
+        let oldest = (self.visible_start + self.total_rows - self.scroll_count) % self.total_rows;
+        // Reduce relocations for sustained output, but never exceed the row budget.
+        let total = self.visible_rows + required.max(capacity * 4).min(self.max_scrollback);
+        let extra = total - self.total_rows;
+        self.cells.reserve_exact(extra * self.cols);
+        self.cell_state.reserve_exact(extra * self.cols);
+        self.row_metadata.reserve_exact(extra);
+        self.row_versions.reserve_exact(extra);
+        self.cells.rotate_left(oldest * self.cols);
+        self.cell_state.rotate_left(oldest * self.cols);
+        self.row_metadata.rotate_left(oldest);
+        self.row_versions.rotate_left(oldest);
+        self.cells.resize(total * self.cols, Cell::default());
+        self.cell_state
+            .resize(total * self.cols, CellState::default());
+        // Unretained slots are overwritten with fresh identities by fill_row_with.
+        self.row_metadata.resize(total, self.row_metadata[0]);
+        self.row_versions.resize(total, 0);
+        self.visible_start = self.scroll_count;
+        self.total_rows = total;
     }
 
     #[cfg(test)]
@@ -450,11 +450,11 @@ impl NormalBuf {
     }
 
     pub(crate) fn live_row_logical_atom_count(&self, display_row: usize) -> usize {
-        self.logical_atom_count(self.display_to_ring(display_row))
+        self.logical_atom_count(self.storage_row(display_row))
     }
 
     pub(crate) fn recompute_row_extent(&mut self, display_row: usize) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         self.recompute_ring_row_extent(ring_row);
     }
 
@@ -467,7 +467,7 @@ impl NormalBuf {
     /// Metadata for the live writable row, independent of the displayed scrollback offset.
     pub(crate) fn live_row_metadata(&self, display_row: usize) -> RowMetadata {
         debug_assert!(display_row < self.visible_rows);
-        self.row_metadata[self.display_to_ring(display_row)]
+        self.row_metadata[self.storage_row(display_row)]
     }
 
     pub(crate) fn cell_state(&self, display_row: usize, col: usize) -> CellState {
@@ -493,14 +493,14 @@ impl NormalBuf {
 
         let mut source = self.live_row_metadata(display_row);
         while next_row < self.visible_rows && self.live_row_metadata(next_row).soft_wrapped {
-            let ring_row = self.display_to_ring(next_row);
+            let ring_row = self.storage_row(next_row);
             let logical_start = source
                 .logical_start
                 .checked_add(source.meaningful_extent)
                 .expect("logical line cell offset overflow");
             let logical_atom_start = source
                 .logical_atom_start
-                .checked_add(self.logical_atom_count(self.display_to_ring(next_row - 1)))
+                .checked_add(self.logical_atom_count(self.storage_row(next_row - 1)))
                 .expect("logical line atom offset overflow");
             self.touch_ring_row(ring_row);
             let metadata = &mut self.row_metadata[ring_row];
@@ -516,7 +516,7 @@ impl NormalBuf {
 
     /// Gives an actually-entered row an independent hard-line identity.
     pub(crate) fn begin_hard_line(&mut self, display_row: usize) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         let extent = self.row_metadata[ring_row].meaningful_extent;
         let mut metadata = self.fresh_metadata();
         metadata.meaningful_extent = extent;
@@ -550,7 +550,7 @@ impl NormalBuf {
         source: RowMetadata,
         source_atom_count: usize,
     ) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         self.touch_ring_row(ring_row);
         self.row_metadata[ring_row] = RowMetadata {
             logical_line_id: source.logical_line_id,
@@ -578,7 +578,7 @@ impl NormalBuf {
     ) {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         let index = ring_row * self.cols + col;
         self.cells[index] = cell;
         self.cell_state[index] = state;
@@ -613,7 +613,7 @@ impl NormalBuf {
         dst_row: usize,
         dst_col: usize,
     ) {
-        let src_ring_row = self.display_to_ring(src_row);
+        let src_ring_row = self.storage_row(src_row);
         let src_index = src_ring_row * self.cols + src_col;
         let cell = self.cells[src_index].clone();
         let state = self.cell_state[src_index];
@@ -626,7 +626,7 @@ impl NormalBuf {
         col: usize,
         mutate: impl FnOnce(&mut Cell),
     ) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         let index = ring_row * self.cols + col;
         mutate(&mut self.cells[index]);
         self.cell_state[index] = self.cell_state[index].with_recomputed_style(&self.cells[index]);
@@ -692,12 +692,16 @@ impl NormalBuf {
 
     #[inline]
     pub(crate) fn viewport_top(&self) -> usize {
-        (self.visible_start + self.total_rows - self.view_offset) % self.total_rows
+        if self.visible_start >= self.view_offset {
+            self.visible_start - self.view_offset
+        } else {
+            self.total_rows - (self.view_offset - self.visible_start)
+        }
     }
 
     #[inline]
     pub(crate) fn viewport_to_ring(&self, display_row: usize) -> usize {
-        (self.viewport_top() + display_row) % self.total_rows
+        self.offset_row(self.viewport_top(), display_row)
     }
 
     #[inline]
@@ -710,13 +714,27 @@ impl NormalBuf {
         self.history_start + self.scroll_count as u64
     }
 
-    /// Maps a display row (0-based visible row) to its ring-buffer index.
-    ///
-    /// Caller must ensure `view_offset == 0` (live view) when calling this
-    /// for *writing* — scrollback rows must not be mutated.
+    /// Maps a live display row to its logical ring index at the configured
+    /// history limit, independent of physical allocation and scrollback view.
     #[inline]
     pub fn display_to_ring(&self, display_row: usize) -> usize {
-        (self.visible_start + display_row) % self.total_rows
+        (self.logical_visible_start + display_row) % (self.max_scrollback + self.visible_rows)
+    }
+
+    #[inline]
+    pub(crate) fn storage_row(&self, display_row: usize) -> usize {
+        self.offset_row(self.visible_start, display_row)
+    }
+
+    #[inline]
+    fn offset_row(&self, top: usize, display_row: usize) -> usize {
+        debug_assert!(display_row < self.visible_rows);
+        let row = top + display_row;
+        if row >= self.total_rows {
+            row - self.total_rows
+        } else {
+            row
+        }
     }
 
     /// Returns a reference to the cell at `(display_row, col)`.
@@ -730,7 +748,7 @@ impl NormalBuf {
     /// Updates bounded input-tail bookkeeping without changing source content,
     /// row versions or damage. Dropped extensions cannot affect content readers.
     pub(crate) fn discard_text_extension(&mut self, row: usize, col: usize, ch: char) {
-        let index = self.display_to_ring(row) * self.cols + col;
+        let index = self.storage_row(row) * self.cols + col;
         self.cells[index].discard_text_extension(ch);
         // Refresh this projected Cell without invalidating semantic content readers.
         let generation = self.history_start + self.scroll_count as u64 + row as u64;
@@ -744,7 +762,7 @@ impl NormalBuf {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
         self.mark_range_dirty(display_row, col, col + 1);
-        let actual_row = self.display_to_ring(display_row);
+        let actual_row = self.storage_row(display_row);
         self.touch_ring_row(actual_row);
         &mut self.cells[actual_row * self.cols + col]
     }
@@ -758,7 +776,7 @@ impl NormalBuf {
         if row >= self.visible_rows {
             return false;
         }
-        let ring_row = self.display_to_ring(row);
+        let ring_row = self.storage_row(row);
         let meta = self.row_metadata[ring_row];
         meta.meaningful_extent > 0 || meta.soft_wrapped
     }
@@ -808,7 +826,7 @@ impl NormalBuf {
     }
 
     pub(crate) fn display_row_metadata(&self, display_row: usize) -> RowMetadata {
-        let ring_row = self.display_to_ring(display_row.min(self.visible_rows.saturating_sub(1)));
+        let ring_row = self.storage_row(display_row.min(self.visible_rows.saturating_sub(1)));
         self.row_metadata[ring_row]
     }
 
@@ -949,7 +967,7 @@ impl NormalBuf {
     #[cfg(test)]
     pub(crate) fn set_head_truncated(&mut self, display_row: usize, head_truncated: bool) {
         debug_assert!(display_row < self.visible_rows);
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         self.row_metadata[ring_row].head_truncated = head_truncated;
         self.touch_ring_row(ring_row);
     }
@@ -961,7 +979,7 @@ impl NormalBuf {
         logical_start: usize,
         logical_atom_start: usize,
     ) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         self.row_metadata[ring_row].logical_start = logical_start;
         self.row_metadata[ring_row].logical_atom_start = logical_atom_start;
         self.touch_ring_row(ring_row);
@@ -976,7 +994,7 @@ impl NormalBuf {
     #[cfg(test)]
     pub(crate) fn set_wrapped(&mut self, display_row: usize, wrapped: bool) {
         debug_assert!(display_row < self.visible_rows);
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
         self.touch_ring_row(ring_row);
         self.row_metadata[ring_row].soft_wrapped = wrapped;
         if !wrapped {
@@ -1013,7 +1031,7 @@ impl NormalBuf {
         self.mark_all_dirty();
     }
 
-    // ── full-screen scroll (O(1) ring-buffer advance) ───────────────
+    // ── full-screen scroll (amortized O(1) ring-buffer advance) ─────
 
     /// Advance the ring by `n` rows when full-screen scrolling.
     pub fn scroll_up_full_screen(&mut self, n: usize, cell: Cell) {
@@ -1028,6 +1046,9 @@ impl NormalBuf {
 
         let n = n.min(self.visible_rows);
         if n > 0 {
+            self.grow_history(self.scroll_count + n);
+            self.logical_visible_start =
+                (self.logical_visible_start + n) % (self.max_scrollback + self.visible_rows);
             self.producer_live_boundary = None;
         }
         let reviewing = self.view_offset > 0;
@@ -1076,86 +1097,48 @@ impl NormalBuf {
             "resize: rebuilding ring buffer"
         );
 
-        let old_rows = self.visible_rows;
-        let old_cols = self.cols;
-        let old_total = self.total_rows;
-        let old_visible_start = self.visible_start;
-        let old_scroll_count = self.scroll_count;
-        let old_history_start = self.history_start;
-        let keep_history = old_scroll_count.min(self.max_scrollback);
-        let copied_live_rows = old_rows.min(rows);
-        let copied_cols = old_cols.min(cols);
-        let new_total = self
+        let copied_cols = self.cols.min(cols);
+        let logical_rows = self
             .max_scrollback
             .checked_add(rows)
             .expect("terminal row count overflow");
-        let new_cell_count = new_total
+        logical_rows
             .checked_mul(cols)
             .expect("terminal cell count overflow");
-        let old_cells = std::mem::take(&mut self.cells);
-        let old_cell_state = std::mem::take(&mut self.cell_state);
-        let old_metadata = std::mem::take(&mut self.row_metadata);
-        let mut new_cells = vec![Cell::default(); new_cell_count];
-        let mut new_cell_state = vec![CellState::default(); new_cell_count];
-        let mut new_metadata = vec![None; new_total];
+        let capacity = Self::history_capacity(self.scroll_count, self.max_scrollback);
+        let new_total = capacity + rows;
+        let mut new_cells = vec![Cell::default(); new_total * cols];
+        let mut new_cell_state = vec![CellState::default(); new_total * cols];
+        let mut new_metadata = Vec::with_capacity(new_total);
 
-        {
-            let mut copy_row = |old_ring_row: usize, new_ring_row: usize| {
-                let old_start = old_ring_row * old_cols;
-                let new_start = new_ring_row * cols;
-                new_cells[new_start..new_start + copied_cols]
-                    .clone_from_slice(&old_cells[old_start..old_start + copied_cols]);
-                new_cell_state[new_start..new_start + copied_cols]
-                    .copy_from_slice(&old_cell_state[old_start..old_start + copied_cols]);
-                Self::normalize_wide_row(
-                    &mut new_cells[new_start..new_start + cols],
-                    &mut new_cell_state[new_start..new_start + cols],
-                );
-                let mut metadata = old_metadata[old_ring_row];
-                metadata.meaningful_extent = new_cell_state[new_start..new_start + cols]
-                    .iter()
-                    .rposition(|state| state.is_meaningful())
-                    .map_or(0, |col| col + 1);
-                new_metadata[new_ring_row] = Some(metadata);
-            };
-
-            // Copy retained history in generation order immediately before the live viewport.
-            for history_index in 0..keep_history {
-                let old_sequence_index = old_scroll_count - keep_history + history_index;
-                let old_ring_row = (old_visible_start + old_total - old_scroll_count
-                    + old_sequence_index)
-                    % old_total;
-                let new_ring_row = (self.max_scrollback - keep_history + history_index) % new_total;
-                copy_row(old_ring_row, new_ring_row);
-            }
-
-            // Preserve the top-left live rectangle; newly exposed rows remain blank.
-            for live_row in 0..copied_live_rows {
-                let old_ring_row = (old_visible_start + live_row) % old_total;
-                let new_ring_row = (self.max_scrollback + live_row) % new_total;
-                copy_row(old_ring_row, new_ring_row);
-            }
+        // Preserve the original ID sequence for both spare slots and new live rows.
+        self.skip_unallocated_ids(new_total, logical_rows);
+        new_metadata.resize_with(capacity - self.scroll_count, || self.fresh_metadata());
+        // History and the top-left live rectangle are contiguous in generation order.
+        for source in self.retained_rows_bounded(self.scroll_count + rows) {
+            let start = new_metadata.len() * cols;
+            let cells = &mut new_cells[start..start + cols];
+            let states = &mut new_cell_state[start..start + cols];
+            cells[..copied_cols].clone_from_slice(&source.cells[..copied_cols]);
+            states[..copied_cols].copy_from_slice(&source.cell_state[..copied_cols]);
+            Self::normalize_wide_row(cells, states);
+            let mut metadata = source.metadata;
+            metadata.meaningful_extent = states
+                .iter()
+                .rposition(|state| state.is_meaningful())
+                .map_or(0, |col| col + 1);
+            new_metadata.push(metadata);
         }
-        for metadata in &mut new_metadata {
-            if metadata.is_none() {
-                *metadata = Some(self.fresh_metadata());
-            }
-        }
+        new_metadata.resize_with(new_total, || self.fresh_metadata());
 
         self.total_rows = new_total;
         self.cells = new_cells;
         self.cell_state = new_cell_state;
-        self.row_metadata = new_metadata
-            .into_iter()
-            .map(|metadata| metadata.expect("all resized rows initialized"))
-            .collect();
+        self.row_metadata = new_metadata;
         self.visible_rows = rows;
         self.cols = cols;
-        self.visible_start = self.max_scrollback;
-        self.scroll_count = keep_history;
-        self.view_offset = self.view_offset.min(keep_history);
-        self.history_start =
-            old_history_start.saturating_add((old_scroll_count - keep_history) as u64);
+        self.visible_start = capacity;
+        self.logical_visible_start = self.max_scrollback;
         self.damage_tracker.resize(rows, cols);
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
@@ -1183,7 +1166,7 @@ impl NormalBuf {
     /// Replaces a display row and assigns a fresh independent identity.
     #[inline]
     pub fn fill_row_with(&mut self, display_row: usize, cell: Cell) {
-        let ring_row = self.display_to_ring(display_row);
+        let ring_row = self.storage_row(display_row);
 
         tracing::debug!(
             display_row,
@@ -1216,6 +1199,13 @@ impl NormalBuf {
         }
     }
 
+    fn skip_unallocated_ids(&mut self, physical: usize, logical: usize) {
+        self.next_logical_line_id = self
+            .next_logical_line_id
+            .checked_add((logical - physical) as u64)
+            .expect("logical line ID space exhausted");
+    }
+
     /// RIS replacement of every retained ring slot without rewinding the allocator.
     pub(crate) fn reset_all_retained(&mut self) {
         self.content_generation = crate::read_model::fresh_identity();
@@ -1224,11 +1214,13 @@ impl NormalBuf {
         self.row_versions.fill(0);
         self.cells.fill(Cell::default());
         self.cell_state.fill(CellState::default());
+        self.skip_unallocated_ids(self.total_rows, self.max_scrollback + self.visible_rows);
         for ring_row in 0..self.total_rows {
             let metadata = self.fresh_metadata();
             self.row_metadata[ring_row] = metadata;
         }
-        self.visible_start = self.max_scrollback;
+        self.visible_start = self.total_rows - self.visible_rows;
+        self.logical_visible_start = self.max_scrollback;
         self.scroll_count = 0;
         self.history_bytes = 0;
         self.view_offset = 0;

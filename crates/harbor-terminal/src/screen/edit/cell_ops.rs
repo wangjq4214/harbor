@@ -454,7 +454,7 @@ impl CellOps {
         if Self::has_boundary_wide(normal, cursor.cursor.y, left, right) {
             return false;
         }
-        let ring_row = normal.display_to_ring(cursor.cursor.y);
+        let ring_row = normal.storage_row(cursor.cursor.y);
         let row_start = ring_row * normal.cols();
 
         let src_start = row_start + col;
@@ -494,7 +494,7 @@ impl CellOps {
         let (delete_start, delete_end) =
             Self::normalize_touched_range(normal, cursor.cursor.y, col, col + n, left, right);
         let delete_width = delete_end - delete_start;
-        let ring_row = normal.display_to_ring(cursor.cursor.y);
+        let ring_row = normal.storage_row(cursor.cursor.y);
         let row_start = ring_row * normal.cols();
         let src_start = row_start + delete_end;
         let src_end = row_start + right + 1;
