@@ -20,8 +20,8 @@ use harbor_ipc::protocol::{
     SessionIdDto, SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
 };
 use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
-    TerminalSize, TextMetrics, load_system_fonts, read_model::CellSpan,
+    SharedTerminalRenderResources, Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection,
+    TerminalRenderPipeline, TerminalSize, TextMetrics, load_system_fonts, read_model::CellSpan,
 };
 use harbor_widget::scene::primitive::ExternalDrawId;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
@@ -101,6 +101,7 @@ pub(super) struct RemotePaneRegistry {
     font_settings: FontSettings,
     runtime_font_size: Option<f32>,
     metrics: TextMetrics,
+    shared_resources: SharedTerminalRenderResources,
     backdrop_available: bool,
     topology: WorkspaceTopologyDto,
     panes: HashMap<SessionIdDto, RemotePaneEntry>,
@@ -145,6 +146,9 @@ impl RemotePaneRegistry {
     ) -> Result<Self> {
         let fonts = load_system_fonts(&font_settings)?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        let gpu = TerminalGpuAccess::new(&device, &queue, format);
+        let shared_resources = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
+        let metrics = shared_resources.metrics();
         Ok(Self {
             device,
             queue,
@@ -153,6 +157,7 @@ impl RemotePaneRegistry {
             font_settings,
             runtime_font_size: None,
             metrics,
+            shared_resources,
             backdrop_available,
             topology,
             panes: HashMap::new(),
@@ -175,6 +180,26 @@ impl RemotePaneRegistry {
     #[cfg(test)]
     pub(super) fn runtime_font_size(&self) -> Option<f32> {
         self.runtime_font_size
+    }
+
+    #[cfg(test)]
+    pub(super) fn attached_renderer_count(&self) -> usize {
+        self.panes
+            .values()
+            .filter(|entry| entry.bridge.has_renderer())
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_renderer(&self, session_id: SessionIdDto) -> bool {
+        self.panes
+            .get(&session_id)
+            .is_some_and(|entry| entry.bridge.has_renderer())
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_resources(&self) -> &SharedTerminalRenderResources {
+        &self.shared_resources
     }
 
     pub(super) fn backdrop_available(&self) -> bool {
@@ -237,35 +262,23 @@ impl RemotePaneRegistry {
                 return false;
             }
         };
-        self.metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let candidate = match self.shared_resources.prepare_font_swap(gpu, fonts) {
+            Ok(candidate) => candidate,
+            Err(err) => {
+                tracing::warn!(%err, "failed to prepare updated shared terminal fonts");
+                return false;
+            }
+        };
+        self.shared_resources.commit_font_swap(candidate);
+        self.metrics = self.shared_resources.metrics();
         self.font_settings = next_fonts;
 
-        let mut first_fonts = Some(fonts);
         for entry in self.panes.values_mut() {
             entry.last_sent_size = None;
             entry.pending_resize = None;
             entry.last_sent_geom = None;
-            let Some(renderer_arc) = entry.bridge.renderer() else {
-                continue;
-            };
-            let Ok(mut renderer) = renderer_arc.lock() else {
-                continue;
-            };
-            let pane_fonts = match first_fonts.take() {
-                Some(fonts) => Ok(fonts),
-                None => load_system_fonts(&self.font_settings),
-            };
-            let Ok(pane_fonts) = pane_fonts else {
-                continue;
-            };
-            let projection = entry
-                .remote
-                .latest_projection()
-                .unwrap_or_else(|| default_projection(self.backdrop_available));
-            let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
-            if let Err(err) = renderer.replace_fonts(gpu, pane_fonts, &projection) {
-                tracing::warn!(%err, "failed to reload remote pane fonts");
-            } else {
+            if entry.bridge.has_renderer() {
                 entry.remote.mark_dirty();
             }
         }
@@ -295,10 +308,11 @@ impl RemotePaneRegistry {
                     .ok()
                     .map(|(p, blink)| (update_id, p, blink))
             });
-            self.ensure_pane_entry(*sid, initial, surface_size)?;
+            self.ensure_pane_entry(*sid, initial);
         }
 
         self.topology = topology;
+        self.sync_active_tab_renderers(surface_size);
         self.sync_ui_from_topology(workspace_ui, logical_width);
         Ok(())
     }
@@ -313,11 +327,10 @@ impl RemotePaneRegistry {
         let live_ids = collect_topology_session_ids(&topology);
         self.retain_live_panes(&live_ids);
         for sid in &live_ids {
-            if let Err(err) = self.ensure_pane_entry(*sid, None, surface_size) {
-                tracing::warn!(%err, "failed to create remote pane entry");
-            }
+            self.ensure_pane_entry(*sid, None);
         }
         self.topology = topology;
+        self.sync_active_tab_renderers(surface_size);
         self.sync_ui_from_topology(workspace_ui, logical_width);
     }
 
@@ -332,31 +345,66 @@ impl RemotePaneRegistry {
         });
     }
 
+    fn sync_active_tab_renderers(&mut self, surface_size: (u32, u32)) {
+        let active_ids = collect_active_tab_session_ids(&self.topology);
+
+        // Detach inactive tab pipelines first so their vertex buffers and shared cache entries drop
+        // before newly activated panes allocate pipelines.
+        for (sid, entry) in &self.panes {
+            if !active_ids.contains(sid) {
+                entry.bridge.detach_renderer();
+            }
+        }
+
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let init_size = (surface_size.0.max(1), surface_size.1.max(1));
+        for sid in active_ids {
+            let Some(entry) = self.panes.get(&sid) else {
+                continue;
+            };
+            if entry.bridge.has_renderer() {
+                continue;
+            }
+            let init_proj = entry
+                .remote
+                .latest_projection()
+                .unwrap_or_else(|| default_projection(self.backdrop_available));
+            match TerminalRenderPipeline::new_with_shared(
+                gpu,
+                init_size,
+                self.shared_resources.clone(),
+                &init_proj,
+            ) {
+                Ok(renderer) => {
+                    entry.bridge.attach_renderer(renderer);
+                    entry.remote.mark_dirty();
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        ?sid,
+                        %err,
+                        "failed to lazily attach shared terminal render pipeline"
+                    );
+                }
+            }
+        }
+    }
+
     fn ensure_pane_entry(
         &mut self,
         session_id: SessionIdDto,
         initial: Option<(u64, TerminalProjection, bool)>,
-        surface_size: (u32, u32),
-    ) -> Result<()> {
+    ) {
         if let Some(entry) = self.panes.get(&session_id) {
             if let Some((update_id, proj, blink)) = initial {
                 entry.remote.apply_projection(update_id, proj, blink);
             }
-            return Ok(());
+            return;
         }
 
         let draw_id = self.alloc_draw_id();
-        let fonts = load_system_fonts(&self.font_settings)?;
         let (init_update_id, init_proj, init_blink) =
             initial.unwrap_or_else(|| (0, default_projection(self.backdrop_available), true));
-        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
-        let renderer = TerminalRenderPipeline::new(
-            gpu,
-            (surface_size.0.max(1), surface_size.1.max(1)),
-            fonts,
-            self.metrics,
-            &init_proj,
-        )?;
 
         let event_ipc = Arc::clone(&self.writer);
         let on_event = Arc::new(move |event: TerminalEvent| {
@@ -387,7 +435,7 @@ impl RemotePaneRegistry {
 
         let (bridge, remote) = TerminalWidgetBridge::new_remote(
             draw_id,
-            Some(renderer),
+            None,
             Arc::clone(&self.input_gate),
             on_event,
             on_ack,
@@ -411,7 +459,6 @@ impl RemotePaneRegistry {
                 last_sent_geom: None,
             },
         );
-        Ok(())
     }
 
     fn sync_ui_from_topology(&self, workspace_ui: &WorkspaceUiController, logical_width: f64) {
@@ -654,6 +701,7 @@ impl RemotePaneRegistry {
     pub(super) fn clear_all_images(&self) {
         for entry in self.panes.values() {
             entry.remote.clear_images();
+            entry.bridge.detach_renderer();
         }
     }
 
@@ -677,6 +725,18 @@ fn default_projection(backdrop_available: bool) -> TerminalProjection {
     let mut terminal = Terminal::new_headless(24, 80);
     terminal.set_backdrop_available(backdrop_available);
     terminal.read_update(Instant::now()).projection().clone()
+}
+
+fn collect_active_tab_session_ids(topology: &WorkspaceTopologyDto) -> HashSet<SessionIdDto> {
+    let Some(active_tab) = topology.active_tab else {
+        return HashSet::new();
+    };
+    topology
+        .tabs
+        .iter()
+        .find(|tab| tab.id == active_tab)
+        .map(|tab| collect_tree_sessions(&tab.tree).into_iter().collect())
+        .unwrap_or_default()
 }
 
 fn collect_topology_session_ids(topology: &WorkspaceTopologyDto) -> Vec<SessionIdDto> {

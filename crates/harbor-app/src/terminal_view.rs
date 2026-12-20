@@ -198,29 +198,54 @@ pub struct TerminalWidgetBridge {
     ime: Arc<ExternalImeFn>,
     on_input: Arc<ExternalInputFn>,
     on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn>,
-    renderer: Option<Arc<Mutex<TerminalRenderPipeline>>>,
+    renderer: Arc<Mutex<Option<TerminalRenderPipeline>>>,
 }
 
 impl TerminalWidgetBridge {
     /// Host transaction access; the renderer remains shared with this bridge's draw/IME providers.
-    pub fn renderer(&self) -> Option<Arc<Mutex<TerminalRenderPipeline>>> {
-        self.renderer.clone()
+    pub fn renderer(&self) -> Arc<Mutex<Option<TerminalRenderPipeline>>> {
+        Arc::clone(&self.renderer)
+    }
+
+    /// Attaches or replaces the GPU render pipeline used by this bridge's draw and IME providers.
+    pub fn attach_renderer(&self, renderer: TerminalRenderPipeline) {
+        if let Ok(mut guard) = self.renderer.lock() {
+            *guard = Some(renderer);
+        }
+    }
+
+    /// Detaches and drops any attached GPU render pipeline, returning whether one was present.
+    pub fn detach_renderer(&self) -> bool {
+        self.renderer
+            .lock()
+            .map(|mut guard| guard.take().is_some())
+            .unwrap_or(false)
+    }
+
+    /// Reports whether a GPU render pipeline is currently attached to this bridge.
+    pub fn has_renderer(&self) -> bool {
+        self.renderer
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
     }
     pub fn new(
         draw_id: impl Into<ExternalDrawId>,
         terminal: Arc<Mutex<Terminal>>,
         gate_active: Arc<AtomicBool>,
     ) -> Self {
-        Self::from_backend(
+        #[allow(clippy::arc_with_non_send_sync)]
+        let bridge = Self::from_backend(
             draw_id.into(),
             BridgeBackend::Local {
                 terminal,
                 decorations: Arc::new(Mutex::new(DecorationProjection::default())),
                 activate_hyperlink: Arc::new(|_| {}),
             },
-            None,
+            Arc::new(Mutex::new(None)),
             gate_active,
-        )
+        );
+        bridge
     }
 
     /// Product bridge with one concrete GPU projection for this session.
@@ -233,7 +258,7 @@ impl TerminalWidgetBridge {
         activate_hyperlink: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Self {
         #[allow(clippy::arc_with_non_send_sync)]
-        let renderer = Arc::new(Mutex::new(renderer));
+        let renderer = Arc::new(Mutex::new(Some(renderer)));
         Self::from_backend(
             draw_id.into(),
             BridgeBackend::Local {
@@ -241,7 +266,7 @@ impl TerminalWidgetBridge {
                 decorations: Arc::new(Mutex::new(DecorationProjection::default())),
                 activate_hyperlink,
             },
-            Some(renderer),
+            renderer,
             gate_active,
         )
     }
@@ -257,7 +282,7 @@ impl TerminalWidgetBridge {
     ) -> (Self, RemoteTerminalHandle) {
         let remote = RemoteTerminalHandle::new();
         #[allow(clippy::arc_with_non_send_sync)]
-        let renderer = renderer.map(|r| Arc::new(Mutex::new(r)));
+        let renderer = Arc::new(Mutex::new(renderer));
         let bridge = Self::from_backend(
             draw_id.into(),
             BridgeBackend::Remote {
@@ -275,7 +300,7 @@ impl TerminalWidgetBridge {
     fn from_backend(
         draw_id: ExternalDrawId,
         backend: BridgeBackend,
-        renderer: Option<Arc<Mutex<TerminalRenderPipeline>>>,
+        renderer: Arc<Mutex<Option<TerminalRenderPipeline>>>,
         gate_active: Arc<AtomicBool>,
     ) -> Self {
         let retired = Arc::new(AtomicBool::new(false));
@@ -299,11 +324,11 @@ impl TerminalWidgetBridge {
                 #[cfg(any(test, feature = "test-support"))]
                 draw_activity[0].fetch_add(1, Ordering::Relaxed);
                 dispatch_matched_draw(draw_id, id, context, |target| {
-                    let Some(renderer) = &draw_renderer else {
-                        // Headless bridges used by tests and the HMR host have no GPU projection.
+                    let Ok(mut renderer_guard) = draw_renderer.lock() else {
                         return;
                     };
-                    let Ok(mut renderer) = renderer.lock() else {
+                    let Some(renderer) = renderer_guard.as_mut() else {
+                        // Headless bridges and inactive-tab bridges have no GPU pipeline attached.
                         return;
                     };
                     let gpu = TerminalGpuAccess::new(
@@ -319,7 +344,7 @@ impl TerminalWidgetBridge {
                         } => draw_local_projection(
                             terminal,
                             decorations,
-                            &mut renderer,
+                            renderer,
                             gpu,
                             target,
                             pass,
@@ -334,7 +359,7 @@ impl TerminalWidgetBridge {
                             handle,
                             on_ack.as_ref(),
                             on_request_sync.as_ref(),
-                            &mut renderer,
+                            renderer,
                             gpu,
                             target,
                             pass,
@@ -375,8 +400,10 @@ impl TerminalWidgetBridge {
             }
             let target = render_target_from_context(context);
             let mut effect = ImeEffect::set_allowed(true);
-            let position = ime_renderer.as_ref().and_then(|renderer| {
-                let renderer = renderer.lock().ok()?;
+            let position = (|| {
+                let mut renderer_guard = ime_renderer.lock().ok()?;
+                let renderer = renderer_guard.as_mut()?;
+                renderer.sync_shared_fonts();
                 match &ime_backend {
                     BridgeBackend::Local { terminal, .. } => {
                         let term = terminal.lock().ok()?;
@@ -396,7 +423,7 @@ impl TerminalWidgetBridge {
                         ))
                     }
                 }
-            });
+            })();
             if let Some((x, y)) = position {
                 effect.position =
                     Some(Point::new(x / target.scale_factor, y / target.scale_factor));
@@ -542,11 +569,7 @@ impl TerminalWidgetBridge {
         if let BridgeBackend::Remote { handle, .. } = &self.backend {
             handle.clear_images();
         }
-        if let Some(renderer) = &self.renderer
-            && let Ok(mut renderer) = renderer.lock()
-        {
-            renderer.clear_images();
-        }
+        self.detach_renderer();
     }
 
     /// Advance one Host-admitted resize for an unpublished allocation.

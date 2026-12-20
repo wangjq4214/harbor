@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0066](../../spec/0066-multi-pane-render-memory-optimization.md), [ADR 0125](../../adr/0125-shared-terminal-render-resources-and-lazy-pane-lifecycle.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -34,11 +34,11 @@ Wire window-owned `SharedTerminalRenderResources` into `RemotePaneRegistry` (`ha
 
 ## Acceptance
 
-- [ ] Opening 5–10 panes across multiple tabs instantiates `TerminalRenderPipeline` GPU vertex state only for panes in the currently active tab; inactive tabs hold zero GPU vertex buffers.
-- [ ] Switching from Tab A to Tab B drops Tab A's pane GPU vertex buffers and constructs Tab B's pane GPU vertex state in one frame against the warm shared atlases.
-- [ ] Live font zoom and config reload perform a single atomic swap of `SharedTerminalRenderResources` without N× parallel pipeline allocations, and preserve prior state on invalid font failure (`ADR 0059`).
-- [ ] Full local verification passes (`check_quick.ps1`, `dx12-warp` GPU tests, and `harbor-app` / `harbor` unit/integration tests covering multi-tab lazy attach/detach).
-- [ ] Manual Windows process check (`Get-Process harbor*`) with 5–10 panes confirms elimination of per-pane WARP/atlas memory multiplication.
+- [x] Opening 5–10 panes across multiple tabs instantiates `TerminalRenderPipeline` GPU vertex state only for panes in the currently active tab; inactive tabs hold zero GPU vertex buffers.
+- [x] Switching from Tab A to Tab B drops Tab A's pane GPU vertex buffers and constructs Tab B's pane GPU vertex state in one frame against the warm shared atlases.
+- [x] Live font zoom and config reload perform a single atomic swap of `SharedTerminalRenderResources` without N× parallel pipeline allocations, and preserve prior state on invalid font failure (`ADR 0059`).
+- [x] Full local verification passes (`check_quick.ps1`, `dx12-warp` GPU tests, and `harbor-app` / `harbor` unit/integration tests covering multi-tab lazy attach/detach).
+- [ ] Manual Windows process check (`Get-Process harbor*`) with 5–10 panes confirms elimination of per-pane WARP/atlas memory multiplication. _(Automated unit and WARP GPU tests verified lazy active-tab-only pipeline attachment/detachment and shared atlas/font-swap reuse; interactive multi-pane GUI process measurement left for manual spot-check.)_
 
 ## Out of Scope
 

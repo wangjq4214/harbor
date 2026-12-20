@@ -679,4 +679,208 @@ mod tests {
         assert!(!gate.load(Ordering::Acquire));
         assert!(state.take_if_matching(7).is_none());
     }
+
+    mod gpu {
+        use super::*;
+        use harbor_ipc::protocol::{
+            PaneIdDto, PaneNodeDto, SessionSnapshotDto, SplitAxisDto, TabIdDto, TabSummaryDto,
+            TerminalProjectionDto, WorkspaceTopologyDto,
+        };
+        use harbor_terminal::Terminal;
+
+        fn leaf(pane: u64, session: u64) -> PaneNodeDto {
+            PaneNodeDto::Leaf {
+                pane_id: PaneIdDto(pane),
+                session_id: SessionIdDto(session),
+            }
+        }
+
+        fn split(first: PaneNodeDto, second: PaneNodeDto) -> PaneNodeDto {
+            PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        }
+
+        fn tab(id: u64, focused: u64, tree: PaneNodeDto) -> TabSummaryDto {
+            TabSummaryDto {
+                id: TabIdDto(id),
+                group_id: None,
+                title: format!("Tab {id}"),
+                focused_pane: PaneIdDto(focused),
+                maximized_pane: None,
+                unread: false,
+                command_status: None,
+                broadcast_input: false,
+                tree,
+            }
+        }
+
+        fn session_snapshot(id: u64, text: &str) -> SessionSnapshotDto {
+            let mut term = Terminal::new_headless(8, 24);
+            term.put_str(text);
+            let now = Instant::now();
+            let update = term.read_update(now);
+            SessionSnapshotDto {
+                session_id: SessionIdDto(id),
+                update_id: 1,
+                projection: TerminalProjectionDto::from_projection(update.projection(), true, now),
+            }
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_lazy_attaches_only_active_tab_and_detaches_on_switch() {
+            let (device, queue) = crate::test_gpu::device();
+            let topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![
+                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
+                    tab(2, 3, split(leaf(3, 3), split(leaf(4, 4), leaf(5, 5)))),
+                    tab(3, 6, split(leaf(6, 6), split(leaf(7, 7), leaf(8, 8)))),
+                ],
+                active_tab: Some(TabIdDto(1)),
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                topology.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = (1..=8)
+                .map(|id| session_snapshot(id, &format!("pane-{id}")))
+                .collect();
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            registry
+                .apply_workspace_snapshot(topology.clone(), sessions, (800, 600), 800.0, &ui)
+                .expect("apply snapshot");
+
+            // Only active tab (Tab 1: sessions 1, 2) gets GPU render pipelines.
+            assert_eq!(registry.attached_renderer_count(), 2);
+            for sid in [1, 2] {
+                assert!(registry.has_renderer(SessionIdDto(sid)));
+            }
+            for sid in 3..=8 {
+                assert!(!registry.has_renderer(SessionIdDto(sid)));
+            }
+
+            // Adding a pane to an inactive tab must not instantiate a GPU pipeline.
+            let mut with_extra_inactive = topology.clone();
+            with_extra_inactive.tabs[2].tree =
+                split(split(leaf(6, 6), leaf(7, 7)), split(leaf(8, 8), leaf(9, 9)));
+            registry.apply_topology_changed(with_extra_inactive.clone(), (800, 600), 800.0, &ui);
+            assert_eq!(registry.attached_renderer_count(), 2);
+            assert!(!registry.has_renderer(SessionIdDto(9)));
+
+            // Switching to Tab 2 detaches Tab 1 pipelines and lazily attaches Tab 2's 3 panes.
+            let mut tab2_active = with_extra_inactive;
+            tab2_active.active_tab = Some(TabIdDto(2));
+            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
+            assert_eq!(registry.attached_renderer_count(), 3);
+            for sid in [1, 2, 6, 7, 8, 9] {
+                assert!(!registry.has_renderer(SessionIdDto(sid)));
+            }
+            for sid in [3, 4, 5] {
+                assert!(registry.has_renderer(SessionIdDto(sid)));
+            }
+
+            // Switching back to Tab 1 re-attaches cleanly while preserving cached projections.
+            let mut tab1_active = tab2_active;
+            tab1_active.active_tab = Some(TabIdDto(1));
+            registry.apply_topology_changed(tab1_active, (800, 600), 800.0, &ui);
+            assert_eq!(registry.attached_renderer_count(), 2);
+            for sid in [1, 2] {
+                assert!(registry.has_renderer(SessionIdDto(sid)));
+                let entry = registry.get(&SessionIdDto(sid)).expect("pane exists");
+                assert!(entry.remote.latest_projection().is_some());
+            }
+            for sid in 3..=9 {
+                assert!(!registry.has_renderer(SessionIdDto(sid)));
+            }
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_single_swap_font_zoom_and_reload_updates_active_panes() {
+            use pane_registry::FontZoomAction;
+
+            let (device, queue) = crate::test_gpu::device();
+            let topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![
+                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
+                    tab(2, 3, leaf(3, 3)),
+                ],
+                active_tab: Some(TabIdDto(1)),
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                topology.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = vec![
+                session_snapshot(1, "active-1"),
+                session_snapshot(2, "active-2"),
+                session_snapshot(3, "inactive-3"),
+            ];
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            registry
+                .apply_workspace_snapshot(topology, sessions, (800, 600), 800.0, &ui)
+                .expect("apply snapshot");
+
+            let rev0 = registry.shared_resources().font_revision();
+            let m0 = registry.metrics();
+
+            // Font zoom performs a single atomic swap on shared resources.
+            assert!(registry.apply_font_zoom(FontZoomAction::In));
+            assert_eq!(registry.shared_resources().font_revision(), rev0 + 1);
+            assert!(registry.metrics().line_height > m0.line_height);
+            assert_eq!(registry.attached_renderer_count(), 2);
+            assert!(!registry.has_renderer(SessionIdDto(3)));
+
+            // Config reload also performs a single atomic swap and clears zoom override.
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 20.0,
+            });
+            assert_eq!(registry.shared_resources().font_revision(), rev0 + 2);
+            assert_eq!(registry.font_size(), 20.0);
+            assert_eq!(registry.runtime_font_size(), None);
+            assert_eq!(registry.attached_renderer_count(), 2);
+            assert!(!registry.has_renderer(SessionIdDto(3)));
+
+            // Invalid font reload preserves prior shared resources, metrics, and active font size.
+            let metrics_20 = registry.metrics();
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 0.0,
+            });
+            assert_eq!(registry.shared_resources().font_revision(), rev0 + 2);
+            assert_eq!(registry.font_size(), 20.0);
+            assert_eq!(registry.metrics().line_height, metrics_20.line_height);
+        }
+    }
 }
