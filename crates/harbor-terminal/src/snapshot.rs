@@ -34,10 +34,19 @@ impl SnapshotCells {
     }
     /// Constructs a row-shared grid snapshot from a flat row-major cell vector.
     pub fn from_grid(cells: Vec<Cell>, cols: usize) -> Self {
-        if cols == 0 || cells.is_empty() || !cells.len().is_multiple_of(cols) {
-            return Self::from(cells);
+        Self::map_grid(cells, cols, std::convert::identity)
+    }
+
+    /// Moves a flat grid into shared rows, converting each element exactly once.
+    /// As in [Self::from_grid], incomplete grids keep their flat layout.
+    pub fn map_grid<T>(cells: Vec<T>, cols: usize, convert: impl FnMut(T) -> Cell) -> Self {
+        let mut cells = cells.into_iter().map(convert);
+        if cols == 0 || cells.len() == 0 || !cells.len().is_multiple_of(cols) {
+            return cells.collect();
         }
-        let rows: Vec<Arc<[Cell]>> = cells.chunks_exact(cols).map(Arc::from).collect();
+        let rows = (0..cells.len() / cols)
+            .map(|_| cells.by_ref().take(cols).collect())
+            .collect();
         Self::from_rows(rows, cols)
     }
     pub fn get(&self, index: usize) -> Option<&Cell> {
@@ -203,6 +212,18 @@ impl SnapshotCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_grid_keeps_flat_access_for_incomplete_rows_and_zero_columns() {
+        for (len, cols) in [(0, 4), (3, 0), (3, 2)] {
+            let cells = vec![Cell::default(); len];
+            let grid = SnapshotCells::from_grid(cells.clone(), cols);
+            assert_eq!(grid.len(), len);
+            if len != 0 {
+                assert_eq!(grid.row(0), cells);
+            }
+        }
+    }
 
     #[test]
     fn local_projection_copies_one_row_even_while_older_versions_survive() {

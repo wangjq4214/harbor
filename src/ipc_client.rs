@@ -10,7 +10,10 @@ use anyhow::{Context as _, Result, anyhow};
 use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::endpoint::{PIPE_ENV_VAR, PipeEndpoint};
-use harbor_ipc::protocol::{ClientMessage, ConnectMode, HandshakeOutcome, ServerMessage};
+use harbor_ipc::protocol::{
+    ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, ServerMessage,
+    SessionSnapshotDto, WorkspaceTopologyDto,
+};
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,7 +34,13 @@ pub(crate) enum ConnectOutcome {
 pub(crate) struct PendingIpcConnection {
     writer: PipeWriter,
     reader: PipeReader,
-    pub(crate) initial_snapshot: ServerMessage,
+    initial_snapshot: ServerMessage,
+}
+
+pub(crate) struct InitialSnapshotPayload {
+    pub(crate) topology: WorkspaceTopologyDto,
+    pub(crate) sessions: Vec<SessionSnapshotDto>,
+    pub(crate) config: ConfigUpdateDto,
 }
 
 impl PendingIpcConnection {
@@ -40,7 +49,15 @@ impl PendingIpcConnection {
         self,
         on_message: impl Fn(ServerMessage) + Send + 'static,
         on_disconnect: impl Fn(String) + Send + 'static,
-    ) -> ManagedIpcClient {
+    ) -> Result<(ManagedIpcClient, InitialSnapshotPayload)> {
+        let ServerMessage::WorkspaceSnapshot {
+            topology,
+            sessions,
+            config,
+        } = self.initial_snapshot
+        else {
+            anyhow::bail!("server did not send WorkspaceSnapshot");
+        };
         let writer = Arc::new(Mutex::new(self.writer));
         let closed = Arc::new(AtomicBool::new(false));
         let reader_closed = Arc::clone(&closed);
@@ -62,10 +79,17 @@ impl PendingIpcConnection {
             })
             .ok();
 
-        ManagedIpcClient {
-            client: IpcClient { writer, closed },
-            reader_thread,
-        }
+        Ok((
+            ManagedIpcClient {
+                client: IpcClient { writer, closed },
+                reader_thread,
+            },
+            InitialSnapshotPayload {
+                topology,
+                sessions,
+                config,
+            },
+        ))
     }
 }
 

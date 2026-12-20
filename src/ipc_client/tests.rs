@@ -116,19 +116,23 @@ fn connect_or_start_attaches_focuses_duplicate_and_detects_disconnect() {
     let ConnectOutcome::Connected(pending) = outcome else {
         panic!("expected Connected");
     };
-    assert!(matches!(
-        pending.initial_snapshot,
-        ServerMessage::WorkspaceSnapshot { .. }
-    ));
 
-    let _managed = pending.into_managed_client(
-        move |msg| {
-            let _ = msg_tx.send(msg);
-        },
-        move |reason| {
-            let _ = disc_tx.send(reason);
-        },
-    );
+    let ServerMessage::WorkspaceSnapshot { sessions, .. } = &pending.initial_snapshot else {
+        panic!("expected workspace snapshot");
+    };
+    let received_sessions = sessions.as_ptr();
+    let (_managed, initial) = pending
+        .into_managed_client(
+            move |msg| {
+                let _ = msg_tx.send(msg);
+            },
+            move |reason| {
+                let _ = disc_tx.send(reason);
+            },
+        )
+        .unwrap();
+    assert_eq!(initial.sessions.as_ptr(), received_sessions);
+    assert_eq!(initial.sessions[0].session_id, SessionIdDto(1));
 
     // Duplicate launch returns FocusedExisting and does not open a window.
     let dup = connect_or_start_with(&endpoint, || panic!("must not respawn when server up"))
@@ -190,14 +194,16 @@ fn dropping_managed_client_joins_blocked_reader_thread_cleanly() {
 
     let thread_exited = Arc::new(AtomicBool::new(false));
     let drop_flag = DropFlag(Arc::clone(&thread_exited));
-    let managed = pending.into_managed_client(
-        move |_| {
-            let _ = &drop_flag;
-        },
-        move |reason| {
-            let _ = disc_tx.send(reason);
-        },
-    );
+    let (managed, _) = pending
+        .into_managed_client(
+            move |_| {
+                let _ = &drop_flag;
+            },
+            move |reason| {
+                let _ = disc_tx.send(reason);
+            },
+        )
+        .unwrap();
     drop(managed);
 
     assert!(
