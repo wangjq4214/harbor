@@ -174,9 +174,11 @@ impl SnapshotCache {
         {
             return cells.clone();
         }
+        let mut new_versions = Vec::with_capacity(normal.rows());
         let rows = (0..normal.rows())
             .map(|row| {
                 let version = normal.row_version(start + row as u64);
+                new_versions.push(version);
                 let old_row = (start + row as u64)
                     .checked_sub(self.start)
                     .and_then(|n| usize::try_from(n).ok());
@@ -201,9 +203,7 @@ impl SnapshotCache {
         let cells = SnapshotCells::from_rows(rows, normal.cols());
         self.generation = generation;
         self.start = start;
-        self.versions.clear();
-        self.versions
-            .extend((0..normal.rows()).map(|row| normal.row_version(start + row as u64)));
+        self.versions = new_versions;
         self.cells = Some(cells.clone());
         cells
     }

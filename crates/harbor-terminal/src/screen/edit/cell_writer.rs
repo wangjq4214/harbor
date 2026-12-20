@@ -399,6 +399,77 @@ impl CellWriter {
         cursor.modes.pending_wrap = false;
     }
 
+    /// Writes a contiguous run of printable ASCII bytes using `normal.write_ascii_run`
+    /// when fast-path preconditions hold (non-insert, no pending wrap, no single shift,
+    /// active charset is not DEC Special Graphics, cursor within horizontal bounds).
+    /// Returns the number of bytes consumed, or `0` to fall back to `write_char`.
+    #[inline]
+    pub(crate) fn write_ascii_run(
+        pen_state: &mut PenState,
+        normal: &mut NormalBuf,
+        cursor: &mut CursorEngine,
+        bytes: &[u8],
+    ) -> usize {
+        if bytes.is_empty()
+            || cursor.modes.insert
+            || cursor.modes.pending_wrap
+            || pen_state.charsets.single_shift.is_some()
+        {
+            return 0;
+        }
+        let active_set = if pen_state.charsets.active == 0 {
+            pen_state.charsets.g0
+        } else {
+            pen_state.charsets.g1
+        };
+        if active_set == b'0' {
+            return 0;
+        }
+        let (left_limit, right_limit) = cursor.margins.active_bounds(normal.cols());
+        if cursor.cursor.x < left_limit || cursor.cursor.x > right_limit {
+            return 0;
+        }
+        let template = crate::Cell {
+            ch: 'a',
+            width: 1,
+            isolated_mark: false,
+            wide_continuation: false,
+            fg: pen_state.pen.fg,
+            bg: pen_state.pen.bg,
+            attrs: pen_state.pen.attrs,
+            protected: pen_state.pen.protected,
+            extra: Self::pen_cell_extra(pen_state),
+        };
+        let written = normal.write_ascii_run(
+            cursor.cursor.y,
+            cursor.cursor.x,
+            bytes,
+            &template,
+            right_limit,
+        );
+        if written == 0 {
+            return 0;
+        }
+        Self::advance_cursor(cursor, written, right_limit);
+        pen_state.charsets.last_char = Some(bytes[written - 1] as char);
+        written
+    }
+
+    #[inline]
+    fn pen_cell_extra(pen_state: &PenState) -> Option<Box<crate::CellExtra>> {
+        if pen_state.pen.underline_color != harbor_config::Color::Default
+            || pen_state.active_hyperlink.is_some()
+        {
+            Some(Box::new(crate::CellExtra {
+                underline_color: pen_state.pen.underline_color,
+                hyperlink: pen_state.active_hyperlink,
+                ..crate::CellExtra::default()
+            }))
+        } else {
+            None
+        }
+    }
+
     /// Clears the target cell(s) and writes the glyph to the grid.
     fn commit_cell(
         pen_state: &PenState,
@@ -409,7 +480,12 @@ impl CellWriter {
         (left_limit, right_limit): (usize, usize),
     ) {
         let start_x = cursor.cursor.x;
-        let start_col = if start_x > 0 && normal.cell(cursor.cursor.y, start_x).wide_continuation {
+        let existing = normal.cell(cursor.cursor.y, start_x);
+        let existing_wide_continuation = existing.wide_continuation;
+        let needs_clear = existing_wide_continuation
+            || existing.width == 2
+            || (!existing.ch.is_ascii() && existing.grid_width() == 2);
+        let start_col = if start_x > 0 && existing_wide_continuation {
             start_x - 1
         } else {
             start_x
@@ -417,11 +493,7 @@ impl CellWriter {
         let end_col = (start_x + width + 1).min(right_limit + 1);
         normal.mark_range_dirty(cursor.cursor.y, start_col, end_col);
 
-        let existing = normal.cell(cursor.cursor.y, cursor.cursor.x);
-        if existing.wide_continuation
-            || existing.width == 2
-            || (!existing.ch.is_ascii() && existing.grid_width() == 2)
-        {
+        if needs_clear {
             Self::clear_cell_for_write(
                 normal,
                 cursor.cursor.y,
@@ -446,17 +518,7 @@ impl CellWriter {
             }
         }
 
-        let extra = if pen_state.pen.underline_color != harbor_config::Color::Default
-            || pen_state.active_hyperlink.is_some()
-        {
-            Some(Box::new(crate::CellExtra {
-                underline_color: pen_state.pen.underline_color,
-                hyperlink: pen_state.active_hyperlink,
-                ..crate::CellExtra::default()
-            }))
-        } else {
-            None
-        };
+        let extra = Self::pen_cell_extra(pen_state);
         let cell = crate::Cell {
             ch,
             width: width as u8,

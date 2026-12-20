@@ -67,32 +67,3 @@ fn linear_copy_matches_snapshot_and_clones_each_source_at_most_once() {
         }
     }
 }
-
-#[test]
-fn ring_copy_matches_snapshot_and_clones_each_source_at_most_once() {
-    // Exhaust all source/destination wraps, both overlap directions, empty and
-    // self copies, disjoint copies, paths, and complete dependency cycles.
-    for total in 1..=12 {
-        for block_size in 1..=3 {
-            for src in 0..total {
-                for count in 0..total {
-                    for dst in 0..total {
-                        let (mut values, counters) = fixture(total * block_size);
-                        let mut expected: Vec<_> = (0..values.len()).collect();
-                        let mut copied = vec![false; values.len()];
-                        for offset in 0..count {
-                            let from = ((src + offset) % total) * block_size;
-                            let to = ((dst + offset) % total) * block_size;
-                            for col in 0..block_size {
-                                expected[to + col] = from + col;
-                                copied[from + col] = src != dst;
-                            }
-                        }
-                        clone_ring_blocks_within(&mut values, block_size, src, count, dst);
-                        assert_values_and_clones(&values, &expected, &counters, &copied);
-                    }
-                }
-            }
-        }
-    }
-}

@@ -68,6 +68,34 @@ impl CellOps {
         (start, end)
     }
 
+    #[inline]
+    fn wide_range_in_row(cells: &[Cell], col: usize) -> Option<(usize, usize)> {
+        let cell = &cells[col];
+        if cell.wide_continuation {
+            let base = col.checked_sub(1)?;
+            return (cells[base].grid_width() == 2).then_some((base, col));
+        }
+        (cell.grid_width() == 2 && col + 1 < cells.len() && cells[col + 1].wide_continuation)
+            .then_some((col, col + 1))
+    }
+
+    fn find_malformed_wide_col(cells: &[Cell], start: usize, right: usize) -> Option<usize> {
+        let mut col = start;
+        while col <= right {
+            let cell = &cells[col];
+            if !cell.wide_continuation && cell.grid_width() != 2 {
+                col += 1;
+                continue;
+            }
+            if let Some((_, continuation)) = Self::wide_range_in_row(cells, col) {
+                col = continuation + 1;
+                continue;
+            }
+            return Some(col);
+        }
+        None
+    }
+
     /// Removes malformed wide-cell fragments in a bounded row region.
     fn normalize_row_region(
         pen_state: &PenState,
@@ -78,15 +106,15 @@ impl CellOps {
     ) {
         let mut col = left;
         while col <= right {
-            if let Some((_, continuation)) = Self::wide_range(normal, row, col) {
-                col = continuation + 1;
-                continue;
-            }
-            let cell = normal.cell(row, col);
-            if cell.wide_continuation || cell.grid_width() == 2 {
-                normal.erase_cell(row, col, pen_state.erase_cell());
-            }
-            col += 1;
+            let bad_col = {
+                let cells = normal.viewport_row_cells(row);
+                Self::find_malformed_wide_col(cells, col, right)
+            };
+            let Some(bad_col) = bad_col else {
+                break;
+            };
+            normal.erase_cell(row, bad_col, pen_state.erase_cell());
+            col = bad_col + 1;
         }
     }
 
@@ -454,19 +482,15 @@ impl CellOps {
         if Self::has_boundary_wide(normal, cursor.cursor.y, left, right) {
             return false;
         }
-        let ring_row = normal.storage_row(cursor.cursor.y);
-        let row_start = ring_row * normal.cols();
-
-        let src_start = row_start + col;
-        let src_end = row_start + right - n + 1;
-        let dst = row_start + col + n;
-        if src_start < src_end {
-            normal.copy_linear_range(src_start, src_end, dst);
+        let row = cursor.cursor.y;
+        let src_end = right + 1 - n;
+        if col < src_end {
+            normal.copy_row_cols(row, col..src_end, col + n);
         }
 
-        normal.fill_linear_range_with(row_start + col, row_start + col + n, pen_state.erase_cell());
-        Self::normalize_row_region(pen_state, normal, cursor.cursor.y, left, right);
-        normal.repair_following_soft_chain(cursor.cursor.y);
+        normal.fill_row_cols(row, col..(col + n), pen_state.erase_cell());
+        Self::normalize_row_region(pen_state, normal, row, left, right);
+        normal.repair_following_soft_chain(row);
         true
     }
 
@@ -491,25 +515,22 @@ impl CellOps {
         if Self::has_boundary_wide(normal, cursor.cursor.y, left, right) {
             return false;
         }
+        let row = cursor.cursor.y;
         let (delete_start, delete_end) =
-            Self::normalize_touched_range(normal, cursor.cursor.y, col, col + n, left, right);
+            Self::normalize_touched_range(normal, row, col, col + n, left, right);
         let delete_width = delete_end - delete_start;
-        let ring_row = normal.storage_row(cursor.cursor.y);
-        let row_start = ring_row * normal.cols();
-        let src_start = row_start + delete_end;
-        let src_end = row_start + right + 1;
-        let dst = row_start + delete_start;
-        if src_start < src_end {
-            normal.copy_linear_range(src_start, src_end, dst);
+        let src_end = right + 1;
+        if delete_end < src_end {
+            normal.copy_row_cols(row, delete_end..src_end, delete_start);
         }
-        let blank_start = row_start + right + 1 - delete_width;
-        normal.fill_linear_range_with(
-            blank_start,
-            blank_start + delete_width,
+        let blank_start = right + 1 - delete_width;
+        normal.fill_row_cols(
+            row,
+            blank_start..(blank_start + delete_width),
             pen_state.erase_cell(),
         );
-        Self::normalize_row_region(pen_state, normal, cursor.cursor.y, left, right);
-        normal.repair_following_soft_chain(cursor.cursor.y);
+        Self::normalize_row_region(pen_state, normal, row, left, right);
+        normal.repair_following_soft_chain(row);
         true
     }
 
@@ -537,12 +558,7 @@ impl CellOps {
             }
             return;
         }
-        let tr = normal.total_rows();
-        let vis = normal.visible_start();
-        let src_start = (vis + top + n) % tr;
-        let src_end = (vis + bottom + 1) % tr;
-        let dst = (vis + top) % tr;
-        normal.copy_ring_rows(src_start, src_end, dst);
+        normal.copy_live_rows(top + n, max_n - n, top);
         normal.sever_soft_wrap(top);
         for i in 0..n {
             normal.fill_row_with(bottom - i, pen_state.erase_cell());
@@ -574,12 +590,7 @@ impl CellOps {
             }
             return;
         }
-        let tr = normal.total_rows();
-        let vis = normal.visible_start();
-        let src_start = (vis + top) % tr;
-        let src_end = (vis + bottom - n + 1) % tr;
-        let dst = (vis + top + n) % tr;
-        normal.copy_ring_rows(src_start, src_end, dst);
+        normal.copy_live_rows(top, max_n - n, top + n);
         normal.sever_soft_wrap(top + n);
         for i in 0..n {
             normal.fill_row_with(top + i, pen_state.erase_cell());
@@ -687,9 +698,6 @@ impl CellOps {
         if !cursor.margins.enabled && top == 0 && bottom == normal.rows().saturating_sub(1) {
             normal.mark_rows_dirty(top, bottom.saturating_add(1));
             normal.scroll_up_full_screen(1, pen_state.erase_cell());
-            for row in top..=bottom {
-                Self::normalize_row_region(pen_state, normal, row, 0, normal.cols() - 1);
-            }
         } else {
             Self::scroll_rows_up(pen_state, normal, cursor, top, bottom, 1);
         }

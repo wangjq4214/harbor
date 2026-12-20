@@ -1,10 +1,16 @@
 use crate::damage::{DamageTracker, DirtyRange};
 use crate::screen::Cell;
 use harbor_config::HistoryLimits;
+use std::collections::VecDeque;
+use std::ops::Range;
 
 mod copy;
 mod preparation;
 pub(crate) use preparation::{CellSource, DetachedRow, StorageError};
+
+pub(super) const PAGE_SHIFT: usize = 6;
+pub(super) const PAGE_ROWS: usize = 1 << PAGE_SHIFT;
+pub(super) const PAGE_MASK: usize = PAGE_ROWS - 1;
 
 /// Stable identity of retained content belonging to one logical terminal line.
 ///
@@ -88,37 +94,101 @@ pub(crate) struct RetainedRow<'a> {
     pub(crate) cell_state: &'a [CellState],
 }
 
-/// Ring-buffer backed scrollback buffer.
+impl RowMetadata {
+    const fn placeholder() -> Self {
+        Self {
+            logical_line_id: LogicalLineId(0),
+            logical_start: 0,
+            logical_atom_start: 0,
+            meaningful_extent: 0,
+            soft_wrapped: false,
+            head_truncated: false,
+        }
+    }
+}
+
+/// Per-row metadata and versions boxed once per page so `Page` itself stays
+/// compact in `VecDeque<Page>` with 1-hop access to `cells` and `cell_state`.
+#[derive(Clone, Debug)]
+pub(super) struct PageMeta {
+    pub(super) row_metadata: [RowMetadata; PAGE_ROWS],
+    pub(super) row_versions: [u64; PAGE_ROWS],
+}
+
+/// Fixed-height storage page (`PAGE_ROWS` rows) for `NormalBuf`.
+#[derive(Clone, Debug)]
+pub(super) struct Page {
+    pub(super) cells: Vec<Cell>,
+    pub(super) cell_state: Vec<CellState>,
+    pub(super) meta: Box<PageMeta>,
+}
+
+impl Page {
+    pub(super) fn try_new(cols: usize) -> Result<Self, StorageError> {
+        let cell_count = PAGE_ROWS
+            .checked_mul(cols)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(cell_count)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        cells.resize(cell_count, Cell::default());
+
+        let mut cell_state = Vec::new();
+        cell_state
+            .try_reserve_exact(cell_count)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        cell_state.resize(cell_count, CellState::default());
+
+        Ok(Self {
+            cells,
+            cell_state,
+            meta: Box::new(PageMeta {
+                row_metadata: [RowMetadata::placeholder(); PAGE_ROWS],
+                row_versions: [0; PAGE_ROWS],
+            }),
+        })
+    }
+
+    pub(super) fn new(cols: usize) -> Self {
+        Self::try_new(cols).expect("allocate terminal history page")
+    }
+
+    pub(super) fn clear_rows(&mut self, rows: Range<usize>, cols: usize) {
+        if rows.is_empty() {
+            return;
+        }
+        let cell_start = rows.start * cols;
+        let cell_end = rows.end * cols;
+        self.cells[cell_start..cell_end].fill(Cell::default());
+        self.cell_state[cell_start..cell_end].fill(CellState::default());
+        self.meta.row_versions[rows].fill(0);
+    }
+}
+
+/// Paged ring-buffer backed scrollback buffer.
 ///
-/// Storage is a single `Vec<Cell>` of `total_rows * cols` elements.
-/// Visible rows occupy `visible_rows` consecutive rows in the ring starting
-/// at `visible_start`.  When the viewport is at the live bottom
-/// (`view_offset == 0`), the ring head advances O(1) on full-screen scroll
-/// except when growing the physical ring to accommodate more history.
+/// Storage is a `VecDeque<Page>` of fixed `PAGE_ROWS` (64-row) pages.
+/// Retained rows start at `head_row` within `pages[0]`, followed contiguously by
+/// `scroll_count` scrollback rows and `visible_rows` live rows. Advancing on
+/// full-screen scroll is strictly O(1) without bulk reallocation or rotation.
 #[derive(Clone, Debug)]
 pub struct NormalBuf {
-    /// Ring buffer: `total_rows * cols` cells — accessible via helper methods.
-    cells: Vec<Cell>,
-    /// Compact provenance and style visibility state parallel to `cells`.
-    cell_state: Vec<CellState>,
-    /// One metadata record per physical ring row.
-    row_metadata: Vec<RowMetadata>,
+    /// Fixed-height storage pages (`PAGE_ROWS` rows each).
+    pages: VecDeque<Page>,
+    /// Row offset (`0..PAGE_ROWS`) of `history_start` within `pages[0]`.
+    head_row: usize,
     /// Read-model generation and semantic revisions, independent of renderer damage.
     content_generation: u64,
     content_revision: u64,
-    row_versions: Vec<u64>,
     /// Visible projection cache; never uses or consumes damage as freshness.
     snapshot_cache: std::cell::RefCell<crate::snapshot::SnapshotCache>,
     /// Next never-before-issued logical line identity.
     next_logical_line_id: u64,
-    /// Allocated rows, bounded by `max_scrollback + visible_rows`.
-    total_rows: usize,
     /// Viewport height (visible row count).
     visible_rows: usize,
     /// Number of columns.
     cols: usize,
-    /// Ring index of the first visible display row.
-    visible_start: usize,
     /// Public ring coordinates are independent of backing storage growth.
     logical_visible_start: usize,
     /// Number of saved scrollback rows (0 ..= max_scrollback).
@@ -132,7 +202,7 @@ pub struct NormalBuf {
     max_history_bytes: usize,
     history_bytes: usize,
     /// Monotonically increasing scrollback generation base.
-    /// Incremented when ring-buffer wraparound evicts old rows.
+    /// Incremented when scrollback eviction drops old rows.
     history_start: u64,
     /// Producer's true live-top offset after rejoining a cross-boundary line.
     producer_live_boundary: Option<ProducerLiveBoundary>,
@@ -159,14 +229,68 @@ impl PartialEq for NormalBuf {
 }
 impl Eq for NormalBuf {}
 impl NormalBuf {
+    #[inline]
+    pub(super) fn page_coords(idx: usize) -> (usize, usize) {
+        (idx >> PAGE_SHIFT, idx & PAGE_MASK)
+    }
+
+    #[inline]
+    pub(super) fn live_row_idx(&self, display_row: usize) -> usize {
+        debug_assert!(display_row < self.visible_rows);
+        self.head_row + self.scroll_count + display_row
+    }
+
+    #[inline]
+    fn viewport_row_idx(&self, display_row: usize) -> usize {
+        debug_assert!(display_row < self.visible_rows);
+        self.head_row + self.scroll_count - self.view_offset + display_row
+    }
+
+    #[inline]
+    fn generation_row_idx(&self, generation: u64) -> Option<usize> {
+        if generation < self.history_start {
+            return None;
+        }
+        let offset = (generation - self.history_start) as usize;
+        if offset >= self.scroll_count + self.visible_rows {
+            return None;
+        }
+        Some(self.head_row + offset)
+    }
+
+    #[inline]
+    fn row_metadata_at(&self, idx: usize) -> RowMetadata {
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        self.pages[page_idx].meta.row_metadata[row_in_page]
+    }
+
+    #[inline]
+    fn row_metadata_mut(&mut self, idx: usize) -> &mut RowMetadata {
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        &mut self.pages[page_idx].meta.row_metadata[row_in_page]
+    }
+
+    #[inline]
+    fn row_slices(&self, idx: usize) -> (&[Cell], &[CellState], &RowMetadata) {
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let page = &self.pages[page_idx];
+        let start = row_in_page * self.cols;
+        (
+            &page.cells[start..start + self.cols],
+            &page.cell_state[start..start + self.cols],
+            &page.meta.row_metadata[row_in_page],
+        )
+    }
+
     pub(crate) fn snapshot_cells(&self) -> crate::SnapshotCells {
         self.snapshot_cache.borrow_mut().project(self)
     }
 
-    fn touch_ring_row(&mut self, ring_row: usize) {
+    #[inline]
+    fn touch_row_idx(&mut self, idx: usize) {
         if let Some(boundary) = self.producer_live_boundary
-            && (ring_row == self.visible_start
-                || self.row_metadata[ring_row].logical_line_id == boundary.logical_line_id)
+            && (idx == self.head_row + self.scroll_count
+                || self.row_metadata_at(idx).logical_line_id == boundary.logical_line_id)
         {
             self.producer_live_boundary = None;
         }
@@ -174,7 +298,8 @@ impl NormalBuf {
             .content_revision
             .checked_add(1)
             .expect("terminal content revision exhausted");
-        self.row_versions[ring_row] = self.content_revision;
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        self.pages[page_idx].meta.row_versions[row_in_page] = self.content_revision;
     }
 
     pub(crate) fn producer_live_boundary(&self) -> Option<ProducerLiveBoundary> {
@@ -193,19 +318,23 @@ impl NormalBuf {
     }
 
     /// Constant-time retained row access; no preceding row decoding or allocation.
+    #[inline]
     pub(crate) fn retained_row(&self, generation: u64) -> Option<RetainedRow<'_>> {
-        let ring_row = self.ring_row_at_generation(generation)?;
-        let start = ring_row * self.cols;
+        let idx = self.generation_row_idx(generation)?;
+        let (cells, cell_state, metadata) = self.row_slices(idx);
         Some(RetainedRow {
             generation,
-            metadata: self.row_metadata[ring_row],
-            cells: &self.cells[start..start + self.cols],
-            cell_state: &self.cell_state[start..start + self.cols],
+            metadata: *metadata,
+            cells,
+            cell_state,
         })
     }
 
+    #[inline]
     pub(crate) fn row_version(&self, generation: u64) -> Option<u64> {
-        Some(self.row_versions[self.ring_row_at_generation(generation)?])
+        let idx = self.generation_row_idx(generation)?;
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        Some(self.pages[page_idx].meta.row_versions[row_in_page])
     }
 
     pub fn new(rows: usize, cols: usize) -> Self {
@@ -225,43 +354,6 @@ impl NormalBuf {
             .expect("terminal cell count overflow");
         Self::allocate_detached(rows, rows, cols, limits, 0, 0, 0)
             .expect("allocate initial terminal ring")
-    }
-
-    fn history_capacity(retained: usize, limit: usize) -> usize {
-        retained.max(16).next_power_of_two().min(limit)
-    }
-
-    fn grow_history(&mut self, required: usize) {
-        let capacity = self.total_rows - self.visible_rows;
-        if required <= capacity || capacity == self.max_scrollback {
-            return;
-        }
-
-        // Linearize in generation order before changing the modulus. The snapshot
-        // cache follows generations and row versions, not physical offsets.
-        let oldest = (self.visible_start + self.total_rows - self.scroll_count) % self.total_rows;
-        // Reduce relocations for sustained output, but never exceed the row budget.
-        let total = self.visible_rows
-            + required
-                .max(capacity.saturating_mul(4))
-                .min(self.max_scrollback);
-        let extra = total - self.total_rows;
-        self.cells.reserve_exact(extra * self.cols);
-        self.cell_state.reserve_exact(extra * self.cols);
-        self.row_metadata.reserve_exact(extra);
-        self.row_versions.reserve_exact(extra);
-        self.cells.rotate_left(oldest * self.cols);
-        self.cell_state.rotate_left(oldest * self.cols);
-        self.row_metadata.rotate_left(oldest);
-        self.row_versions.rotate_left(oldest);
-        self.cells.resize(total * self.cols, Cell::default());
-        self.cell_state
-            .resize(total * self.cols, CellState::default());
-        // Unretained slots are overwritten with fresh identities by fill_row_with.
-        self.row_metadata.resize(total, self.row_metadata[0]);
-        self.row_versions.resize(total, 0);
-        self.visible_start = self.scroll_count;
-        self.total_rows = total;
     }
 
     #[cfg(test)]
@@ -302,12 +394,14 @@ impl NormalBuf {
         self.view_offset > 0
     }
 
-    pub(crate) fn total_rows(&self) -> usize {
-        self.total_rows
+    #[cfg(test)]
+    pub(crate) fn allocated_cell_capacity(&self) -> usize {
+        self.pages.iter().map(|page| page.cells.capacity()).sum()
     }
 
-    pub(crate) fn visible_start(&self) -> usize {
-        self.visible_start
+    #[cfg(test)]
+    pub(crate) fn page_count(&self) -> usize {
+        self.pages.len()
     }
 
     pub fn history_start(&self) -> u64 {
@@ -334,88 +428,94 @@ impl NormalBuf {
         cells[..extent].iter().map(CellSource::source_bytes).sum()
     }
 
-    fn ring_source_bytes(&self, row: usize) -> usize {
-        let start = row * self.cols;
-        Self::row_source_bytes(
-            &self.cells[start..start + self.cols],
-            self.row_metadata[row].meaningful_extent,
-        )
+    #[inline]
+    fn row_source_bytes_at(&self, idx: usize) -> usize {
+        let (cells, _, metadata) = self.row_slices(idx);
+        Self::row_source_bytes(cells, metadata.meaningful_extent)
     }
 
-    fn evict_oldest_history_row(&mut self) {
+    fn evict_oldest_history_row(&mut self, recycled: &mut Option<Page>) {
         debug_assert!(self.scroll_count > 0);
-        let oldest = (self.visible_start + self.total_rows - self.scroll_count) % self.total_rows;
-        let next = (oldest + 1) % self.total_rows;
-        self.history_bytes -= self.ring_source_bytes(oldest);
-        if self.row_metadata[oldest].logical_line_id == self.row_metadata[next].logical_line_id
-            && self.row_metadata[next].soft_wrapped
+        let oldest_idx = self.head_row;
+        let next_idx = self.head_row + 1;
+        self.history_bytes -= self.row_source_bytes_at(oldest_idx);
+        if (next_idx >> PAGE_SHIFT) < self.pages.len()
+            && self.row_metadata_at(oldest_idx).logical_line_id
+                == self.row_metadata_at(next_idx).logical_line_id
+            && self.row_metadata_at(next_idx).soft_wrapped
         {
-            self.row_metadata[next].head_truncated = true;
-            self.touch_ring_row(next);
+            self.row_metadata_mut(next_idx).head_truncated = true;
+            self.touch_row_idx(next_idx);
         }
         // Release evicted suffix allocations as well as removing their identity.
-        let start = oldest * self.cols;
-        self.cells[start..start + self.cols].fill(Cell::default());
-        self.cell_state[start..start + self.cols].fill(CellState::default());
+        let (page_idx, row_in_page) = Self::page_coords(oldest_idx);
+        let start = row_in_page * self.cols;
+        let page = &mut self.pages[page_idx];
+        page.cells[start..start + self.cols].fill(Cell::default());
+        page.cell_state[start..start + self.cols].fill(CellState::default());
         // Even deleting independent hard lines changes the retained read/search scope.
-        self.touch_ring_row(oldest);
+        self.touch_row_idx(oldest_idx);
         self.scroll_count -= 1;
         self.history_start += 1;
+        self.head_row += 1;
+        if self.head_row == PAGE_ROWS {
+            self.head_row = 0;
+            if let Some(page) = self.pages.pop_front() {
+                *recycled = Some(page);
+            }
+        }
     }
 
-    fn enforce_history_limits(&mut self) {
+    fn enforce_history_limits_with_recycle(&mut self, recycled: &mut Option<Page>) {
         while self.scroll_count > 0
             && (self.scroll_count > self.max_scrollback
                 || self.history_bytes > self.max_history_bytes)
         {
-            self.evict_oldest_history_row();
+            self.evict_oldest_history_row(recycled);
         }
         self.view_offset = self.view_offset.min(self.scroll_count);
     }
 
-    fn shrink_storage_vecs(&mut self, target_total: usize) {
-        self.cells.truncate(target_total * self.cols);
-        self.cell_state.truncate(target_total * self.cols);
-        self.row_metadata.truncate(target_total);
-        self.row_versions.truncate(target_total);
-
-        self.cells.shrink_to_fit();
-        self.cell_state.shrink_to_fit();
-        self.row_metadata.shrink_to_fit();
-        self.row_versions.shrink_to_fit();
-
-        self.total_rows = target_total;
+    fn enforce_history_limits(&mut self) {
+        let mut none = None;
+        self.enforce_history_limits_with_recycle(&mut none);
     }
 
     /// Erases saved rows without moving or replacing the live grid or its identities.
     pub(crate) fn clear_scrollback(&mut self) {
-        let had_scrollback = self.scroll_count > 0;
-        while self.scroll_count > 0 {
-            self.evict_oldest_history_row();
+        if self.scroll_count == 0 {
+            self.view_offset = 0;
+            return;
         }
-        debug_assert_eq!(self.history_bytes, 0);
+        let last_hist_idx = self.head_row + self.scroll_count - 1;
+        let live_top_idx = self.head_row + self.scroll_count;
+        if self.row_metadata_at(last_hist_idx).logical_line_id
+            == self.row_metadata_at(live_top_idx).logical_line_id
+            && self.row_metadata_at(live_top_idx).soft_wrapped
+        {
+            self.row_metadata_mut(live_top_idx).head_truncated = true;
+            self.touch_row_idx(live_top_idx);
+        }
+        // Advancing revision invalidates retained read/search scope across cleared history.
+        self.touch_row_idx(last_hist_idx);
+
+        self.history_start += self.scroll_count as u64;
+        self.history_bytes = 0;
         self.view_offset = 0;
 
-        let target_total = Self::history_capacity(0, self.max_scrollback) + self.visible_rows;
-        if self.total_rows > target_total {
-            self.cells.rotate_left(self.visible_start * self.cols);
-            self.cell_state.rotate_left(self.visible_start * self.cols);
-            self.row_metadata.rotate_left(self.visible_start);
-            self.row_versions.rotate_left(self.visible_start);
-
-            self.shrink_storage_vecs(target_total);
-
-            let live_cells = self.visible_rows * self.cols;
-            self.cells[live_cells..].fill(Cell::default());
-            self.cell_state[live_cells..].fill(CellState::default());
-            self.row_versions[self.visible_rows..].fill(0);
-
-            self.visible_start = 0;
+        let new_head = self.head_row + self.scroll_count;
+        let drop_front = new_head >> PAGE_SHIFT;
+        for _ in 0..drop_front {
+            self.pages.pop_front();
         }
-
-        if had_scrollback {
-            self.mark_all_dirty();
+        self.head_row = new_head & PAGE_MASK;
+        self.scroll_count = 0;
+        self.pages[0].clear_rows(0..self.head_row, self.cols);
+        let needed_pages = ((self.head_row + self.visible_rows - 1) >> PAGE_SHIFT) + 1;
+        while self.pages.len() > needed_pages {
+            self.pages.pop_back();
         }
+        self.mark_all_dirty();
     }
 
     pub(crate) fn fill_is_meaningful(cell: Cell) -> bool {
@@ -465,51 +565,55 @@ impl NormalBuf {
         }
     }
 
-    fn recompute_ring_row_extent(&mut self, ring_row: usize) {
-        self.touch_ring_row(ring_row);
-        let start = ring_row * self.cols;
-        let extent = self.cell_state[start..start + self.cols]
+    #[inline]
+    fn recompute_row_extent_at(&mut self, idx: usize) {
+        self.touch_row_idx(idx);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let start = row_in_page * self.cols;
+        let page = &mut self.pages[page_idx];
+        let extent = page.cell_state[start..start + self.cols]
             .iter()
             .rposition(|state| state.is_meaningful())
             .map_or(0, |col| col + 1);
-        self.row_metadata[ring_row].meaningful_extent = extent;
+        page.meta.row_metadata[row_in_page].meaningful_extent = extent;
     }
 
-    fn logical_atom_count(&self, ring_row: usize) -> usize {
-        let start = ring_row * self.cols;
-        let extent = self.row_metadata[ring_row].meaningful_extent.min(self.cols);
-        self.cells[start..start + extent]
+    fn logical_atom_count(&self, idx: usize) -> usize {
+        let (cells, _, metadata) = self.row_slices(idx);
+        let extent = metadata.meaningful_extent.min(self.cols);
+        cells[..extent]
             .iter()
             .filter(|cell| !cell.wide_continuation)
             .count()
     }
 
     pub(crate) fn live_row_logical_atom_count(&self, display_row: usize) -> usize {
-        self.logical_atom_count(self.storage_row(display_row))
+        self.logical_atom_count(self.live_row_idx(display_row))
     }
 
     pub(crate) fn recompute_row_extent(&mut self, display_row: usize) {
-        let ring_row = self.storage_row(display_row);
-        self.recompute_ring_row_extent(ring_row);
+        let idx = self.live_row_idx(display_row);
+        self.recompute_row_extent_at(idx);
     }
 
     /// Metadata for a displayed row, including the current scrollback offset.
     pub(crate) fn row_metadata(&self, display_row: usize) -> RowMetadata {
         debug_assert!(display_row < self.visible_rows);
-        self.row_metadata[self.viewport_to_ring(display_row)]
+        self.row_metadata_at(self.viewport_row_idx(display_row))
     }
 
     /// Metadata for the live writable row, independent of the displayed scrollback offset.
     pub(crate) fn live_row_metadata(&self, display_row: usize) -> RowMetadata {
         debug_assert!(display_row < self.visible_rows);
-        self.row_metadata[self.storage_row(display_row)]
+        self.row_metadata_at(self.live_row_idx(display_row))
     }
 
     pub(crate) fn cell_state(&self, display_row: usize, col: usize) -> CellState {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
-        let ring_row = self.viewport_to_ring(display_row);
-        self.cell_state[ring_row * self.cols + col]
+        let idx = self.viewport_row_idx(display_row);
+        let (_, cell_state, _) = self.row_slices(idx);
+        cell_state[col]
     }
 
     #[cfg(test)]
@@ -528,17 +632,17 @@ impl NormalBuf {
 
         let mut source = self.live_row_metadata(display_row);
         while next_row < self.visible_rows && self.live_row_metadata(next_row).soft_wrapped {
-            let ring_row = self.storage_row(next_row);
+            let idx = self.live_row_idx(next_row);
             let logical_start = source
                 .logical_start
                 .checked_add(source.meaningful_extent)
                 .expect("logical line cell offset overflow");
             let logical_atom_start = source
                 .logical_atom_start
-                .checked_add(self.logical_atom_count(self.storage_row(next_row - 1)))
+                .checked_add(self.logical_atom_count(self.live_row_idx(next_row - 1)))
                 .expect("logical line atom offset overflow");
-            self.touch_ring_row(ring_row);
-            let metadata = &mut self.row_metadata[ring_row];
+            self.touch_row_idx(idx);
+            let metadata = self.row_metadata_mut(idx);
             metadata.logical_line_id = source.logical_line_id;
             metadata.logical_start = logical_start;
             metadata.logical_atom_start = logical_atom_start;
@@ -551,12 +655,12 @@ impl NormalBuf {
 
     /// Gives an actually-entered row an independent hard-line identity.
     pub(crate) fn begin_hard_line(&mut self, display_row: usize) {
-        let ring_row = self.storage_row(display_row);
-        let extent = self.row_metadata[ring_row].meaningful_extent;
+        let idx = self.live_row_idx(display_row);
+        let extent = self.row_metadata_at(idx).meaningful_extent;
         let mut metadata = self.fresh_metadata();
         metadata.meaningful_extent = extent;
-        self.row_metadata[ring_row] = metadata;
-        self.touch_ring_row(ring_row);
+        *self.row_metadata_mut(idx) = metadata;
+        self.touch_row_idx(idx);
         self.repair_following_soft_chain(display_row);
     }
 
@@ -585,9 +689,10 @@ impl NormalBuf {
         source: RowMetadata,
         source_atom_count: usize,
     ) {
-        let ring_row = self.storage_row(display_row);
-        self.touch_ring_row(ring_row);
-        self.row_metadata[ring_row] = RowMetadata {
+        let idx = self.live_row_idx(display_row);
+        self.touch_row_idx(idx);
+        let metadata = self.row_metadata_mut(idx);
+        *metadata = RowMetadata {
             logical_line_id: source.logical_line_id,
             logical_start: source
                 .logical_start
@@ -597,13 +702,14 @@ impl NormalBuf {
                 .logical_atom_start
                 .checked_add(source_atom_count)
                 .expect("logical line atom offset overflow"),
-            meaningful_extent: self.row_metadata[ring_row].meaningful_extent,
+            meaningful_extent: metadata.meaningful_extent,
             soft_wrapped: true,
             head_truncated: false,
         };
         self.repair_following_soft_chain(display_row);
     }
 
+    #[inline]
     pub(crate) fn write_cell(
         &mut self,
         display_row: usize,
@@ -613,29 +719,153 @@ impl NormalBuf {
     ) {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
-        let ring_row = self.storage_row(display_row);
-        let index = ring_row * self.cols + col;
-        self.cells[index] = cell;
-        self.cell_state[index] = state;
+        let idx = self.live_row_idx(display_row);
+        let live_top_idx = self.head_row + self.scroll_count;
+        let cols = self.cols;
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let cell_index = row_in_page * cols + col;
+        self.content_revision = self
+            .content_revision
+            .checked_add(1)
+            .expect("terminal content revision exhausted");
+        let revision = self.content_revision;
+        let page = &mut self.pages[page_idx];
+        page.cells[cell_index] = cell;
+        page.cell_state[cell_index] = state;
+        page.meta.row_versions[row_in_page] = revision;
+        let meta = &mut page.meta.row_metadata[row_in_page];
+        if let Some(boundary) = self.producer_live_boundary
+            && (idx == live_top_idx || meta.logical_line_id == boundary.logical_line_id)
+        {
+            self.producer_live_boundary = None;
+        }
         if state.is_meaningful() {
-            self.touch_ring_row(ring_row);
-            let meta = &mut self.row_metadata[ring_row];
             if col + 1 > meta.meaningful_extent {
                 meta.meaningful_extent = col + 1;
             }
-        } else if col + 1 >= self.row_metadata[ring_row].meaningful_extent {
-            self.recompute_ring_row_extent(ring_row);
-        } else {
-            self.touch_ring_row(ring_row);
+        } else if col + 1 >= meta.meaningful_extent {
+            let row_start = row_in_page * cols;
+            meta.meaningful_extent = page.cell_state[row_start..row_start + cols]
+                .iter()
+                .rposition(|s| s.is_meaningful())
+                .map_or(0, |c| c + 1);
         }
         self.mark_range_dirty(display_row, col, col + 1);
     }
 
+    #[inline]
     pub(crate) fn write_meaningful_cell(&mut self, display_row: usize, col: usize, cell: Cell) {
         let state = CellState::explicit(&cell);
         self.write_cell(display_row, col, cell, state);
     }
 
+    /// Writes a contiguous prefix of printable ASCII bytes onto `display_row`
+    /// starting at `start_col` within `start_col..=right_limit`, stopping before
+    /// any existing non-ASCII or wide/continuation cell. Returns the number of
+    /// cells written (`0` if the leading target cell requires wide cleanup).
+    #[inline]
+    pub(crate) fn write_ascii_run(
+        &mut self,
+        display_row: usize,
+        start_col: usize,
+        bytes: &[u8],
+        template: &Cell,
+        right_limit: usize,
+    ) -> usize {
+        debug_assert!(display_row < self.visible_rows);
+        debug_assert!(start_col <= right_limit && right_limit < self.cols);
+        debug_assert!(!bytes.is_empty());
+
+        let max_len = bytes.len().min(right_limit - start_col + 1);
+        let idx = self.live_row_idx(display_row);
+        let live_top_idx = self.head_row + self.scroll_count;
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let cell_start = row_in_page * self.cols + start_col;
+
+        let page = &mut self.pages[page_idx];
+        let clean_len = page.cells[cell_start..cell_start + max_len]
+            .iter()
+            .take_while(|c| !c.wide_continuation && c.width <= 1 && c.ch.is_ascii())
+            .count();
+        if clean_len == 0 {
+            return 0;
+        }
+
+        let non_space_state = CellState::explicit(template);
+        let space_cell = Cell {
+            ch: ' ',
+            bg: template.bg,
+            attrs: template.attrs,
+            ..Cell::default()
+        };
+        let space_state = CellState::explicit(&space_cell);
+
+        let dst_cells = &mut page.cells[cell_start..cell_start + clean_len];
+        let src_bytes = &bytes[..clean_len];
+        if template.extra.is_none() {
+            for (dst, &b) in dst_cells.iter_mut().zip(src_bytes) {
+                *dst = Cell {
+                    ch: b as char,
+                    width: 1,
+                    isolated_mark: false,
+                    wide_continuation: false,
+                    fg: template.fg,
+                    bg: template.bg,
+                    attrs: template.attrs,
+                    protected: template.protected,
+                    extra: None,
+                };
+            }
+        } else {
+            for (dst, &b) in dst_cells.iter_mut().zip(src_bytes) {
+                *dst = Cell {
+                    ch: b as char,
+                    width: 1,
+                    isolated_mark: false,
+                    wide_continuation: false,
+                    fg: template.fg,
+                    bg: template.bg,
+                    attrs: template.attrs,
+                    protected: template.protected,
+                    extra: template.extra.clone(),
+                };
+            }
+        }
+
+        let dst_state = &mut page.cell_state[cell_start..cell_start + clean_len];
+        if space_state == non_space_state {
+            dst_state.fill(non_space_state);
+        } else {
+            for (dst, &b) in dst_state.iter_mut().zip(src_bytes) {
+                *dst = if b == b' ' {
+                    space_state
+                } else {
+                    non_space_state
+                };
+            }
+        }
+
+        self.content_revision = self
+            .content_revision
+            .checked_add(1)
+            .expect("terminal content revision exhausted");
+        page.meta.row_versions[row_in_page] = self.content_revision;
+        let meta = &mut page.meta.row_metadata[row_in_page];
+        meta.meaningful_extent = meta.meaningful_extent.max(start_col + clean_len);
+        if let Some(boundary) = self.producer_live_boundary
+            && (idx == live_top_idx || meta.logical_line_id == boundary.logical_line_id)
+        {
+            self.producer_live_boundary = None;
+        }
+        self.mark_range_dirty(
+            display_row,
+            start_col,
+            (start_col + clean_len + 1).min(right_limit + 1),
+        );
+        clean_len
+    }
+
+    #[inline]
     pub(crate) fn erase_cell(&mut self, display_row: usize, col: usize, cell: Cell) {
         let state = CellState::erase(&cell);
         self.write_cell(display_row, col, cell, state);
@@ -648,10 +878,10 @@ impl NormalBuf {
         dst_row: usize,
         dst_col: usize,
     ) {
-        let src_ring_row = self.storage_row(src_row);
-        let src_index = src_ring_row * self.cols + src_col;
-        let cell = self.cells[src_index].clone();
-        let state = self.cell_state[src_index];
+        let src_idx = self.live_row_idx(src_row);
+        let (cells, cell_state, _) = self.row_slices(src_idx);
+        let cell = cells[src_col].clone();
+        let state = cell_state[src_col];
         self.write_cell(dst_row, dst_col, cell, state);
     }
 
@@ -661,82 +891,157 @@ impl NormalBuf {
         col: usize,
         mutate: impl FnOnce(&mut Cell),
     ) {
-        let ring_row = self.storage_row(display_row);
-        let index = ring_row * self.cols + col;
-        mutate(&mut self.cells[index]);
-        self.cell_state[index] = self.cell_state[index].with_recomputed_style(&self.cells[index]);
-        self.recompute_ring_row_extent(ring_row);
+        let idx = self.live_row_idx(display_row);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let cell_index = row_in_page * self.cols + col;
+        {
+            let page = &mut self.pages[page_idx];
+            mutate(&mut page.cells[cell_index]);
+            page.cell_state[cell_index] =
+                page.cell_state[cell_index].with_recomputed_style(&page.cells[cell_index]);
+        }
+        self.recompute_row_extent_at(idx);
         self.mark_range_dirty(display_row, col, col + 1);
     }
 
-    /// Fills a contiguous cell range with erase-state content and provenance.
-    pub(crate) fn fill_linear_range_with(&mut self, start: usize, end: usize, cell: Cell) {
-        self.cell_state[start..end].fill(CellState::erase(&cell));
-        self.cells[start..end].fill(cell);
-        if start < end {
-            for ring_row in (start / self.cols)..=((end - 1) / self.cols) {
-                self.recompute_ring_row_extent(ring_row);
+    /// Fills a column range within a live display row with erase-state content and provenance.
+    pub(crate) fn fill_row_cols(
+        &mut self,
+        display_row: usize,
+        cols_range: Range<usize>,
+        cell: Cell,
+    ) {
+        debug_assert!(display_row < self.visible_rows);
+        debug_assert!(cols_range.start <= cols_range.end && cols_range.end <= self.cols);
+        if cols_range.is_empty() {
+            return;
+        }
+        let idx = self.live_row_idx(display_row);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let base = row_in_page * self.cols;
+        let start = base + cols_range.start;
+        let end = base + cols_range.end;
+        let page = &mut self.pages[page_idx];
+        page.cell_state[start..end].fill(CellState::erase(&cell));
+        page.cells[start..end].fill(cell);
+        self.recompute_row_extent_at(idx);
+    }
+
+    /// Copies a column range within a live display row, preserving provenance.
+    pub(crate) fn copy_row_cols(
+        &mut self,
+        display_row: usize,
+        src_cols: Range<usize>,
+        dst_col: usize,
+    ) {
+        debug_assert!(display_row < self.visible_rows);
+        debug_assert!(src_cols.start <= src_cols.end && src_cols.end <= self.cols);
+        let len = src_cols.end - src_cols.start;
+        debug_assert!(dst_col + len <= self.cols);
+        if len == 0 {
+            return;
+        }
+        let idx = self.live_row_idx(display_row);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        let base = row_in_page * self.cols;
+        let page = &mut self.pages[page_idx];
+        copy::clone_within(
+            &mut page.cells,
+            (base + src_cols.start)..(base + src_cols.end),
+            base + dst_col,
+        );
+        page.cell_state.copy_within(
+            (base + src_cols.start)..(base + src_cols.end),
+            base + dst_col,
+        );
+        self.recompute_row_extent_at(idx);
+    }
+
+    fn two_pages_mut(pages: &mut VecDeque<Page>, a: usize, b: usize) -> (&mut Page, &mut Page) {
+        debug_assert_ne!(a, b);
+        let (front, back) = pages.as_mut_slices();
+        let flen = front.len();
+        match (a < flen, b < flen) {
+            (true, true) => {
+                if a < b {
+                    let (left, right) = front.split_at_mut(b);
+                    (&mut left[a], &mut right[0])
+                } else {
+                    let (left, right) = front.split_at_mut(a);
+                    (&mut right[0], &mut left[b])
+                }
             }
+            (false, false) => {
+                let (ai, bi) = (a - flen, b - flen);
+                if ai < bi {
+                    let (left, right) = back.split_at_mut(bi);
+                    (&mut left[ai], &mut right[0])
+                } else {
+                    let (left, right) = back.split_at_mut(ai);
+                    (&mut right[0], &mut left[bi])
+                }
+            }
+            (true, false) => (&mut front[a], &mut back[b - flen]),
+            (false, true) => (&mut back[a - flen], &mut front[b]),
         }
     }
 
-    /// Copies cells and their retained-content state within the ring buffer.
-    pub(crate) fn copy_linear_range(&mut self, src_start: usize, src_end: usize, dst: usize) {
-        copy::clone_within(&mut self.cells, src_start..src_end, dst);
-        self.cell_state.copy_within(src_start..src_end, dst);
-        let len = src_end - src_start;
-        if len > 0 {
-            for ring_row in (dst / self.cols)..=((dst + len - 1) / self.cols) {
-                self.recompute_ring_row_extent(ring_row);
-            }
+    fn copy_row_at_idx(&mut self, from_idx: usize, to_idx: usize) {
+        if from_idx == to_idx {
+            return;
         }
-    }
-
-    /// Moves complete rows atomically, including cells, provenance, and metadata.
-    /// Both source and destination ranges may wrap around the physical ring.
-    pub(crate) fn copy_ring_rows(&mut self, src_start: usize, src_end: usize, dst: usize) {
-        debug_assert!(src_start < self.total_rows);
-        debug_assert!(src_end < self.total_rows);
-        debug_assert!(dst < self.total_rows);
-        let row_count = if src_start <= src_end {
-            src_end - src_start
+        let (sp, sr) = Self::page_coords(from_idx);
+        let (dp, dr) = Self::page_coords(to_idx);
+        let s = sr * self.cols;
+        let d = dr * self.cols;
+        if sp == dp {
+            let page = &mut self.pages[sp];
+            copy::clone_within(&mut page.cells, s..(s + self.cols), d);
+            page.cell_state.copy_within(s..(s + self.cols), d);
+            page.meta.row_metadata[dr] = page.meta.row_metadata[sr];
         } else {
-            self.total_rows - src_start + src_end
-        };
-        copy::clone_ring_blocks_within(&mut self.cells, self.cols, src_start, row_count, dst);
-        copy::clone_ring_blocks_within(&mut self.cell_state, self.cols, src_start, row_count, dst);
-        copy::clone_ring_blocks_within(&mut self.row_metadata, 1, src_start, row_count, dst);
-        // Keep mutation revisions in destination order, independently of the
-        // dependency order used to protect overlapping source payloads.
-        for offset in 0..row_count {
-            let ring_row = (dst + offset) % self.total_rows;
-            self.touch_ring_row(ring_row);
+            let (src_page, dst_page) = Self::two_pages_mut(&mut self.pages, sp, dp);
+            dst_page.cells[d..d + self.cols].clone_from_slice(&src_page.cells[s..s + self.cols]);
+            dst_page.cell_state[d..d + self.cols]
+                .copy_from_slice(&src_page.cell_state[s..s + self.cols]);
+            dst_page.meta.row_metadata[dr] = src_page.meta.row_metadata[sr];
+        }
+    }
+
+    /// Moves complete live display rows atomically (cells, provenance, and metadata),
+    /// handling overlapping upward or downward shifts across page boundaries.
+    pub(crate) fn copy_live_rows(&mut self, src_row: usize, count: usize, dst_row: usize) {
+        debug_assert!(src_row + count <= self.visible_rows);
+        debug_assert!(dst_row + count <= self.visible_rows);
+        if count == 0 || src_row == dst_row {
+            return;
+        }
+        if dst_row < src_row {
+            for offset in 0..count {
+                let from_idx = self.live_row_idx(src_row + offset);
+                let to_idx = self.live_row_idx(dst_row + offset);
+                self.copy_row_at_idx(from_idx, to_idx);
+            }
+        } else {
+            for offset in (0..count).rev() {
+                let from_idx = self.live_row_idx(src_row + offset);
+                let to_idx = self.live_row_idx(dst_row + offset);
+                self.copy_row_at_idx(from_idx, to_idx);
+            }
+        }
+        // Keep mutation revisions in destination order, independently of copy direction.
+        for offset in 0..count {
+            let idx = self.live_row_idx(dst_row + offset);
+            self.touch_row_idx(idx);
         }
     }
 
     /// Returns the text content of a display row as a string.
     pub fn row_text(&self, row: usize) -> String {
         assert!(row < self.visible_rows, "terminal row out of bounds");
-        let ring_row = self.viewport_to_ring(row);
-        let start = ring_row * self.cols;
-        self.cells[start..start + self.cols]
-            .iter()
-            .map(|cell| cell.ch)
-            .collect()
-    }
-
-    #[inline]
-    pub(crate) fn viewport_top(&self) -> usize {
-        if self.visible_start >= self.view_offset {
-            self.visible_start - self.view_offset
-        } else {
-            self.total_rows - (self.view_offset - self.visible_start)
-        }
-    }
-
-    #[inline]
-    pub(crate) fn viewport_to_ring(&self, display_row: usize) -> usize {
-        self.offset_row(self.viewport_top(), display_row)
+        let idx = self.viewport_row_idx(row);
+        let (cells, _, _) = self.row_slices(idx);
+        cells.iter().map(|cell| cell.ch).collect()
     }
 
     #[inline]
@@ -756,35 +1061,29 @@ impl NormalBuf {
         (self.logical_visible_start + display_row) % (self.max_scrollback + self.visible_rows)
     }
 
-    #[inline]
-    pub(crate) fn storage_row(&self, display_row: usize) -> usize {
-        self.offset_row(self.visible_start, display_row)
-    }
-
-    #[inline]
-    fn offset_row(&self, top: usize, display_row: usize) -> usize {
-        debug_assert!(display_row < self.visible_rows);
-        let row = top + display_row;
-        if row >= self.total_rows {
-            row - self.total_rows
-        } else {
-            row
-        }
-    }
-
     /// Returns a reference to the cell at `(display_row, col)`.
+    #[inline]
     pub fn cell(&self, display_row: usize, col: usize) -> &Cell {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
-        let actual_row = self.viewport_to_ring(display_row);
-        &self.cells[actual_row * self.cols + col]
+        let idx = self.viewport_row_idx(display_row);
+        let (cells, _, _) = self.row_slices(idx);
+        &cells[col]
+    }
+
+    #[inline]
+    pub(crate) fn viewport_row_cells(&self, display_row: usize) -> &[Cell] {
+        debug_assert!(display_row < self.visible_rows);
+        let idx = self.viewport_row_idx(display_row);
+        self.row_slices(idx).0
     }
 
     /// Updates bounded input-tail bookkeeping without changing source content,
     /// row versions or damage. Dropped extensions cannot affect content readers.
     pub(crate) fn discard_text_extension(&mut self, row: usize, col: usize, ch: char) {
-        let index = self.storage_row(row) * self.cols + col;
-        self.cells[index].discard_text_extension(ch);
+        let idx = self.live_row_idx(row);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        self.pages[page_idx].cells[row_in_page * self.cols + col].discard_text_extension(ch);
         // Refresh this projected Cell without invalidating semantic content readers.
         let generation = self.history_start + self.scroll_count as u64 + row as u64;
         self.snapshot_cache.get_mut().invalidate_row(generation);
@@ -793,26 +1092,27 @@ impl NormalBuf {
     /// Returns a mutable reference to the cell at `(display_row, col)`.
     ///
     /// Safe to call only when `view_offset == 0` (writing to live view).
+    #[inline]
     pub fn cell_mut(&mut self, display_row: usize, col: usize) -> &mut Cell {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
         self.mark_range_dirty(display_row, col, col + 1);
-        let actual_row = self.storage_row(display_row);
-        self.touch_ring_row(actual_row);
-        &mut self.cells[actual_row * self.cols + col]
+        let idx = self.live_row_idx(display_row);
+        self.touch_row_idx(idx);
+        let (page_idx, row_in_page) = Self::page_coords(idx);
+        &mut self.pages[page_idx].cells[row_in_page * self.cols + col]
     }
 
-    /// Iterates every retained ring-buffer cell, including scrollback.
+    /// Iterates every retained cell across scrollback and live rows.
     pub(crate) fn retained_cells(&self) -> impl Iterator<Item = &Cell> {
-        self.cells.iter()
+        self.retained_rows().flat_map(|row| row.cells.iter())
     }
 
     pub(crate) fn display_row_has_meaningful_content(&self, row: usize) -> bool {
         if row >= self.visible_rows {
             return false;
         }
-        let ring_row = self.storage_row(row);
-        let meta = self.row_metadata[ring_row];
+        let meta = self.live_row_metadata(row);
         meta.meaningful_extent > 0 || meta.soft_wrapped
     }
 
@@ -839,14 +1139,13 @@ impl NormalBuf {
     ) -> impl ExactSizeIterator<Item = RetainedRow<'_>> {
         let retained_count = count.min(self.scroll_count + self.visible_rows);
         (0..retained_count).map(move |offset| {
-            let ring_row = (self.visible_start + self.total_rows - self.scroll_count + offset)
-                % self.total_rows;
-            let start = ring_row * self.cols;
+            let idx = self.head_row + offset;
+            let (cells, cell_state, metadata) = self.row_slices(idx);
             RetainedRow {
                 generation: self.history_start + offset as u64,
-                metadata: self.row_metadata[ring_row],
-                cells: &self.cells[start..start + self.cols],
-                cell_state: &self.cell_state[start..start + self.cols],
+                metadata: *metadata,
+                cells,
+                cell_state,
             }
         })
     }
@@ -861,8 +1160,7 @@ impl NormalBuf {
     }
 
     pub(crate) fn display_row_metadata(&self, display_row: usize) -> RowMetadata {
-        let ring_row = self.storage_row(display_row.min(self.visible_rows.saturating_sub(1)));
-        self.row_metadata[ring_row]
+        self.live_row_metadata(display_row.min(self.visible_rows.saturating_sub(1)))
     }
 
     pub(crate) fn contains_logical_line(&self, line_id: LogicalLineId) -> bool {
@@ -905,13 +1203,8 @@ impl NormalBuf {
 
     /// Returns an iterator over all visible cells as `(display_row, col, ch)`.
     pub fn cells(&self) -> CellsIter<'_> {
-        let top = self.viewport_top();
         CellsIter {
-            cells: &self.cells,
-            total_rows: self.total_rows,
-            cols: self.cols,
-            visible_rows: self.visible_rows,
-            top,
+            buf: self,
             row: 0,
             col: 0,
         }
@@ -968,29 +1261,18 @@ impl NormalBuf {
         self.damage_tracker.mark_all_dirty();
     }
 
-    /// Maps a retained generation to its ring row.
-    fn ring_row_at_generation(&self, generation: u64) -> Option<usize> {
-        if generation < self.history_start {
-            return None;
-        }
-        let offset = (generation - self.history_start) as usize;
-        if offset >= self.scroll_count + self.visible_rows {
-            return None;
-        }
-        Some((self.visible_start + self.total_rows - self.scroll_count + offset) % self.total_rows)
-    }
-
     /// Read a cell by stable generation coordinate.
     /// Returns `None` when the generation has been evicted from the ring buffer.
     pub fn cell_at_generation(&self, generation: u64, col: usize) -> Option<&Cell> {
         debug_assert!(col < self.cols);
-        let ring_row = self.ring_row_at_generation(generation)?;
-        Some(&self.cells[ring_row * self.cols + col])
+        let idx = self.generation_row_idx(generation)?;
+        let (cells, _, _) = self.row_slices(idx);
+        Some(&cells[col])
     }
 
     pub fn is_wrapped_at_generation(&self, generation: u64) -> Option<bool> {
-        let ring_row = self.ring_row_at_generation(generation)?;
-        Some(self.row_metadata[ring_row].soft_wrapped)
+        let idx = self.generation_row_idx(generation)?;
+        Some(self.row_metadata_at(idx).soft_wrapped)
     }
 
     /// Returns whether the given display row is a soft-wrapped continuation
@@ -1002,9 +1284,9 @@ impl NormalBuf {
     #[cfg(test)]
     pub(crate) fn set_head_truncated(&mut self, display_row: usize, head_truncated: bool) {
         debug_assert!(display_row < self.visible_rows);
-        let ring_row = self.storage_row(display_row);
-        self.row_metadata[ring_row].head_truncated = head_truncated;
-        self.touch_ring_row(ring_row);
+        let idx = self.live_row_idx(display_row);
+        self.row_metadata_mut(idx).head_truncated = head_truncated;
+        self.touch_row_idx(idx);
     }
 
     #[cfg(test)]
@@ -1014,10 +1296,11 @@ impl NormalBuf {
         logical_start: usize,
         logical_atom_start: usize,
     ) {
-        let ring_row = self.storage_row(display_row);
-        self.row_metadata[ring_row].logical_start = logical_start;
-        self.row_metadata[ring_row].logical_atom_start = logical_atom_start;
-        self.touch_ring_row(ring_row);
+        let idx = self.live_row_idx(display_row);
+        let metadata = self.row_metadata_mut(idx);
+        metadata.logical_start = logical_start;
+        metadata.logical_atom_start = logical_atom_start;
+        self.touch_row_idx(idx);
     }
 
     #[cfg(test)]
@@ -1029,13 +1312,14 @@ impl NormalBuf {
     #[cfg(test)]
     pub(crate) fn set_wrapped(&mut self, display_row: usize, wrapped: bool) {
         debug_assert!(display_row < self.visible_rows);
-        let ring_row = self.storage_row(display_row);
-        self.touch_ring_row(ring_row);
-        self.row_metadata[ring_row].soft_wrapped = wrapped;
+        let idx = self.live_row_idx(display_row);
+        self.touch_row_idx(idx);
+        let metadata = self.row_metadata_mut(idx);
+        metadata.soft_wrapped = wrapped;
         if !wrapped {
-            self.row_metadata[ring_row].logical_start = 0;
-            self.row_metadata[ring_row].logical_atom_start = 0;
-            self.row_metadata[ring_row].head_truncated = false;
+            metadata.logical_start = 0;
+            metadata.logical_atom_start = 0;
+            metadata.head_truncated = false;
         }
     }
 
@@ -1066,14 +1350,14 @@ impl NormalBuf {
         self.mark_all_dirty();
     }
 
-    // ── full-screen scroll (amortized O(1) ring-buffer advance) ─────
+    // ── full-screen scroll (strict O(1) paged queue advance) ────────
 
     /// Advance the ring by `n` rows when full-screen scrolling.
     pub fn scroll_up_full_screen(&mut self, n: usize, cell: Cell) {
         tracing::debug!(
             n,
-            visible_start = self.visible_start,
-            total_rows = self.total_rows,
+            head_row = self.head_row,
+            page_count = self.pages.len(),
             scroll_count = self.scroll_count,
             view_offset = self.view_offset,
             "scroll_up_full_screen: advancing ring"
@@ -1081,17 +1365,29 @@ impl NormalBuf {
 
         let n = n.min(self.visible_rows);
         if n > 0 {
-            self.grow_history(self.scroll_count + n);
             self.logical_visible_start =
                 (self.logical_visible_start + n) % (self.max_scrollback + self.visible_rows);
             self.producer_live_boundary = None;
         }
         let reviewing = self.view_offset > 0;
+        let mut recycled: Option<Page> = None;
         for _ in 0..n {
-            self.history_bytes += self.ring_source_bytes(self.visible_start);
+            let old_live_top = self.head_row + self.scroll_count;
+            self.history_bytes += self.row_source_bytes_at(old_live_top);
             self.scroll_count += 1;
-            self.visible_start = (self.visible_start + 1) % self.total_rows;
-            self.enforce_history_limits();
+            self.enforce_history_limits_with_recycle(&mut recycled);
+            let new_bottom_idx = self.head_row + self.scroll_count + self.visible_rows - 1;
+            let needed_pages = (new_bottom_idx >> PAGE_SHIFT) + 1;
+            while self.pages.len() < needed_pages {
+                let page = match recycled.take() {
+                    Some(mut page) => {
+                        page.meta.row_versions.fill(0);
+                        page
+                    }
+                    None => Page::new(self.cols),
+                };
+                self.pages.push_back(page);
+            }
             // Blank the newly exposed row after eviction, before its slot is reused.
             self.fill_row_with(self.visible_rows - 1, cell.clone());
         }
@@ -1103,7 +1399,8 @@ impl NormalBuf {
 
         tracing::debug!(
             n,
-            visible_start = self.visible_start,
+            head_row = self.head_row,
+            page_count = self.pages.len(),
             scroll_count = self.scroll_count,
             view_offset = self.view_offset,
             "scroll_up_full_screen: ring advanced"
@@ -1111,7 +1408,7 @@ impl NormalBuf {
     }
     // ── resize ──────────────────────────────────────────────────────
 
-    /// Rebuilds the ring buffer for a new viewport size while retaining available scrollback.
+    /// Rebuilds the paged buffer for a new viewport size while retaining available scrollback.
     ///
     /// Rows are copied without reflow. Cells, meaning, and row metadata move together.
     pub fn resize(&mut self, rows: usize, cols: usize) {
@@ -1126,12 +1423,13 @@ impl NormalBuf {
             old_cols = self.cols,
             new_rows = rows,
             new_cols = cols,
-            visible_start = self.visible_start,
-            total_rows = self.total_rows,
+            head_row = self.head_row,
+            page_count = self.pages.len(),
             scroll_count = self.scroll_count,
-            "resize: rebuilding ring buffer"
+            "resize: rebuilding paged buffer"
         );
 
+        let retained_count = self.scroll_count + rows;
         let copied_cols = self.cols.min(cols);
         let logical_rows = self
             .max_scrollback
@@ -1140,20 +1438,19 @@ impl NormalBuf {
         logical_rows
             .checked_mul(cols)
             .expect("terminal cell count overflow");
-        let capacity = Self::history_capacity(self.scroll_count, self.max_scrollback);
-        let new_total = capacity + rows;
-        let mut new_cells = vec![Cell::default(); new_total * cols];
-        let mut new_cell_state = vec![CellState::default(); new_total * cols];
-        let mut new_metadata = Vec::with_capacity(new_total);
+        let pages_needed = retained_count.div_ceil(PAGE_ROWS).max(1);
+        let mut new_pages: VecDeque<Page> = (0..pages_needed).map(|_| Page::new(cols)).collect();
 
-        // Preserve the original ID sequence for both spare slots and new live rows.
-        self.skip_unallocated_ids(new_total, logical_rows);
-        new_metadata.resize_with(capacity - self.scroll_count, || self.fresh_metadata());
+        // Preserve the original ID sequence for unallocated history slots and new live rows.
+        self.skip_unallocated_ids(retained_count, logical_rows);
         // History and the top-left live rectangle are contiguous in generation order.
-        for source in self.retained_rows_bounded(self.scroll_count + rows) {
-            let start = new_metadata.len() * cols;
-            let cells = &mut new_cells[start..start + cols];
-            let states = &mut new_cell_state[start..start + cols];
+        let mut written = 0;
+        for source in self.retained_rows_bounded(retained_count) {
+            let (page_idx, row_in_page) = Self::page_coords(written);
+            let page = &mut new_pages[page_idx];
+            let start = row_in_page * cols;
+            let cells = &mut page.cells[start..start + cols];
+            let states = &mut page.cell_state[start..start + cols];
             cells[..copied_cols].clone_from_slice(&source.cells[..copied_cols]);
             states[..copied_cols].copy_from_slice(&source.cell_state[..copied_cols]);
             Self::normalize_wide_row(cells, states);
@@ -1162,23 +1459,23 @@ impl NormalBuf {
                 .iter()
                 .rposition(|state| state.is_meaningful())
                 .map_or(0, |col| col + 1);
-            new_metadata.push(metadata);
+            page.meta.row_metadata[row_in_page] = metadata;
+            written += 1;
         }
-        new_metadata.resize_with(new_total, || self.fresh_metadata());
+        for offset in written..retained_count {
+            let (page_idx, row_in_page) = Self::page_coords(offset);
+            new_pages[page_idx].meta.row_metadata[row_in_page] = self.fresh_metadata();
+        }
 
-        self.total_rows = new_total;
-        self.cells = new_cells;
-        self.cell_state = new_cell_state;
-        self.row_metadata = new_metadata;
+        self.pages = new_pages;
+        self.head_row = 0;
         self.visible_rows = rows;
         self.cols = cols;
-        self.visible_start = capacity;
         self.logical_visible_start = self.max_scrollback;
         self.damage_tracker.resize(rows, cols);
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
         self.producer_live_boundary = None;
-        self.row_versions = vec![0; new_total];
         self.history_bytes = self
             .retained_rows()
             .take(self.scroll_count)
@@ -1187,8 +1484,8 @@ impl NormalBuf {
         self.enforce_history_limits();
 
         tracing::debug!(
-            new_visible_start = self.visible_start,
-            new_total_rows = self.total_rows,
+            new_head_row = self.head_row,
+            new_page_count = self.pages.len(),
             scroll_count = self.scroll_count,
             view_offset = self.view_offset,
             history_start = self.history_start,
@@ -1201,23 +1498,40 @@ impl NormalBuf {
     /// Replaces a display row and assigns a fresh independent identity.
     #[inline]
     pub fn fill_row_with(&mut self, display_row: usize, cell: Cell) {
-        let ring_row = self.storage_row(display_row);
+        let idx = self.live_row_idx(display_row);
+        let live_top_idx = self.head_row + self.scroll_count;
+        let (page_idx, row_in_page) = Self::page_coords(idx);
 
         tracing::debug!(
             display_row,
-            ring_row,
+            page_idx,
+            row_in_page,
             cols = self.cols,
             "fill_row_with: replacing row"
         );
 
-        let start = ring_row * self.cols;
+        let cols = self.cols;
+        let start = row_in_page * cols;
         let state = CellState::fresh_fill(&cell);
-        self.cells[start..start + self.cols].fill(cell);
-        self.cell_state[start..start + self.cols].fill(state);
         let mut metadata = self.fresh_metadata();
-        metadata.meaningful_extent = if state.is_meaningful() { self.cols } else { 0 };
-        self.row_metadata[ring_row] = metadata;
-        self.touch_ring_row(ring_row);
+        metadata.meaningful_extent = if state.is_meaningful() { cols } else { 0 };
+        self.content_revision = self
+            .content_revision
+            .checked_add(1)
+            .expect("terminal content revision exhausted");
+        let revision = self.content_revision;
+        {
+            let page = &mut self.pages[page_idx];
+            page.cells[start..start + cols].fill(cell);
+            page.cell_state[start..start + cols].fill(state);
+            page.meta.row_metadata[row_in_page] = metadata;
+            page.meta.row_versions[row_in_page] = revision;
+        }
+        if let Some(boundary) = self.producer_live_boundary
+            && (idx == live_top_idx || metadata.logical_line_id == boundary.logical_line_id)
+        {
+            self.producer_live_boundary = None;
+        }
         self.repair_following_soft_chain(display_row);
     }
 
@@ -1241,24 +1555,25 @@ impl NormalBuf {
             .expect("logical line ID space exhausted");
     }
 
-    /// RIS replacement of every retained ring slot without rewinding the allocator.
+    /// RIS replacement of every retained slot without keeping excess scrollback pages.
     pub(crate) fn reset_all_retained(&mut self) {
-        let target_total = Self::history_capacity(0, self.max_scrollback) + self.visible_rows;
-        if self.total_rows > target_total {
-            self.shrink_storage_vecs(target_total);
+        let pages_needed = self.visible_rows.div_ceil(PAGE_ROWS).max(1);
+        self.pages.truncate(pages_needed);
+        while self.pages.len() < pages_needed {
+            self.pages.push_back(Page::new(self.cols));
         }
+        for page in &mut self.pages {
+            page.clear_rows(0..PAGE_ROWS, self.cols);
+        }
+        self.head_row = 0;
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
         self.producer_live_boundary = None;
-        self.row_versions.fill(0);
-        self.cells.fill(Cell::default());
-        self.cell_state.fill(CellState::default());
-        self.skip_unallocated_ids(self.total_rows, self.max_scrollback + self.visible_rows);
-        for ring_row in 0..self.total_rows {
+        self.skip_unallocated_ids(self.visible_rows, self.max_scrollback + self.visible_rows);
+        for idx in 0..self.visible_rows {
             let metadata = self.fresh_metadata();
-            self.row_metadata[ring_row] = metadata;
+            *self.row_metadata_mut(idx) = metadata;
         }
-        self.visible_start = self.total_rows - self.visible_rows;
         self.logical_visible_start = self.max_scrollback;
         self.scroll_count = 0;
         self.history_bytes = 0;
@@ -1271,11 +1586,7 @@ impl NormalBuf {
 ///
 /// Yields `(display_row, col, ch)` tuples in row-major order.
 pub struct CellsIter<'a> {
-    cells: &'a [Cell],
-    total_rows: usize,
-    cols: usize,
-    visible_rows: usize,
-    top: usize, // ring index of the first visible display row
+    buf: &'a NormalBuf,
     row: usize, // current display row (0 .. visible_rows)
     col: usize, // current column (0 .. cols)
 }
@@ -1284,13 +1595,14 @@ impl<'a> Iterator for CellsIter<'a> {
     type Item = (usize, usize, char);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.row < self.visible_rows {
-            if self.col < self.cols {
-                let actual_row = (self.top + self.row) % self.total_rows;
-                let ch = self.cells[actual_row * self.cols + self.col].ch;
+        while self.row < self.buf.visible_rows {
+            if self.col < self.buf.cols {
+                let idx = self.buf.viewport_row_idx(self.row);
+                let (cells, _, _) = self.buf.row_slices(idx);
+                let ch = cells[self.col].ch;
                 let item = (self.row, self.col, ch);
                 self.col += 1;
-                if self.col == self.cols {
+                if self.col == self.buf.cols {
                     self.col = 0;
                     self.row += 1;
                 }
@@ -1301,7 +1613,7 @@ impl<'a> Iterator for CellsIter<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = (self.visible_rows - self.row) * self.cols - self.col;
+        let remaining = (self.buf.visible_rows - self.row) * self.buf.cols - self.col;
         (remaining, Some(remaining))
     }
 }

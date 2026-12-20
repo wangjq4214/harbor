@@ -1005,8 +1005,24 @@ impl Screen {
     // ── write_char (coordinator) ───────────────────────────────────────
 
     pub(crate) fn write_ascii_bytes(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_char(byte as char);
+        if self.tracks_content_anchors() {
+            for &byte in bytes {
+                self.write_char(byte as char);
+            }
+            return;
+        }
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let written =
+                self.edit_cells(|p, n, c| CellWriter::write_ascii_run(p, n, c, &bytes[pos..]));
+            if written > 0 {
+                let cursor_y = self.active.cursor.cursor.y;
+                self.active.normal.repair_following_soft_chain(cursor_y);
+                pos += written;
+            } else {
+                self.write_char(bytes[pos] as char);
+                pos += 1;
+            }
         }
     }
 

@@ -1,9 +1,10 @@
 //! Detached storage construction. Layout policy stays with primary reflow;
 //! this module owns allocation, final cell materialization, and rectangular retention.
-use super::{CellState, LogicalLineId, NormalBuf, RowMetadata};
+use super::{CellState, LogicalLineId, NormalBuf, PAGE_ROWS, Page, RowMetadata};
 use crate::damage::DamageTracker;
 use crate::screen::Cell;
 use harbor_config::HistoryLimits;
+use std::collections::VecDeque;
 
 #[cfg(test)]
 mod tests;
@@ -64,16 +65,14 @@ impl NormalBuf {
             if row.cells.len() != cols || row.cell_state.len() != cols {
                 return Err(StorageError::Invariant("detached row width mismatch"));
             }
-            let ring = detached.detached_row_index(offset);
-            let start = ring * cols;
-            for (target, source) in detached.cells[start..start + cols]
-                .iter_mut()
-                .zip(&row.cells)
-            {
+            let (page_idx, row_in_page) = Self::page_coords(offset);
+            let page = &mut detached.pages[page_idx];
+            let start = row_in_page * cols;
+            for (target, source) in page.cells[start..start + cols].iter_mut().zip(&row.cells) {
                 *target = source.materialize();
             }
-            detached.cell_state[start..start + cols].copy_from_slice(&row.cell_state);
-            detached.row_metadata[ring] = row.metadata;
+            page.cell_state[start..start + cols].copy_from_slice(&row.cell_state);
+            page.meta.row_metadata[row_in_page] = row.metadata;
         }
         detached.history_bytes = detached
             .retained_rows()
@@ -81,11 +80,6 @@ impl NormalBuf {
             .map(|row| Self::row_source_bytes(row.cells, row.metadata.meaningful_extent))
             .sum();
         Ok(detached)
-    }
-
-    fn detached_row_index(&self, offset: usize) -> usize {
-        // Fresh rings place retained rows contiguously, ending at total_rows.
-        self.visible_start - self.scroll_count + offset
     }
 
     /// Copies only retained rows into final storage, after selecting row/byte eviction.
@@ -129,10 +123,11 @@ impl NormalBuf {
             .checked_sub(1)
             .and_then(|offset| self.retained_rows().nth(offset));
         for (offset, row) in self.retained_rows().skip(dropped).enumerate() {
-            let ring = detached.detached_row_index(offset);
-            let start = ring * self.cols;
-            detached.cells[start..start + self.cols].clone_from_slice(row.cells);
-            detached.cell_state[start..start + self.cols].copy_from_slice(row.cell_state);
+            let (page_idx, row_in_page) = Self::page_coords(offset);
+            let page = &mut detached.pages[page_idx];
+            let start = row_in_page * self.cols;
+            page.cells[start..start + self.cols].clone_from_slice(row.cells);
+            page.cell_state[start..start + self.cols].copy_from_slice(row.cell_state);
             let mut metadata = row.metadata;
             if offset == 0
                 && preceding
@@ -140,7 +135,7 @@ impl NormalBuf {
             {
                 metadata.head_truncated = true;
             }
-            detached.row_metadata[ring] = metadata;
+            page.meta.row_metadata[row_in_page] = metadata;
         }
         detached.history_bytes = bytes;
         detached.producer_live_boundary = self.producer_live_boundary;
@@ -182,9 +177,11 @@ impl NormalBuf {
             .take(copy_rows)
             .enumerate()
         {
-            let start = index * cols;
-            let cells = &mut detached.cells[start..start + cols];
-            let states = &mut detached.cell_state[start..start + cols];
+            let (page_idx, row_in_page) = Self::page_coords(index);
+            let page = &mut detached.pages[page_idx];
+            let start = row_in_page * cols;
+            let cells = &mut page.cells[start..start + cols];
+            let states = &mut page.cell_state[start..start + cols];
             cells[..copy_cols].clone_from_slice(&source.cells[..copy_cols]);
             states[..copy_cols].copy_from_slice(&source.cell_state[..copy_cols]);
             Self::normalize_wide_row(cells, states);
@@ -193,16 +190,19 @@ impl NormalBuf {
                 .iter()
                 .rposition(|s| s.is_meaningful())
                 .map_or(0, |col| col + 1);
-            detached.row_metadata[index] = metadata;
+            page.meta.row_metadata[row_in_page] = metadata;
         }
-        for (offset, metadata) in detached.row_metadata[copy_rows..].iter_mut().enumerate() {
-            metadata.logical_line_id = LogicalLineId(self.next_logical_line_id + offset as u64);
+        for index in copy_rows..rows {
+            detached.row_metadata_mut(index).logical_line_id =
+                LogicalLineId(self.next_logical_line_id + (index - copy_rows) as u64);
         }
         let mut previous: Option<(RowMetadata, usize)> = None;
         for index in 0..rows {
-            let row = &mut detached.row_metadata[index];
-            let start = index * cols;
-            let atom_count = detached.cells[start..start + row.meaningful_extent]
+            let (page_idx, row_in_page) = Self::page_coords(index);
+            let page = &mut detached.pages[page_idx];
+            let row = &mut page.meta.row_metadata[row_in_page];
+            let start = row_in_page * cols;
+            let atom_count = page.cells[start..start + row.meaningful_extent]
                 .iter()
                 .filter(|cell| !cell.wide_continuation)
                 .count();
@@ -227,6 +227,7 @@ impl NormalBuf {
         detached.mark_all_dirty();
         Ok(detached)
     }
+
     pub(super) fn allocate_detached(
         retained_count: usize,
         visible_rows: usize,
@@ -252,66 +253,43 @@ impl NormalBuf {
             .checked_mul(cols)
             .ok_or(StorageError::ArithmeticOverflow)?;
         let scroll_count = retained_count - visible_rows;
-        let visible_start = Self::history_capacity(scroll_count, max_scrollback);
-        let total_rows = visible_start + visible_rows;
-        let cell_count = total_rows * cols;
+        let pages_needed = retained_count.div_ceil(PAGE_ROWS).max(1);
         // Reserve the same logical IDs as a fully allocated ring, even for absent slots.
         next_logical_line_id = next_logical_line_id
-            .checked_add((logical_rows - total_rows) as u64)
+            .checked_add((logical_rows - retained_count) as u64)
             .ok_or(StorageError::ArithmeticOverflow)?;
         let retained_generation_count =
             u64::try_from(retained_count).map_err(|_| StorageError::ArithmeticOverflow)?;
         history_start
             .checked_add(retained_generation_count)
             .ok_or(StorageError::ArithmeticOverflow)?;
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(cell_count)
-            .map_err(|_| StorageError::AllocationFailed)?;
-        cells.resize(cell_count, Cell::default());
-        let mut cell_state = Vec::new();
-        cell_state
-            .try_reserve_exact(cell_count)
-            .map_err(|_| StorageError::AllocationFailed)?;
-        cell_state.resize(cell_count, CellState::default());
 
-        let mut row_metadata = Vec::new();
-        row_metadata
-            .try_reserve_exact(total_rows)
+        let mut page_vec = Vec::new();
+        page_vec
+            .try_reserve_exact(pages_needed)
             .map_err(|_| StorageError::AllocationFailed)?;
-        for _ in 0..total_rows {
+        for _ in 0..pages_needed {
+            page_vec.push(Page::try_new(cols)?);
+        }
+        for idx in 0..retained_count {
             let id = LogicalLineId(next_logical_line_id);
             next_logical_line_id = next_logical_line_id
                 .checked_add(1)
                 .ok_or(StorageError::ArithmeticOverflow)?;
-            row_metadata.push(RowMetadata {
-                logical_line_id: id,
-                logical_start: 0,
-                logical_atom_start: 0,
-                meaningful_extent: 0,
-                soft_wrapped: false,
-                head_truncated: false,
-            });
+            let (page_idx, row_in_page) = Self::page_coords(idx);
+            page_vec[page_idx].meta.row_metadata[row_in_page].logical_line_id = id;
         }
+        let pages = VecDeque::from(page_vec);
 
-        let mut row_versions = Vec::new();
-        row_versions
-            .try_reserve_exact(total_rows)
-            .map_err(|_| StorageError::AllocationFailed)?;
-        row_versions.resize(total_rows, 0);
         Ok(Self {
+            pages,
+            head_row: 0,
             snapshot_cache: Default::default(),
-            cells,
-            cell_state,
-            row_metadata,
             content_generation: crate::read_model::fresh_identity(),
             content_revision: 0,
-            row_versions,
             next_logical_line_id,
-            total_rows,
             visible_rows,
             cols,
-            visible_start,
             logical_visible_start: max_scrollback,
             scroll_count,
             view_offset: view_offset.min(scroll_count),
