@@ -68,6 +68,34 @@ impl CellOps {
         (start, end)
     }
 
+    #[inline]
+    fn wide_range_in_row(cells: &[Cell], col: usize) -> Option<(usize, usize)> {
+        let cell = &cells[col];
+        if cell.wide_continuation {
+            let base = col.checked_sub(1)?;
+            return (cells[base].grid_width() == 2).then_some((base, col));
+        }
+        (cell.grid_width() == 2 && col + 1 < cells.len() && cells[col + 1].wide_continuation)
+            .then_some((col, col + 1))
+    }
+
+    fn find_malformed_wide_col(cells: &[Cell], start: usize, right: usize) -> Option<usize> {
+        let mut col = start;
+        while col <= right {
+            let cell = &cells[col];
+            if !cell.wide_continuation && cell.grid_width() != 2 {
+                col += 1;
+                continue;
+            }
+            if let Some((_, continuation)) = Self::wide_range_in_row(cells, col) {
+                col = continuation + 1;
+                continue;
+            }
+            return Some(col);
+        }
+        None
+    }
+
     /// Removes malformed wide-cell fragments in a bounded row region.
     fn normalize_row_region(
         pen_state: &PenState,
@@ -78,15 +106,15 @@ impl CellOps {
     ) {
         let mut col = left;
         while col <= right {
-            if let Some((_, continuation)) = Self::wide_range(normal, row, col) {
-                col = continuation + 1;
-                continue;
-            }
-            let cell = normal.cell(row, col);
-            if cell.wide_continuation || cell.grid_width() == 2 {
-                normal.erase_cell(row, col, pen_state.erase_cell());
-            }
-            col += 1;
+            let bad_col = {
+                let cells = normal.viewport_row_cells(row);
+                Self::find_malformed_wide_col(cells, col, right)
+            };
+            let Some(bad_col) = bad_col else {
+                break;
+            };
+            normal.erase_cell(row, bad_col, pen_state.erase_cell());
+            col = bad_col + 1;
         }
     }
 
@@ -670,9 +698,6 @@ impl CellOps {
         if !cursor.margins.enabled && top == 0 && bottom == normal.rows().saturating_sub(1) {
             normal.mark_rows_dirty(top, bottom.saturating_add(1));
             normal.scroll_up_full_screen(1, pen_state.erase_cell());
-            for row in top..=bottom {
-                Self::normalize_row_region(pen_state, normal, row, 0, normal.cols() - 1);
-            }
         } else {
             Self::scroll_rows_up(pen_state, normal, cursor, top, bottom, 1);
         }

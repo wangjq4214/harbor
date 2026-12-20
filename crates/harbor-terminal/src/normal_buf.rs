@@ -1071,6 +1071,13 @@ impl NormalBuf {
         &cells[col]
     }
 
+    #[inline]
+    pub(crate) fn viewport_row_cells(&self, display_row: usize) -> &[Cell] {
+        debug_assert!(display_row < self.visible_rows);
+        let idx = self.viewport_row_idx(display_row);
+        self.row_slices(idx).0
+    }
+
     /// Updates bounded input-tail bookkeeping without changing source content,
     /// row versions or damage. Dropped extensions cannot affect content readers.
     pub(crate) fn discard_text_extension(&mut self, row: usize, col: usize, ch: char) {

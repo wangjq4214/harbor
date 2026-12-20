@@ -397,8 +397,12 @@ impl Cell {
     }
 
     /// Grid width, including legacy callers constructing a wide `ch` directly.
+    #[inline]
     pub fn grid_width(&self) -> u8 {
-        if self.width == 1 && unicode_width::UnicodeWidthChar::width(self.ch) == Some(2) {
+        if self.width == 1
+            && !self.ch.is_ascii()
+            && unicode_width::UnicodeWidthChar::width(self.ch) == Some(2)
+        {
             2
         } else {
             self.width
