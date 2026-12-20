@@ -66,7 +66,7 @@ impl RenderViewport {
         (self.surface_size.0 as f32, self.surface_size.1 as f32)
     }
     /// Whether the public record has usable numeric cell projection inputs.
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "render-pipeline")]
     pub(super) fn has_valid_geometry(&self) -> bool {
         self.cell_width.is_finite()
             && self.cell_width > 0.0
@@ -77,7 +77,7 @@ impl RenderViewport {
             && self.allocation_origin.1.is_finite()
     }
 
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "render-pipeline")]
     pub(super) fn is_drawable(&self) -> bool {
         self.has_valid_geometry()
             && self.allocation_size.0 > 0

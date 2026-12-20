@@ -4,21 +4,14 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use harbor_ipc::endpoint::PipeEndpoint;
-use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, ServerMessage, SessionSnapshotDto, WorkspaceTopologyDto,
-};
+use harbor_ipc::protocol::ClientMessage;
 use winit::event_loop::EventLoopProxy;
 
 use crate::event::AppEvent;
 use crate::ipc_client::{
-    ConnectOutcome, IpcClient, ManagedIpcClient, PendingIpcConnection, connect_or_start_server,
+    ConnectOutcome, InitialSnapshotPayload, IpcClient, ManagedIpcClient, PendingIpcConnection,
+    connect_or_start_server,
 };
-
-pub(super) struct InitialSnapshotPayload {
-    pub(super) topology: WorkspaceTopologyDto,
-    pub(super) sessions: Vec<SessionSnapshotDto>,
-    pub(super) config: ConfigUpdateDto,
-}
 
 /// Owns the active `ManagedIpcClient`, shared writer handle, and detach/reattach state.
 pub(super) struct IpcSessionSlot {
@@ -56,36 +49,23 @@ impl IpcSessionSlot {
     }
 
     fn attach_pending(&mut self, pending: PendingIpcConnection) -> Result<InitialSnapshotPayload> {
-        let ServerMessage::WorkspaceSnapshot {
-            topology,
-            sessions,
-            config,
-        } = pending.initial_snapshot.clone()
-        else {
-            anyhow::bail!("server did not send WorkspaceSnapshot");
-        };
-
         let msg_proxy = self.event_proxy.clone();
         let disc_proxy = self.event_proxy.clone();
-        let managed = pending.into_managed_client(
+        let (managed, initial) = pending.into_managed_client(
             move |msg| {
                 let _ = msg_proxy.send_event(AppEvent::ServerMessage(Box::new(msg)));
             },
             move |reason| {
                 let _ = disc_proxy.send_event(AppEvent::ServerDisconnected(reason));
             },
-        );
+        )?;
         if let Ok(mut guard) = self.writer.lock() {
             *guard = Some(managed.client.clone());
         }
         self.managed = Some(managed);
         self.detaching = false;
 
-        Ok(InitialSnapshotPayload {
-            topology,
-            sessions,
-            config,
-        })
+        Ok(initial)
     }
 
     pub(super) fn writer_handle(&self) -> Arc<Mutex<Option<IpcClient>>> {

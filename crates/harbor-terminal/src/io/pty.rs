@@ -157,7 +157,7 @@ impl Drop for TerminalPty {
     }
 }
 
-#[cfg(all(test, feature = "renderer"))]
+#[cfg(all(test, feature = "render-pipeline"))]
 impl TerminalPty {
     pub(super) fn set_test_barrier(
         &mut self,

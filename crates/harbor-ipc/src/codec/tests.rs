@@ -58,6 +58,33 @@ fn rejects_oversized_frame_header_without_allocating() {
 }
 
 #[test]
+fn full_projection_moves_suffixes_and_delta_detaches_only_the_changed_row() {
+    let mut term = Terminal::new_headless(2, 8);
+    term.put_str("e\u{301}\r\n界");
+    let now = Instant::now();
+    let update = term.read_update(now);
+    let dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    let ProjectionCellsDto::Full(cells) = &dto.cells else {
+        panic!("expected full grid");
+    };
+    assert_eq!(cells[0].suffix, "\u{301}");
+    let suffix = cells[0].suffix.as_ptr();
+    let (full, _) = dto.into_projection(None, now).unwrap();
+    assert_eq!(full.snapshot.cells, update.snapshot.cells);
+    assert_eq!(full.snapshot.row(0)[0].suffix().as_ptr(), suffix);
+    assert!(term.acknowledge_update(&update));
+
+    term.put_str("!");
+    let delta = term.read_update(now);
+    let dto = TerminalProjectionDto::from_projection(delta.projection(), false, now);
+    let (next, _) = dto.into_projection(Some(&full.snapshot), now).unwrap();
+    assert_eq!(next.snapshot.cells, delta.snapshot.cells);
+    assert_eq!(full.snapshot.cells, update.snapshot.cells);
+    assert!(std::ptr::eq(full.snapshot.row(0), next.snapshot.row(0)));
+    assert!(!std::ptr::eq(full.snapshot.row(1), next.snapshot.row(1)));
+}
+
+#[test]
 fn terminal_projection_full_and_delta_round_trip() {
     let mut term = Terminal::new_headless(4, 10);
     term.put_str("hello");

@@ -313,7 +313,7 @@ impl TerminalIo {
         )))
     }
 
-    #[cfg(all(test, feature = "renderer"))]
+    #[cfg(all(test, feature = "render-pipeline"))]
     pub(crate) fn new_with_test_barrier<R, W>(
         pty_read: R,
         pty_write: W,

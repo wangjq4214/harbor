@@ -388,7 +388,9 @@ impl TerminalProjectionDto {
         let snap = &projection.snapshot;
         let cells = match &projection.damage {
             UpdateDamage::FullUpload => {
-                ProjectionCellsDto::Full(snap.cells.iter().map(CellDto::from_cell).collect())
+                let mut cells = Vec::with_capacity(snap.cells.len());
+                cells.extend(snap.cells.iter().map(CellDto::from_cell));
+                ProjectionCellsDto::Full(cells)
             }
             UpdateDamage::Ranges(ranges) => {
                 let mut runs = Vec::with_capacity(ranges.len());
@@ -398,10 +400,10 @@ impl TerminalProjectionDto {
                     }
                     let end = range.end_col.min(snap.cols);
                     let row_cells = snap.row(range.row);
-                    let mut cells = Vec::with_capacity(end.saturating_sub(range.start_col));
-                    for cell in &row_cells[range.start_col..end] {
-                        cells.push(CellDto::from_cell(cell));
-                    }
+                    let cells = row_cells[range.start_col..end]
+                        .iter()
+                        .map(CellDto::from_cell)
+                        .collect();
                     runs.push(DirtyCellRunDto {
                         row: range.row,
                         start_col: range.start_col,
@@ -471,9 +473,8 @@ impl TerminalProjectionDto {
                         self.cols
                     )));
                 }
-                let converted: Vec<Cell> = raw_cells.into_iter().map(CellDto::into_cell).collect();
                 (
-                    SnapshotCells::from_grid(converted, self.cols),
+                    SnapshotCells::map_grid(raw_cells, self.cols, CellDto::into_cell),
                     UpdateDamage::FullUpload,
                 )
             }

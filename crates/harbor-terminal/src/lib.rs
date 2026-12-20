@@ -1,11 +1,11 @@
-#[cfg(all(test, feature = "renderer"))]
+#[cfg(all(test, feature = "render-pipeline"))]
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;
 
 mod command_tracker;
 mod configuration;
 mod content_anchor;
-#[cfg(all(test, not(feature = "renderer")))]
+#[cfg(all(test, not(feature = "render-pipeline")))]
 #[path = "terminal/core_tests.rs"]
 mod core_tests;
 #[path = "render/cursor_blink.rs"]
@@ -32,12 +32,12 @@ mod parser;
 mod pointer;
 mod primary_reflow;
 pub mod read_model;
-#[cfg(feature = "renderer")]
+#[cfg(feature = "render-pipeline")]
 pub mod render;
 mod screen;
 mod scrollbar_geometry;
 pub mod selection_model;
-#[cfg(all(test, feature = "renderer"))]
+#[cfg(all(test, feature = "render-pipeline"))]
 #[path = "terminal/tests.rs"]
 mod terminal_tests;
 mod types;
@@ -62,7 +62,7 @@ pub use model::{
 pub use normal_buf::NormalBuf;
 pub use parser::TerminalParser;
 pub use pointer::PointerInteraction;
-#[cfg(feature = "renderer")]
+#[cfg(feature = "render-pipeline")]
 pub use render::{
     Background, Cursor, Decoration, ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES, Scrollbar, Selection,
     TerminalGpuAccess, TerminalRenderPipeline, Text, UploadMode, UploadPlan, UploadPolicy,
@@ -174,7 +174,7 @@ impl Terminal {
     }
 
     /// Calculates the grid dimensions used by a rendered terminal at an explicit surface size.
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "render-pipeline")]
     pub fn terminal_size_for(surface_size: (u32, u32), metrics: &TextMetrics) -> TerminalSize {
         RenderViewport::with_surface(
             metrics.cell_width,

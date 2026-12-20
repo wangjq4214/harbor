@@ -5,6 +5,29 @@ use super::*;
 
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
+fn packed_startup_rows_match_a_full_atlas_upload() {
+    let (device, queue) = test_gpu();
+    let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut engine = Terminal::new_headless(4, 16);
+    engine.put_str("Agjpq_09\r\nWXYZ");
+    let update = engine.read_update(Instant::now());
+    let (layer, _) = text(gpu, &update.snapshot);
+    assert!(layer.atlas.height() < MAX_ATLAS_SIZE);
+
+    let initial = read_draw(&device, &queue, |pass| layer.draw(pass));
+    layer
+        .gpu_atlas
+        .upload_rows(&queue, &layer.atlas, MAX_ATLAS_SIZE);
+    let full = read_draw(&device, &queue, |pass| layer.draw(pass));
+    assert!(
+        full != read_draw(&device, &queue, |_| {}),
+        "no glyphs drawn"
+    );
+    assert_pixels_equal(&initial, &full, 1.0);
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
 fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
     let (device, queue) = test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);

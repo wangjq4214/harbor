@@ -300,6 +300,144 @@ fn cells_iter_exact_size() {
 // ── generation stability ───────────────────────────────────────
 
 #[test]
+fn history_storage_tracks_retained_rows_not_the_configured_limit() {
+    let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
+    assert!(buf.cells.capacity() < 400 * 80);
+    assert_eq!(buf.display_to_ring(0), 4000);
+    assert_eq!(
+        buf.live_row_metadata(0).logical_line_id,
+        LogicalLineId(4000)
+    );
+    for n in 0..120 {
+        buf.write_meaningful_cell(
+            0,
+            0,
+            Cell {
+                ch: char::from(b'A' + n % 26),
+                ..Cell::default()
+            },
+        );
+        buf.scroll_up_full_screen(1, Cell::default());
+        assert_eq!(buf.display_to_ring(0), (4001 + n as usize) % 4004);
+    }
+    assert_eq!(buf.scroll_count(), 120);
+    for n in 0..120 {
+        assert_eq!(
+            buf.cell_at_generation(n, 0).unwrap().ch,
+            char::from(b'A' + (n % 26) as u8)
+        );
+    }
+    buf.resize(6, 100);
+    assert!(buf.cells.capacity() < 400 * 100);
+    let prepared = buf.prepare_history_limits(buf.history_limits()).unwrap();
+    assert!(prepared.cells.capacity() < 400 * 100);
+    assert_eq!(prepared.scroll_count(), 120);
+}
+
+#[test]
+fn growing_a_rotated_ring_preserves_reviewed_rows_and_snapshots() {
+    let mut buf = NormalBuf::with_max_scrollback(3, 8, 300);
+    buf.scroll_up_full_screen(2, Cell::default());
+    buf.clear_scrollback();
+    for n in 0..180 {
+        buf.write_meaningful_cell(
+            0,
+            0,
+            Cell {
+                ch: char::from(b'a' + n % 26),
+                ..Cell::default()
+            },
+        );
+        buf.scroll_up_full_screen(1, Cell::default());
+        buf.scroll_up(1);
+        assert_eq!(buf.snapshot_cells()[0].ch, 'a');
+    }
+    assert_eq!(buf.view_offset(), 180);
+    assert_eq!(buf.history_start(), 2);
+}
+
+#[test]
+fn batched_and_single_row_scrolls_produce_equal_buffers() {
+    let mut batch = NormalBuf::with_max_scrollback(80, 3, 4000);
+    let mut single = batch.clone();
+    batch.scroll_up_full_screen(80, Cell::default());
+    for _ in 0..80 {
+        single.scroll_up_full_screen(1, Cell::default());
+    }
+    assert!(batch == single);
+    single.cell_mut(0, 0).ch = 'x';
+    assert!(batch != single);
+}
+
+#[test]
+fn clear_scrollback_shrinks_storage_while_preserving_live_rows_and_ids() {
+    let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
+    let initial_capacity = buf.cells.capacity();
+    for _ in 0..120 {
+        buf.scroll_up_full_screen(1, Cell::default());
+    }
+    assert!(buf.cells.capacity() > initial_capacity);
+
+    for row in 0..4 {
+        buf.write_meaningful_cell(
+            row,
+            0,
+            Cell {
+                ch: char::from(b'0' + row as u8),
+                ..Cell::default()
+            },
+        );
+    }
+    let live_ids: Vec<_> = (0..4)
+        .map(|row| buf.live_row_metadata(row).logical_line_id)
+        .collect();
+    let ring_coords: Vec<_> = (0..4).map(|row| buf.display_to_ring(row)).collect();
+    let expected_history_start = buf.history_start() + buf.scroll_count() as u64;
+
+    buf.clear_scrollback();
+
+    assert_eq!(buf.scroll_count(), 0);
+    assert_eq!(buf.history_start(), expected_history_start);
+    assert!(buf.cells.capacity() <= initial_capacity);
+    for row in 0..4 {
+        assert_eq!(buf.cell(row, 0).ch, char::from(b'0' + row as u8));
+        assert_eq!(buf.live_row_metadata(row).logical_line_id, live_ids[row]);
+        assert_eq!(buf.display_to_ring(row), ring_coords[row]);
+    }
+
+    buf.scroll_up_full_screen(2, Cell::default());
+    assert_eq!(buf.scroll_count(), 2);
+    assert_eq!(
+        buf.cell_at_generation(expected_history_start, 0)
+            .unwrap()
+            .ch,
+        '0'
+    );
+}
+
+#[test]
+fn reset_all_retained_shrinks_storage_and_keeps_logical_id_sequence() {
+    let mut buf = NormalBuf::with_max_scrollback(4, 80, 4000);
+    let initial_capacity = buf.cells.capacity();
+    for _ in 0..120 {
+        buf.scroll_up_full_screen(1, Cell::default());
+    }
+    assert!(buf.cells.capacity() > initial_capacity);
+    let base_id = buf.live_row_metadata(3).logical_line_id.0 + 1;
+
+    buf.reset_all_retained();
+
+    assert!(buf.cells.capacity() <= initial_capacity);
+    assert_eq!(buf.scroll_count(), 0);
+    assert_eq!(buf.history_start(), 0);
+    assert_eq!(buf.display_to_ring(0), 4000);
+    assert_eq!(
+        buf.live_row_metadata(0).logical_line_id,
+        LogicalLineId(base_id + 4000)
+    );
+}
+
+#[test]
 fn history_starts_at_zero() {
     let buf = NormalBuf::new(5, 10);
     assert_eq!(buf.history_start(), 0);

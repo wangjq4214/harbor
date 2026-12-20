@@ -5,17 +5,32 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use winit::window::Window;
 
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 use windows::Win32::Foundation::HWND;
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 use windows::core::Interface;
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// The desktop composition target layer for the renderer surface is always the upper slot
@@ -73,14 +88,20 @@ pub fn select_compositing_alpha_mode(
     modes.first().copied().unwrap_or(Auto)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 struct CompositionHost {
     device: IDCompositionDevice,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 impl CompositionHost {
     fn commit(&self) {
         if let Err(error) = unsafe { self.device.Commit() } {
@@ -89,7 +110,10 @@ impl CompositionHost {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
 fn create_main_surface(
     instance: &wgpu::Instance,
     window: &Arc<Window>,
@@ -168,9 +192,15 @@ impl SharedGpu {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }));
 
-        #[cfg(target_os = "windows")]
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
         let (surface, composition_host) = create_main_surface(&instance, &main_window, backends)?;
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        )))]
         let surface = instance
             .create_surface(Arc::clone(&main_window))
             .context("create main surface")?;
@@ -213,7 +243,10 @@ impl SharedGpu {
         };
         let main_surface = WindowSurface::from_surface(
             surface,
-            #[cfg(target_os = "windows")]
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
             composition_host,
             &gpu,
             (size.width, size.height),
@@ -231,7 +264,10 @@ impl SharedGpu {
             .with_context(|| format!("create surface for window {:?}", window.id()))?;
         WindowSurface::from_surface(
             surface,
-            #[cfg(target_os = "windows")]
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
             None,
             self,
             (size.width, size.height),
@@ -266,14 +302,21 @@ impl SharedGpu {
 pub(crate) struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    #[cfg(target_os = "windows")]
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
     composition_host: Option<CompositionHost>,
 }
 
 impl WindowSurface {
     fn from_surface(
         surface: wgpu::Surface<'static>,
-        #[cfg(target_os = "windows")] composition_host: Option<CompositionHost>,
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        composition_host: Option<CompositionHost>,
         gpu: &SharedGpu,
         size: (u32, u32),
         compositing: bool,
@@ -308,7 +351,10 @@ impl WindowSurface {
         };
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
-            #[cfg(target_os = "windows")]
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
             if let Some(host) = composition_host.as_ref() {
                 host.commit();
             }
@@ -316,7 +362,10 @@ impl WindowSurface {
         Ok(Self {
             surface,
             config,
-            #[cfg(target_os = "windows")]
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
             composition_host,
         })
     }
@@ -329,7 +378,10 @@ impl WindowSurface {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(gpu.device(), &self.config);
-        #[cfg(target_os = "windows")]
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
         if let Some(host) = self.composition_host.as_ref() {
             host.commit();
         }

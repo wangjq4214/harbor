@@ -15,7 +15,9 @@ Use a workspace or path dependency while developing inside this repository:
 harbor-terminal = { path = "../harbor/crates/harbor-terminal" }
 ```
 
-The `renderer` feature is enabled by default. For a core-only/headless dependency, disable default features explicitly:
+The default `renderer` feature includes the rendering pipeline and wgpu's default backends. Hosts that select their own wgpu backends can disable default features and enable `render-pipeline` instead. They must enable a compatible backend on their own wgpu dependency.
+
+For a core-only/headless dependency, disable default features explicitly:
 
 ```toml
 harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features = false }

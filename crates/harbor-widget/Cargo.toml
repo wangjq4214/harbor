@@ -21,12 +21,16 @@ hot-lib-reloader = { workspace = true, optional = true }
 [target."cfg(windows)".dependencies]
 windows = { workspace = true, optional = true }
 
+[target."cfg(not(windows))".dependencies]
+wgpu = { workspace = true, features = ["default"] }
+
 [features]
-default = []
+default = ["wgpu-default"]
+wgpu-default = ["wgpu/default"]
 winit = ["dep:winit", "dep:windows", "dep:arboard"]
 hmr = ["winit", "dep:hot-lib-reloader"]
-backend-dx12 = []
-backend-vulkan = []
+backend-dx12 = ["wgpu/dx12"]
+backend-vulkan = ["wgpu/vulkan"]
 
 [dev-dependencies]
 pollster = { workspace = true }

@@ -227,7 +227,7 @@ impl NormalBuf {
         detached.mark_all_dirty();
         Ok(detached)
     }
-    fn allocate_detached(
+    pub(super) fn allocate_detached(
         retained_count: usize,
         visible_rows: usize,
         cols: usize,
@@ -238,18 +238,26 @@ impl NormalBuf {
     ) -> Result<Self, StorageError> {
         let max_scrollback = limits.max_rows;
 
-        let total_rows = max_scrollback
+        let logical_rows = max_scrollback
             .checked_add(visible_rows)
             .ok_or(StorageError::ArithmeticOverflow)?;
         if visible_rows == 0
             || cols == 0
             || retained_count < visible_rows
-            || retained_count > total_rows
+            || retained_count > logical_rows
         {
             return Err(StorageError::Invariant("invalid detached ring dimensions"));
         }
-        let cell_count = total_rows
+        logical_rows
             .checked_mul(cols)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        let scroll_count = retained_count - visible_rows;
+        let visible_start = Self::history_capacity(scroll_count, max_scrollback);
+        let total_rows = visible_start + visible_rows;
+        let cell_count = total_rows * cols;
+        // Reserve the same logical IDs as a fully allocated ring, even for absent slots.
+        next_logical_line_id = next_logical_line_id
+            .checked_add((logical_rows - total_rows) as u64)
             .ok_or(StorageError::ArithmeticOverflow)?;
         let retained_generation_count =
             u64::try_from(retained_count).map_err(|_| StorageError::ArithmeticOverflow)?;
@@ -286,8 +294,6 @@ impl NormalBuf {
             });
         }
 
-        let scroll_count = retained_count - visible_rows;
-        let visible_start = max_scrollback;
         let mut row_versions = Vec::new();
         row_versions
             .try_reserve_exact(total_rows)
@@ -306,6 +312,7 @@ impl NormalBuf {
             visible_rows,
             cols,
             visible_start,
+            logical_visible_start: max_scrollback,
             scroll_count,
             view_offset: view_offset.min(scroll_count),
             damage_tracker: DamageTracker::new(visible_rows, cols),

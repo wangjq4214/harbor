@@ -2,7 +2,6 @@ use crate::model::{Cell, TerminalSnapshot, is_selector};
 use harbor_config::Palette;
 
 use anyhow::Result;
-use wgpu::util::DeviceExt;
 
 use super::gpu::{self, TerminalGpuAccess, TexturedVertex, UploadMode, VertexBuffer};
 use crate::render::{RenderViewport, layout_preedit};
@@ -184,25 +183,20 @@ impl GpuGlyphAtlas {
         bind_group_layout: &wgpu::BindGroupLayout,
         atlas: &GlyphAtlas,
     ) -> Self {
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("glyph atlas texture"),
-                size: wgpu::Extent3d {
-                    width: MAX_ATLAS_SIZE,
-                    height: MAX_ATLAS_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph atlas texture"),
+            size: wgpu::Extent3d {
+                width: MAX_ATLAS_SIZE,
+                height: MAX_ATLAS_SIZE,
+                depth_or_array_layers: 1,
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            atlas.pixels(),
-        );
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -231,14 +225,19 @@ impl GpuGlyphAtlas {
             ],
         });
 
-        Self {
+        let gpu_atlas = Self {
             _texture: texture,
             bind_group,
-        }
+        };
+        // wgpu zero-initializes untouched rows. Only the packed shelves need staging.
+        gpu_atlas.upload_rows(queue, atlas, atlas.height());
+        gpu_atlas
     }
 
-    /// Re-uploads the complete CPU atlas after its glyph layout changes.
-    fn update_full(&self, queue: &wgpu::Queue, atlas: &GlyphAtlas) {
+    fn upload_rows(&self, queue: &wgpu::Queue, atlas: &GlyphAtlas, height: u32) {
+        if height == 0 {
+            return;
+        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self._texture,
@@ -246,15 +245,15 @@ impl GpuGlyphAtlas {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            atlas.pixels(),
+            &atlas.pixels()[..(height * MAX_ATLAS_SIZE) as usize],
             wgpu::TexelCopyBufferLayout {
                 bytes_per_row: Some(MAX_ATLAS_SIZE),
-                rows_per_image: Some(MAX_ATLAS_SIZE),
+                rows_per_image: None,
                 offset: 0,
             },
             wgpu::Extent3d {
                 width: MAX_ATLAS_SIZE,
-                height: MAX_ATLAS_SIZE,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -407,7 +406,8 @@ impl Text {
                     .update_glyphs(gpu.queue(), &self.atlas, &result.new_keys);
             }
             AtlasGpuSync::FullWithVertexRebuild => {
-                self.gpu_atlas.update_full(gpu.queue(), &self.atlas);
+                self.gpu_atlas
+                    .upload_rows(gpu.queue(), &self.atlas, MAX_ATLAS_SIZE);
                 self.dirty = true;
             }
         }

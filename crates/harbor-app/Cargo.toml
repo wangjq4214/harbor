@@ -10,11 +10,12 @@ test-support = []
 [dependencies]
 anyhow = { workspace = true }
 harbor-config = { workspace = true }
-harbor-terminal = { workspace = true }
+harbor-terminal = { workspace = true, features = ["render-pipeline"] }
 harbor-widget = { workspace = true, features = ["winit"] }
 tracing = { workspace = true }
 wgpu = { workspace = true }
 
 [dev-dependencies]
+wgpu = { workspace = true, features = ["default"] }
 pollster = { workspace = true }
 winit = { workspace = true }

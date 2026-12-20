@@ -20,7 +20,7 @@ harbor-widget = { workspace = true }
 
 [dev-dependencies]
 harbor-app = { workspace = true, features = ["test-support"] }
-harbor-terminal = { workspace = true }
+harbor-terminal = { workspace = true, features = ["renderer"] }
 pollster = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
