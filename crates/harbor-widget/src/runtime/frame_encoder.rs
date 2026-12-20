@@ -235,6 +235,11 @@ impl FrameEncoder {
             raster_scale,
             queue,
         );
+        if self.prepared_atlas_revision != Some(revision)
+            && let Some(renderer) = &mut self.text_renderer
+        {
+            renderer.set_bind_group(atlas.bind_group());
+        }
         self.prepare_scaled_text_runs(
             scene_graph,
             metrics,

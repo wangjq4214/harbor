@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0066](../../spec/0066-multi-pane-render-memory-optimization.md), [ADR 0125](../../adr/0125-shared-terminal-render-resources-and-lazy-pane-lifecycle.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Eliminate per-`FontBook` D3D11 WARP + Direct2D `Offscreen` device creation and c
 
 ## Acceptance
 
-- [ ] Creating multiple `FontBook` instances and presenting emoji sequences on the same thread creates at most one `Offscreen` D3D11 WARP + Direct2D device.
-- [ ] `GlyphAtlas::new()` initially allocates `512×512` (`262,144` bytes) and dynamically grows `512 → 1024 → 2048` on demand without losing already-requested glyphs or exceeding `MAX_ATLAS_SIZE`.
-- [ ] `WidgetTextAtlas` grows its GPU texture cleanly when `GlyphAtlas` doubles size and bumps its revision so widget text quads rebuild UVs.
-- [ ] Unit tests in `harbor-text` and WARP GPU tests for `harbor-widget` (`WidgetTextAtlas`) pass under `dx12-warp`.
+- [x] Creating multiple `FontBook` instances and presenting emoji sequences on the same thread creates at most one `Offscreen` D3D11 WARP + Direct2D device.
+- [x] `GlyphAtlas::new()` initially allocates `512×512` (`262,144` bytes) and dynamically grows `512 → 1024 → 2048` on demand without losing already-requested glyphs or exceeding `MAX_ATLAS_SIZE`.
+- [x] `WidgetTextAtlas` grows its GPU texture cleanly when `GlyphAtlas` doubles size and bumps its revision so widget text quads rebuild UVs.
+- [x] Unit tests in `harbor-text` and WARP GPU tests for `harbor-widget` (`WidgetTextAtlas`) pass under `dx12-warp`.
 
 ## Out of Scope
 

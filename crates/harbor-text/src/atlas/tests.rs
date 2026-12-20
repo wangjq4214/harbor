@@ -99,10 +99,10 @@ fn incremental_packing_preserves_order_pixels_and_metric_only_glyphs() {
         assert_eq!((placed.atlas_x, placed.atlas_y), (x, 0));
         assert_eq!((placed.bearing_x, placed.bearing_y), (-2, 3));
         assert_eq!(placed.advance_width, 4.5);
-        assert_eq!(placed.uv.left, x as f32 / MAX_ATLAS_SIZE as f32);
+        assert_eq!(placed.uv.left, x as f32 / MIN_ATLAS_SIZE as f32);
     }
     assert_eq!(&store.pixels()[..8], &[1, 1, 1, 0, 2, 2, 0, 0]);
-    let second_row = MAX_ATLAS_SIZE as usize;
+    let second_row = MIN_ATLAS_SIZE as usize;
     assert_eq!(
         &store.pixels()[second_row..second_row + 8],
         &[1, 1, 1, 0, 0, 0, 0, 0]
@@ -112,11 +112,11 @@ fn incremental_packing_preserves_order_pixels_and_metric_only_glyphs() {
 #[test]
 fn incremental_overflow_keeps_partial_placements_until_rebuild() {
     let mut store = AtlasStore::new();
-    let first = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, 2);
+    let first = rasterized_rect(1, MIN_ATLAS_SIZE as usize - 1, 2);
     assert!(store.add_incremental(&[first]));
     let added = rasterized_rect(2, 2, 1);
     let added_key = added.key;
-    let oversized = rasterized_rect(3, 1, MAX_ATLAS_SIZE as usize);
+    let oversized = rasterized_rect(3, 1, MIN_ATLAS_SIZE as usize);
     let oversized_key = oversized.key;
     assert!(!store.add_incremental(&[added, oversized]));
     assert_eq!(
@@ -216,10 +216,13 @@ fn rebuild_preserves_input_order_for_equal_heights() {
 fn empty_atlas_has_no_glyphs() {
     let atlas = GlyphAtlas::new();
     assert_eq!(atlas.len(), 0);
+    assert_eq!(atlas.side(), MIN_ATLAS_SIZE);
+    assert_eq!(atlas.width(), MIN_ATLAS_SIZE);
+    assert_eq!(atlas.revision(), 0);
     assert!(atlas.glyph_by_char('a').is_none());
     assert_eq!(
         atlas.pixels().len(),
-        (MAX_ATLAS_SIZE * MAX_ATLAS_SIZE) as usize
+        (MIN_ATLAS_SIZE * MIN_ATLAS_SIZE) as usize
     );
 }
 
@@ -522,13 +525,13 @@ fn atlas_persistent_cache_across_rebuilds() {
 fn height_reports_used_atlas_height() {
     let fonts = test_font_book();
     let mut atlas = GlyphAtlas::new();
-    // Fresh atlas reports MAX_ATLAS_SIZE (buffer is always full-size).
-    assert_eq!(atlas.height(), MAX_ATLAS_SIZE);
+    // Fresh atlas reports MIN_ATLAS_SIZE (initial 512x512 allocation).
+    assert_eq!(atlas.height(), MIN_ATLAS_SIZE);
 
     atlas.rasterize_new(&fonts, &['a', 'b']);
     // After rasterizing, height reflects actual used pixel rows.
     assert!(atlas.height() > 0, "height should reflect used space");
-    assert!(atlas.height() <= MAX_ATLAS_SIZE);
+    assert!(atlas.height() <= atlas.side());
 }
 
 #[test]
@@ -547,7 +550,7 @@ fn glyph_returns_none_for_unknown_char() {
 fn pixels_buffer_starts_zero_filled() {
     let atlas = GlyphAtlas::new();
     let pixels = atlas.pixels();
-    assert_eq!(pixels.len(), (MAX_ATLAS_SIZE * MAX_ATLAS_SIZE) as usize);
+    assert_eq!(pixels.len(), (MIN_ATLAS_SIZE * MIN_ATLAS_SIZE) as usize);
     assert!(
         pixels.iter().all(|&p| p == 0),
         "fresh atlas should be zero-filled"
@@ -672,4 +675,66 @@ fn explicit_sizes_coexist_without_changing_default_lookup() {
     assert_eq!(default_glyph.key.size, default_size);
     assert_eq!(double_glyph.key.size, double_size);
     assert_ne!(default_glyph.key, double_glyph.key);
+}
+
+#[test]
+fn atlas_grows_by_powers_of_two_and_updates_uvs_and_ascii_cache() {
+    let fonts = test_font_book();
+    let mut atlas = GlyphAtlas::new();
+    assert_eq!(atlas.side(), 512);
+    assert_eq!(atlas.pixels().len(), 512 * 512);
+    assert_eq!(atlas.revision(), 0);
+
+    // Pack ASCII 'A' first, then force growth 512 -> 1024 -> 2048 via synthetic glyphs
+    // placed directly into the store alongside 'A'.
+    let initial = atlas.rasterize_new(&fonts, &['A']);
+    assert!(!initial.evicted);
+    assert_eq!(atlas.side(), 512);
+    let a_before = *atlas.glyph_by_char('A').unwrap();
+    assert_eq!(
+        a_before.uv.right,
+        (a_before.atlas_x + a_before.width) as f32 / 512.0
+    );
+
+    // Fill remaining 512x512 capacity with a synthetic glyph so the next glyph forces 512 -> 1024.
+    let filler_512 = rasterized_rect(900_001, 510, 512 - a_before.height as usize);
+    assert!(matches!(
+        atlas.store.add_incremental_or_grow(&[filler_512]),
+        AddOutcome::Incremental
+    ));
+    assert_eq!(atlas.side(), 512);
+
+    // Next large glyph forces 512 -> 1024 via GlyphAtlas API.
+    let large_size = FontSize::new(64.0).unwrap();
+    let chars: Vec<char> = ('!'..='~').collect();
+    let grew_res = atlas.rasterize_new_at_size(&fonts, &chars, large_size);
+    assert!(grew_res.evicted);
+    assert!(atlas.side() >= 1024);
+    assert!(atlas.revision() >= 1);
+
+    // Verify 'A' was preserved in both store and ascii_cache with updated UVs.
+    let a_after = *atlas.glyph_by_char('A').unwrap();
+    assert_eq!(a_after.atlas_x, a_before.atlas_x);
+    assert_eq!(a_after.atlas_y, a_before.atlas_y);
+    assert_eq!(
+        a_after.uv.right,
+        (a_after.atlas_x + a_after.width) as f32 / atlas.side() as f32
+    );
+
+    // Force growth all the way to MAX_ATLAS_SIZE (2048) and verify cap.
+    let big_1025 = rasterized_rect(900_002, 1025, 1025);
+    let outcome = atlas.store.add_incremental_or_grow(&[big_1025]);
+    assert!(matches!(
+        outcome,
+        AddOutcome::Grew | AddOutcome::Incremental
+    ));
+    assert_eq!(atlas.side(), MAX_ATLAS_SIZE);
+
+    // Overflowing past 2048 returns AddOutcome::Full without exceeding MAX_ATLAS_SIZE.
+    let too_big = rasterized_rect(900_003, MAX_ATLAS_SIZE as usize, MAX_ATLAS_SIZE as usize);
+    assert!(matches!(
+        atlas.store.add_incremental_or_grow(&[too_big]),
+        AddOutcome::Full
+    ));
+    assert_eq!(atlas.side(), MAX_ATLAS_SIZE);
 }

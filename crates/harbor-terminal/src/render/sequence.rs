@@ -100,8 +100,7 @@ fn usable_scalar(atlas: &GlyphAtlas, ch: char) -> bool {
         g.width > 0
             && g.height > 0
             && (0..g.height).any(|row| {
-                let start =
-                    ((g.atlas_y + row) * harbor_text::atlas::MAX_ATLAS_SIZE + g.atlas_x) as usize;
+                let start = ((g.atlas_y + row) * atlas.side() + g.atlas_x) as usize;
                 atlas.pixels()[start..start + g.width as usize]
                     .iter()
                     .any(|&a| a != 0)

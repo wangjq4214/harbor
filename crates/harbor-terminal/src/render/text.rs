@@ -8,7 +8,6 @@ use crate::render::{RenderViewport, layout_preedit};
 use crate::{CellAttrs, Color, DirtyRange, Preedit};
 #[cfg(test)]
 use harbor_config::BACKGROUND;
-use harbor_text::atlas::MAX_ATLAS_SIZE;
 use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
 
 #[path = "text_overlay.rs"]
@@ -172,22 +171,25 @@ pub(super) fn effective_glyph_color(
 struct GpuGlyphAtlas {
     /// Atlas texture (held alive by this field).
     _texture: wgpu::Texture,
+    sampler: wgpu::Sampler,
+    bind_group_layout: wgpu::BindGroupLayout,
     /// Bind group consumed by the fragment shader (texture + sampler).
     bind_group: wgpu::BindGroup,
+    side: u32,
 }
 
 impl GpuGlyphAtlas {
-    fn new(
+    fn create_texture_and_bind_group(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         bind_group_layout: &wgpu::BindGroupLayout,
-        atlas: &GlyphAtlas,
-    ) -> Self {
+        sampler: &wgpu::Sampler,
+        side: u32,
+    ) -> (wgpu::Texture, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyph atlas texture"),
             size: wgpu::Extent3d {
-                width: MAX_ATLAS_SIZE,
-                height: MAX_ATLAS_SIZE,
+                width: side,
+                height: side,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -199,17 +201,6 @@ impl GpuGlyphAtlas {
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("glyph atlas sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("glyph atlas bind group"),
             layout: bind_group_layout,
@@ -220,21 +211,65 @@ impl GpuGlyphAtlas {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
 
+        (texture, bind_group)
+    }
+
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        atlas: &GlyphAtlas,
+    ) -> Self {
+        let side = atlas.side();
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glyph atlas sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let (texture, bind_group) =
+            Self::create_texture_and_bind_group(device, bind_group_layout, &sampler, side);
+
         let gpu_atlas = Self {
             _texture: texture,
+            sampler,
+            bind_group_layout: bind_group_layout.clone(),
             bind_group,
+            side,
         };
         // wgpu zero-initializes untouched rows. Only the packed shelves need staging.
         gpu_atlas.upload_rows(queue, atlas, atlas.height());
         gpu_atlas
     }
 
+    fn sync_full(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &GlyphAtlas) {
+        let side = atlas.side();
+        if self.side != side {
+            let (texture, bind_group) = Self::create_texture_and_bind_group(
+                device,
+                &self.bind_group_layout,
+                &self.sampler,
+                side,
+            );
+            self._texture = texture;
+            self.bind_group = bind_group;
+            self.side = side;
+        }
+        self.upload_rows(queue, atlas, side);
+    }
+
     fn upload_rows(&self, queue: &wgpu::Queue, atlas: &GlyphAtlas, height: u32) {
+        let side = atlas.side();
+        let height = height.min(side);
         if height == 0 {
             return;
         }
@@ -245,27 +280,28 @@ impl GpuGlyphAtlas {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &atlas.pixels()[..(height * MAX_ATLAS_SIZE) as usize],
+            &atlas.pixels()[..(height * side) as usize],
             wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(MAX_ATLAS_SIZE),
+                bytes_per_row: Some(side),
                 rows_per_image: None,
                 offset: 0,
             },
             wgpu::Extent3d {
-                width: MAX_ATLAS_SIZE,
+                width: side,
                 height,
                 depth_or_array_layers: 1,
             },
         );
     }
 
-    /// Uploads new glyph tiles into the pre-allocated 2048×2048 texture.
+    /// Uploads new glyph tiles into the dynamic glyph atlas texture.
     fn update_glyphs(
         &self,
         queue: &wgpu::Queue,
         atlas: &GlyphAtlas,
         new_keys: &[harbor_text::GlyphKey],
     ) {
+        let side = atlas.side();
         for key in new_keys {
             let Some(glyph) = atlas.glyph(*key) else {
                 continue;
@@ -277,7 +313,7 @@ impl GpuGlyphAtlas {
             let mut tile_data = vec![0u8; (padded_bytes_per_row * glyph.height) as usize];
             let pixels = atlas.pixels();
             for row in 0..glyph.height {
-                let src_offset = ((glyph.atlas_y + row) * MAX_ATLAS_SIZE + glyph.atlas_x) as usize;
+                let src_offset = ((glyph.atlas_y + row) * side + glyph.atlas_x) as usize;
                 let dst_offset = (row * padded_bytes_per_row) as usize;
                 tile_data[dst_offset..dst_offset + glyph.width as usize]
                     .copy_from_slice(&pixels[src_offset..src_offset + glyph.width as usize]);
@@ -407,7 +443,7 @@ impl Text {
             }
             AtlasGpuSync::FullWithVertexRebuild => {
                 self.gpu_atlas
-                    .upload_rows(gpu.queue(), &self.atlas, MAX_ATLAS_SIZE);
+                    .sync_full(gpu.device(), gpu.queue(), &self.atlas);
                 self.dirty = true;
             }
         }

@@ -12,12 +12,11 @@ fn packed_startup_rows_match_a_full_atlas_upload() {
     engine.put_str("Agjpq_09\r\nWXYZ");
     let update = engine.read_update(Instant::now());
     let (layer, _) = text(gpu, &update.snapshot);
-    assert!(layer.atlas.height() < MAX_ATLAS_SIZE);
+    let side = layer.atlas.side();
+    assert!(layer.atlas.height() < side);
 
     let initial = read_draw(&device, &queue, |pass| layer.draw(pass));
-    layer
-        .gpu_atlas
-        .upload_rows(&queue, &layer.atlas, MAX_ATLAS_SIZE);
+    layer.gpu_atlas.upload_rows(&queue, &layer.atlas, side);
     let full = read_draw(&device, &queue, |pass| layer.draw(pass));
     assert!(
         full != read_draw(&device, &queue, |_| {}),

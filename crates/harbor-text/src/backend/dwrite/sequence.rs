@@ -50,12 +50,16 @@ impl From<&SequenceRequest> for ShapeKey {
     }
 }
 
+thread_local! {
+    static SHARED_OFFSCREEN: RefCell<Option<Rc<Offscreen>>> = const { RefCell::new(None) };
+}
+
 pub(super) struct SequencePresenter {
     generation: PresentationGeneration,
     next_face: u64,
     shapes: VecDeque<(ShapeKey, ShapeResult)>,
     rasters: VecDeque<(SequenceRequest, Arc<SequencePresentation>)>,
-    offscreen: Option<Offscreen>,
+    offscreen: Option<Rc<Offscreen>>,
     offscreen_failed: bool,
     stats: SequenceCacheStats,
 }
@@ -101,10 +105,20 @@ impl SequencePresenter {
     }
     fn ensure_offscreen(&mut self, session: &DirectWriteSession) {
         if self.offscreen.is_none() && !self.offscreen_failed {
-            match Offscreen::new(&session.factory) {
-                Ok(o) => {
+            let result: NativeResult<(Rc<Offscreen>, bool)> = SHARED_OFFSCREEN.with(|slot| {
+                if let Some(existing) = slot.borrow().as_ref() {
+                    return Ok((Rc::clone(existing), false));
+                }
+                let created = Rc::new(Offscreen::new(&session.factory)?);
+                *slot.borrow_mut() = Some(Rc::clone(&created));
+                Ok((created, true))
+            });
+            match result {
+                Ok((o, created_new)) => {
                     self.offscreen = Some(o);
-                    self.stats.offscreen_creations += 1;
+                    if created_new {
+                        self.stats.offscreen_creations += 1;
+                    }
                 }
                 Err(_) => self.offscreen_failed = true,
             }
