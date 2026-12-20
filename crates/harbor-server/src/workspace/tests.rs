@@ -1616,3 +1616,130 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
     assert!(!ws.tabs[0].broadcast_input);
     assert!(!ws.topology().tabs[0].broadcast_input);
 }
+
+#[test]
+fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden() {
+    use harbor_ipc::protocol::PaneActionDto;
+    use std::sync::mpsc;
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let pane_1 = PaneIdDto(1);
+    let pane_2 = PaneIdDto(2);
+    let pane_3 = PaneIdDto(3);
+    for sid in [SessionIdDto(1), SessionIdDto(2), SessionIdDto(3)] {
+        ws.sessions.insert(
+            sid,
+            ServerSession {
+                id: sid,
+                terminal: Terminal::new_headless(8, 20),
+                title: "pwsh".to_owned(),
+                shell_fallback: "pwsh".to_owned(),
+                working_directory: None,
+                command_status: None,
+                unread: false,
+                size: TerminalSize { rows: 8, cols: 20 },
+                next_update_id: 1,
+                pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
+            },
+        );
+    }
+    let leaf = |id: u64| PaneNodeDto::Leaf {
+        pane_id: PaneIdDto(id),
+        session_id: SessionIdDto(id),
+    };
+    ws.tabs.push(ServerTab {
+        id: TabIdDto(1),
+        group_id: None,
+        focused_pane: pane_2,
+        maximized_pane: None,
+        broadcast_input: false,
+        tree: PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        },
+        panes: vec![
+            ServerPane {
+                id: pane_1,
+                session_id: SessionIdDto(1),
+            },
+            ServerPane {
+                id: pane_2,
+                session_id: SessionIdDto(2),
+            },
+        ],
+    });
+    ws.active_tab = Some(TabIdDto(1));
+
+    // Invalid and redundant focus requests are no-ops.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Focus(PaneIdDto(99)), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Focus(pane_2), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, pane_2);
+
+    // Hidden pane cannot steal focus while another pane is maximized.
+    ws.tabs[0].maximized_pane = Some(pane_2);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Focus(pane_1), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, pane_2);
+    ws.tabs[0].maximized_pane = None;
+
+    // Focusing pane 1 updates focused_pane so splitting branches from pane 1, not pane 2.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Focus(pane_1), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, pane_1);
+    assert!(ws.tabs[0].split_focused(pane_3, SessionIdDto(3), SplitAxisDto::Vertical));
+    assert_eq!(ws.tabs[0].focused_pane, pane_3);
+    assert_eq!(
+        ws.tabs[0].tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(leaf(1)),
+                second: Box::new(leaf(3)),
+            }),
+            second: Box::new(leaf(2)),
+        }
+    );
+
+    // Focusing pane 1 and closing closes pane 1, leaving panes 2 and 3 alive.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Focus(pane_1), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Close, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    let remaining: Vec<PaneIdDto> = ws.tabs[0].panes.iter().map(|p| p.id).collect();
+    assert!(remaining.contains(&pane_2));
+    assert!(remaining.contains(&pane_3));
+    assert!(!remaining.contains(&pane_1));
+}

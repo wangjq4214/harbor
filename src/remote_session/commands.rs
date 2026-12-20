@@ -8,8 +8,8 @@ use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::GroupEditorSubmission;
 use harbor_ipc::protocol::{
-    ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, ScrollActionDto,
-    SearchStepDto, SessionIdDto, SplitBranchDto, TabActionDto, TabIdDto,
+    ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
+    ScrollActionDto, SearchStepDto, SessionIdDto, SplitBranchDto, TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -479,7 +479,13 @@ impl RemoteSessionCoordinator {
                     .send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
                 CommandEffect::default()
             }
-            PaneCommand::Focus(_) => CommandEffect::default(),
+            PaneCommand::Focus(binding) => {
+                self.ipc
+                    .send(&ClientMessage::PaneAction(PaneActionDto::Focus(PaneIdDto(
+                        binding.pane.0,
+                    ))));
+                CommandEffect::default()
+            }
             PaneCommand::FocusLeft
             | PaneCommand::FocusRight
             | PaneCommand::FocusUp

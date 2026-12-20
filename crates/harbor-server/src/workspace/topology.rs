@@ -688,6 +688,21 @@ impl ServerWorkspace {
                 tab.broadcast_input = !tab.broadcast_input;
                 Ok((true, false))
             }
+            PaneActionDto::Focus(pane_id) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if tab.focused_pane == pane_id || !tab.panes.iter().any(|p| p.id == pane_id) {
+                    return Ok((false, false));
+                }
+                if let Some(maximized) = tab.maximized_pane
+                    && maximized != pane_id
+                {
+                    return Ok((false, false));
+                }
+                tab.focused_pane = pane_id;
+                Ok((true, false))
+            }
         }
     }
 

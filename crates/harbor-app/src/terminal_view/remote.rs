@@ -24,6 +24,7 @@ pub(super) struct RemoteTerminalState {
     pub(super) last_viewport: Option<(RenderViewport, f32)>,
     pub(super) dirty: bool,
     pub(super) focused: bool,
+    pub(super) last_focused: Option<bool>,
     pub(super) blink: CursorBlinkState,
     pub(super) last_blink_visible: Option<bool>,
     pub(super) highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
@@ -47,8 +48,9 @@ impl RemoteTerminalState {
             && self
                 .last_blink_visible
                 .is_some_and(|prev| prev != blink_visible);
+        let focus_changed = self.last_focused.is_some_and(|prev| prev != self.focused);
         let redraw_now = ordinary_present_eligible
-            && (self.dirty || self.blink.pending_redraw() || blink_phase_changed);
+            && (self.dirty || focus_changed || self.blink.pending_redraw() || blink_phase_changed);
         ExternalScheduleDemand {
             redraw_now,
             deadline: blinking.then(|| self.blink.next_deadline(now)),
@@ -66,6 +68,7 @@ impl RemoteTerminalHandle {
                 last_viewport: None,
                 dirty: false,
                 focused: false,
+                last_focused: None,
                 blink: CursorBlinkState::new(Instant::now()),
                 last_blink_visible: None,
                 highlight_spans: Vec::new(),
@@ -131,6 +134,7 @@ impl RemoteTerminalHandle {
         if let Ok(mut state) = self.state.lock() {
             state.last_prepared_update_id = Some(update_id);
             state.last_blink_visible = Some(state.blink_visible_at(now));
+            state.last_focused = Some(state.focused);
             state.blink.take_pending_redraw();
             state.dirty = false;
         }

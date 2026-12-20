@@ -372,6 +372,17 @@ impl TerminalRenderPipeline {
         update: &TerminalProjection,
         blink_visible: bool,
     ) -> bool {
+        self.prepare_with_focus(gpu, update, blink_visible, true)
+    }
+
+    /// Prepare every retained GPU layer with explicit pane focus state for cursor visibility.
+    pub fn prepare_with_focus(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        update: &TerminalProjection,
+        blink_visible: bool,
+        focused: bool,
+    ) -> bool {
         self.sync_shared_fonts();
         let snap = &update.snapshot;
         if !self.can_prepare(gpu, update) {
@@ -430,12 +441,13 @@ impl TerminalRenderPipeline {
         self.decoration
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
         self.last_visible_selection = visible_selection;
-        self.cursor.prepare(
+        self.cursor.prepare_with_focus(
             gpu,
             Some(snap),
             &viewport,
             update.preedit.is_some(),
             blink_visible,
+            focused,
         );
         self.scrollbar.prepare(gpu, Some(snap), &viewport);
         true
