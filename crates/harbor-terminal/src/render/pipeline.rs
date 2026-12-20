@@ -337,6 +337,17 @@ impl TerminalRenderPipeline {
         self.highlights.prepare(gpu, spans, self.viewport);
     }
 
+    /// Sets transient hover-underline spans (for implicit Ctrl+hover URLs).
+    /// Marks the decoration layer dirty only when the ranges change.
+    pub fn set_hover_underline(&mut self, ranges: &[DirtyRange]) {
+        self.decoration.set_hover_underline(ranges);
+    }
+
+    /// Reports whether the decoration layer requires re-preparation on the next draw.
+    pub fn has_pending_decoration_update(&self) -> bool {
+        self.decoration.is_dirty()
+    }
+
     /// Uploads missing static Kitty images within the `128 MiB` VRAM LRU cache and stages quads.
     pub fn prepare_images(
         &mut self,

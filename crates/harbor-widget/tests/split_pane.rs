@@ -47,11 +47,11 @@ fn split_divider_capture_cancel_and_unmount_never_deliver_drag_to_children() {
             2,
             "only the two child surfaces should paint, not the {axis:?} divider"
         );
-        // Hover routing samples the cursor before dispatching the move to the split.
-        pointer(&mut rt, 199.0, 199.0, PointerPhase::Move);
+        // Dynamic hover cursors refresh after event handling, so the first move
+        // onto the divider immediately reports the resize cursor.
         let cursor = rt
             .dispatch(UiEvent::Pointer(PointerEvent::new(
-                Point::new(200.0, 200.0),
+                Point::new(199.0, 199.0),
                 PointerPhase::Move,
                 PointerButton::Left,
                 12,
@@ -64,6 +64,7 @@ fn split_divider_capture_cancel_and_unmount_never_deliver_drag_to_children() {
                 SplitAxis::Vertical => CursorShape::ResizeVertical,
             }))
         );
+        pointer(&mut rt, 200.0, 200.0, PointerPhase::Move);
         pointer(&mut rt, 200.0, 200.0, PointerPhase::Down);
         pointer(&mut rt, 350.0, 350.0, PointerPhase::Move);
         assert!(ratio.ratio() > 0.8);

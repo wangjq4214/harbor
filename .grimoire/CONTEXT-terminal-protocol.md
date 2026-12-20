@@ -16,6 +16,11 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
 ### OSC 8 Hyperlink
 - **Definition:** Attribute opened by `OSC 8 ; params ; URI ST` and closed by an empty URI, resolved via a compact cell ID into a bounded, reachability-cleaned screen registry (over-limit opens are rejected, not truncated). Primary-button clicks request host activation without Ctrl only for `http`/`https`/`mailto`/`file`; parsing and rendering never fetch targets ([ADR 0034](./adr/0034-direct-click-host-activation-for-osc8-hyperlinks.md)).
 
+### Implicit Terminal Link
+- **Definition:** Visible-viewport-detected bare `http://`/`https://` URL (including visible soft-wrapped rows) without OSC 8 markup. Displays hover underline and pointer cursor only on Ctrl+hover and activates on Ctrl+Click; explicit `OSC 8 Hyperlink` takes precedence. Host authorization enforces the scheme allowlist and rejects remote `file:` URIs and UNC paths before opening ([ADR 0126](./adr/0126-implicit-ctrl-click-links-and-local-file-uri-policy.md)).
+- **Relationships:**
+  - references OSC 8 Hyperlink
+
 ### OSC Default Color Policy
 - **Definition:** OSC 10/11/12 set/query default foreground/background/cursor RGB while preserving Harbor alpha and mirroring BEL/ST; OSC 110/111/112 reset RGBA. Successful configuration reload advances the reset baseline while preserving explicit OSC RGB overrides, alpha tracks the accepted config, and failed reloads change neither ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)).
 - **Relationships:**

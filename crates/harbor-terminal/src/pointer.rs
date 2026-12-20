@@ -18,10 +18,16 @@ use crate::{
 use std::time::Instant;
 
 #[derive(Debug, PartialEq)]
-struct HyperlinkPress {
-    cell: GenPos,
-    hyperlink: crate::model::HyperlinkId,
-    pressed_cell: crate::Cell,
+enum HyperlinkPress {
+    Osc8 {
+        cell: GenPos,
+        hyperlink: crate::model::HyperlinkId,
+        pressed_cell: crate::Cell,
+    },
+    ImplicitUrl {
+        url: String,
+        view_start_generation: u64,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -567,16 +573,35 @@ impl PointerInteraction {
                 let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
                 let was_visible =
                     self.selection.has_selection() && !self.selection.is_range_empty();
+                let snapshot = screen.terminal_snapshot();
                 let hyperlink = screen
                     .cell_at_generation(cell.generation, cell.col)
                     .and_then(|pressed_cell| {
-                        pressed_cell.hyperlink().map(|hyperlink| HyperlinkPress {
-                            cell,
-                            hyperlink,
-                            pressed_cell: pressed_cell.clone(),
+                        pressed_cell
+                            .hyperlink()
+                            .map(|hyperlink| HyperlinkPress::Osc8 {
+                                cell,
+                                hyperlink,
+                                pressed_cell: pressed_cell.clone(),
+                            })
+                    })
+                    .or_else(|| {
+                        if !event.modifiers.ctrl {
+                            return None;
+                        }
+                        let (row, col) = crate::visible_cell_at_position(
+                            event.position,
+                            self.input_scale,
+                            snapshot.rows,
+                            snapshot.cols,
+                            &viewport,
+                        )?;
+                        let matched = crate::implicit_url_at(&snapshot, row, col)?;
+                        Some(HyperlinkPress::ImplicitUrl {
+                            url: matched.url,
+                            view_start_generation: snapshot.view_start_generation(),
                         })
                     });
-                let snapshot = screen.terminal_snapshot();
                 let outcome = self.selection.press(cell, now, &snapshot);
                 let _ = self.commit_selection(screen);
                 let is_visible = !self.selection.is_range_empty();
@@ -660,27 +685,57 @@ impl PointerInteraction {
                         {
                             None
                         } else {
-                            hyperlink.and_then(|press| {
-                                let release =
-                                    self.pixel_to_cell_in_screen(event.position, screen, &viewport);
-                                let original_cell = screen
-                                    .cell_at_generation(press.cell.generation, press.cell.col);
-                                let original = screen
-                                    .hyperlink_at_generation(press.cell.generation, press.cell.col);
-                                let released =
-                                    screen.hyperlink_at_generation(release.generation, release.col);
-                                match (original_cell, original, released) {
-                                    (
-                                        Some(current_cell),
-                                        Some((original_id, uri)),
-                                        Some((released_id, _)),
-                                    ) if *current_cell == press.pressed_cell
-                                        && original_id == press.hyperlink
-                                        && released_id == press.hyperlink =>
-                                    {
-                                        Some(uri.to_owned())
+                            hyperlink.and_then(|press| match press {
+                                HyperlinkPress::Osc8 {
+                                    cell,
+                                    hyperlink,
+                                    pressed_cell,
+                                } => {
+                                    let release = self.pixel_to_cell_in_screen(
+                                        event.position,
+                                        screen,
+                                        &viewport,
+                                    );
+                                    let original_cell =
+                                        screen.cell_at_generation(cell.generation, cell.col);
+                                    let original =
+                                        screen.hyperlink_at_generation(cell.generation, cell.col);
+                                    let released = screen
+                                        .hyperlink_at_generation(release.generation, release.col);
+                                    match (original_cell, original, released) {
+                                        (
+                                            Some(current_cell),
+                                            Some((original_id, uri)),
+                                            Some((released_id, _)),
+                                        ) if *current_cell == pressed_cell
+                                            && original_id == hyperlink
+                                            && released_id == hyperlink =>
+                                        {
+                                            Some(uri.to_owned())
+                                        }
+                                        _ => None,
                                     }
-                                    _ => None,
+                                }
+                                HyperlinkPress::ImplicitUrl {
+                                    url,
+                                    view_start_generation,
+                                } => {
+                                    if !event.modifiers.ctrl {
+                                        return None;
+                                    }
+                                    let snapshot = screen.terminal_snapshot();
+                                    if snapshot.view_start_generation() != view_start_generation {
+                                        return None;
+                                    }
+                                    let (row, col) = crate::visible_cell_at_position(
+                                        event.position,
+                                        self.input_scale,
+                                        snapshot.rows,
+                                        snapshot.cols,
+                                        &viewport,
+                                    )?;
+                                    let matched = crate::implicit_url_at(&snapshot, row, col)?;
+                                    (matched.url == url).then_some(url)
                                 }
                             })
                         };
@@ -1341,6 +1396,219 @@ mod tests {
             pointer.capture.active,
             Some(ActivePointer::Scrollbar { pointer_id: 42, .. })
         ));
+    }
+
+    fn ctrl_modifiers() -> crate::TerminalModifiers {
+        crate::TerminalModifiers {
+            ctrl: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn implicit_url_requires_ctrl_click_and_ignores_plain_click_drag_and_scroll() {
+        let mut screen = Screen::new(3, 18);
+        for ch in "(https://ex.te/a).".chars() {
+            screen.write_char(ch);
+        }
+        screen.line_feed();
+        screen.carriage_return();
+        for ch in "https://wrap.test/".chars() {
+            screen.write_char(ch);
+        }
+        for ch in "longpath".chars() {
+            screen.write_char(ch);
+        }
+        let mut pointer = PointerInteraction::new();
+        pointer.set_viewport(viewport());
+        let mut now = Instant::now();
+        let gap = std::time::Duration::from_secs(1);
+
+        // Plain click does not activate bare URL.
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1),
+            now,
+        );
+        let plain = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 1),
+            now,
+        );
+        assert_eq!(plain.hyperlink_activation, None);
+
+        // Ctrl+Click activates trimmed URL.
+        now += gap;
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 2)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        let ctrl_click = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 2)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        assert_eq!(
+            ctrl_click.hyperlink_activation.as_deref(),
+            Some("https://ex.te/a")
+        );
+
+        // Releasing without Ctrl suppresses activation.
+        now += gap;
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 3)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        let released_no_ctrl = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 3),
+            now,
+        );
+        assert_eq!(released_no_ctrl.hyperlink_activation, None);
+
+        // Ctrl+drag suppresses activation.
+        now += gap;
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 4)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((65.0, 1.0), TerminalPointerPhase::Move, 4)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        let dragged = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 4)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        assert_eq!(dragged.hyperlink_activation, None);
+
+        // Soft-wrapped URL activates from either row.
+        now += gap;
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 21.0), TerminalPointerPhase::Down, 5)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        let wrapped = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 41.0), TerminalPointerPhase::Up, 5)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        assert_eq!(
+            wrapped.hyperlink_activation.as_deref(),
+            Some("https://wrap.test/longpath")
+        );
+
+        // Scrolling between Ctrl+Down and Ctrl+Up suppresses activation.
+        now += gap;
+        screen.line_feed();
+        screen.carriage_return();
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 6)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        screen.scroll_up(1);
+        let scrolled = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 6)
+                .with_modifiers(ctrl_modifiers()),
+            now,
+        );
+        assert_eq!(scrolled.hyperlink_activation, None);
+    }
+
+    #[test]
+    fn osc8_hyperlink_takes_precedence_over_implicit_url_on_plain_click() {
+        let mut screen = Screen::new(2, 24);
+        screen.open_hyperlink("https://override.test".to_owned(), None);
+        for ch in "https://text.test".chars() {
+            screen.write_char(ch);
+        }
+        screen.close_hyperlink();
+        let mut pointer = PointerInteraction::new();
+        pointer.set_viewport(viewport());
+        let now = Instant::now();
+        let gap = std::time::Duration::from_secs(1);
+
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1),
+            now,
+        );
+        let plain = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 1),
+            now,
+        );
+        assert_eq!(
+            plain.hyperlink_activation.as_deref(),
+            Some("https://override.test")
+        );
+
+        // Even with Ctrl held, OSC 8 still wins over bare URL text.
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 2)
+                .with_modifiers(ctrl_modifiers()),
+            now + gap,
+        );
+        let ctrl = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 2)
+                .with_modifiers(ctrl_modifiers()),
+            now + gap,
+        );
+        assert_eq!(
+            ctrl.hyperlink_activation.as_deref(),
+            Some("https://override.test")
+        );
+    }
+
+    #[test]
+    fn vt_mouse_reporting_suppresses_implicit_ctrl_click() {
+        let mut terminal =
+            crate::Terminal::new_headless_with_io(3, 24, std::io::empty(), std::io::sink(), || {
+                true
+            });
+        terminal.put_str("\x1b[?1000hhttps://example.test");
+        let metrics = crate::TextMetrics {
+            cell_width: 10.0,
+            line_height: 20.0,
+            ascent: 16.0,
+            underline_position: 18.0,
+            underline_thickness: 1.0,
+            strikethrough_position: 10.0,
+            strikethrough_thickness: 1.0,
+        };
+        let target = crate::RenderTarget::new((0.0, 0.0), (240, 60), (240, 60));
+        terminal.set_input_geometry(target, &metrics);
+
+        let _ = terminal.handle_event_with_outcome(crate::TerminalEvent::Pointer(
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1)
+                .with_modifiers(ctrl_modifiers()),
+        ));
+        let outcome = terminal
+            .handle_event_with_outcome(crate::TerminalEvent::Pointer(
+                pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 1)
+                    .with_modifiers(ctrl_modifiers()),
+            ))
+            .expect("vt mouse event handled");
+        assert_eq!(outcome.hyperlink_activation, None);
     }
 }
 

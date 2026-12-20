@@ -469,6 +469,43 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handler.redirect_request(request, None, 302, "", {}, "http://api.github.com/artifact")
 
+    def test_github_request_retries_transient_5xx_for_idempotent_methods(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "tok"}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(publisher.time, "sleep") as sleep:
+            client = publisher.GitHub()
+
+            class FakeResponse:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self, *args):
+                    return b'{"ok": true}'
+
+            err_503 = urllib.error.HTTPError("https://api.github.com", 503, "Service Unavailable", {}, None)
+            with mock.patch.object(client.opener, "open", side_effect=[err_503, err_503, FakeResponse()]) as mocked:
+                self.assertEqual(client.request("/pulls/1"), {"ok": True})
+                self.assertEqual(mocked.call_count, 3)
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+
+            sleep.reset_mock()
+            err_404 = urllib.error.HTTPError("https://api.github.com", 404, "Not Found", {}, None)
+            with mock.patch.object(client.opener, "open", side_effect=err_404) as mocked:
+                with self.assertRaises(urllib.error.HTTPError):
+                    client.request("/pulls/1")
+                self.assertEqual(mocked.call_count, 1)
+                sleep.assert_not_called()
+
+            err_post_503 = urllib.error.HTTPError("https://api.github.com", 503, "Service Unavailable", {}, None)
+            with mock.patch.object(client.opener, "open", side_effect=err_post_503) as mocked:
+                with self.assertRaises(urllib.error.HTTPError):
+                    client.request("/issues/1/comments", method="POST", data={"body": "hi"})
+                self.assertEqual(mocked.call_count, 1)
+                sleep.assert_not_called()
+
 
 class WorkflowBoundaryTests(unittest.TestCase):
     def test_performance_is_separate_from_required_quality(self):

@@ -196,13 +196,7 @@ impl EventRouter {
                 .is_some_and(|view| view.permits_pointer_capture())
         });
         self.input.hovered = self.hover_path.last().copied();
-        let cursor = self.hover_path.iter().rev().find_map(|fiber| {
-            arena
-                .get(*fiber)
-                .and_then(|fiber| fiber.view.as_ref())
-                .and_then(|view| view.pointer_cursor())
-        });
-        self.set_cursor(cursor);
+        self.refresh_hover_cursor(arena);
         if focused_became_invalid && self.pending_focus_handle.is_none() {
             // A remounted/reparented focus target keeps its public identity, not its
             // stale FiberId. Explicit requests still win; vanished handles fall back.
@@ -453,6 +447,9 @@ impl EventRouter {
         // Consumption only stops delivery. Always commit this walk, even when
         // an earlier, independently delivered hover notification requested paint.
         let event_needs_redraw = self.finish_event(arena, ctx);
+        // Re-query dynamic hover cursors after the event handler has run so
+        // same-turn pointer moves and modifier key transitions update immediately.
+        self.refresh_hover_cursor(arena);
         hover_needs_redraw || event_needs_redraw
     }
 
@@ -626,6 +623,11 @@ impl EventRouter {
         self.hover_path = next_path;
         self.input.hovered = self.hover_path.last().copied();
 
+        self.refresh_hover_cursor(arena);
+        needs_redraw
+    }
+
+    fn refresh_hover_cursor(&mut self, arena: &FiberArena) {
         let cursor = self.hover_path.iter().rev().find_map(|fiber| {
             arena
                 .get(*fiber)
@@ -633,7 +635,6 @@ impl EventRouter {
                 .and_then(|view| view.pointer_cursor())
         });
         self.set_cursor(cursor);
-        needs_redraw
     }
 
     fn set_cursor(&mut self, cursor: Option<CursorShape>) {

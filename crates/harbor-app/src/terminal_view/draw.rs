@@ -66,9 +66,11 @@ fn prepare_projection_and_images(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_local_projection<'pass>(
     terminal: &Mutex<Terminal>,
     decorations: &Mutex<DecorationProjection>,
+    hover_underline: &[harbor_terminal::DirtyRange],
     renderer: &mut TerminalRenderPipeline,
     gpu: TerminalGpuAccess<'_>,
     target: RenderTarget,
@@ -79,6 +81,7 @@ pub(super) fn draw_local_projection<'pass>(
         return;
     };
     renderer.sync_shared_fonts();
+    renderer.set_hover_underline(hover_underline);
     if renderer.raster_scale() != target.scale_factor {
         let resource_update = term.read_update(std::time::Instant::now());
         match sync_dpi_scale(
@@ -103,6 +106,7 @@ pub(super) fn draw_local_projection<'pass>(
         });
     let live_update = if needs_live_projection(mode, &term, renderer.viewport(), target, &metrics)
         || projection_grid_changed
+        || renderer.has_pending_decoration_update()
     {
         let now = std::time::Instant::now();
         let (viewport, grid_changed) = term.prepare_render_frame(target, &metrics, now);
@@ -136,6 +140,7 @@ pub(super) fn draw_local_projection<'pass>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_remote_projection<'pass>(
     remote: &RemoteTerminalHandle,
+    hover_underline: &[harbor_terminal::DirtyRange],
     on_ack: &(dyn Fn(u64) + Send + Sync),
     on_request_sync: &(dyn Fn() + Send + Sync),
     renderer: &mut TerminalRenderPipeline,
@@ -148,6 +153,7 @@ pub(super) fn draw_remote_projection<'pass>(
         return;
     };
     renderer.sync_shared_fonts();
+    renderer.set_hover_underline(hover_underline);
     let Some((update_id, ref projection, _)) = state.projection else {
         return;
     };
@@ -183,7 +189,8 @@ pub(super) fn draw_remote_projection<'pass>(
         || viewport_changed
         || blink_changed
         || focused_changed
-        || state.dirty;
+        || state.dirty
+        || renderer.has_pending_decoration_update();
 
     let prepared_update_id = if needs_prepare {
         if !prepare_projection_and_images(

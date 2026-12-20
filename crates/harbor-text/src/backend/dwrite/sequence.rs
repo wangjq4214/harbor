@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     ffi::c_void,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -51,7 +51,10 @@ impl From<&SequenceRequest> for ShapeKey {
 }
 
 thread_local! {
-    static SHARED_OFFSCREEN: RefCell<Option<Rc<Offscreen>>> = const { RefCell::new(None) };
+    // Store a Weak reference so D3D11 WARP / D2D1 COM objects drop when the last
+    // live SequencePresenter on the thread drops, not during Windows ExitProcess
+    // TLS teardown (which triggers 0xC000000D STATUS_INVALID_PARAMETER).
+    static SHARED_OFFSCREEN: RefCell<Option<Weak<Offscreen>>> = const { RefCell::new(None) };
 }
 
 pub(super) struct SequencePresenter {
@@ -106,11 +109,11 @@ impl SequencePresenter {
     fn ensure_offscreen(&mut self, session: &DirectWriteSession) {
         if self.offscreen.is_none() && !self.offscreen_failed {
             let result: NativeResult<(Rc<Offscreen>, bool)> = SHARED_OFFSCREEN.with(|slot| {
-                if let Some(existing) = slot.borrow().as_ref() {
-                    return Ok((Rc::clone(existing), false));
+                if let Some(existing) = slot.borrow().as_ref().and_then(Weak::upgrade) {
+                    return Ok((existing, false));
                 }
                 let created = Rc::new(Offscreen::new(&session.factory)?);
-                *slot.borrow_mut() = Some(Rc::clone(&created));
+                *slot.borrow_mut() = Some(Rc::downgrade(&created));
                 Ok((created, true))
             });
             match result {
