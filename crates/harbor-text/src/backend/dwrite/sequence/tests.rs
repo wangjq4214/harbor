@@ -414,6 +414,10 @@ fn multiple_font_books_on_same_thread_share_one_offscreen_device() {
             .map(Rc::clone)
             .expect("second presenter should hold shared offscreen");
         assert!(Rc::ptr_eq(&first_offscreen, &second_offscreen));
+        drop((first_offscreen, second_offscreen, first, second));
+        assert!(
+            SHARED_OFFSCREEN.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade).is_none())
+        );
     })
     .join()
     .expect("shared offscreen thread should not panic");

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,8 +53,17 @@ class GitHub:
             "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "harbor-performance-comment",
         })
-        with self.opener.open(request, timeout=30) as response:
-            raw = response.read(MAX_BYTES + 1) if binary else response.read()
+        attempts = 3 if method in ("GET", "PATCH") else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                with self.opener.open(request, timeout=30) as response:
+                    raw = response.read(MAX_BYTES + 1) if binary else response.read()
+                break
+            except urllib.error.HTTPError as err:
+                if attempt < attempts and err.code in (500, 502, 503, 504):
+                    time.sleep(attempt)
+                    continue
+                raise
         if binary:
             if len(raw) > MAX_BYTES:
                 raise ValueError("artifact archive too large")
