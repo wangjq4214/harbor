@@ -493,6 +493,8 @@ fn client_and_server_messages_round_trip_all_variants() {
         Instant::now(),
     );
     modes_dto.input_modes.kitty_keyboard_flags = 31;
+    modes_dto.input_modes.modify_other_keys = 2;
+    modes_dto.input_modes.win32_input_mode = true;
     let msg = ServerMessage::TerminalUpdate {
         session_id: SessionIdDto(7),
         update_id: 9,
@@ -508,7 +510,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 13);
+    assert_eq!(crate::PROTOCOL_VERSION, 14);
 
     for progress in [
         ProgressState::Hidden,

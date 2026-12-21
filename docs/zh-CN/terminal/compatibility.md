@@ -42,7 +42,7 @@ ConPTY 会转换 Windows 控制台操作与输入。最终到达 Harbor 的字�
 在排查鼠标或输入问题时，请区分读取经典控制台记录的 Windows 应用与使用 `ENABLE_VIRTUAL_TERMINAL_INPUT` 读取 VT 字节的应用。两条输入路径会呈现截然不同的观测结果。在 `#171` 针对随包 ConPTY `1.24.260710001` 的实测探针中：
 
 - ConPTY 面向 Harbor 的管道始终保持 UTF-8，并依据当前活跃的控制台代码页（如 `936`、`65001`、`437`）转换控制台句柄（`WriteConsoleA`/`ReadConsoleA`/`WriteFile`/`ReadFile`），即使在运行中执行 `chcp` 切换也是如此；而 `WriteConsoleW`/`ReadConsoleW` 保持 UTF-16/UTF-8。若应用在 `ConsoleOutputCP != 65001` 时输出 UTF-8 字节，或经由旧版 Windows PowerShell 5.1 管道重定向，则在到达 Harbor 解析器之前就会产生乱码（mojibake）。
-- 在未启用 `ENABLE_VIRTUAL_TERMINAL_INPUT`（经典控制台输入）时，ConPTY 会将 Kitty `CSI u` 序列拆解为逐代码单元的合成 `vk=0` 字符 `KEY_EVENT` 记录，并将入站 APC 序列吞没并退化为 `0x5c`（`Alt+\`）。Harbor 仅在**原生 Windows VT 输入（`ENABLE_VIRTUAL_TERMINAL_INPUT`）**与**直连 WSL** 上实现传输门控的 Kitty 键盘协议（标志 `1 | 2 | 4 | 8 | 16`）与静态直传 Kitty 图形协议（`t=d`、`m=0/1`、`f=24/32/100`、`o=z`、`a=q/t/T/p/d`、`q=0/1/2`）；经典控制台输入、`tmux`、未验证的 SSH 路径、`t=f/t/s`、动画及 Unicode 占位符均保持不受支持。
+- 在未启用 `ENABLE_VIRTUAL_TERMINAL_INPUT`（经典控制台输入）时，ConPTY 会将 Kitty `CSI u` 序列拆解为逐代码单元的合成 `vk=0` 字符 `KEY_EVENT` 记录，并将入站 APC 序列吞没并退化为 `0x5c`（`Alt+\`）。对于本地 `pwsh` / PSReadLine 等经典控制台应用，Harbor 支持会话持有的 ConPTY `win32-input-mode`（`CSI ? 9001 h/l`），使带修饰按键（例如 `Ctrl+Enter` 以带 `LEFT_CTRL_PRESSED` 的 `VK_RETURN`、`Shift+Enter` 以带 `SHIFT_PRESSED` 的 `VK_RETURN`）完整送达 `ReadConsoleInputW`。键盘编码优先级为 `Kitty keyboard > modifyOtherKeys (CSI > 4 ; Ps m) > win32-input-mode (?9001) > legacy`，因此主动协商 Kitty 或回退至 `modifyOtherKeys` 的应用不会被 ConPTY 会话级 `?9001h` 覆盖。Harbor 仅在**原生 Windows VT 输入（`ENABLE_VIRTUAL_TERMINAL_INPUT`）**与**直连 WSL** 上实现传输门控的 Kitty 键盘协议（标志 `1 | 2 | 4 | 8 | 16`）与静态直传 Kitty 图形协议（`t=d`、`m=0/1`、`f=24/32/100`、`o=z`、`a=q/t/T/p/d`、`q=0/1/2`）；经典控制台输入、`tmux`、未验证的 SSH 路径、`t=f/t/s`、动画及 Unicode 占位符均保持不受支持。
 
 ## WSL、SSH 与 tmux：路径区分而非笼统承诺
 

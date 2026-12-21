@@ -46,8 +46,12 @@ SGR 支持基本色/高亮色/256 色/RGB 真彩色、粗体/亮度、斜体、�
 | 私有模式 `?1004` | 边沿触发的焦点报告 `CSI I/O`；仅启用模式或重复观察到相同焦点不会发出多余序列。 |
 | 私有模式 `?2004` | 仅在实际粘贴输入前后包裹括号粘贴（bracketed paste）帧边界。 |
 | 私有模式 `?2026` | 嵌套式同步输出对普通呈现的抑制（不抑制解析）。超时恢复呈现由宿主负责。 |
+| 私有模式 `?9001` | 会话持有的 ConPTY `win32-input-mode`（`CSI Vk ; Sc ; Uc ; Kd ; Cs ; 1 _`，含抬起事件以及 `ENHANCED_KEY` / 锁定键位）。在备用缓冲区切换与 `DECSTR` 期间保持，仅在 `RIS` 时清除。仅当 Kitty 键盘标志与 `modifyOtherKeys` 均未启用时生效。 |
 | `CSI Ps SP q` | 光标形状与闪烁选择（DECSCUSR）。 |
+| `CSI > 4 ; Ps m`, `CSI > 4 m`, `CSI ? 4 m` | 缓冲区局部 xterm `modifyOtherKeys`（`0` 关闭、`1` 特殊按键、`2` 除纯 Shift 文本外的带修饰按键；`CSI > 4 m` 重置为 `0`）。`CSI ? 4 m` 应答 `CSI > 4 ; <n> m`。在 `DECSTR` / `RIS` 时清除。 |
 | `CSI > Ps u`, `CSI < Ps u`, `CSI = Ps;mode u`, `CSI ? u` | Kitty 键盘协议标志 `1 \| 2 \| 4 \| 8 \| 16`（消歧、报告事件类型、报告替代键、报告全部按键、报告关联文本）。缓冲区局部有界栈（主/备用缓冲区各容量 64，在 `RIS` / `DECSTR` 时重置）。受传输门控：仅在原生 Windows VT 输入（`ENABLE_VIRTUAL_TERMINAL_INPUT`）与直连 WSL 上验证通过；不支持经典控制台输入、`tmux` 与未验证的 SSH 路径。 |
+
+键盘输入编码优先级为 `Kitty keyboard > modifyOtherKeys > win32-input-mode (?9001) > legacy`。
 
 模式通过 `h/l` 设置与重置；不受支持的模式查询返回 unknown。未实现 `?9` 仅按下 X10 追踪；在受支持的追踪模式下使用传统 `CSI M` **编码**属于另一项能力。传统编码中超过 223 的坐标以及 UTF-8 编码中超过 2015 的坐标会被静默抑制，而非回绕。
 
@@ -63,6 +67,7 @@ SGR 支持基本色/高亮色/256 色/RGB 真彩色、粗体/亮度、斜体、�
 | `DCS $ q Pt ST` | DECRQSS，支持已实现的 SGR、滚动/边距、光标样式与保护状态字符串；不返回任意终端状态。 |
 | `DCS + q hex-names ST` | XTGETTCAP 注册表：`TN=xterm-256color`、`RGB=8/8/8`、数值型 `Co/colors=256`、数值型 `U8=1`，以及仅名称布尔值小写 `u8` 与 `Su`。未知或畸形名称将被跳过；无匹配或溢出时产生定义好的失败帧。 |
 | `CSI ? u` | 查询当前缓冲区的 Kitty 键盘有效标志：`CSI ? <flags> u`（`flags` 取值 `0..=31`）。 |
+| `CSI ? 4 m` | 查询当前缓冲区的 xterm `modifyOtherKeys`（`XTQMODKEYS`）：`CSI > 4 ; <level> m`（`level` 取值 `0..=2`）。 |
 
 Tertiary DA（`CSI = c`）与 XTVERSION（`CSI > q` / `CSI > 0 q`）刻意不产生任何应答；尽管支持 Kitty 键盘与静态图形扩展，Harbor 并不宣称 Kitty 或 Ghostty 终端身份与版本。数值型 XTGETTCAP 值是先转为十进制文本再进行十六进制编码（`Co=256` → `436F=323536`，`U8=1` → `5538=31`），而非仅名称布尔值。大写 `U8` 控制 UTF-8 区域下优先使用 Unicode 制表符而非 ACS 线条字符；传统小写 `u8` 与之不同，且在 ncurses 中存在已知命名冲突。多名称查询的处理行为与 xterm 遇到首个未知项即停止的方式不同。它不是完整的 terminfo 数据库。
 
@@ -121,4 +126,4 @@ receive: ESC P 1 + r 544E=787465726D2D323536636F6C6F72 ESC \
 
 ## 不支持的特性
 
-以下特性不属于当前支持契约：Kitty 图形非直传模式（`t=f`、`t=t`、`t=s`）、动画帧、相对位置/Unicode 占位符、Sixel 渲染、iTerm 风格 OSC 1337 文件/图像传输、OSC 52 剪贴板读取、tmux DCS 透传包装、modifyOtherKeys 以及宽泛的窗口操纵控制序列。Kitty 键盘协议与静态 Kitty 图形协议均严格门控于原生 Windows VT 输入（`ENABLE_VIRTUAL_TERMINAL_INPUT`）与直连 WSL；明确排除经典控制台输入（`!ENABLE_VIRTUAL_TERMINAL_INPUT`）、`tmux` 与未验证的 SSH 路径。合法成帧载荷被安全丢弃，不代表返回了正面的能力确认。复杂脚本塑形与字体连字同样位于当前文本契约之外。切勿因 Kitty 键盘/图形或其他现代扩展可用而对外宣称 Kitty/Ghostty 终端身份。
+以下特性不属于当前支持契约：Kitty 图形非直传模式（`t=f`、`t=t`、`t=s`）、动画帧、相对位置/Unicode 占位符、Sixel 渲染、iTerm 风格 OSC 1337 文件/图像传输、OSC 52 剪贴板读取、tmux DCS 透传包装以及宽泛的窗口操纵控制序列。Kitty 键盘协议与静态 Kitty 图形协议均严格门控于原生 Windows VT 输入（`ENABLE_VIRTUAL_TERMINAL_INPUT`）与直连 WSL；明确排除经典控制台输入（`!ENABLE_VIRTUAL_TERMINAL_INPUT`）、`tmux` 与未验证的 SSH 路径。合法成帧载荷被安全丢弃，不代表返回了正面的能力确认。复杂脚本塑形与字体连字同样位于当前文本契约之外。切勿因 Kitty 键盘/图形或其他现代扩展可用而对外宣称 Kitty/Ghostty 终端身份。

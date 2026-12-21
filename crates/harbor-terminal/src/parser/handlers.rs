@@ -99,6 +99,13 @@ impl VtHandler for ScreenHandler<'_> {
                             self.screen.push_reply(reply.as_bytes());
                         }
                     }
+                    b'm' if intermediates.is_empty()
+                        && has_plain_params(params, 1)
+                        && params.get(0) == Some(4) =>
+                    {
+                        let reply = format!("\x1b[>4;{}m", self.screen.modify_other_keys());
+                        self.screen.push_reply(reply.as_bytes());
+                    }
                     b'W' if intermediates.is_empty()
                         && has_plain_params(params, 1)
                         && params.get(0) == Some(5) =>
@@ -122,6 +129,16 @@ impl VtHandler for ScreenHandler<'_> {
                         }
                         b'u' if has_plain_params(params, 1) => {
                             self.screen.push_kitty_keyboard_flags(params.get_or(0, 0));
+                        }
+                        b'm' if has_plain_params(params, 2) && params.get(0) == Some(4) => {
+                            let level = if params.len() == 1 {
+                                0
+                            } else {
+                                params.get_or(1, 0)
+                            };
+                            if let Ok(level) = u8::try_from(level) {
+                                self.screen.set_modify_other_keys(level);
+                            }
                         }
                         _ => {}
                     }

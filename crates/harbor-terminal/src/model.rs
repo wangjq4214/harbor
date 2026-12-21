@@ -724,6 +724,8 @@ pub struct InputModes {
     pub mouse_urxvt: bool,
     pub mouse_sgr_pixel: bool,
     pub kitty_keyboard_flags: u8,
+    pub modify_other_keys: u8,
+    pub win32_input_mode: bool,
 }
 
 impl InputModes {

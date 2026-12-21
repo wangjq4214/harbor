@@ -8,6 +8,7 @@ impl Screen {
     pub fn set_private_mode(&mut self, param: usize, enabled: bool) {
         match param {
             FocusReporting::MODE => self.focus_reporting.set_enabled(enabled),
+            9001 => self.win32_input_mode = enabled,
             47 => {
                 if enabled {
                     self.request_alt_enter(false);
@@ -54,6 +55,7 @@ impl Screen {
         let enabled = if private {
             match param {
                 FocusReporting::MODE => return self.focus_reporting.mode_status(),
+                9001 => return ModeStatus::from(self.win32_input_mode),
                 47 | 1047 | 1049 => Some(self.is_alt()),
                 1048 => Some(self.active.cursor.cursor.saved.is_some()),
                 SynchronizedOutput::MODE => return self.synchronized_output.mode_status(),
@@ -88,6 +90,16 @@ impl Screen {
 
     pub fn set_kitty_keyboard_flags(&mut self, flags: usize, mode: usize) {
         self.active.cursor.modes.kitty_keyboard.set(flags, mode);
+    }
+
+    pub fn modify_other_keys(&self) -> u8 {
+        self.active.cursor.modes.modify_other_keys
+    }
+
+    pub fn set_modify_other_keys(&mut self, level: u8) {
+        if matches!(level, 0..=2) {
+            self.active.cursor.modes.modify_other_keys = level;
+        }
     }
 
     #[cfg(test)]

@@ -35,11 +35,7 @@ pub(super) fn encode(event: &TerminalEvent, modes: InputModes) -> Option<Vec<u8>
         ) => {
             let is_up = matches!(keyboard, TerminalKeyboardEvent::KeyUp { .. });
             let kitty_flags = modes.kitty_keyboard_flags & IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
-            if kitty_flags == 0 {
-                (!is_up)
-                    .then(|| encode_key(*key, *modifiers, modes))
-                    .flatten()
-            } else {
+            if kitty_flags != 0 {
                 let event_type = if is_up {
                     KittyEventType::Release
                 } else if metadata.repeat {
@@ -48,6 +44,16 @@ pub(super) fn encode(event: &TerminalEvent, modes: InputModes) -> Option<Vec<u8>
                     KittyEventType::Press
                 };
                 encode_kitty_key(*key, *modifiers, metadata, event_type, kitty_flags, modes)
+            } else if modes.modify_other_keys > 0 {
+                (!is_up)
+                    .then(|| encode_modify_other_keys(*key, *modifiers, modes))
+                    .flatten()
+            } else if modes.win32_input_mode {
+                encode_win32_input_key(*key, *modifiers, metadata, !is_up)
+            } else {
+                (!is_up)
+                    .then(|| encode_key(*key, *modifiers, modes))
+                    .flatten()
             }
         }
         TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(text)) if !text.is_empty() => {
@@ -183,6 +189,214 @@ fn append_mouse_report(
             let _ = write!(bytes, "\x1b[<{};{};{}{}", button, col, row, suffix);
         }
     }
+}
+
+fn encode_modify_other_keys(
+    key: TerminalKey,
+    modifiers: TerminalModifiers,
+    modes: InputModes,
+) -> Option<Vec<u8>> {
+    let mod_bits = non_lock_modifier_bits(modifiers);
+    if mod_bits == 0 {
+        return encode_key(key, modifiers, modes);
+    }
+    let level = modes.modify_other_keys;
+    let has_non_shift_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    let keycode = match key {
+        TerminalKey::Enter | TerminalKey::NumpadEnter => Some(13),
+        TerminalKey::Escape => Some(27),
+        TerminalKey::Tab if level >= 2 || has_non_shift_mod => Some(9),
+        TerminalKey::Backspace
+            if level >= 2 || modifiers.ctrl || modifiers.shift || modifiers.meta =>
+        {
+            Some(127)
+        }
+        TerminalKey::Space if level >= 2 || modifiers.shift || modifiers.alt || modifiers.meta => {
+            Some(32)
+        }
+        TerminalKey::Character('\0') => return None,
+        TerminalKey::Character(ch) | TerminalKey::NumpadCharacter(ch)
+            if level >= 2 && has_non_shift_mod =>
+        {
+            Some(u32::from(ch))
+        }
+        _ => None,
+    };
+
+    match keycode {
+        Some(code) => Some(format!("\x1b[27;{};{code}~", 1 + mod_bits).into_bytes()),
+        None => encode_key(key, modifiers, modes),
+    }
+}
+
+fn win32_oem_vk(ch: char) -> Option<u16> {
+    Some(match ch {
+        ';' | ':' => 186,
+        '=' | '+' => 187,
+        ',' | '<' => 188,
+        '-' | '_' => 189,
+        '.' | '>' => 190,
+        '/' | '?' => 191,
+        '`' | '~' => 192,
+        '[' | '{' => 219,
+        '\\' | '|' => 220,
+        ']' | '}' => 221,
+        '\'' | '"' => 222,
+        _ => return None,
+    })
+}
+
+fn win32_key_spec(key: TerminalKey, metadata: &TerminalKeyMetadata) -> (u16, u16, bool) {
+    match key {
+        TerminalKey::Enter => (13, 28, false),
+        TerminalKey::NumpadEnter => (13, 28, true),
+        TerminalKey::Tab => (9, 15, false),
+        TerminalKey::Space => (32, 57, false),
+        TerminalKey::Escape => (27, 1, false),
+        TerminalKey::Backspace => (8, 14, false),
+        TerminalKey::Insert => (45, 82, true),
+        TerminalKey::Delete => (46, 83, true),
+        TerminalKey::Home => (36, 71, true),
+        TerminalKey::End => (35, 79, true),
+        TerminalKey::PageUp => (33, 73, true),
+        TerminalKey::PageDown => (34, 81, true),
+        TerminalKey::ArrowLeft => (37, 75, true),
+        TerminalKey::ArrowUp => (38, 72, true),
+        TerminalKey::ArrowRight => (39, 77, true),
+        TerminalKey::ArrowDown => (40, 80, true),
+        TerminalKey::F1 => (112, 59, false),
+        TerminalKey::F2 => (113, 60, false),
+        TerminalKey::F3 => (114, 61, false),
+        TerminalKey::F4 => (115, 62, false),
+        TerminalKey::F5 => (116, 63, false),
+        TerminalKey::F6 => (117, 64, false),
+        TerminalKey::F7 => (118, 65, false),
+        TerminalKey::F8 => (119, 66, false),
+        TerminalKey::F9 => (120, 67, false),
+        TerminalKey::F10 => (121, 68, false),
+        TerminalKey::F11 => (122, 87, false),
+        TerminalKey::F12 => (123, 88, false),
+        TerminalKey::ShiftLeft => (16, 42, false),
+        TerminalKey::ShiftRight => (16, 54, false),
+        TerminalKey::ControlLeft => (17, 29, false),
+        TerminalKey::ControlRight => (17, 29, true),
+        TerminalKey::AltLeft => (18, 56, false),
+        TerminalKey::AltRight => (18, 56, true),
+        TerminalKey::SuperLeft => (91, 91, true),
+        TerminalKey::SuperRight => (92, 92, true),
+        TerminalKey::CapsLock => (20, 58, false),
+        TerminalKey::NumLock => (144, 69, true),
+        TerminalKey::ScrollLock => (145, 70, false),
+        TerminalKey::PrintScreen => (44, 55, true),
+        TerminalKey::Pause => (19, 69, false),
+        TerminalKey::Menu => (93, 93, true),
+        TerminalKey::NumpadCharacter(ch) => {
+            let vk = match ch {
+                '0'..='9' => 96 + u16::from(ch as u8 - b'0'),
+                '*' => 106,
+                '+' => 107,
+                '-' => 109,
+                '.' => 110,
+                '/' => 111,
+                _ => 0,
+            };
+            (vk, 0, false)
+        }
+        TerminalKey::Character(ch) => {
+            let base = metadata.unshifted_key.unwrap_or(ch);
+            let vk = match base {
+                'a'..='z' | 'A'..='Z' => u16::from(base.to_ascii_uppercase() as u8),
+                '0'..='9' => u16::from(base as u8),
+                other => win32_oem_vk(other)
+                    .or_else(|| win32_oem_vk(ch))
+                    .unwrap_or(0),
+            };
+            (vk, 0, false)
+        }
+    }
+}
+
+fn win32_control_key_state(modifiers: TerminalModifiers, enhanced: bool) -> u32 {
+    let mut state = 0u32;
+    if modifiers.alt {
+        state |= 0x0002; // LEFT_ALT_PRESSED
+    }
+    if modifiers.ctrl {
+        state |= 0x0008; // LEFT_CTRL_PRESSED
+    }
+    if modifiers.shift {
+        state |= 0x0010; // SHIFT_PRESSED
+    }
+    if modifiers.num_lock {
+        state |= 0x0020; // NUMLOCK_ON
+    }
+    if modifiers.caps_lock {
+        state |= 0x0080; // CAPSLOCK_ON
+    }
+    if enhanced {
+        state |= 0x0100; // ENHANCED_KEY
+    }
+    state
+}
+
+fn encode_win32_input_key(
+    key: TerminalKey,
+    modifiers: TerminalModifiers,
+    metadata: &TerminalKeyMetadata,
+    key_down: bool,
+) -> Option<Vec<u8>> {
+    if matches!(key, TerminalKey::Character('\0')) {
+        return None;
+    }
+    let kd = u8::from(key_down);
+    let (vk, sc, enhanced) = win32_key_spec(key, metadata);
+    let cs = win32_control_key_state(modifiers, enhanced);
+
+    let uc: u32 = match key {
+        TerminalKey::Enter | TerminalKey::NumpadEnter => {
+            if modifiers.ctrl && !modifiers.alt {
+                10
+            } else {
+                13
+            }
+        }
+        TerminalKey::Tab => {
+            if modifiers.ctrl || modifiers.alt {
+                0
+            } else {
+                9
+            }
+        }
+        TerminalKey::Backspace => {
+            if modifiers.ctrl {
+                127
+            } else {
+                8
+            }
+        }
+        TerminalKey::Escape => 27,
+        TerminalKey::Space => 32,
+        TerminalKey::Character(ch) | TerminalKey::NumpadCharacter(ch) => {
+            if modifiers.ctrl
+                && let Some(ctrl_byte) = ctrl_key_to_byte(ch)
+            {
+                u32::from(ctrl_byte)
+            } else if u32::from(ch) <= 0xFFFF {
+                u32::from(ch)
+            } else {
+                let mut units = [0u16; 2];
+                let encoded = ch.encode_utf16(&mut units);
+                let mut out = String::new();
+                for unit in encoded {
+                    out.push_str(&format!("\x1b[0;0;{unit};{kd};{cs};1_"));
+                }
+                return Some(out.into_bytes());
+            }
+        }
+        _ => 0,
+    };
+
+    Some(format!("\x1b[{vk};{sc};{uc};{kd};{cs};1_").into_bytes())
 }
 
 fn encode_key(
@@ -1908,5 +2122,340 @@ mod tests {
             ),
             Some(b"\x1b[57441u".to_vec())
         );
+    }
+
+    #[test]
+    fn legacy_enter_ignores_modifiers() {
+        let modes = InputModes::default();
+        for mods in [
+            TerminalModifiers::default(),
+            TerminalModifiers {
+                ctrl: true,
+                ..TerminalModifiers::default()
+            },
+            TerminalModifiers {
+                shift: true,
+                ..TerminalModifiers::default()
+            },
+            TerminalModifiers {
+                alt: true,
+                ..TerminalModifiers::default()
+            },
+            TerminalModifiers {
+                ctrl: true,
+                shift: true,
+                ..TerminalModifiers::default()
+            },
+        ] {
+            assert_eq!(
+                encode(&key_down(TerminalKey::Enter, mods), modes),
+                Some(b"\r".to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn win32_input_mode_encodes_modified_enter_ctrl_keys_unicode_and_key_up() {
+        let modes = InputModes {
+            win32_input_mode: true,
+            ..InputModes::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl_shift = TerminalModifiers {
+            ctrl: true,
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let alt = TerminalModifiers {
+            alt: true,
+            ..TerminalModifiers::default()
+        };
+
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Enter, TerminalModifiers::default()),
+                modes
+            ),
+            Some(b"\x1b[13;28;13;1;0;1_".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    TerminalKey::Enter,
+                    TerminalModifiers::default()
+                )),
+                modes
+            ),
+            Some(b"\x1b[13;28;13;0;0;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Enter, ctrl), modes),
+            Some(b"\x1b[13;28;10;1;8;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Enter, shift), modes),
+            Some(b"\x1b[13;28;13;1;16;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Enter, ctrl_shift), modes),
+            Some(b"\x1b[13;28;10;1;24;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Enter, alt), modes),
+            Some(b"\x1b[13;28;13;1;2;1_".to_vec())
+        );
+
+        // NumpadEnter sets ENHANCED_KEY (0x0100 = 256).
+        assert_eq!(
+            encode(&key_down(TerminalKey::NumpadEnter, ctrl), modes),
+            Some(b"\x1b[13;28;10;1;264;1_".to_vec())
+        );
+
+        // Ctrl+C uses VK 'C' (67) and control byte 3.
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('c'), ctrl), modes),
+            Some(b"\x1b[67;0;3;1;8;1_".to_vec())
+        );
+
+        // Tab, Backspace, Escape, Space control cases.
+        assert_eq!(
+            encode(&key_down(TerminalKey::Tab, ctrl), modes),
+            Some(b"\x1b[9;15;0;1;8;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Backspace, ctrl), modes),
+            Some(b"\x1b[8;14;127;1;8;1_".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Escape, TerminalModifiers::default()),
+                modes
+            ),
+            Some(b"\x1b[27;1;27;1;0;1_".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Space, TerminalModifiers::default()),
+                modes
+            ),
+            Some(b"\x1b[32;57;32;1;0;1_".to_vec())
+        );
+
+        // Lock states (NumLock 0x20, CapsLock 0x80) combine into control state.
+        assert_eq!(
+            encode(
+                &key_down(
+                    TerminalKey::Character('a'),
+                    TerminalModifiers {
+                        caps_lock: true,
+                        num_lock: true,
+                        ..TerminalModifiers::default()
+                    }
+                ),
+                modes
+            ),
+            Some(b"\x1b[65;0;97;1;160;1_".to_vec())
+        );
+
+        // Shifted punctuation uses metadata.unshifted_key for OEM VK.
+        let bang = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+            key: TerminalKey::Character(':'),
+            modifiers: shift,
+            metadata: TerminalKeyMetadata {
+                unshifted_key: Some(';'),
+                ..TerminalKeyMetadata::default()
+            },
+        });
+        assert_eq!(
+            encode(&bang, modes),
+            Some(b"\x1b[186;0;58;1;16;1_".to_vec())
+        );
+
+        // BMP and supplementary Unicode characters.
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Character('中'), TerminalModifiers::default()),
+                modes
+            ),
+            Some(b"\x1b[0;0;20013;1;0;1_".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &key_down(TerminalKey::Character('😀'), TerminalModifiers::default()),
+                modes
+            ),
+            Some(b"\x1b[0;0;55357;1;0;1_\x1b[0;0;56832;1;0;1_".to_vec())
+        );
+
+        // Standalone modifiers emit VK/SC/ENHANCED with uc=0.
+        assert_eq!(
+            encode(&key_down(TerminalKey::ControlLeft, ctrl), modes),
+            Some(b"\x1b[17;29;0;1;8;1_".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::ControlRight, ctrl), modes),
+            Some(b"\x1b[17;29;0;1;264;1_".to_vec())
+        );
+        assert_eq!(
+            encode(
+                &TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime("中文".to_owned())),
+                modes
+            ),
+            Some("中文".as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn modify_other_keys_encodes_levels_one_and_two() {
+        let level1 = InputModes {
+            modify_other_keys: 1,
+            ..InputModes::default()
+        };
+        let level2 = InputModes {
+            modify_other_keys: 2,
+            ..InputModes::default()
+        };
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let shift = TerminalModifiers {
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+        let alt = TerminalModifiers {
+            alt: true,
+            ..TerminalModifiers::default()
+        };
+        let ctrl_shift = TerminalModifiers {
+            ctrl: true,
+            shift: true,
+            ..TerminalModifiers::default()
+        };
+
+        for modes in [level1, level2] {
+            assert_eq!(
+                encode(
+                    &key_down(TerminalKey::Enter, TerminalModifiers::default()),
+                    modes
+                ),
+                Some(b"\r".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Enter, ctrl), modes),
+                Some(b"\x1b[27;5;13~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::NumpadEnter, ctrl), modes),
+                Some(b"\x1b[27;5;13~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Enter, shift), modes),
+                Some(b"\x1b[27;2;13~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Enter, alt), modes),
+                Some(b"\x1b[27;3;13~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Enter, ctrl_shift), modes),
+                Some(b"\x1b[27;6;13~".to_vec())
+            );
+            assert_eq!(
+                encode(
+                    &TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                        TerminalKey::Enter,
+                        ctrl
+                    )),
+                    modes
+                ),
+                None
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Tab, ctrl), modes),
+                Some(b"\x1b[27;5;9~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Escape, ctrl), modes),
+                Some(b"\x1b[27;5;27~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Backspace, ctrl), modes),
+                Some(b"\x1b[27;5;127~".to_vec())
+            );
+            assert_eq!(
+                encode(&key_down(TerminalKey::Space, shift), modes),
+                Some(b"\x1b[27;2;32~".to_vec())
+            );
+        }
+
+        // Level 1 preserves Shift+Tab as \x1b[Z and Ctrl+a as 0x01.
+        assert_eq!(
+            encode(&key_down(TerminalKey::Tab, shift), level1),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('a'), ctrl), level1),
+            Some(vec![0x01])
+        );
+
+        // Level 2 encodes Shift+Tab and Ctrl+a as CSI 27;...~, while plain shifted text stays literal.
+        assert_eq!(
+            encode(&key_down(TerminalKey::Tab, shift), level2),
+            Some(b"\x1b[27;2;9~".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('a'), ctrl), level2),
+            Some(b"\x1b[27;5;97~".to_vec())
+        );
+        assert_eq!(
+            encode(&key_down(TerminalKey::Character('A'), shift), level2),
+            Some(b"A".to_vec())
+        );
+    }
+
+    #[test]
+    fn keyboard_encoding_precedence_is_kitty_then_modify_other_keys_then_win32_then_legacy() {
+        let ctrl = TerminalModifiers {
+            ctrl: true,
+            ..TerminalModifiers::default()
+        };
+        let event = key_down(TerminalKey::Enter, ctrl);
+
+        let all = InputModes {
+            kitty_keyboard_flags: KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
+            modify_other_keys: 2,
+            win32_input_mode: true,
+            ..InputModes::default()
+        };
+        assert_eq!(encode(&event, all), Some(b"\x1b[13;5u".to_vec()));
+
+        let mok_and_win32 = InputModes {
+            modify_other_keys: 2,
+            win32_input_mode: true,
+            ..InputModes::default()
+        };
+        assert_eq!(
+            encode(&event, mok_and_win32),
+            Some(b"\x1b[27;5;13~".to_vec())
+        );
+
+        let win32_only = InputModes {
+            win32_input_mode: true,
+            ..InputModes::default()
+        };
+        assert_eq!(
+            encode(&event, win32_only),
+            Some(b"\x1b[13;28;10;1;8;1_".to_vec())
+        );
+
+        assert_eq!(encode(&event, InputModes::default()), Some(b"\r".to_vec()));
     }
 }

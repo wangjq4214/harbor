@@ -642,6 +642,8 @@ impl_struct_codec!(InputModes {
     mouse_urxvt: bool,
     mouse_sgr_pixel: bool,
     kitty_keyboard_flags: u8,
+    modify_other_keys: u8,
+    win32_input_mode: bool,
 });
 
 impl_struct_codec!(DirtyRange {

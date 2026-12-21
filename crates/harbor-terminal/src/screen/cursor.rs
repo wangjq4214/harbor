@@ -237,6 +237,8 @@ pub(crate) struct TerminalModes {
     pub(crate) mouse_sgr_pixel: bool,
     /// Buffer-local Kitty keyboard progressive-enhancement stack.
     pub(crate) kitty_keyboard: KittyKeyboardStack,
+    /// Buffer-local xterm `modifyOtherKeys` level (`0`, `1`, or `2`).
+    pub(crate) modify_other_keys: u8,
 }
 
 impl TerminalModes {
@@ -258,6 +260,7 @@ impl TerminalModes {
             mouse_urxvt: false,
             mouse_sgr_pixel: false,
             kitty_keyboard: KittyKeyboardStack::default(),
+            modify_other_keys: 0,
         }
     }
 
@@ -418,6 +421,8 @@ impl CursorEngine {
             mouse_urxvt: self.modes.mouse_urxvt,
             mouse_sgr_pixel: self.modes.mouse_sgr_pixel,
             kitty_keyboard_flags: self.modes.kitty_keyboard.active_effective(),
+            modify_other_keys: self.modes.modify_other_keys,
+            win32_input_mode: false,
         }
     }
 
