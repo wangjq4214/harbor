@@ -1,6 +1,8 @@
 //! Fixed A/B workload copied unchanged into both revisions by performance_report.py.
 //! CPU preparation only; no native window, ConPTY session or presentation latency.
 use harbor_terminal::{
+    literal_search::{LiteralSearch, SearchStatus},
+    read_model::{ReadBudget, ReadScope},
     Cell, RenderViewport, Terminal, TerminalAppearance, TerminalGpuAccess, TerminalRenderPipeline,
     Text, TextMetrics,
 };
@@ -153,6 +155,99 @@ fn resize() {
         }
     }
     emit("resize_alternate", &samples);
+    let ascii_16k = format!("{}\r\n", "abcdefghij".repeat(14)).repeat(16024);
+    let mut samples_16k = Vec::new();
+    for iteration in 0..14 {
+        let mut engine = terminal(24, 160, 16000);
+        engine.put_str(&ascii_16k);
+        let start = Instant::now();
+        engine.resize(24, 80);
+        let elapsed = start.elapsed().as_nanos() as f64;
+        assert_eq!(engine.screen().cols(), 80);
+        black_box(engine.screen());
+        if iteration >= 3 {
+            samples_16k.push(elapsed);
+        }
+    }
+    emit("resize_ascii_16000_80", &samples_16k);
+}
+
+fn search() {
+    let mut engine = terminal(24, 80, 4000);
+    for i in 0..4024usize {
+        if i % 10 == 0 {
+            engine.put_str(&format!(
+                "\x1b[36m[INFO]\x1b[0m row {i:05} NEEDLE_HIT abcdefghijklmnopqrstuvwxyz\r\n"
+            ));
+        } else {
+            engine.put_str(&format!(
+                "\x1b[32m[ OK ]\x1b[0m row {i:05} ordinary log payload 0123456789\r\n"
+            ));
+        }
+    }
+    let scope = ReadScope::Retained {
+        start_row: 0,
+        row_count: usize::MAX,
+    };
+    let budget = ReadBudget::default();
+    for (case, query, expect_matches) in [
+        ("search_literal_hit_4000", "NEEDLE_HIT", true),
+        ("search_literal_miss_4000", "NO_SUCH_TOKEN_ZZZZ", false),
+    ] {
+        let mut samples = Vec::new();
+        for iteration in 0..14 {
+            let mut searcher = LiteralSearch::default();
+            let start = Instant::now();
+            let mut job = searcher
+                .start(&engine, query, scope, budget)
+                .expect("valid search query");
+            while job.step(&engine) == SearchStatus::Running {}
+            let results = searcher
+                .accept(&engine, job.into_results())
+                .expect("accepted search");
+            let elapsed = start.elapsed().as_nanos() as f64;
+            if expect_matches {
+                assert!(!results.ranges().is_empty());
+            } else {
+                assert!(results.ranges().is_empty());
+            }
+            black_box(results.ranges().len());
+            if iteration >= 3 {
+                samples.push(elapsed);
+            }
+        }
+        emit(case, &samples);
+    }
+}
+
+fn multipane() {
+    let chunks: [&[u8]; 4] = [
+        b"\x1b[36m[pane0]\x1b[0m build step ok 0123456789 abcdefghijklmnopqrstuvwxyz\r\n",
+        b"\x1b[33m[pane1]\x1b[0m test output running 0123456789 abcdefghijklmnopqrstuvwxyz\r\n",
+        b"\x1b[32m[pane2]\x1b[0m watcher idle event 0123456789 abcdefghijklmnopqrstuvwxyz\r\n",
+        b"\x1b[35m[pane3]\x1b[0m metrics tick delta 0123456789 abcdefghijklmnopqrstuvwxyz\r\n",
+    ];
+    let mut samples = Vec::new();
+    for iteration in 0..14 {
+        let mut engines: Vec<_> = (0..4).map(|_| terminal(24, 80, 4000)).collect();
+        let now = Instant::now();
+        let start = Instant::now();
+        for _round in 0..250 {
+            for (idx, engine) in engines.iter_mut().enumerate() {
+                engine.put_bytes(black_box(chunks[idx]));
+                let update = black_box(engine.read_update(now));
+                assert!(engine.acknowledge_update(&update));
+            }
+        }
+        let elapsed = start.elapsed().as_nanos() as f64;
+        for engine in &engines {
+            black_box(engine.screen());
+        }
+        if iteration >= 3 {
+            samples.push(elapsed);
+        }
+    }
+    emit("multipane_ingest_4", &samples);
 }
 
 fn prepare() -> anyhow::Result<()> {
@@ -300,6 +395,7 @@ fn memory() {
     emit_bytes("cell_size_bytes", cell_size);
     emit_bytes("grid_4024x80_bytes", (4000 + 24) * 80 * cell_size);
     emit_bytes("grid_16024x160_bytes", (16000 + 24) * 160 * cell_size);
+    emit_bytes("grid_4pane_4024x80_bytes", 4 * (4000 + 24) * 80 * cell_size);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -308,6 +404,8 @@ fn main() -> anyhow::Result<()> {
             ingest();
             updates();
             resize();
+            search();
+            multipane();
         }
         Some("prepare") => prepare()?,
         Some("memory") => memory(),
