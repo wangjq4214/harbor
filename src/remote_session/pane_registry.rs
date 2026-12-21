@@ -93,15 +93,113 @@ fn plan_pane_resize(
     (false, Some(deadline))
 }
 
+struct TerminalFontState {
+    configured: FontSettings,
+    effective: FontSettings,
+    runtime_size: Option<f32>,
+    shared_resources: SharedTerminalRenderResources,
+}
+
+impl TerminalFontState {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        font_settings: FontSettings,
+    ) -> Result<Self> {
+        let fonts = load_system_fonts(&font_settings)?;
+        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        let gpu = TerminalGpuAccess::new(device, queue, format);
+        let shared_resources = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
+        Ok(Self {
+            configured: font_settings.clone(),
+            effective: font_settings,
+            runtime_size: None,
+            shared_resources,
+        })
+    }
+
+    fn metrics(&self) -> TextMetrics {
+        self.shared_resources.metrics()
+    }
+
+    fn apply_config(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        next_fonts: FontSettings,
+    ) -> bool {
+        self.configured = next_fonts.clone();
+        self.runtime_size = None;
+        self.apply_effective(device, queue, format, next_fonts)
+    }
+
+    fn apply_zoom(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        action: FontZoomAction,
+    ) -> bool {
+        let Some(target_size) =
+            next_zoom_font_size(self.effective.size, self.configured.size, action)
+        else {
+            if matches!(action, FontZoomAction::Reset) {
+                self.runtime_size = None;
+            }
+            return false;
+        };
+        let next_fonts = FontSettings {
+            family: self.configured.family.clone(),
+            size: target_size,
+        };
+        if !self.apply_effective(device, queue, format, next_fonts) {
+            return false;
+        }
+        self.runtime_size = match action {
+            FontZoomAction::Reset => None,
+            FontZoomAction::In | FontZoomAction::Out => Some(target_size),
+        };
+        true
+    }
+
+    fn apply_effective(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        next_fonts: FontSettings,
+    ) -> bool {
+        if next_fonts == self.effective {
+            return false;
+        }
+        let fonts = match load_system_fonts(&next_fonts) {
+            Ok(fonts) => fonts,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load updated terminal fonts");
+                return false;
+            }
+        };
+        let gpu = TerminalGpuAccess::new(device, queue, format);
+        let candidate = match self.shared_resources.prepare_font_swap(gpu, fonts) {
+            Ok(candidate) => candidate,
+            Err(err) => {
+                tracing::warn!(%err, "failed to prepare updated shared terminal fonts");
+                return false;
+            }
+        };
+        self.shared_resources.commit_font_swap(candidate);
+        self.effective = next_fonts;
+        true
+    }
+}
+
 pub(super) struct RemotePaneRegistry {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
-    configured_font_settings: FontSettings,
-    font_settings: FontSettings,
-    runtime_font_size: Option<f32>,
-    metrics: TextMetrics,
-    shared_resources: SharedTerminalRenderResources,
+    fonts: TerminalFontState,
     backdrop_available: bool,
     topology: WorkspaceTopologyDto,
     panes: HashMap<SessionIdDto, RemotePaneEntry>,
@@ -144,20 +242,12 @@ impl RemotePaneRegistry {
         writer: Arc<Mutex<Option<IpcClient>>>,
         input_gate: Arc<AtomicBool>,
     ) -> Result<Self> {
-        let fonts = load_system_fonts(&font_settings)?;
-        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
-        let gpu = TerminalGpuAccess::new(&device, &queue, format);
-        let shared_resources = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
-        let metrics = shared_resources.metrics();
+        let fonts = TerminalFontState::new(&device, &queue, format, font_settings)?;
         Ok(Self {
             device,
             queue,
             format,
-            configured_font_settings: font_settings.clone(),
-            font_settings,
-            runtime_font_size: None,
-            metrics,
-            shared_resources,
+            fonts,
             backdrop_available,
             topology,
             panes: HashMap::new(),
@@ -169,17 +259,17 @@ impl RemotePaneRegistry {
 
     #[cfg(test)]
     pub(super) fn metrics(&self) -> TextMetrics {
-        self.metrics
+        self.fonts.metrics()
     }
 
     #[cfg(test)]
     pub(super) fn font_size(&self) -> f32 {
-        self.font_settings.size
+        self.fonts.effective.size
     }
 
     #[cfg(test)]
     pub(super) fn runtime_font_size(&self) -> Option<f32> {
-        self.runtime_font_size
+        self.fonts.runtime_size
     }
 
     #[cfg(test)]
@@ -199,7 +289,7 @@ impl RemotePaneRegistry {
 
     #[cfg(test)]
     pub(super) fn shared_resources(&self) -> &SharedTerminalRenderResources {
-        &self.shared_resources
+        &self.fonts.shared_resources
     }
 
     pub(super) fn backdrop_available(&self) -> bool {
@@ -220,60 +310,7 @@ impl RemotePaneRegistry {
         id
     }
 
-    pub(super) fn apply_config(&mut self, next_fonts: FontSettings) {
-        self.configured_font_settings = next_fonts.clone();
-        self.runtime_font_size = None;
-        let _ = self.apply_effective_fonts(next_fonts);
-    }
-
-    pub(super) fn apply_font_zoom(&mut self, action: FontZoomAction) -> bool {
-        let Some(target_size) = next_zoom_font_size(
-            self.font_settings.size,
-            self.configured_font_settings.size,
-            action,
-        ) else {
-            if matches!(action, FontZoomAction::Reset) {
-                self.runtime_font_size = None;
-            }
-            return false;
-        };
-        let next_fonts = FontSettings {
-            family: self.configured_font_settings.family.clone(),
-            size: target_size,
-        };
-        if !self.apply_effective_fonts(next_fonts) {
-            return false;
-        }
-        self.runtime_font_size = match action {
-            FontZoomAction::Reset => None,
-            FontZoomAction::In | FontZoomAction::Out => Some(target_size),
-        };
-        true
-    }
-
-    fn apply_effective_fonts(&mut self, next_fonts: FontSettings) -> bool {
-        if next_fonts == self.font_settings {
-            return false;
-        }
-        let fonts = match load_system_fonts(&next_fonts) {
-            Ok(fonts) => fonts,
-            Err(err) => {
-                tracing::warn!(%err, "failed to load updated terminal fonts");
-                return false;
-            }
-        };
-        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
-        let candidate = match self.shared_resources.prepare_font_swap(gpu, fonts) {
-            Ok(candidate) => candidate,
-            Err(err) => {
-                tracing::warn!(%err, "failed to prepare updated shared terminal fonts");
-                return false;
-            }
-        };
-        self.shared_resources.commit_font_swap(candidate);
-        self.metrics = self.shared_resources.metrics();
-        self.font_settings = next_fonts;
-
+    fn invalidate_panes_for_font_change(&mut self) {
         for entry in self.panes.values_mut() {
             entry.last_sent_size = None;
             entry.pending_resize = None;
@@ -282,7 +319,25 @@ impl RemotePaneRegistry {
                 entry.remote.mark_dirty();
             }
         }
-        true
+    }
+
+    pub(super) fn apply_config(&mut self, next_fonts: FontSettings) {
+        if self
+            .fonts
+            .apply_config(&self.device, &self.queue, self.format, next_fonts)
+        {
+            self.invalidate_panes_for_font_change();
+        }
+    }
+
+    pub(super) fn apply_font_zoom(&mut self, action: FontZoomAction) -> bool {
+        let changed = self
+            .fonts
+            .apply_zoom(&self.device, &self.queue, self.format, action);
+        if changed {
+            self.invalidate_panes_for_font_change();
+        }
+        changed
     }
 
     pub(super) fn apply_workspace_snapshot(
@@ -372,7 +427,7 @@ impl RemotePaneRegistry {
             match TerminalRenderPipeline::new_with_shared(
                 gpu,
                 init_size,
-                self.shared_resources.clone(),
+                self.fonts.shared_resources.clone(),
                 &init_proj,
             ) {
                 Ok(renderer) => {
@@ -559,7 +614,8 @@ impl RemotePaneRegistry {
         let viewport = host.viewport();
         let scale = viewport.scale_factor;
         let surface = viewport.physical_size;
-        workspace_ui.publish_pane_input_metrics(scale, surface, self.metrics);
+        let metrics = self.fonts.metrics();
+        workspace_ui.publish_pane_input_metrics(scale, surface, metrics);
 
         let allocations = workspace_ui.pane_allocations();
         let mut visible_sids = HashSet::with_capacity(allocations.len());
@@ -574,7 +630,7 @@ impl RemotePaneRegistry {
                 continue;
             };
             let Some((target, size)) =
-                terminal_target_and_size(alloc.rect, scale, surface, &self.metrics)
+                terminal_target_and_size(alloc.rect, scale, surface, &metrics)
             else {
                 continue;
             };
@@ -603,13 +659,13 @@ impl RemotePaneRegistry {
                     allocation_size: target.allocation_size,
                     surface_size: target.surface_size,
                     scale_factor: target.scale_factor,
-                    cell_width: self.metrics.cell_width,
-                    line_height: self.metrics.line_height,
-                    ascent: self.metrics.ascent,
-                    underline_position: self.metrics.underline_position,
-                    underline_thickness: self.metrics.underline_thickness,
-                    strikethrough_position: self.metrics.strikethrough_position,
-                    strikethrough_thickness: self.metrics.strikethrough_thickness,
+                    cell_width: metrics.cell_width,
+                    line_height: metrics.line_height,
+                    ascent: metrics.ascent,
+                    underline_position: metrics.underline_position,
+                    underline_thickness: metrics.underline_thickness,
+                    strikethrough_position: metrics.strikethrough_position,
+                    strikethrough_thickness: metrics.strikethrough_thickness,
                 });
             }
         }
@@ -629,26 +685,26 @@ impl RemotePaneRegistry {
         earliest_deadline
     }
 
-    pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
+    fn active_tab(&self) -> Option<&harbor_ipc::protocol::TabSummaryDto> {
         let active = self.topology.active_tab?;
-        let tab = self.topology.tabs.iter().find(|t| t.id == active)?;
+        self.topology.tabs.iter().find(|t| t.id == active)
+    }
+
+    pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
+        let tab = self.active_tab()?;
         find_session_for_pane(&tab.tree, tab.focused_pane)
     }
 
     pub(super) fn active_window_title(&self) -> String {
-        if let Some(active) = self.topology.active_tab
-            && let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active)
-        {
+        if let Some(tab) = self.active_tab() {
             return format_window_title(&tab.title);
         }
         "Harbor".to_owned()
     }
 
     pub(super) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
-        self.topology
-            .active_tab
-            .and_then(|active| self.topology.tabs.iter().find(|t| t.id == active))
-            .map(|tab| tab.progress.into())
+        self.active_tab()
+            .map(|tab| tab.progress)
             .unwrap_or(harbor_terminal::ProgressState::Hidden)
     }
 

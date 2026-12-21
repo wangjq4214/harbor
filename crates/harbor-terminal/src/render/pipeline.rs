@@ -216,34 +216,28 @@ impl TerminalRenderPipeline {
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         // Candidate resources may fail GPU validation/allocation even after the
         // CPU preflight. Scope every preparation error and publish only afterwards.
-        let allocation = gpu
-            .device()
-            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = gpu.device().push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
-        let candidate = (|| {
-            let mut viewport = self.viewport;
-            viewport.cell_width = metrics.cell_width;
-            viewport.line_height = metrics.line_height;
-            let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
-            let mut replacement =
-                Self::new_with_shared_viewport(gpu, viewport, shared, update, self.raster_scale)?;
-            anyhow::ensure!(
-                replacement.prepare(gpu, update, false),
-                "invalid replacement grid projection"
-            );
-            Ok::<_, anyhow::Error>(replacement)
-        })();
-        let mut gpu_error = None;
-        for scope in [validation, internal, allocation] {
-            if let Some(error) = pollster::block_on(scope.pop()) {
-                gpu_error = Some(error);
-            }
-        }
-        if let Some(error) = gpu_error {
-            anyhow::bail!("terminal font resource preparation failed: {error}");
-        }
-        candidate
+        super::gpu::with_error_scopes(
+            gpu.device(),
+            "terminal font resource preparation failed",
+            || {
+                let mut viewport = self.viewport;
+                viewport.cell_width = metrics.cell_width;
+                viewport.line_height = metrics.line_height;
+                let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
+                let mut replacement = Self::new_with_shared_viewport(
+                    gpu,
+                    viewport,
+                    shared,
+                    update,
+                    self.raster_scale,
+                )?;
+                anyhow::ensure!(
+                    replacement.prepare(gpu, update, false),
+                    "invalid replacement grid projection"
+                );
+                Ok(replacement)
+            },
+        )
     }
 
     /// Refresh DPI-dependent sequence resources without changing physical font

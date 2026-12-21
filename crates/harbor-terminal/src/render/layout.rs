@@ -100,6 +100,56 @@ impl RenderViewport {
         (x, y, x + self.cell_width, y + self.line_height)
     }
 
+    /// Maps a physical pixel position to content-local coordinates relative to
+    /// the allocation origin and padding.
+    pub fn content_local_pixel(&self, physical_position: (f32, f32)) -> (f32, f32) {
+        (
+            physical_position.0 - self.allocation_origin.0 - self.padding,
+            physical_position.1 - self.allocation_origin.1 - self.padding,
+        )
+    }
+
+    /// Maps a physical pixel position to a clamped `(row, col)` cell within `rows × cols`.
+    pub fn pixel_to_cell_clamped(
+        &self,
+        physical_position: (f32, f32),
+        rows: usize,
+        cols: usize,
+    ) -> (usize, usize) {
+        let (x, y) = self.content_local_pixel(physical_position);
+        let row = ((y.max(0.0) / self.line_height).floor() as usize).min(rows.saturating_sub(1));
+        let col = ((x.max(0.0) / self.cell_width).floor() as usize).min(cols.saturating_sub(1));
+        (row, col)
+    }
+
+    /// Non-clamping inverse projection: returns `None` when the physical pixel
+    /// lies outside the drawable grid area or geometry is invalid.
+    pub fn pixel_to_cell_checked(
+        &self,
+        physical_position: (f32, f32),
+        rows: usize,
+        cols: usize,
+    ) -> Option<(usize, usize)> {
+        if rows == 0
+            || cols == 0
+            || !self.cell_width.is_finite()
+            || self.cell_width <= 0.0
+            || !self.line_height.is_finite()
+            || self.line_height <= 0.0
+        {
+            return None;
+        }
+        let (x, y) = self.content_local_pixel(physical_position);
+        let grid_w = cols as f32 * self.cell_width;
+        let grid_h = rows as f32 * self.line_height;
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 || x >= grid_w || y >= grid_h {
+            return None;
+        }
+        let col = (x / self.cell_width).floor() as usize;
+        let row = (y / self.line_height).floor() as usize;
+        (row < rows && col < cols).then_some((row, col))
+    }
+
     /// Calculates the supported grid dimensions for the current allocation.
     /// Columns have a two-cell minimum to match terminal/PTY resize normalization.
     pub fn compute_grid_size(&self) -> TerminalSize {

@@ -204,29 +204,7 @@ impl ServerWorkspace {
         session.terminal.hard_reset();
         self.search.cancel();
 
-        let mut topology_changed = false;
-        if session.title != session.shell_fallback {
-            session.title.clone_from(&session.shell_fallback);
-            topology_changed = true;
-        }
-        if session.command_status.take().is_some() {
-            topology_changed = true;
-        }
-        if session.progress != harbor_terminal::ProgressState::Hidden {
-            session.progress = harbor_terminal::ProgressState::Hidden;
-            topology_changed = true;
-        }
-        if session.program_status.take().is_some() {
-            topology_changed = true;
-        }
-        if session.needs_attention {
-            session.needs_attention = false;
-            topology_changed = true;
-        }
-        if session.unread {
-            session.unread = false;
-            topology_changed = true;
-        }
+        let topology_changed = session.reset_metadata();
 
         let image_messages = session.collect_image_sync_messages();
         let update = session.capture_terminal_update(now, true);
@@ -267,16 +245,7 @@ impl ServerWorkspace {
         now: Instant,
     ) -> (ConfigUpdateDto, Vec<ServerMessage>) {
         self.settings = loaded.settings;
-        self.config_diagnostics = loaded
-            .diagnostics
-            .iter()
-            .map(|d| {
-                (
-                    d.level == harbor_config::DiagnosticLevel::Error,
-                    d.message.clone(),
-                )
-            })
-            .collect();
+        self.config_diagnostics = super::map_config_diagnostics(&loaded.diagnostics);
         let dto = self.config_dto();
 
         let mut updates = Vec::new();

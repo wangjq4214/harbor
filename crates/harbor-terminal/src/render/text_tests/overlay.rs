@@ -327,15 +327,15 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
     let gpu_atlas = GpuGlyphAtlas::new(&device, &queue, &group_layout, &atlas);
     let pipeline = Text::create_pipeline(gpu.device(), gpu.format(), &group_layout);
     let actual = read_draw(&device, &queue, |p| {
-        cells.draw(p, &pipeline, &gpu_atlas.bind_group);
-        ime.draw(p, &pipeline, &gpu_atlas.bind_group);
+        cells.draw(p, &pipeline, &gpu_atlas.bind_group());
+        ime.draw(p, &pipeline, &gpu_atlas.bind_group());
     });
     let mut fresh_cells = CellOverlays::default();
     let mut fresh_ime = ImeOverlay::default();
     update(&mut fresh_cells, &mut fresh_ime, &atlas);
     let expected = read_draw(&device, &queue, |p| {
-        fresh_cells.draw(p, &pipeline, &gpu_atlas.bind_group);
-        fresh_ime.draw(p, &pipeline, &gpu_atlas.bind_group);
+        fresh_cells.draw(p, &pipeline, &gpu_atlas.bind_group());
+        fresh_ime.draw(p, &pipeline, &gpu_atlas.bind_group());
     });
     assert_pixels_equal(&actual, &expected, 1.0);
 }
@@ -384,8 +384,8 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
         });
     layer.invalidate_projection();
     prepare(&mut layer, gpu, &snap, &[], &viewport, None);
-    assert!(layer.sequences.tile_cells.contains(&0));
-    assert!(!layer.sequences.tile_cells.contains(&16));
+    assert!(layer.sequences.is_suppressed(0));
+    assert!(!layer.sequences.is_suppressed(16));
     let previous = layer.cell_overlays.count();
     assert!(previous >= 12);
     snap.cells[0] = Cell::default();
@@ -401,7 +401,7 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
         &viewport,
         None,
     );
-    assert!(layer.sequences.tile_cells.contains(&16));
+    assert!(layer.sequences.is_suppressed(16));
     assert_eq!(cell_overlay_work().built_rows, [0, 1]);
     assert_eq!(cell_overlay_work().inspected_cells, 32);
     assert_eq!(layer.cell_overlays.count(), previous - 6);
@@ -420,7 +420,7 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
                 palette: &layer.palette,
                 viewport: &viewport,
             },
-            &layer.sequences.tile_cells,
+            layer.sequences.suppressed_cells(),
             &[],
             true,
         );

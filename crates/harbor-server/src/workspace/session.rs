@@ -215,6 +215,7 @@ impl ServerWorkspace {
             })
     }
 
+    #[cfg(test)]
     pub(super) fn resolve_profile_launch(
         &self,
         profile_id: &str,
@@ -222,12 +223,27 @@ impl ServerWorkspace {
         target_group: Option<GroupIdDto>,
         explicit_directory: Option<&Path>,
     ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
+        let effective_group = self.resolve_target_group(source_session, target_group);
+        self.resolve_profile_launch_in_group(
+            profile_id,
+            source_session,
+            effective_group,
+            explicit_directory,
+        )
+    }
+
+    fn resolve_profile_launch_in_group(
+        &self,
+        profile_id: &str,
+        source_session: Option<SessionIdDto>,
+        effective_group: Option<GroupIdDto>,
+        explicit_directory: Option<&Path>,
+    ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
         let profile = self
             .settings
             .profiles
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
-        let effective_group = self.resolve_target_group(source_session, target_group);
         if let Some(gid) = effective_group
             && !self.groups.iter().any(|g| g.id == gid)
         {
@@ -290,8 +306,12 @@ impl ServerWorkspace {
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<()> {
         let effective_group = self.resolve_target_group(source_session, target_group);
-        let (command, _pinned) =
-            self.resolve_profile_launch(profile_id, source_session, target_group, None)?;
+        let (command, _pinned) = self.resolve_profile_launch_in_group(
+            profile_id,
+            source_session,
+            effective_group,
+            None,
+        )?;
         if in_new_tab || self.tabs.is_empty() {
             let _ = self.create_tab_in_group(effective_group, Some(&command), wake_tx)?;
         } else if let Some(active_id) = self.active_tab {
@@ -451,10 +471,8 @@ impl ServerWorkspace {
                         session.title = normalized;
                         topology_changed = true;
                         if is_focused_pane {
-                            host_effects.push(HostEffectDto::SetWindowTitle(format!(
-                                "{} — Harbor",
-                                session.title
-                            )));
+                            host_effects
+                                .push(HostEffectDto::SetWindowTitle(session.window_title()));
                         }
                     }
                 }
@@ -463,10 +481,8 @@ impl ServerWorkspace {
                         session.title.clone_from(&session.shell_fallback);
                         topology_changed = true;
                         if is_focused_pane {
-                            host_effects.push(HostEffectDto::SetWindowTitle(format!(
-                                "{} — Harbor",
-                                session.title
-                            )));
+                            host_effects
+                                .push(HostEffectDto::SetWindowTitle(session.window_title()));
                         }
                     }
                 }
@@ -501,24 +517,21 @@ impl ServerWorkspace {
                     }
                 }
                 TerminalOutputEvent::Notification(notif) => {
-                    if !pane_actively_viewed && !session.needs_attention {
-                        session.needs_attention = true;
-                        topology_changed = true;
-                    }
+                    mark_attention_if_background(
+                        session,
+                        pane_actively_viewed,
+                        &mut topology_changed,
+                    );
                     if self.notification_limiter.allow(session_id, now) {
-                        if pane_actively_viewed {
-                            host_effects.push(HostEffectDto::TerminalNotification {
-                                title: notif.title,
-                                body: notif.body,
-                            });
-                        } else {
-                            let title = notif.title.unwrap_or_else(|| session.title.clone());
-                            tray_notifications.push(TrayNotification {
-                                session_id,
-                                title,
-                                body: notif.body,
-                            });
-                        }
+                        route_notification(
+                            session_id,
+                            pane_actively_viewed,
+                            notif.title,
+                            &session.title,
+                            notif.body,
+                            &mut host_effects,
+                            &mut tray_notifications,
+                        );
                     }
                 }
                 TerminalOutputEvent::ProgramStatusChanged(status) => {
@@ -530,31 +543,28 @@ impl ServerWorkspace {
                         session.program_status = next;
                         topology_changed = true;
                     }
-                    if !pane_actively_viewed
-                        && matches!(
-                            status.kind,
-                            ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
-                        )
-                        && !session.needs_attention
-                    {
-                        session.needs_attention = true;
-                        topology_changed = true;
+                    if matches!(
+                        status.kind,
+                        ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
+                    ) {
+                        mark_attention_if_background(
+                            session,
+                            pane_actively_viewed,
+                            &mut topology_changed,
+                        );
                     }
                     if let Some(message) = status.message
                         && self.notification_limiter.allow(session_id, now)
                     {
-                        if pane_actively_viewed {
-                            host_effects.push(HostEffectDto::TerminalNotification {
-                                title: Some(session.title.clone()),
-                                body: message,
-                            });
-                        } else {
-                            tray_notifications.push(TrayNotification {
-                                session_id,
-                                title: session.title.clone(),
-                                body: message,
-                            });
-                        }
+                        route_notification(
+                            session_id,
+                            pane_actively_viewed,
+                            Some(session.title.clone()),
+                            &session.title,
+                            message,
+                            &mut host_effects,
+                            &mut tray_notifications,
+                        );
                     }
                 }
                 TerminalOutputEvent::ProgramStatusReset => {
@@ -621,6 +631,37 @@ impl ServerWorkspace {
             session.terminal.acknowledge_update(&update);
         }
         session.pending_updates.retain(|&id, _| id > update_id);
+    }
+}
+
+fn mark_attention_if_background(
+    session: &mut ServerSession,
+    pane_actively_viewed: bool,
+    topology_changed: &mut bool,
+) {
+    if !pane_actively_viewed && !session.needs_attention {
+        session.needs_attention = true;
+        *topology_changed = true;
+    }
+}
+
+fn route_notification(
+    session_id: SessionIdDto,
+    pane_actively_viewed: bool,
+    title: Option<String>,
+    fallback_title: &str,
+    body: String,
+    host_effects: &mut Vec<HostEffectDto>,
+    tray_notifications: &mut Vec<TrayNotification>,
+) {
+    if pane_actively_viewed {
+        host_effects.push(HostEffectDto::TerminalNotification { title, body });
+    } else {
+        tray_notifications.push(TrayNotification {
+            session_id,
+            title: title.unwrap_or_else(|| fallback_title.to_owned()),
+            body,
+        });
     }
 }
 

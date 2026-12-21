@@ -170,56 +170,10 @@ pub(super) fn effective_glyph_color(
 
 /// GPU-side glyph atlas: texture, sampler, and bind group.
 pub(super) struct GpuGlyphAtlas {
-    /// Atlas texture (held alive by this field).
-    pub _texture: wgpu::Texture,
-    sampler: wgpu::Sampler,
-    bind_group_layout: wgpu::BindGroupLayout,
-    /// Bind group consumed by the fragment shader (texture + sampler).
-    pub bind_group: wgpu::BindGroup,
-    side: u32,
+    inner: gpu::AtlasTexture,
 }
 
 impl GpuGlyphAtlas {
-    fn create_texture_and_bind_group(
-        device: &wgpu::Device,
-        bind_group_layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        side: u32,
-    ) -> (wgpu::Texture, wgpu::BindGroup) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyph atlas texture"),
-            size: wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("glyph atlas bind group"),
-            layout: bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        });
-
-        (texture, bind_group)
-    }
-
     pub(super) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -227,29 +181,22 @@ impl GpuGlyphAtlas {
         atlas: &GlyphAtlas,
     ) -> Self {
         let side = atlas.side();
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("glyph atlas sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let (texture, bind_group) =
-            Self::create_texture_and_bind_group(device, bind_group_layout, &sampler, side);
-
-        let gpu_atlas = Self {
-            _texture: texture,
-            sampler,
-            bind_group_layout: bind_group_layout.clone(),
-            bind_group,
+        let inner = gpu::AtlasTexture::new(
+            device,
+            bind_group_layout.clone(),
+            wgpu::TextureFormat::R8Unorm,
+            wgpu::FilterMode::Nearest,
+            "glyph atlas",
             side,
-        };
+        );
+        let gpu_atlas = Self { inner };
         // wgpu zero-initializes untouched rows. Only the packed shelves need staging.
         gpu_atlas.upload_rows(queue, atlas, atlas.height());
         gpu_atlas
+    }
+
+    pub(super) fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.inner.bind_group
     }
 
     pub(super) fn sync_full(
@@ -259,17 +206,7 @@ impl GpuGlyphAtlas {
         atlas: &GlyphAtlas,
     ) {
         let side = atlas.side();
-        if self.side != side {
-            let (texture, bind_group) = Self::create_texture_and_bind_group(
-                device,
-                &self.bind_group_layout,
-                &self.sampler,
-                side,
-            );
-            self._texture = texture;
-            self.bind_group = bind_group;
-            self.side = side;
-        }
+        self.inner.ensure_side(device, side);
         self.upload_rows(queue, atlas, side);
     }
 
@@ -279,24 +216,14 @@ impl GpuGlyphAtlas {
         if height == 0 {
             return;
         }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self._texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
+        self.inner.write_rect(
+            queue,
+            0,
+            0,
+            side,
+            height,
+            side,
             &atlas.pixels()[..(height * side) as usize],
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(side),
-                rows_per_image: None,
-                offset: 0,
-            },
-            wgpu::Extent3d {
-                width: side,
-                height,
-                depth_or_array_layers: 1,
-            },
         );
     }
 
@@ -308,6 +235,8 @@ impl GpuGlyphAtlas {
         new_keys: &[harbor_text::GlyphKey],
     ) {
         let side = atlas.side();
+        let pixels = atlas.pixels();
+        let mut tile_data = Vec::new();
         for key in new_keys {
             let Some(glyph) = atlas.glyph(*key) else {
                 continue;
@@ -315,38 +244,21 @@ impl GpuGlyphAtlas {
             if glyph.width == 0 || glyph.height == 0 {
                 continue;
             }
-            let padded_bytes_per_row = glyph.width.div_ceil(256) * 256;
-            let mut tile_data = vec![0u8; (padded_bytes_per_row * glyph.height) as usize];
-            let pixels = atlas.pixels();
+            let row_bytes = glyph.width as usize;
+            tile_data.clear();
+            tile_data.reserve(row_bytes * glyph.height as usize);
             for row in 0..glyph.height {
                 let src_offset = ((glyph.atlas_y + row) * side + glyph.atlas_x) as usize;
-                let dst_offset = (row * padded_bytes_per_row) as usize;
-                tile_data[dst_offset..dst_offset + glyph.width as usize]
-                    .copy_from_slice(&pixels[src_offset..src_offset + glyph.width as usize]);
+                tile_data.extend_from_slice(&pixels[src_offset..src_offset + row_bytes]);
             }
-
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self._texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: glyph.atlas_x,
-                        y: glyph.atlas_y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
+            self.inner.write_rect(
+                queue,
+                glyph.atlas_x,
+                glyph.atlas_y,
+                glyph.width,
+                glyph.height,
+                glyph.width,
                 &tile_data,
-                wgpu::TexelCopyBufferLayout {
-                    bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(glyph.height),
-                    offset: 0,
-                },
-                wgpu::Extent3d {
-                    width: glyph.width,
-                    height: glyph.height,
-                    depth_or_array_layers: 1,
-                },
             );
         }
     }
@@ -577,7 +489,7 @@ impl Text {
                 palette: &layer.palette,
                 viewport,
             },
-            &layer.sequences.tile_cells,
+            layer.sequences.suppressed_cells(),
             &[],
             true,
         );
@@ -693,14 +605,14 @@ impl Text {
         let (surf_w, surf_h) = viewport.surface_dimensions();
         verts.reserve((range.end_col - range.start_col) * 6);
         let row_cells = snap.row(range.row);
-        let has_tiles = !sequences.tile_cells.is_empty();
-        let has_emojis = !sequences.emoji_cells.is_empty();
+        let has_tiles = sequences.has_tiles();
+        let has_emojis = sequences.has_emojis();
         let row_base = range.row * snap.cols;
         for (offset, cell) in row_cells[range.start_col..range.end_col].iter().enumerate() {
             let col = range.start_col + offset;
             let idx = row_base + col;
             let selected = selection.is_some_and(|selection| selection.contains(range.row, col));
-            if has_tiles && sequences.tile_cells.contains(&idx) {
+            if has_tiles && sequences.is_suppressed(idx) {
                 push_transparent_quad(verts);
                 continue;
             }
@@ -717,10 +629,10 @@ impl Text {
             {
                 let (cell_x, cell_y) = viewport.cell_pos(range.row, col);
                 let baseline = cell_y + metrics.ascent.ceil();
-                let is_icon = !is_ascii_ordinary
-                    && super::nerd_icons::contains(cell.ch)
-                    && !super::sequence::emoji_candidate(cell);
-                if (has_emojis && sequences.emoji_cells.contains(&idx)) || is_icon {
+                let is_emoji = has_emojis && sequences.is_emoji_cell(idx);
+                let is_icon =
+                    !is_ascii_ordinary && !is_emoji && super::nerd_icons::contains(cell.ch);
+                if is_emoji || is_icon {
                     let bounds = harbor_text::TileBounds {
                         left: glyph.bearing_x,
                         top: metrics.ascent.ceil() as i32 - glyph.bearing_y - glyph.height as i32,
@@ -992,7 +904,7 @@ impl Text {
                 palette: &self.palette,
                 viewport,
             },
-            &self.sequences.tile_cells,
+            self.sequences.suppressed_cells(),
             dirty_ranges,
             resized || self.dirty,
         );
@@ -1106,7 +1018,7 @@ impl Text {
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
         let state = self.shared.inner.borrow();
         pass.set_pipeline(&state.text_pipeline);
-        pass.set_bind_group(0, &state.scalar_gpu.bind_group, &[]);
+        pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         let vertex_count = (self.rows * self.cols * 6) as u32;
         if vertex_count > 0 {
@@ -1114,10 +1026,10 @@ impl Text {
         }
         self.sequences.draw(pass);
         self.cell_overlays
-            .draw(pass, &state.text_pipeline, &state.scalar_gpu.bind_group);
+            .draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
         // IME remains above scalar, sequence and cell-overlay paint.
         self.ime_overlay
-            .draw(pass, &state.text_pipeline, &state.scalar_gpu.bind_group);
+            .draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
     }
 
     #[cfg(test)]
@@ -1127,7 +1039,7 @@ impl Text {
 
     #[cfg(test)]
     pub(super) fn scalar_texture(&self) -> wgpu::Texture {
-        self.shared.inner.borrow().scalar_gpu._texture.clone()
+        self.shared.inner.borrow().scalar_gpu.inner.texture.clone()
     }
 
     #[cfg(test)]
@@ -1196,7 +1108,7 @@ impl Text {
     ) {
         let state = self.shared.inner.borrow();
         pass.set_pipeline(&state.text_pipeline);
-        pass.set_bind_group(0, &state.scalar_gpu.bind_group, &[]);
+        pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertex_count, 0..1);
     }
@@ -1210,11 +1122,11 @@ impl Text {
     ) {
         let state = self.shared.inner.borrow();
         pass.set_pipeline(&state.text_pipeline);
-        pass.set_bind_group(0, &state.scalar_gpu.bind_group, &[]);
+        pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..grid_vertices, 0..1);
         self.sequences.draw(pass);
-        overlays.draw(pass, &state.text_pipeline, &state.scalar_gpu.bind_group);
+        overlays.draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
     }
 }
 

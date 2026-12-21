@@ -1,0 +1,398 @@
+//! Pure binary pane split-tree geometry, traversal, and ratio adjustment helpers.
+
+use harbor_ipc::protocol::{
+    PaneDirectionDto, PaneIdDto, PaneNodeDto, SessionIdDto, SplitAxisDto, SplitBranchDto,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct NormRect {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+fn clamp_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() {
+        ratio.clamp(
+            harbor_config::SPLIT_RATIO_MIN,
+            harbor_config::SPLIT_RATIO_MAX,
+        )
+    } else {
+        0.5
+    }
+}
+
+fn node_at_path_mut<'a>(
+    mut cursor: &'a mut PaneNodeDto,
+    path: &[SplitBranchDto],
+) -> Option<&'a mut PaneNodeDto> {
+    for branch in path {
+        cursor = match cursor {
+            PaneNodeDto::Split { first, second, .. } => match branch {
+                SplitBranchDto::First => first,
+                SplitBranchDto::Second => second,
+            },
+            PaneNodeDto::Leaf { .. } => return None,
+        };
+    }
+    Some(cursor)
+}
+
+pub(super) fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+    match node {
+        PaneNodeDto::Leaf {
+            pane_id,
+            session_id,
+        } => out.push((*pane_id, *session_id)),
+        PaneNodeDto::Split { first, second, .. } => {
+            collect_preorder(first, out);
+            collect_preorder(second, out);
+        }
+    }
+}
+
+pub(super) fn collect_preorder_sessions(node: &PaneNodeDto, out: &mut Vec<SessionIdDto>) {
+    match node {
+        PaneNodeDto::Leaf { session_id, .. } => out.push(*session_id),
+        PaneNodeDto::Split { first, second, .. } => {
+            collect_preorder_sessions(first, out);
+            collect_preorder_sessions(second, out);
+        }
+    }
+}
+
+pub(super) fn split_tree(
+    node: &mut PaneNodeDto,
+    source: PaneIdDto,
+    target: PaneIdDto,
+    target_session: SessionIdDto,
+    axis: SplitAxisDto,
+) -> bool {
+    match node {
+        PaneNodeDto::Leaf { pane_id, .. } if *pane_id == source => {
+            let first = Box::new(node.clone());
+            let second = Box::new(PaneNodeDto::Leaf {
+                pane_id: target,
+                session_id: target_session,
+            });
+            *node = PaneNodeDto::Split {
+                axis,
+                ratio: 0.5,
+                first,
+                second,
+            };
+            true
+        }
+        PaneNodeDto::Leaf { .. } => false,
+        PaneNodeDto::Split { first, second, .. } => {
+            split_tree(first, source, target, target_session, axis)
+                || split_tree(second, source, target, target_session, axis)
+        }
+    }
+}
+
+pub(super) fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto> {
+    match node {
+        PaneNodeDto::Leaf { pane_id, .. } => (pane_id != target).then_some(node),
+        PaneNodeDto::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => match (
+            remove_from_tree(*first, target),
+            remove_from_tree(*second, target),
+        ) {
+            (Some(first), Some(second)) => Some(PaneNodeDto::Split {
+                axis,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (first, second) => first.or(second),
+        },
+    }
+}
+
+fn collect_pane_rects(node: &PaneNodeDto, rect: NormRect, out: &mut Vec<(PaneIdDto, NormRect)>) {
+    match node {
+        PaneNodeDto::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
+        PaneNodeDto::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let r = clamp_ratio(*ratio);
+            match axis {
+                SplitAxisDto::Horizontal => {
+                    let split_x = rect.min_x + (rect.max_x - rect.min_x) * r;
+                    collect_pane_rects(
+                        first,
+                        NormRect {
+                            max_x: split_x,
+                            ..rect
+                        },
+                        out,
+                    );
+                    collect_pane_rects(
+                        second,
+                        NormRect {
+                            min_x: split_x,
+                            ..rect
+                        },
+                        out,
+                    );
+                }
+                SplitAxisDto::Vertical => {
+                    let split_y = rect.min_y + (rect.max_y - rect.min_y) * r;
+                    collect_pane_rects(
+                        first,
+                        NormRect {
+                            max_y: split_y,
+                            ..rect
+                        },
+                        out,
+                    );
+                    collect_pane_rects(
+                        second,
+                        NormRect {
+                            min_y: split_y,
+                            ..rect
+                        },
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn directional_metrics(
+    current: NormRect,
+    rect: NormRect,
+    dir: PaneDirectionDto,
+    eps: f32,
+) -> Option<(f32, f32, f32)> {
+    let (cur_lo, cur_hi, rect_lo, rect_hi, cur_o_lo, cur_o_hi, rect_o_lo, rect_o_hi, positive) =
+        match dir {
+            PaneDirectionDto::Left => (
+                current.min_x,
+                current.max_x,
+                rect.min_x,
+                rect.max_x,
+                current.min_y,
+                current.max_y,
+                rect.min_y,
+                rect.max_y,
+                false,
+            ),
+            PaneDirectionDto::Right => (
+                current.min_x,
+                current.max_x,
+                rect.min_x,
+                rect.max_x,
+                current.min_y,
+                current.max_y,
+                rect.min_y,
+                rect.max_y,
+                true,
+            ),
+            PaneDirectionDto::Up => (
+                current.min_y,
+                current.max_y,
+                rect.min_y,
+                rect.max_y,
+                current.min_x,
+                current.max_x,
+                rect.min_x,
+                rect.max_x,
+                false,
+            ),
+            PaneDirectionDto::Down => (
+                current.min_y,
+                current.max_y,
+                rect.min_y,
+                rect.max_y,
+                current.min_x,
+                current.max_x,
+                rect.min_x,
+                rect.max_x,
+                true,
+            ),
+        };
+    let edge_dist = if positive {
+        if rect_lo < cur_hi - eps {
+            return None;
+        }
+        (rect_lo - cur_hi).max(0.0)
+    } else {
+        if rect_hi > cur_lo + eps {
+            return None;
+        }
+        (cur_lo - rect_hi).max(0.0)
+    };
+    let overlap = rect_o_hi.min(cur_o_hi) - rect_o_lo.max(cur_o_lo);
+    let cur_center = (cur_o_lo + cur_o_hi) * 0.5;
+    let cand_center = (rect_o_lo + rect_o_hi) * 0.5;
+    Some((edge_dist, overlap, (cand_center - cur_center).abs()))
+}
+
+pub(super) fn select_directional_pane(
+    tree: &PaneNodeDto,
+    focused: PaneIdDto,
+    dir: PaneDirectionDto,
+) -> Option<PaneIdDto> {
+    const EPS: f32 = 1e-4;
+    let mut rects = Vec::new();
+    collect_pane_rects(
+        tree,
+        NormRect {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 1.0,
+            max_y: 1.0,
+        },
+        &mut rects,
+    );
+    let current = rects.iter().find(|(id, _)| *id == focused)?.1;
+
+    struct Candidate {
+        id: PaneIdDto,
+        dist_bucket: i64,
+        overlap: f32,
+        edge_dist: f32,
+        center_delta: f32,
+    }
+
+    let mut best: Option<Candidate> = None;
+    for (id, rect) in rects {
+        if id == focused {
+            continue;
+        }
+        let Some((edge_dist, overlap, center_delta)) = directional_metrics(current, rect, dir, EPS)
+        else {
+            continue;
+        };
+        if overlap <= EPS {
+            continue;
+        }
+        let cand = Candidate {
+            id,
+            dist_bucket: (edge_dist / EPS).round() as i64,
+            overlap,
+            edge_dist,
+            center_delta,
+        };
+        let is_better = match &best {
+            None => true,
+            Some(prev) => {
+                if cand.dist_bucket != prev.dist_bucket {
+                    cand.dist_bucket < prev.dist_bucket
+                } else if (cand.overlap - prev.overlap).abs() > EPS {
+                    cand.overlap > prev.overlap
+                } else if (cand.edge_dist - prev.edge_dist).abs() > EPS {
+                    cand.edge_dist < prev.edge_dist
+                } else if (cand.center_delta - prev.center_delta).abs() > EPS {
+                    cand.center_delta < prev.center_delta
+                } else {
+                    cand.id.0 < prev.id.0
+                }
+            }
+        };
+        if is_better {
+            best = Some(cand);
+        }
+    }
+    best.map(|c| c.id)
+}
+
+pub(super) fn resize_split_direction(
+    node: &mut PaneNodeDto,
+    focused: PaneIdDto,
+    dir: PaneDirectionDto,
+) -> bool {
+    let required_axis = match dir {
+        PaneDirectionDto::Left | PaneDirectionDto::Right => SplitAxisDto::Horizontal,
+        PaneDirectionDto::Up | PaneDirectionDto::Down => SplitAxisDto::Vertical,
+    };
+    let delta = match dir {
+        PaneDirectionDto::Left | PaneDirectionDto::Up => -0.05_f32,
+        PaneDirectionDto::Right | PaneDirectionDto::Down => 0.05_f32,
+    };
+
+    fn find_path(node: &PaneNodeDto, target: PaneIdDto, path: &mut Vec<SplitBranchDto>) -> bool {
+        match node {
+            PaneNodeDto::Leaf { pane_id, .. } => *pane_id == target,
+            PaneNodeDto::Split { first, second, .. } => {
+                path.push(SplitBranchDto::First);
+                if find_path(first, target, path) {
+                    return true;
+                }
+                path.pop();
+                path.push(SplitBranchDto::Second);
+                if find_path(second, target, path) {
+                    return true;
+                }
+                path.pop();
+                false
+            }
+        }
+    }
+
+    let mut path = Vec::new();
+    if !find_path(node, focused, &mut path) {
+        return false;
+    }
+
+    let mut deepest_match = None;
+    let mut cursor: &PaneNodeDto = node;
+    for (depth, branch) in path.iter().enumerate() {
+        let PaneNodeDto::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = cursor
+        else {
+            break;
+        };
+        if *axis == required_axis {
+            deepest_match = Some(depth);
+        }
+        cursor = match branch {
+            SplitBranchDto::First => first,
+            SplitBranchDto::Second => second,
+        };
+    }
+
+    let Some(target_depth) = deepest_match else {
+        return false;
+    };
+    let Some(PaneNodeDto::Split { ratio, .. }) = node_at_path_mut(node, &path[..target_depth])
+    else {
+        return false;
+    };
+    let next = clamp_ratio(clamp_ratio(*ratio) + delta);
+    if (next - *ratio).abs() > 1e-5 {
+        *ratio = next;
+        return true;
+    }
+    false
+}
+
+pub(super) fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], ratio: f32) -> bool {
+    if !ratio.is_finite() {
+        return false;
+    }
+    let Some(PaneNodeDto::Split { ratio: current, .. }) = node_at_path_mut(node, path) else {
+        return false;
+    };
+    let clamped = clamp_ratio(ratio);
+    if (clamped - *current).abs() > 1e-5 {
+        *current = clamped;
+        return true;
+    }
+    false
+}

@@ -45,7 +45,7 @@ fn fragmented_heart_and_zwj_replace_old_pixels_and_converge_after_erase() {
                 || update.snapshot.cell(0, 0).raw_text() == "👩‍💻"
             {
                 assert!(
-                    layer.sequences.tile_cells.contains(&0),
+                    layer.sequences.is_suppressed(0),
                     "named installed Windows fixture must produce a complete tile"
                 );
                 assert!(
@@ -103,7 +103,7 @@ fn fragmented_heart_and_zwj_replace_old_pixels_and_converge_after_erase() {
             read_draw(&device, &queue, |p| layer.draw(p)),
             read_draw(&device, &queue, |p| fresh.draw(p))
         );
-        assert!(layer.sequences.tile_cells.is_empty());
+        assert!(!layer.sequences.has_tiles());
     }
 }
 
@@ -116,7 +116,7 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
     engine.put_str("♥️");
     let mut snap = (*engine.read_update(Instant::now()).snapshot).clone();
     let (mut layer, viewport) = text(gpu, &snap);
-    assert!(layer.sequences.tile_cells.contains(&0));
+    assert!(layer.sequences.is_suppressed(0));
     // A mark on a tile-represented cell must not be painted a second time.
     snap.cells[0].push_suffix('\u{301}');
     // Keep the already resolved tile outcome: extending this synthetic source
@@ -133,7 +133,7 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
                 palette: &layer.palette,
                 viewport: &viewport,
             },
-            &layer.sequences.tile_cells,
+            layer.sequences.suppressed_cells(),
             &[],
             true,
         );
@@ -144,7 +144,7 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
     layer.invalidate_projection();
     layer.prepare_with_dirty(gpu, &snap, &[], &viewport, None);
     layer.prepare_preedit(gpu, None, &snap, &viewport);
-    assert!(layer.sequences.tile_cells.is_empty());
+    assert!(!layer.sequences.has_tiles());
     assert_eq!(layer.cell_overlays.count(), 0);
     assert_eq!(
         read_draw(&device, &queue, |p| layer.draw(p)),

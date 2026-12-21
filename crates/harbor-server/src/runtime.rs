@@ -246,6 +246,15 @@ impl ServerState {
         }
     }
 
+    fn send_topology_and_title(&mut self) -> bool {
+        let topology = self.workspace.topology();
+        let title = self.workspace.active_window_title();
+        self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
+            && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
+                title,
+            )))
+    }
+
     fn broadcast_topology_or_close(&mut self, changed: bool, last_closed: bool) {
         if last_closed {
             if let Some(mut client) = self.attached.take() {
@@ -253,13 +262,7 @@ impl ServerState {
                 client.close();
             }
         } else if changed && self.has_writable_client() {
-            let topology = self.workspace.topology();
-            let title = self.workspace.active_window_title();
-            if self.send(&ServerMessage::WorkspaceTopologyChanged(topology)) {
-                self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
-                    title,
-                )));
-            }
+            self.send_topology_and_title();
         }
     }
 
@@ -488,11 +491,7 @@ impl ServerState {
                 {
                     return;
                 }
-                for eff in effects {
-                    if !self.send(&ServerMessage::HostEffect(eff)) {
-                        break;
-                    }
-                }
+                self.send_effects(effects);
             }
             ClientMessage::ScrollAction { session_id, action } => {
                 if let Some(msg) = self.workspace.scroll_action(session_id, action, now) {
@@ -611,10 +610,8 @@ impl ServerState {
                 )) {
                     return;
                 }
-                for img_msg in image_messages {
-                    if !self.send(&img_msg) {
-                        return;
-                    }
+                if !self.send_all(&image_messages) {
+                    return;
                 }
                 if let Some(m) = msg
                     && !self.send(&m)
@@ -704,14 +701,9 @@ impl ServerState {
 
     fn handle_tray_focus_session(&mut self, session_id: SessionIdDto) {
         let changed = self.workspace.focus_session(session_id);
-        let topology = self.workspace.topology();
-        let title = self.workspace.active_window_title();
         let mut notified = true;
         if changed {
-            notified &= self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
-                && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
-                    title,
-                )));
+            notified &= self.send_topology_and_title();
         }
         notified &= self.send(&ServerMessage::FocusWindow);
         if !notified {
@@ -724,13 +716,7 @@ impl ServerState {
             tracing::warn!(%err, "tray new tab failed");
             return;
         }
-        let topology = self.workspace.topology();
-        let title = self.workspace.active_window_title();
-        let notified = self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
-            && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
-                title,
-            )))
-            && self.send(&ServerMessage::FocusWindow);
+        let notified = self.send_topology_and_title() && self.send(&ServerMessage::FocusWindow);
         if !notified {
             spawn_sibling_frontend(self.pipe_override.as_deref());
         }
