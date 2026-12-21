@@ -94,6 +94,43 @@ pub(crate) fn popup_icon_button_style(
     style
 }
 
+/// Compact icon-button style dedicated to the session search bar.
+/// Uses `28x28` hit targets, `15px` icons, `7px` corners matching the input field,
+/// and an accent-tinted pill for active toggles (`Aa`, `.*`, non-default scope).
+pub(crate) fn search_icon_button_style(
+    cx: &BuildCx,
+    appearance: ResolvedAppearance,
+) -> ControlStyle {
+    let tokens = ProductTokens::resolve(appearance);
+    let mut style = popup_icon_button_style(cx, appearance);
+    style.min_height = 28.0;
+    style.icon_size = 15.0;
+    style.horizontal_padding = 6.5;
+    style.radius = design_system::INPUT_RADIUS;
+    style.border_width = 1.0;
+    style.normal.border = Color::TRANSPARENT;
+    style.hovered.border = Color::TRANSPARENT;
+    style.pressed.border = Color::TRANSPARENT;
+    style.disabled.border = Color::TRANSPARENT;
+    style.selected_backdrop = None;
+    if appearance.preset == ResolvedAppearancePreset::HighContrast {
+        style.selected.background = tokens.accent;
+        style.selected.foreground = Color::WHITE;
+        style.selected.border = tokens.border_strong;
+    } else {
+        style.selected.background = Color {
+            a: 0.22,
+            ..tokens.accent
+        };
+        style.selected.foreground = tokens.accent;
+        style.selected.border = Color {
+            a: 0.42,
+            ..tokens.accent
+        };
+    }
+    style
+}
+
 /// Shared application material settings. Consumers override only what differs via
 /// struct update syntax; filtering, decoration and clipping stay composed together.
 #[derive(Clone, Copy, Debug, PartialEq)]

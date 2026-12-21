@@ -124,7 +124,7 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                 .added
                 .iter()
                 .filter_map(|item| match item.primitive {
-                    Primitive::Quad { rect, .. } if rect.size() == Size::new(32.0, 32.0) => {
+                    Primitive::Quad { rect, .. } if rect.size() == Size::new(28.0, 28.0) => {
                         Some(rect)
                     }
                     _ => None,
@@ -135,7 +135,7 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
             let baseline = render(&device, &queue, &mut runtime, viewport.clone(), format);
             for rect in &buttons[1..] {
                 runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
-                    Point::new(rect.min.x + 1.0, rect.min.y + 16.0),
+                    Point::new(rect.min.x + 1.0, rect.min.y + 14.0),
                     PointerPhase::Move,
                     PointerButton::Left,
                     93,
@@ -195,7 +195,7 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                     changed > (100.0 * scale * scale) as usize,
                     "glass must visibly cover the control, not only change the icon"
                 );
-                let offset = ((((rect.min.y + 16.0) * scale) as u32 * viewport.physical_size.0
+                let offset = ((((rect.min.y + 14.0) * scale) as u32 * viewport.physical_size.0
                     + ((rect.min.x + 1.0) * scale) as u32)
                     * 4) as usize;
                 assert_ne!(

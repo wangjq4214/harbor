@@ -3,7 +3,7 @@
 use super::*;
 
 // Fixed chrome height also reserves space for configuration notices below search.
-pub const SEARCH_PANEL_HEIGHT: f32 = 48.0;
+pub const SEARCH_PANEL_HEIGHT: f32 = 42.0;
 pub const SEARCH_PANEL_INSET: f32 = 12.0;
 
 /// Target scope for enhanced scrollback search.
