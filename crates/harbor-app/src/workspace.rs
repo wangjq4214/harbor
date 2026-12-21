@@ -633,6 +633,10 @@ impl WorkspaceUiController {
         self.update_notices(|notices| notices.publish(source, message));
     }
 
+    pub fn publish_terminal_notification(&self, title: Option<String>, message: String) {
+        self.update_notices(|notices| notices.publish_terminal(title, message));
+    }
+
     /// Called by the application idle turn, independently of terminal activity.
     /// The deadline participates in the host wait policy, not a polling thread.
     pub fn advance_notifications(

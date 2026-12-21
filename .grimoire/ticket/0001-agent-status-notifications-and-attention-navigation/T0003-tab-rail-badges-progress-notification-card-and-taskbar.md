@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0068](../../spec/0068-agent-status-notifications-and-attention-navigation.md), [ADR 0127](../../adr/0127-agent-progress-status-notifications-and-attention-navigation.md), GitHub Issue #264
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,11 +33,11 @@ Surface `OSC 7501` program-status badges (with `OSC 133` fallback and group roll
 
 ## Acceptance
 
-- [ ] `tab_rail` renders `OSC 7501` badges overriding `OSC 133`, falls back to `OSC 133` on `idle`/`RIS`, and displays rolled-up severity on multi-pane tabs and tab groups.
-- [ ] `tab_rail` displays a compact `OSC 9;4` progress indicator for states `1..=4` and hides it for `0`/cleared.
-- [ ] Terminal notifications render in `NotificationCard` without stealing keyboard focus or disrupting active terminal input.
-- [ ] Windows taskbar `ITaskbarList3` mirrors the active pane's `OSC 9;4` state and percentage and clears cleanly on `0`, `RIS`, or tab switch to a pane without progress.
-- [ ] Unit tests and scoped GPU tests (`$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`) pass for changed UI paths.
+- [x] `tab_rail` renders `OSC 7501` badges overriding `OSC 133`, falls back to `OSC 133` on `idle`/`RIS`, and displays rolled-up severity on multi-pane tabs and tab groups.
+- [x] `tab_rail` displays a compact `OSC 9;4` progress indicator for states `1..=4` and hides it for `0`/cleared.
+- [x] Terminal notifications render in `NotificationCard` without stealing keyboard focus or disrupting active terminal input.
+- [x] Windows taskbar `ITaskbarList3` mirrors the active pane's `OSC 9;4` state and percentage and clears cleanly on `0`, `RIS`, or tab switch to a pane without progress.
+- [x] Unit tests and scoped GPU tests (`$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`) pass for changed UI paths.
 
 ## Out of Scope
 

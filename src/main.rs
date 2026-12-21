@@ -18,6 +18,8 @@ mod hyperlink;
 mod ipc_client;
 mod remote_session;
 mod shell;
+#[cfg(windows)]
+mod taskbar;
 mod telemetry;
 mod window_helpers;
 

@@ -1003,3 +1003,93 @@ mod gpu {
         }
     }
 }
+
+#[test]
+fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_notice() {
+    use harbor_app::tab_manager::{CommandStatus, ProgramStatusKind, ProgressState};
+
+    let mut t1 = grouped_snapshot(1, Some(1), true, false);
+    t1.command_status = Some(CommandStatus::Finished(Some(0)));
+    t1.program_status = Some(ProgramStatusKind::WaitingInput);
+    t1.progress = ProgressState::Normal(Some(50));
+    t1.needs_attention = true;
+
+    let mut t2 = grouped_snapshot(2, Some(1), false, false);
+    t2.command_status = Some(CommandStatus::Finished(Some(1)));
+    t2.program_status = Some(ProgramStatusKind::Error);
+    t2.progress = ProgressState::Hidden;
+
+    let groups = vec![TabGroupSnapshot {
+        id: TabGroupId(1),
+        name: "Agents".to_owned(),
+        default_directory: None,
+        collapsed: false,
+        persistent: false,
+    }];
+    let rail_order = vec![RailItem::Group(TabGroupId(1))];
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    ui.sync_remote_panes(
+        vec![t1.clone(), t2.clone()],
+        groups.clone(),
+        rail_order.clone(),
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+    let mut rt = mount(ui.clone(), 1200, 720);
+
+    // OSC 7501 badge and OSC 9;4 progress bar are rendered on t1; t2 has no progress bar.
+    assert!(has_keyed(&rt, "tab-program-status-1"));
+    assert!(has_keyed(&rt, "tab-attention-1"));
+    assert!(has_keyed(&rt, "tab-progress-1"));
+    assert!(has_keyed(&rt, "tab-program-status-2"));
+    assert!(!has_keyed(&rt, "tab-progress-2"));
+
+    // Collapsed group rolls up waiting_input > error and surfaces attention indicator.
+    let collapsed_groups = vec![TabGroupSnapshot {
+        id: TabGroupId(1),
+        name: "Agents".to_owned(),
+        default_directory: None,
+        collapsed: true,
+        persistent: false,
+    }];
+    ui.sync_remote_panes(
+        vec![t1.clone(), t2.clone()],
+        collapsed_groups,
+        rail_order.clone(),
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "tab-group-program-status-1"));
+    assert!(has_keyed(&rt, "tab-group-attention-1"));
+
+    // Returning OSC 7501 to Idle/None and progress to Hidden clears them so OSC 133 fallback remains.
+    t1.program_status = Some(ProgramStatusKind::Idle);
+    t1.progress = ProgressState::Hidden;
+    t1.needs_attention = false;
+    t2.program_status = None;
+    ui.sync_remote_panes(
+        vec![t1, t2],
+        groups,
+        rail_order,
+        Some(bridge(1)),
+        None,
+        &[SessionId(1), SessionId(2)],
+        1200.0,
+    );
+    rt.update(Instant::now());
+    assert!(!has_keyed(&rt, "tab-program-status-1"));
+    assert!(!has_keyed(&rt, "tab-program-status-2"));
+    assert!(!has_keyed(&rt, "tab-progress-1"));
+    assert!(!has_keyed(&rt, "tab-attention-1"));
+
+    // Foreground terminal notification renders in NotificationCard without stealing focus.
+    let focus_before = rt.input().focused();
+    ui.publish_terminal_notification(Some("Agent".to_owned()), "Build succeeded".to_owned());
+    rt.update(Instant::now());
+    assert_eq!(rt.input().focused(), focus_before);
+}

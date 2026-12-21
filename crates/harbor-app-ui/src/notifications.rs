@@ -26,14 +26,14 @@ pub(crate) fn configuration_notification(
 }
 
 pub(crate) fn configuration_notification_with_appearance(
-    title: &'static str,
+    title: impl Into<String>,
     message: String,
     top_offset: f32,
     resolved_appearance: ResolvedAppearance,
     on_dismiss: impl Fn() + 'static,
 ) -> impl Component {
     let notification = NotificationCard::new(message, on_dismiss)
-        .title(title)
+        .title(title.into())
         .max_lines(4)
         .close_alignment(PositionAlignment::Start);
     move |cx: &mut BuildCx| {

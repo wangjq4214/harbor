@@ -41,6 +41,9 @@ fn sample_snapshot() -> ServerMessage {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
+                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                program_status: None,
+                needs_attention: false,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),

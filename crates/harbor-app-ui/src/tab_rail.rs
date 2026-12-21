@@ -6,7 +6,10 @@ use crate::appearance::design_system::{self as design, InteractiveRowStyleSpec, 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_drag::{TAB_DRAG_THRESHOLD_DP, TabDragVisual, TabDropTarget},
-    tab_manager::{CommandStatus, RailItem, TabGroupId, TabGroupSnapshot, TabSnapshot},
+    tab_manager::{
+        CommandStatus, ProgramStatusKind, ProgressState, RailItem, TabGroupId, TabGroupSnapshot,
+        TabSnapshot,
+    },
     tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
@@ -113,8 +116,13 @@ fn tab_row(
     let title = snapshot.title.clone();
     let compact = presentation == RailPresentation::Compact;
     let unread = snapshot.unread;
+    let needs_attention = snapshot.needs_attention;
     let broadcast_input = snapshot.broadcast_input;
     let command_status = snapshot.command_status;
+    let program_status = snapshot
+        .program_status
+        .filter(|k| *k != ProgramStatusKind::Idle);
+    let progress = snapshot.progress;
     let icon = if unread {
         LucideIcon::Dot
     } else {
@@ -165,7 +173,26 @@ fn tab_row(
                                         Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(tokens_copy.warning).expect("valid color").keyed(format!("tab-broadcast-indicator-{id}"));
                                     }
                                 }
-                                if let Some(status) = command_status {
+                                if needs_attention {
+                                    Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
+                                        Icon::new(LucideIcon::Dot)
+                                            .size(12.0)
+                                            .expect("valid icon size")
+                                            .foreground(tokens_copy.accent)
+                                            .expect("valid color")
+                                            .keyed(format!("tab-attention-{id}"));
+                                    }
+                                }
+                                if let Some(kind) = program_status {
+                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
+                                        Icon::new(LucideIcon::Dot)
+                                            .size(10.0)
+                                            .expect("valid icon size")
+                                            .foreground(program_status_color(kind, &tokens_copy))
+                                            .expect("valid color")
+                                            .keyed(format!("tab-program-status-{id}"));
+                                    }
+                                } else if let Some(status) = command_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
                                         Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color, &tokens_copy)).expect("valid color");
                                     }
@@ -176,27 +203,49 @@ fn tab_row(
                 };
             }
             harbor_widget::view! {
-                Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                    SizedBox::width(24.0) => {
-                        Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
-                    }
-                    Expanded::new() => {
-                        Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                            Expanded::new() => {
-                                DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
-                                    TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
+                Stack::new() => {
+                    Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                        SizedBox::width(24.0) => {
+                            Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                        }
+                        Expanded::new() => {
+                            Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                                Expanded::new() => {
+                                    DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
+                                        TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
+                                    }
+                                }
+                                if needs_attention {
+                                    Icon::new(LucideIcon::Dot)
+                                        .size(12.0)
+                                        .expect("valid icon size")
+                                        .foreground(tokens_copy.accent)
+                                        .expect("valid color")
+                                        .keyed(format!("tab-attention-{id}"));
+                                }
+                                if broadcast_input {
+                                    broadcast_tab_badge(&tokens_copy)
+                                        .keyed(format!("tab-broadcast-indicator-{id}"));
+                                }
+                                if let Some(kind) = program_status {
+                                    program_status_badge(kind, &tokens_copy)
+                                        .keyed(format!("tab-program-status-{id}"));
+                                } else if let Some(status) = command_status {
+                                    command_status_badge(status, color, &tokens_copy);
                                 }
                             }
-                            if broadcast_input {
-                                broadcast_tab_badge(&tokens_copy)
-                                    .keyed(format!("tab-broadcast-indicator-{id}"));
-                            }
-                            if let Some(status) = command_status {
-                                command_status_badge(status, color, &tokens_copy);
-                            }
+                        }
+                        close_tab_button(cx, id, state, dispatcher.clone(), &tokens_copy);
+                    }
+                    if progress != ProgressState::Hidden {
+                        Align::new(Alignment2D::new(
+                            harbor_widget::PositionAlignment::Start,
+                            harbor_widget::PositionAlignment::End,
+                        ))
+                        .keyed(format!("tab-progress-{id}")) => {
+                            progress_bar(progress, &tokens_copy);
                         }
                     }
-                    close_tab_button(cx, id, state, dispatcher.clone(), &tokens_copy);
                 }
             }
         });
@@ -221,8 +270,10 @@ fn group_section(
         .filter(|s| s.group_id == Some(group.id))
         .collect();
     let any_unread = members.iter().any(|s| s.unread);
+    let any_attention = members.iter().any(|s| s.needs_attention);
     let any_active = members.iter().any(|s| s.active);
     let rolled_status = roll_up_command_status(&members);
+    let rolled_program_status = roll_up_program_status(&members);
     let compact = presentation == RailPresentation::Compact;
     let indent = if compact { 4.0 } else { 10.0 };
 
@@ -230,8 +281,10 @@ fn group_section(
         cx,
         group,
         any_unread,
+        any_attention,
         any_active,
         rolled_status,
+        rolled_program_status,
         presentation,
         drag_visual,
         controller,
@@ -275,8 +328,10 @@ fn group_header_row(
     cx: &mut BuildCx,
     group: &TabGroupSnapshot,
     any_unread: bool,
+    any_attention: bool,
     any_active: bool,
     rolled_status: Option<CommandStatus>,
+    rolled_program_status: Option<ProgramStatusKind>,
     presentation: RailPresentation,
     drag_visual: Option<TabDragVisual>,
     controller: &TabUiController,
@@ -367,13 +422,14 @@ fn group_header_row(
                     }) => {
                         Icon::new(chevron).size(12.0).expect("valid icon size").foreground(muted).expect("valid color");
                         TextLabel::new(initial).foreground(fg).expect("valid color");
-                        if collapsed && (any_unread || rolled_status.is_some()) {
+                        if collapsed && (any_unread || any_attention || rolled_program_status.is_some() || rolled_status.is_some()) {
                             Icon::new(LucideIcon::Dot)
                                 .size(10.0)
                                 .expect("valid icon size")
                                 .foreground(
-                                    rolled_status
-                                        .map(|s| command_status_color(s, fg, &tokens_copy))
+                                    rolled_program_status
+                                        .map(|k| program_status_color(k, &tokens_copy))
+                                        .or_else(|| rolled_status.map(|s| command_status_color(s, fg, &tokens_copy)))
                                         .unwrap_or(tokens_copy.accent),
                                 )
                                 .expect("valid color");
@@ -408,6 +464,14 @@ fn group_header_row(
                                 .foreground(if persistent { tokens_copy.accent } else { tokens_copy.muted })
                                 .expect("valid color");
                         }
+                        if collapsed && any_attention {
+                            Icon::new(LucideIcon::Dot)
+                                .size(12.0)
+                                .expect("valid icon size")
+                                .foreground(tokens_copy.accent)
+                                .expect("valid color")
+                                .keyed(format!("tab-group-attention-{gid}"));
+                        }
                         if collapsed && any_unread {
                             Icon::new(LucideIcon::Dot)
                                 .size(12.0)
@@ -415,7 +479,10 @@ fn group_header_row(
                                 .foreground(fg)
                                 .expect("valid color");
                         }
-                        if collapsed && let Some(status) = rolled_status {
+                        if collapsed && let Some(kind) = rolled_program_status {
+                            program_status_badge(kind, &tokens_copy)
+                                .keyed(format!("tab-group-program-status-{gid}"));
+                        } else if collapsed && let Some(status) = rolled_status {
                             command_status_badge(status, fg, &tokens_copy);
                         }
                     }
@@ -480,6 +547,14 @@ fn compact_group_initial(name: &str) -> String {
         .next()
         .map(|ch| ch.to_uppercase().collect())
         .unwrap_or_else(|| "G".to_owned())
+}
+
+fn roll_up_program_status(members: &[&TabSnapshot]) -> Option<ProgramStatusKind> {
+    let mut rolled = None;
+    for member in members {
+        rolled = ProgramStatusKind::merge_active(rolled, member.program_status);
+    }
+    rolled
 }
 
 fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
@@ -699,4 +774,91 @@ fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
         .decoration(decoration)
         .foreground(tokens.warning)
         .expect("valid broadcast badge color")
+}
+
+fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Color {
+    match kind {
+        ProgramStatusKind::WaitingInput => tokens.warning,
+        ProgramStatusKind::Error => tokens.status_error,
+        ProgramStatusKind::Running => tokens.status_running,
+        ProgramStatusKind::Idle => tokens.muted,
+    }
+}
+
+fn program_status_badge(kind: ProgramStatusKind, tokens: &ProductTokens) -> Badge {
+    let fg = program_status_color(kind, tokens);
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
+    let decoration =
+        Badge::tinted_decoration(fg, border, 4.0).expect("valid program status badge style");
+    let badge = match kind {
+        ProgramStatusKind::WaitingInput => Badge::text("?"),
+        ProgramStatusKind::Error => Badge::text("!"),
+        ProgramStatusKind::Running => Badge::text("…"),
+        ProgramStatusKind::Idle => Badge::text("•"),
+    };
+    badge
+        .decoration(decoration)
+        .foreground(fg)
+        .expect("valid program status badge color")
+}
+
+fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {
+    let (color, percent, indeterminate) = match progress {
+        ProgressState::Hidden => (tokens.accent, 0u8, false),
+        ProgressState::Normal(pct) => (tokens.status_running, pct.unwrap_or(100).min(100), false),
+        ProgressState::Error(pct) => (tokens.status_error, pct.unwrap_or(100).min(100), false),
+        ProgressState::Indeterminate => (tokens.accent, 45u8, true),
+        ProgressState::Paused(pct) => (tokens.warning, pct.unwrap_or(100).min(100), false),
+    };
+    let track_color = Color {
+        a: if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
+            0.35
+        } else {
+            0.18
+        },
+        ..color
+    };
+    let fill_units = std::num::NonZeroU32::new(u32::from(percent.max(2))).expect("non-zero");
+    let rem_units = std::num::NonZeroU32::new(u32::from(100u8.saturating_sub(percent.max(2))));
+    let track = BoxDecoration::new()
+        .try_color(track_color)
+        .expect("valid progress track color");
+    let fill = BoxDecoration::new()
+        .try_color(color)
+        .expect("valid progress fill color");
+    if indeterminate {
+        return harbor_widget::view! {
+            SizedBox::height(2.0).expect("valid progress height") => {
+                DecoratedBox::new(track) => {
+                    Row::new() => {
+                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                        Expanded::new().factor(std::num::NonZeroU32::new(44).unwrap()) => {
+                            DecoratedBox::new(fill);
+                        }
+                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                    }
+                }
+            }
+        };
+    }
+    harbor_widget::view! {
+        SizedBox::height(2.0).expect("valid progress height") => {
+            DecoratedBox::new(track) => {
+                Row::new() => {
+                    Expanded::new().factor(fill_units) => {
+                        DecoratedBox::new(fill);
+                    }
+                    if let Some(rem) = rem_units {
+                        Expanded::new().factor(rem) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

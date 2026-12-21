@@ -503,6 +503,9 @@ impl RemotePaneRegistry {
                 working_directory: None,
                 shell_integration: None,
                 command_status: tab.command_status.map(Into::into),
+                progress: tab.progress.into(),
+                program_status: tab.program_status.map(Into::into),
+                needs_attention: tab.needs_attention,
                 unread: tab.unread,
                 draw_id,
                 active,
@@ -639,6 +642,14 @@ impl RemotePaneRegistry {
             return format_window_title(&tab.title);
         }
         "Harbor".to_owned()
+    }
+
+    pub(super) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
+        self.topology
+            .active_tab
+            .and_then(|active| self.topology.tabs.iter().find(|t| t.id == active))
+            .map(|tab| tab.progress.into())
+            .unwrap_or(harbor_terminal::ProgressState::Hidden)
     }
 
     pub(super) fn is_session_live(&self, id: SessionId) -> bool {

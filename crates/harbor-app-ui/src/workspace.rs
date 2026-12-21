@@ -126,7 +126,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                         .active()
                         .map_or(0.0, |popup| popup.notification_inset());
                     configuration_notification_with_appearance(
-                        notices.title(),
+                        notices.title().to_owned(),
                         message,
                         top_offset,
                         resolved_appearance,

@@ -15,11 +15,12 @@ pub enum ConfigurationNoticeSource {
     Operation,
     Command,
     QuickSave,
+    Terminal,
 }
 
 #[derive(Clone, Default)]
 pub struct ConfigurationNotices {
-    entries: Vec<(ConfigurationNoticeSource, String, bool)>,
+    entries: Vec<(ConfigurationNoticeSource, Option<String>, String, bool)>,
     deadline: Option<Instant>,
     pub revision: u64,
 }
@@ -27,12 +28,33 @@ pub struct ConfigurationNotices {
 impl ConfigurationNotices {
     /// Returns whether content, dismissal history or the expiry deadline changed.
     pub fn publish(&mut self, source: ConfigurationNoticeSource, message: Option<String>) -> bool {
-        self.publish_at(source, message, Instant::now())
+        self.publish_titled_at(source, None, message, Instant::now())
     }
 
+    /// Publishes a terminal notification with an optional custom title.
+    pub fn publish_terminal(&mut self, title: Option<String>, message: String) -> bool {
+        self.publish_titled_at(
+            ConfigurationNoticeSource::Terminal,
+            title,
+            Some(message),
+            Instant::now(),
+        )
+    }
+
+    #[cfg(test)]
     fn publish_at(
         &mut self,
         source: ConfigurationNoticeSource,
+        message: Option<String>,
+        now: Instant,
+    ) -> bool {
+        self.publish_titled_at(source, None, message, now)
+    }
+
+    fn publish_titled_at(
+        &mut self,
+        source: ConfigurationNoticeSource,
+        title: Option<String>,
         message: Option<String>,
         now: Instant,
     ) -> bool {
@@ -40,7 +62,9 @@ impl ConfigurationNotices {
         let expired = self.expire(now);
         let existing = self.entries.iter().position(|entry| entry.0 == source);
         if let Some(index) = existing {
-            if message.as_ref() == Some(&self.entries[index].1) {
+            if message.as_ref() == Some(&self.entries[index].2)
+                && (source != ConfigurationNoticeSource::Terminal || self.entries[index].1 == title)
+            {
                 return expired;
             }
             self.entries.remove(index);
@@ -48,23 +72,26 @@ impl ConfigurationNotices {
             return expired;
         }
         if let Some(message) = message {
-            self.entries.push((source, message, false));
+            self.entries.push((source, title, message, false));
             self.deadline = Some(now + NOTIFICATION_DURATION);
         }
         self.revision += 1;
-        if !self.entries.iter().any(|entry| !entry.2) {
+        if !self.entries.iter().any(|entry| !entry.3) {
             self.deadline = None;
         }
         true
     }
 
-    pub fn title(&self) -> &'static str {
-        let mut visible = self.entries.iter().filter(|entry| !entry.2);
-        let Some((source, _, _)) = visible.next() else {
+    pub fn title(&self) -> &str {
+        let mut visible = self.entries.iter().filter(|entry| !entry.3);
+        let Some((source, custom_title, _, _)) = visible.next() else {
             return "Notification";
         };
         if visible.next().is_some() {
             return "Notifications";
+        }
+        if let Some(title) = custom_title.as_deref() {
+            return title;
         }
         match source {
             ConfigurationNoticeSource::Startup => "Startup configuration",
@@ -74,6 +101,7 @@ impl ConfigurationNotices {
             ConfigurationNoticeSource::Operation => "Operation",
             ConfigurationNoticeSource::Command => "Command",
             ConfigurationNoticeSource::QuickSave => "Save preset",
+            ConfigurationNoticeSource::Terminal => "Terminal",
         }
     }
 
@@ -81,21 +109,21 @@ impl ConfigurationNotices {
         let messages = self
             .entries
             .iter()
-            .filter(|entry| !entry.2)
-            .map(|entry| entry.1.as_str())
+            .filter(|entry| !entry.3)
+            .map(|entry| entry.2.as_str())
             .collect::<Vec<_>>();
         (!messages.is_empty()).then(|| messages.join("\n\n"))
     }
 
     pub fn dismiss(&mut self, revision: u64) -> bool {
         if revision != self.revision
-            || (self.deadline.is_none() && self.entries.iter().all(|entry| entry.2))
+            || (self.deadline.is_none() && self.entries.iter().all(|entry| entry.3))
         {
             return false;
         }
         self.deadline = None;
         for entry in &mut self.entries {
-            entry.2 = true;
+            entry.3 = true;
         }
         true
     }
@@ -283,5 +311,31 @@ mod tests {
         );
         assert_eq!(notices.message().as_deref(), Some("New failure"));
         assert_eq!(notices.deadline(), Some(start + Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn terminal_notification_supports_custom_title_default_and_expiry() {
+        let start = Instant::now();
+        let mut notices = ConfigurationNotices::default();
+        assert!(notices.publish_titled_at(
+            Source::Terminal,
+            Some("Claude Code".into()),
+            Some("Needs approval".into()),
+            start,
+        ));
+        assert_eq!(notices.title(), "Claude Code");
+        assert_eq!(notices.message().as_deref(), Some("Needs approval"));
+
+        assert!(notices.publish_titled_at(
+            Source::Terminal,
+            None,
+            Some("Build complete".into()),
+            start + Duration::from_secs(1),
+        ));
+        assert_eq!(notices.title(), "Terminal");
+        assert_eq!(notices.message().as_deref(), Some("Build complete"));
+
+        assert!(notices.expire(start + Duration::from_secs(4)));
+        assert_eq!(notices.message(), None);
     }
 }
