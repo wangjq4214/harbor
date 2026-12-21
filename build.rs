@@ -39,7 +39,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let resized =
             image::imageops::resize(&source, size, size, image::imageops::FilterType::Lanczos3);
         let image = ico::IconImage::from_rgba_data(size, size, resized.into_raw());
-        icon_dir.add_entry(ico::IconDirEntry::encode_as_png(&image)?);
+        let entry = if size < WINDOW_ICON_SIZE {
+            ico::IconDirEntry::encode_as_bmp(&image)?
+        } else {
+            ico::IconDirEntry::encode_as_png(&image)?
+        };
+        icon_dir.add_entry(entry);
     }
 
     let icon_path = output_dir.join("harbor.ico");

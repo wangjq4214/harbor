@@ -26,6 +26,82 @@ pub(crate) fn harbor_window_icon() -> Option<Icon> {
     }
 }
 
+/// Resource ID for the multi-resolution icon embedded by `build.rs` via `winresource`.
+#[cfg(target_os = "windows")]
+const EMBEDDED_APP_ICON_RESOURCE_ID: u16 = 1;
+
+#[cfg(target_os = "windows")]
+fn window_dpi(window: Option<&Window>) -> Option<u32> {
+    window.map(|window| (window.scale_factor() * 96.0).round().max(96.0) as u32)
+}
+
+#[cfg(target_os = "windows")]
+fn system_icon_size(is_small: bool, dpi: Option<u32>) -> winit::dpi::PhysicalSize<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    };
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetricsForDpi(n_index: i32, dpi: u32) -> i32;
+    }
+
+    let (cx_metric, cy_metric, fallback) = if is_small {
+        (SM_CXSMICON, SM_CYSMICON, (16u32, 16u32))
+    } else {
+        (SM_CXICON, SM_CYICON, (32u32, 32u32))
+    };
+
+    let (width, height) = unsafe {
+        match dpi {
+            Some(dpi) => (
+                GetSystemMetricsForDpi(cx_metric.0, dpi),
+                GetSystemMetricsForDpi(cy_metric.0, dpi),
+            ),
+            None => (GetSystemMetrics(cx_metric), GetSystemMetrics(cy_metric)),
+        }
+    };
+
+    if width > 0 && height > 0 {
+        winit::dpi::PhysicalSize::new(width as u32, height as u32)
+    } else {
+        winit::dpi::PhysicalSize::new(fallback.0, fallback.1)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn load_embedded_window_icon(is_small: bool, dpi: Option<u32>) -> Option<Icon> {
+    use winit::platform::windows::IconExtWindows;
+
+    let size = system_icon_size(is_small, dpi);
+    match Icon::from_resource(EMBEDDED_APP_ICON_RESOURCE_ID, Some(size)) {
+        Ok(icon) => Some(icon),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                is_small,
+                ?dpi,
+                width = size.width,
+                height = size.height,
+                "failed to load embedded window icon resource; falling back to PNG icon"
+            );
+            harbor_window_icon()
+        }
+    }
+}
+
+/// Loads the DPI-matched small icon (`ICON_SMALL`) from the embedded Win32 icon resource.
+#[cfg(target_os = "windows")]
+pub(crate) fn harbor_small_window_icon(window: Option<&Window>) -> Option<Icon> {
+    load_embedded_window_icon(true, window_dpi(window))
+}
+
+/// Loads the DPI-matched big icon (`ICON_BIG`) from the embedded Win32 icon resource.
+#[cfg(target_os = "windows")]
+pub(crate) fn harbor_big_window_icon(window: Option<&Window>) -> Option<Icon> {
+    load_embedded_window_icon(false, window_dpi(window))
+}
+
 /// uxtheme `WTA_NONCLIENT` attribute type for non-client theme options.
 #[cfg(target_os = "windows")]
 const WTA_NONCLIENT: u32 = 1;
@@ -153,6 +229,75 @@ mod tests {
     #[test]
     fn bundled_window_icon_decodes() {
         assert!(harbor_window_icon().is_some());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn embedded_small_and_big_window_icons_load() {
+        assert!(harbor_small_window_icon(None).is_some());
+        assert!(harbor_big_window_icon(None).is_some());
+        assert_eq!(
+            system_icon_size(true, Some(96)),
+            winit::dpi::PhysicalSize::new(16, 16)
+        );
+        assert_eq!(
+            system_icon_size(false, Some(96)),
+            winit::dpi::PhysicalSize::new(32, 32)
+        );
+        assert_eq!(
+            system_icon_size(true, Some(144)),
+            winit::dpi::PhysicalSize::new(24, 24)
+        );
+        assert_eq!(
+            system_icon_size(false, Some(144)),
+            winit::dpi::PhysicalSize::new(48, 48)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn generated_ico_uses_bmp_for_small_sizes_and_png_for_256() {
+        const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/harbor.ico"));
+        assert!(bytes.len() >= 6, "ICO header truncated");
+        let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let resource_type = u16::from_le_bytes([bytes[2], bytes[3]]);
+        let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        assert_eq!(reserved, 0);
+        assert_eq!(resource_type, 1);
+        assert_eq!(count, 8);
+
+        let expected_sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
+        let mut actual_sizes = Vec::with_capacity(count);
+        for i in 0..count {
+            let entry_offset = 6 + i * 16;
+            let entry = &bytes[entry_offset..entry_offset + 16];
+            let width = if entry[0] == 0 { 256 } else { entry[0] as u32 };
+            let height = if entry[1] == 0 { 256 } else { entry[1] as u32 };
+            assert_eq!(width, height, "ICO entry {i} must be square");
+            let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            let payload = &bytes[offset..offset + size];
+            if width < 256 {
+                assert!(
+                    !payload.starts_with(PNG_SIGNATURE),
+                    "ICO entry {width}x{height} should be BMP/DIB, not PNG"
+                );
+                let header_size =
+                    u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                assert_eq!(
+                    header_size, 40,
+                    "ICO entry {width}x{height} must start with 40-byte BITMAPINFOHEADER"
+                );
+            } else {
+                assert!(
+                    payload.starts_with(PNG_SIGNATURE),
+                    "ICO entry 256x256 should be PNG"
+                );
+            }
+            actual_sizes.push(width);
+        }
+        assert_eq!(actual_sizes, expected_sizes);
     }
 
     #[cfg(target_os = "windows")]
