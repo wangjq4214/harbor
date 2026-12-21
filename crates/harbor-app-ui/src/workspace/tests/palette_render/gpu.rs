@@ -131,9 +131,9 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                 })
                 .collect();
             buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-            assert_eq!(buttons.len(), 3);
+            assert_eq!(buttons.len(), 6);
             let baseline = render(&device, &queue, &mut runtime, viewport.clone(), format);
-            for rect in buttons {
+            for rect in &buttons[1..] {
                 runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
                     Point::new(rect.min.x + 1.0, rect.min.y + 16.0),
                     PointerPhase::Move,
@@ -141,6 +141,21 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                     93,
                 )));
                 runtime.update(Instant::now());
+                let tooltip_rects: Vec<_> = runtime
+                    .pending_delta()
+                    .into_iter()
+                    .flat_map(|d| d.added.iter().chain(&d.modified))
+                    .filter_map(|item| match item.primitive {
+                        Primitive::Quad {
+                            rect: hint_rect,
+                            corner_radii,
+                            ..
+                        } if corner_radii == [4.0; 4] && !rect.contains(hint_rect.min) => {
+                            Some(hint_rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let hovered = render(&device, &queue, &mut runtime, viewport.clone(), format);
                 let mut changed = 0;
                 for (index, (before, after)) in baseline
@@ -152,8 +167,17 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                 {
                     let x = (index as u32 % viewport.physical_size.0) as f32 / scale;
                     let y = (index as u32 / viewport.physical_size.0) as f32 / scale;
-                    // Ignore the one-physical-pixel antialiasing boundary for isolation.
+                    // Ignore the one-physical-pixel antialiasing boundary and the hovered button's tooltip portal.
                     let edge = 1.0 / scale;
+                    let in_tooltip = tooltip_rects.iter().any(|t| {
+                        x >= t.min.x - edge
+                            && x <= t.max.x + edge
+                            && y >= t.min.y - edge
+                            && y <= t.max.y + edge
+                    });
+                    if in_tooltip {
+                        continue;
+                    }
                     if x < rect.min.x - edge
                         || x > rect.max.x + edge
                         || y < rect.min.y - edge

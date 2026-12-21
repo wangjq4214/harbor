@@ -4,13 +4,13 @@ use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_ico
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     workspace::{
-        ResolvedAppearance, SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState,
+        ResolvedAppearance, SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState,
         WorkspaceUiController,
     },
 };
 use harbor_widget::{
     Align, Alignment2D, ComponentExt as _, CrossAxisAlignment, Expanded, FlexOptions, IconButton,
-    Insets, LucideIcon, Portal, Row, SizedBox, TextField,
+    Insets, LucideIcon, Portal, Row, SizedBox, TextField, Tooltip,
     view::{BuildCx, View},
     widgets::padding::Padding,
 };
@@ -79,19 +79,37 @@ pub(crate) fn search_bar_with_appearance(
             ))
         });
     let style = popup_icon_button_style(cx, resolved_appearance);
-    let button = |icon, label, command| {
+    let icon_button = |icon, label: String, selected: bool, command| {
         let dispatcher = controller.dispatcher();
-        IconButton::new(icon, label)
+        let button = IconButton::new(icon, label.clone())
             .style(style.clone())
             .expect("valid popup icon button style")
-            .on_click(move |_| dispatcher.dispatch(AppCommandRequest::popup(command, generation)))
+            .selected(selected)
+            .on_click(move |_| dispatcher.dispatch(AppCommandRequest::popup(command, generation)));
+        Tooltip::new(label).child(button)
     };
+    let case_label = if search.case_sensitive {
+        "Match case (On)".to_owned()
+    } else {
+        "Match case (Off)".to_owned()
+    };
+    let regex_label = if search.regex {
+        "Regular expression (On)".to_owned()
+    } else {
+        "Regular expression (Off)".to_owned()
+    };
+    let (scope_icon, scope_selected) = match search.scope {
+        SearchScope::CurrentPane => (LucideIcon::Square, false),
+        SearchScope::CurrentTab => (LucideIcon::Columns2, true),
+        SearchScope::AllTabs => (LucideIcon::Layers, true),
+    };
+    let scope_label = format!("Search scope: {}", search.scope.label());
     let status = search.status.clone();
     let status_foreground = tokens.foreground;
     harbor_widget::view! {
         Portal::new().keyed(format!("session-search-{generation}")) => {
             Align::new(Alignment2D::TOP_RIGHT).insets(Insets::all(SEARCH_PANEL_INSET)) => {
-                SizedBox::new(harbor_widget::layout::Size::new(440.0, SEARCH_PANEL_HEIGHT)) => {
+                SizedBox::new(harbor_widget::layout::Size::new(560.0, SEARCH_PANEL_HEIGHT)) => {
                     appearance.glass_panel() => {
                         Padding::all(8.0) => {
                             Row::with_options(FlexOptions {
@@ -100,6 +118,24 @@ pub(crate) fn search_bar_with_appearance(
                                 ..Default::default()
                             }) => {
                                 Expanded::new() => { entry; }
+                                icon_button(
+                                    LucideIcon::CaseSensitive,
+                                    case_label,
+                                    search.case_sensitive,
+                                    AppCommand::SearchToggleCaseSensitive,
+                                );
+                                icon_button(
+                                    LucideIcon::Regex,
+                                    regex_label,
+                                    search.regex,
+                                    AppCommand::SearchToggleRegex,
+                                );
+                                icon_button(
+                                    scope_icon,
+                                    scope_label,
+                                    scope_selected,
+                                    AppCommand::SearchCycleScope,
+                                );
                                 // Status text changes frequently; reserve its slot instead of resizing the editor.
                                 SizedBox::width(120.0) => {
                                     harbor_widget::widgets::text_label::TextLabel::new(status)
@@ -107,9 +143,24 @@ pub(crate) fn search_bar_with_appearance(
                                         .expect("valid color")
                                         .ellipsis();
                                 }
-                                button(LucideIcon::ChevronUp, "Previous match", AppCommand::SearchPrevious);
-                                button(LucideIcon::ChevronDown, "Next match", AppCommand::SearchNext);
-                                button(LucideIcon::X, "Close search", AppCommand::SearchClose);
+                                icon_button(
+                                    LucideIcon::ChevronUp,
+                                    "Previous match".to_owned(),
+                                    false,
+                                    AppCommand::SearchPrevious,
+                                );
+                                icon_button(
+                                    LucideIcon::ChevronDown,
+                                    "Next match".to_owned(),
+                                    false,
+                                    AppCommand::SearchNext,
+                                );
+                                icon_button(
+                                    LucideIcon::X,
+                                    "Close search".to_owned(),
+                                    false,
+                                    AppCommand::SearchClose,
+                                );
                             }
                         }
                     }

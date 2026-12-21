@@ -23,7 +23,7 @@ pub use palette::{
 pub use quick_save::{
     ProjectReview, QuickSaveDraft, QuickSaveLifetime, QuickSaveState, QuickSaveSubmission,
 };
-pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
+pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState};
 pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
 pub use tab_groups::{
@@ -249,6 +249,9 @@ impl WorkspaceUiController {
                     text.len() <= harbor_terminal::literal_search::MAX_QUERY_BYTES
                 }),
                 status: "No Result".into(),
+                case_sensitive: true,
+                regex: false,
+                scope: SearchScope::CurrentPane,
                 focus: self.search_focus,
                 cancellation: Default::default(),
             });
@@ -283,6 +286,83 @@ impl WorkspaceUiController {
         {
             self.close_search();
         }
+    }
+
+    /// Retargets the open search popup to a new active session without closing
+    /// it or clearing the query, options, scope, or popup generation.
+    pub fn retarget_search_source(&self, active: crate::tab_manager::SessionId) {
+        self.update_state(|state| {
+            if state
+                .popups
+                .get::<SearchUiState>()
+                .is_none_or(|search| search.source == active)
+            {
+                return false;
+            }
+            state
+                .popups
+                .update::<SearchUiState>(|search| search.source = active);
+            true
+        });
+    }
+
+    pub fn search_options(
+        &self,
+    ) -> Option<(harbor_terminal::literal_search::SearchOptions, SearchScope)> {
+        let state = self.store.state().read();
+        let search = state.popups.get::<SearchUiState>()?;
+        Some((
+            harbor_terminal::literal_search::SearchOptions {
+                case_sensitive: search.case_sensitive,
+                regex: search.regex,
+            },
+            search.scope,
+        ))
+    }
+
+    pub fn toggle_search_case_sensitive(&self) -> Option<bool> {
+        let mut next = None;
+        self.update_state(|state| {
+            if state.popups.get::<SearchUiState>().is_none() {
+                return false;
+            }
+            state.popups.update::<SearchUiState>(|search| {
+                search.case_sensitive = !search.case_sensitive;
+                next = Some(search.case_sensitive);
+            });
+            true
+        });
+        next
+    }
+
+    pub fn toggle_search_regex(&self) -> Option<bool> {
+        let mut next = None;
+        self.update_state(|state| {
+            if state.popups.get::<SearchUiState>().is_none() {
+                return false;
+            }
+            state.popups.update::<SearchUiState>(|search| {
+                search.regex = !search.regex;
+                next = Some(search.regex);
+            });
+            true
+        });
+        next
+    }
+
+    pub fn cycle_search_scope(&self) -> Option<SearchScope> {
+        let mut next = None;
+        self.update_state(|state| {
+            if state.popups.get::<SearchUiState>().is_none() {
+                return false;
+            }
+            state.popups.update::<SearchUiState>(|search| {
+                search.scope = search.scope.cycle();
+                next = Some(search.scope);
+            });
+            true
+        });
+        next
     }
 
     pub fn publish_search_status(&self, status: &str) {

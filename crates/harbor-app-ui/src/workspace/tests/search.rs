@@ -71,7 +71,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
         (1000, 500, 1.0),
         (1200, 800, 1.5),
         (1200, 800, 2.0),
-        (320, 240, 1.0),
+        (400, 240, 1.0),
     ] {
         let controller = controller(
             width as f64 / scale as f64,
@@ -135,7 +135,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
         assert_eq!(initial.1.size().width, 120.0, "compact fixed result slot");
         assert_eq!(
             initial.0.size().width,
-            search_panel_rect(&runtime).size().width - 260.0,
+            (search_panel_rect(&runtime).size().width - 368.0).max(0.0),
             "space released by the result slot belongs to the input"
         );
         for _ in 0..3 {
@@ -172,7 +172,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
 #[test]
 fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
     use harbor_widget::layout::Size;
-    for (width, height, scale) in [(1000, 500, 1.0), (1200, 800, 2.0), (320, 240, 1.0)] {
+    for (width, height, scale) in [(1000, 500, 1.0), (1200, 800, 2.0), (400, 240, 1.0)] {
         let controller = controller(
             width as f64 / scale as f64,
             vec![snapshot(1, true, false)],
@@ -193,7 +193,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         assert_eq!(panel.max.x, width as f32 / scale - SEARCH_PANEL_INSET);
         assert_eq!(
             panel.size().width,
-            440.0_f32.min(width as f32 / scale - 24.0)
+            560.0_f32.min(width as f32 / scale - 24.0)
         );
         assert_ne!(runtime.input().focused(), terminal_focus);
 
@@ -207,7 +207,14 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
                     if panel.contains(rect.min)
                         && matches!(
                             icon,
-                            LucideIcon::ChevronUp | LucideIcon::ChevronDown | LucideIcon::X
+                            LucideIcon::CaseSensitive
+                                | LucideIcon::Regex
+                                | LucideIcon::Square
+                                | LucideIcon::Columns2
+                                | LucideIcon::Layers
+                                | LucideIcon::ChevronUp
+                                | LucideIcon::ChevronDown
+                                | LucideIcon::X
                         ) =>
                 {
                     Some((icon, rect))
@@ -219,6 +226,9 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         assert_eq!(
             icons.iter().map(|(icon, _)| *icon).collect::<Vec<_>>(),
             [
+                LucideIcon::CaseSensitive,
+                LucideIcon::Regex,
+                LucideIcon::Square,
                 LucideIcon::ChevronUp,
                 LucideIcon::ChevronDown,
                 LucideIcon::X
@@ -230,9 +240,11 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
                 .all(|(_, rect)| rect.size() == Size::new(18.0, 18.0))
         );
         let buttons = search_button_rects(&runtime);
-        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons.len(), 6);
         assert_eq!(buttons[1].min.x - buttons[0].max.x, 4.0);
         assert_eq!(buttons[2].min.x - buttons[1].max.x, 4.0);
+        assert_eq!(buttons[4].min.x - buttons[3].max.x, 4.0);
+        assert_eq!(buttons[5].min.x - buttons[4].max.x, 4.0);
         assert!(!delta.added.iter().chain(&delta.modified).any(|item| {
             matches!(&item.primitive, Primitive::Text { text, .. }
                 if ["Previous", "Next", "Close"].contains(&text.as_ref()))
@@ -288,7 +300,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
                 _ => None,
             })
             .expect("default result appears on the same row");
-        assert!(status_origin.x < icons[0].1.min.x);
+        assert!(status_origin.x < icons[3].1.min.x);
         assert!((status_origin.y - (panel.min.y + panel.size().height / 2.0)).abs() < 20.0);
         assert!(items.iter().any(|item| matches!(&item.primitive,
             Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), corner_radii }
@@ -298,12 +310,15 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
             items
                 .iter()
                 .filter(|item| matches!(&item.primitive,
-            Primitive::Quad { rect, .. } if buttons.contains(rect)))
+            Primitive::Quad { rect, .. } if buttons[1..].contains(rect)))
                 .all(|item| matches!(&item.primitive,
                 Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a == 0.0))
         );
 
         for ((_, rect), command) in icons.into_iter().zip([
+            AppCommand::SearchToggleCaseSensitive,
+            AppCommand::SearchToggleRegex,
+            AppCommand::SearchCycleScope,
             AppCommand::SearchPrevious,
             AppCommand::SearchNext,
             AppCommand::SearchClose,
@@ -375,8 +390,11 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
         let panel = search_panel_rect(&runtime);
         let allocation = controller.latest_terminal_allocation();
         let buttons = search_button_rects(&runtime);
-        assert_eq!(buttons.len(), 3);
-        assert!(search_button_surfaces(&runtime).is_empty());
+        assert_eq!(buttons.len(), 6);
+        // CaseSensitive is selected by default so it renders its selected glass surface;
+        // unselected controls remain transparent until hovered or pressed.
+        assert_eq!(search_button_surfaces(&runtime).len(), 1);
+        assert_eq!(search_button_surfaces(&runtime)[0].0, buttons[0]);
 
         // The material wrapper must not replace the original keyboard tab stop or focus ring.
         runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
@@ -401,17 +419,24 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
         )));
         assert_eq!(
             controller.drain_actions()[0].command,
-            AppCommand::SearchPrevious
+            AppCommand::SearchToggleCaseSensitive
         );
         runtime.request_focus(&controller.search_focus());
         runtime.update(Instant::now());
         let focus = runtime.input().focused();
 
-        for (rect, command) in buttons.into_iter().zip([
-            AppCommand::SearchPrevious,
-            AppCommand::SearchNext,
-            AppCommand::SearchClose,
-        ]) {
+        for (idx, (rect, command)) in buttons
+            .into_iter()
+            .zip([
+                AppCommand::SearchToggleCaseSensitive,
+                AppCommand::SearchToggleRegex,
+                AppCommand::SearchCycleScope,
+                AppCommand::SearchPrevious,
+                AppCommand::SearchNext,
+                AppCommand::SearchClose,
+            ])
+            .enumerate()
+        {
             // Hover the padding, not the icon: the whole hit target needs feedback.
             let position = Point::new(rect.min.x + 1.0, rect.min.y + 16.0);
             let effects = runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
@@ -425,7 +450,13 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 Some(CursorEffect::Set(CursorShape::Default))
             );
             runtime.update(Instant::now());
-            assert_eq!(search_button_surfaces(&runtime), [(rect, 0.12)]);
+            if idx != 0 {
+                assert!(
+                    search_button_surfaces(&runtime)
+                        .iter()
+                        .any(|&(r, a)| r == rect && (a - 0.12).abs() < 1e-4)
+                );
+            }
             assert_eq!(runtime.input().focused(), focus);
             assert!(
                 controller.drain_actions().is_empty(),
@@ -438,7 +469,13 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 91,
             )));
             runtime.update(Instant::now());
-            assert_eq!(search_button_surfaces(&runtime), [(rect, 0.14)]);
+            if idx != 0 {
+                assert!(
+                    search_button_surfaces(&runtime)
+                        .iter()
+                        .any(|&(r, a)| r == rect && (a - 0.14).abs() < 1e-4)
+                );
+            }
             runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
                 position,
                 PointerPhase::Up,
@@ -446,7 +483,13 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 91,
             )));
             runtime.update(Instant::now());
-            assert_eq!(search_button_surfaces(&runtime), [(rect, 0.12)]);
+            if idx != 0 {
+                assert!(
+                    search_button_surfaces(&runtime)
+                        .iter()
+                        .any(|&(r, a)| r == rect && (a - 0.12).abs() < 1e-4)
+                );
+            }
             assert_eq!(
                 controller.drain_actions(),
                 [AppCommandRequest::popup(
@@ -455,15 +498,16 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 )]
             );
             runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
-                Point::new(panel.min.x - 1.0, panel.min.y + 16.0),
+                Point::new(panel.min.x, panel.max.y + 12.0),
                 PointerPhase::Move,
                 PointerButton::Left,
                 91,
             )));
             runtime.update(Instant::now());
-            assert!(
-                search_button_surfaces(&runtime).is_empty(),
-                "leave restores transparency"
+            assert_eq!(
+                search_button_surfaces(&runtime).len(),
+                1,
+                "leave restores transparency on unselected buttons while keeping selected toggle visible"
             );
             assert_eq!(search_panel_rect(&runtime), panel);
             assert_eq!(controller.latest_terminal_allocation(), allocation);

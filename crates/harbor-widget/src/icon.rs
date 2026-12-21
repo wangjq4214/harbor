@@ -21,6 +21,11 @@ pub enum LucideIcon {
     Radio,
     Bell,
     Ellipsis,
+    CaseSensitive,
+    Regex,
+    Square,
+    Columns2,
+    Layers,
 }
 
 impl LucideIcon {
@@ -39,6 +44,11 @@ impl LucideIcon {
             Self::Radio => include_str!("../assets/lucide/radio.svg"),
             Self::Bell => include_str!("../assets/lucide/bell.svg"),
             Self::Ellipsis => include_str!("../assets/lucide/ellipsis.svg"),
+            Self::CaseSensitive => include_str!("../assets/lucide/case-sensitive.svg"),
+            Self::Regex => include_str!("../assets/lucide/regex.svg"),
+            Self::Square => include_str!("../assets/lucide/square.svg"),
+            Self::Columns2 => include_str!("../assets/lucide/columns-2.svg"),
+            Self::Layers => include_str!("../assets/lucide/layers.svg"),
         }
     }
 
@@ -57,6 +67,11 @@ impl LucideIcon {
             Self::Radio => 12,
             Self::Bell => 13,
             Self::Ellipsis => 14,
+            Self::CaseSensitive => 15,
+            Self::Regex => 16,
+            Self::Square => 17,
+            Self::Columns2 => 18,
+            Self::Layers => 19,
         }
     }
 }

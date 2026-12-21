@@ -577,3 +577,74 @@ fn popup_retirement_revokes_pending_completion_and_busy_hint_before_the_next_wor
     complete(&mut tabs);
     assert_eq!(published(&tabs), 1);
 }
+
+#[test]
+fn search_toggles_scope_cycle_regex_errors_and_retarget_preserve_query_state() {
+    use crate::workspace::SearchScope;
+    let mut tabs = setup("Alpha\r\nbeta\r\nalpha");
+    let ui = ui(&tabs);
+    let sid = tabs.active_session_id().unwrap();
+    ui.open_search(sid);
+    let (opts, scope) = ui.search_options().unwrap();
+    assert!(opts.case_sensitive);
+    assert!(!opts.regex);
+    assert_eq!(scope, SearchScope::CurrentPane);
+
+    // Toggle case sensitivity off and verify both Alpha and alpha match.
+    ui.store
+        .state()
+        .read()
+        .popups
+        .get::<crate::workspace::SearchUiState>()
+        .unwrap()
+        .input
+        .set_text("alpha");
+    tabs.execute_search_command(AppCommand::SearchToggleCaseSensitive, &ui);
+    complete(&mut tabs);
+    assert_eq!(published(&tabs), 2);
+
+    // Toggle regex on with an invalid pattern: status shows "Invalid regex" and query remains editable.
+    tabs.execute_search_command(AppCommand::SearchToggleRegex, &ui);
+    ui.store
+        .state()
+        .read()
+        .popups
+        .get::<crate::workspace::SearchUiState>()
+        .unwrap()
+        .input
+        .set_text("[unclosed");
+    tabs.execute_search_command(AppCommand::SearchChanged, &ui);
+    assert_eq!(tabs.search_status(), "Invalid regex");
+    assert_eq!(ui.search_query().unwrap().1, "[unclosed");
+    assert_eq!(published(&tabs), 0);
+
+    // Oversized regex surfaces "Regex too large".
+    ui.store
+        .state()
+        .read()
+        .popups
+        .get::<crate::workspace::SearchUiState>()
+        .unwrap()
+        .input
+        .set_text("a{1000}{1000}");
+    tabs.execute_search_command(AppCommand::SearchChanged, &ui);
+    assert_eq!(tabs.search_status(), "Regex too large");
+
+    // Scope cycles CurrentPane -> CurrentTab -> AllTabs -> CurrentPane.
+    tabs.execute_search_command(AppCommand::SearchCycleScope, &ui);
+    assert_eq!(ui.search_options().unwrap().1, SearchScope::CurrentTab);
+    tabs.execute_search_command(AppCommand::SearchCycleScope, &ui);
+    assert_eq!(ui.search_options().unwrap().1, SearchScope::AllTabs);
+    tabs.execute_search_command(AppCommand::SearchCycleScope, &ui);
+    assert_eq!(ui.search_options().unwrap().1, SearchScope::CurrentPane);
+
+    // Retargeting keeps the search popup open across programmatic navigation.
+    let generation = ui.store.state().read().popups.generation().unwrap();
+    ui.retarget_search_source(SessionId(sid.0 + 99));
+    assert_eq!(
+        ui.store.state().read().popups.generation(),
+        Some(generation)
+    );
+    assert_eq!(ui.search_query().unwrap().0, SessionId(sid.0 + 99));
+    assert_eq!(ui.search_query().unwrap().1, "a{1000}{1000}");
+}

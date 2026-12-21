@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0069](../../spec/0069-enhanced-scrollback-search.md), GitHub Issue #251
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,12 +33,12 @@ Wire IPC v13 multi-pane/tab search end-to-end into `harbor-app`, `harbor-app-ui`
 
 ## Acceptance
 
-- [ ] Search bar renders all controls (case-insensitive, regex, 3-way scope cycle, previous/next/close) as icon-only `IconButton`s (with `.selected(bool)` for toggle states) wrapped in `harbor_widget::Tooltip` hover tips reflecting state/scope, backed by bundled `LucideIcon` vector artwork and composed via `harbor_widget::view!` without crowding the input or status slot.
-- [ ] `SearchToggleCaseSensitive`, `SearchToggleRegex`, and `SearchCycleScope` work via UI click and command dispatch (unbound globally by default).
-- [ ] Invalid/oversized regex displays inline status and clears highlights while keeping query text editable.
-- [ ] Multi-pane highlights project onto all visible matching panes in the active tab, and programmatic cross-pane/tab navigation keeps the search popup open.
-- [ ] Headless `TabManager` tests (`harbor-app`) and client wiring tests cover options, scope cycling, status transitions (including 200ms `Searching…` and `partial/limited`), and stale-target rejection.
-- [ ] Targeted unit tests and GPU tests pass:
+- [x] Search bar renders all controls (case-insensitive, regex, 3-way scope cycle, previous/next/close) as icon-only `IconButton`s (with `.selected(bool)` for toggle states) wrapped in `harbor_widget::Tooltip` hover tips reflecting state/scope, backed by bundled `LucideIcon` vector artwork and composed via `harbor_widget::view!` without crowding the input or status slot.
+- [x] `SearchToggleCaseSensitive`, `SearchToggleRegex`, and `SearchCycleScope` work via UI click and command dispatch (unbound globally by default).
+- [x] Invalid/oversized regex displays inline status and clears highlights while keeping query text editable.
+- [x] Multi-pane highlights project onto all visible matching panes in the active tab, and programmatic cross-pane/tab navigation keeps the search popup open.
+- [x] Headless `TabManager` tests (`harbor-app`) and client wiring tests cover options, scope cycling, status transitions (including 200ms `Searching…` and `partial/limited`), and stale-target rejection.
+- [x] Targeted unit tests and GPU tests pass:
   `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`
 
 ## Out of Scope

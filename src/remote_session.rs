@@ -4,19 +4,23 @@ mod commands;
 mod ipc_slot;
 mod pane_registry;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
-use harbor_app::workspace::WorkspaceUiController;
+use harbor_app::tab_manager::SessionId;
+use harbor_app::workspace::{SearchScope, WorkspaceUiController};
 use harbor_config::FontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, HostEffectDto, ServerMessage, SessionIdDto,
-    TerminalProjectionDto,
+    ClientMessage, ConfigUpdateDto, HostEffectDto, SearchOptionsDto, SearchScopeDto,
+    SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
 };
+
+const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
 use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -35,6 +39,11 @@ pub(crate) struct RemoteSessionCoordinator {
     pub(crate) workspace_ui: WorkspaceUiController,
     paste_confirmation: PasteConfirmationState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
+    search_highlighted_sessions: HashSet<SessionIdDto>,
+    search_busy_since: Option<Instant>,
+    search_last_total: usize,
+    search_last_active_index: Option<usize>,
+    pending_search_navigation: bool,
 }
 
 struct PasteConfirmationState {
@@ -123,6 +132,11 @@ impl RemoteSessionCoordinator {
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
             paste_confirmation,
             config_diagnostics: Vec::new(),
+            search_highlighted_sessions: HashSet::new(),
+            search_busy_since: None,
+            search_last_total: 0,
+            search_last_active_index: None,
+            pending_search_navigation: false,
         };
 
         coordinator
@@ -234,8 +248,152 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
-        self.panes
-            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)
+        let mut deadline = self
+            .panes
+            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc);
+        if let Some(since) = self.search_busy_since {
+            let busy_deadline = since + SEARCH_BUSY_DELAY;
+            if Instant::now() >= busy_deadline {
+                self.publish_search_busy_status();
+            } else {
+                deadline = Some(deadline.map_or(busy_deadline, |d| d.min(busy_deadline)));
+            }
+        }
+        deadline
+    }
+
+    pub(crate) fn clear_all_search_highlights(&mut self) {
+        for sid in self.search_highlighted_sessions.drain() {
+            self.panes.clear_highlight_spans(&sid);
+        }
+        self.search_busy_since = None;
+        self.search_last_total = 0;
+        self.search_last_active_index = None;
+    }
+
+    fn format_search_position(active_index: Option<usize>, total: usize) -> String {
+        if total == 0 {
+            "No Result".to_owned()
+        } else {
+            let idx = active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
+            format!("{idx} / {total}")
+        }
+    }
+
+    fn publish_search_busy_status(&self) {
+        let label = if self.search_last_total > 0 {
+            format!(
+                "Searching… · {}",
+                Self::format_search_position(self.search_last_active_index, self.search_last_total)
+            )
+        } else {
+            "Searching…".to_owned()
+        };
+        self.workspace_ui.publish_search_status(&label);
+    }
+
+    fn apply_search_matches(
+        &mut self,
+        status: SearchStatusDto,
+        _active_session_id: Option<SessionIdDto>,
+        active_index: Option<usize>,
+        total: usize,
+        session_spans: Vec<SessionSearchSpansDto>,
+        now: Instant,
+    ) {
+        let mut next_sessions = HashSet::with_capacity(session_spans.len());
+        for entry in session_spans {
+            next_sessions.insert(entry.session_id);
+            self.panes
+                .set_highlight_spans(&entry.session_id, entry.spans);
+        }
+        for stale in self.search_highlighted_sessions.difference(&next_sessions) {
+            self.panes.clear_highlight_spans(stale);
+        }
+        self.search_highlighted_sessions = next_sessions;
+        self.search_last_total = total;
+        self.search_last_active_index = active_index;
+
+        let label = match status {
+            SearchStatusDto::InvalidRegex => {
+                self.search_busy_since = None;
+                "Invalid regex".to_owned()
+            }
+            SearchStatusDto::RegexTooLarge => {
+                self.search_busy_since = None;
+                "Regex too large".to_owned()
+            }
+            SearchStatusDto::TooLong => {
+                self.search_busy_since = None;
+                "Query exceeds 128 UTF-8 bytes".to_owned()
+            }
+            SearchStatusDto::Searching => {
+                let since = *self.search_busy_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= SEARCH_BUSY_DELAY {
+                    if total > 0 {
+                        format!(
+                            "Searching… · {}",
+                            Self::format_search_position(active_index, total)
+                        )
+                    } else {
+                        "Searching…".to_owned()
+                    }
+                } else {
+                    Self::format_search_position(active_index, total)
+                }
+            }
+            SearchStatusDto::Partial => {
+                self.search_busy_since = None;
+                if total == 0 {
+                    "partial/limited · 0".to_owned()
+                } else {
+                    format!(
+                        "partial/limited · {}",
+                        Self::format_search_position(active_index, total)
+                    )
+                }
+            }
+            SearchStatusDto::Idle | SearchStatusDto::Complete => {
+                self.search_busy_since = None;
+                Self::format_search_position(active_index, total)
+            }
+        };
+        self.workspace_ui.publish_search_status(&label);
+    }
+
+    pub(crate) fn send_current_search_query(
+        &mut self,
+        step: Option<harbor_ipc::protocol::SearchStepDto>,
+    ) {
+        let Some((source, query)) = self.workspace_ui.search_query() else {
+            return;
+        };
+        let Some((options, scope)) = self.workspace_ui.search_options() else {
+            return;
+        };
+        if query.is_empty() {
+            self.clear_all_search_highlights();
+            self.workspace_ui.publish_search_status("No Result");
+        }
+        let target_session = self
+            .panes
+            .active_session_id()
+            .unwrap_or(SessionIdDto(source.0));
+        let ipc_scope = match scope {
+            SearchScope::CurrentPane => SearchScopeDto::CurrentPane,
+            SearchScope::CurrentTab => SearchScopeDto::CurrentTab,
+            SearchScope::AllTabs => SearchScopeDto::AllTabs,
+        };
+        self.ipc.send(&ClientMessage::SearchQuery {
+            session_id: target_session,
+            query: (!query.is_empty()).then_some(query),
+            options: SearchOptionsDto {
+                case_sensitive: options.case_sensitive,
+                regex: options.regex,
+            },
+            scope: ipc_scope,
+            step,
+        });
     }
 
     pub(crate) fn apply_server_message(
@@ -270,18 +428,27 @@ impl RemoteSessionCoordinator {
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
+                let preserve_search =
+                    self.pending_search_navigation && self.workspace_ui.search_query().is_some();
+                self.pending_search_navigation = false;
                 self.panes
                     .apply_topology_changed(topology, surface, logical_w, &self.workspace_ui);
+                if preserve_search && let Some(active) = self.panes.active_session_id() {
+                    self.workspace_ui
+                        .retarget_search_source(SessionId(active.0));
+                }
                 host.window().set_title(&self.active_window_title());
                 merge_wait(
                     &mut wait,
                     host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
                         .wait,
                 );
-                merge_wait(
-                    &mut wait,
-                    host.request_focus(&self.workspace_ui.terminal_focus()).wait,
-                );
+                if !preserve_search {
+                    merge_wait(
+                        &mut wait,
+                        host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+                    );
+                }
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::TerminalUpdate {
@@ -378,46 +545,21 @@ impl RemoteSessionCoordinator {
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::SearchMatches {
-                session_id,
+                session_id: _,
                 status,
-                active_session_id: _,
+                active_session_id,
                 active_index,
                 total,
                 session_spans,
             } => {
-                let spans = session_spans
-                    .into_iter()
-                    .find(|entry| entry.session_id == session_id)
-                    .map(|entry| entry.spans)
-                    .unwrap_or_default();
-                self.panes.set_highlight_spans(&session_id, spans);
-                let label = match status {
-                    harbor_ipc::protocol::SearchStatusDto::InvalidRegex => {
-                        "Invalid regex".to_owned()
-                    }
-                    harbor_ipc::protocol::SearchStatusDto::RegexTooLarge => {
-                        "Regex too large".to_owned()
-                    }
-                    harbor_ipc::protocol::SearchStatusDto::TooLong => {
-                        "Query exceeds 128 UTF-8 bytes".to_owned()
-                    }
-                    harbor_ipc::protocol::SearchStatusDto::Partial => {
-                        if total == 0 {
-                            "partial/limited · 0".to_owned()
-                        } else {
-                            let idx = active_index
-                                .map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
-                            format!("partial/limited · {idx} / {total}")
-                        }
-                    }
-                    _ if total == 0 => "No Result".to_owned(),
-                    _ => {
-                        let idx =
-                            active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
-                        format!("{idx} / {total}")
-                    }
-                };
-                self.workspace_ui.publish_search_status(&label);
+                self.apply_search_matches(
+                    status,
+                    active_session_id,
+                    active_index,
+                    total,
+                    session_spans,
+                    now,
+                );
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::Pong { .. } => {}

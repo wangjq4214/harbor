@@ -276,7 +276,7 @@ impl RemoteSessionCoordinator {
                 let Some(sid) = self.panes.active_session_id() else {
                     return CommandEffect::default();
                 };
-                self.panes.clear_highlight_spans(&sid);
+                self.clear_all_search_highlights();
                 self.workspace_ui.close_search();
                 self.ipc
                     .send(&ClientMessage::ResetTerminal { session_id: sid });
@@ -302,8 +302,9 @@ impl RemoteSessionCoordinator {
                 CommandEffect::focus_and_frame(self.workspace_ui.search_focus())
             }
             AppCommand::SearchClose => {
+                self.clear_all_search_highlights();
+                self.pending_search_navigation = false;
                 if let Some(sid) = self.panes.active_session_id() {
-                    self.panes.clear_highlight_spans(&sid);
                     self.ipc.send(&ClientMessage::SearchQuery {
                         session_id: sid,
                         query: None,
@@ -316,36 +317,35 @@ impl RemoteSessionCoordinator {
                 CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
             }
             AppCommand::SearchChanged => {
-                if let Some((_, query)) = self.workspace_ui.search_query()
-                    && let Some(sid) = self.panes.active_session_id()
-                {
-                    self.ipc.send(&ClientMessage::SearchQuery {
-                        session_id: sid,
-                        query: Some(query),
-                        options: SearchOptionsDto::default(),
-                        scope: SearchScopeDto::default(),
-                        step: None,
-                    });
-                }
+                self.send_current_search_query(None);
                 CommandEffect::default()
             }
-            AppCommand::SearchNext | AppCommand::SearchPrevious => {
-                if let Some((_, query)) = self.workspace_ui.search_query()
-                    && let Some(sid) = self.panes.active_session_id()
-                {
-                    let step = if request.command == AppCommand::SearchNext {
-                        SearchStepDto::Next
-                    } else {
-                        SearchStepDto::Previous
-                    };
-                    self.ipc.send(&ClientMessage::SearchQuery {
-                        session_id: sid,
-                        query: Some(query),
-                        options: SearchOptionsDto::default(),
-                        scope: SearchScopeDto::default(),
-                        step: Some(step),
-                    });
+            AppCommand::SearchToggleCaseSensitive => {
+                if self.workspace_ui.toggle_search_case_sensitive().is_some() {
+                    self.send_current_search_query(None);
                 }
+                CommandEffect::frame()
+            }
+            AppCommand::SearchToggleRegex => {
+                if self.workspace_ui.toggle_search_regex().is_some() {
+                    self.send_current_search_query(None);
+                }
+                CommandEffect::frame()
+            }
+            AppCommand::SearchCycleScope => {
+                if self.workspace_ui.cycle_search_scope().is_some() {
+                    self.send_current_search_query(None);
+                }
+                CommandEffect::frame()
+            }
+            AppCommand::SearchNext | AppCommand::SearchPrevious => {
+                let step = if request.command == AppCommand::SearchNext {
+                    SearchStepDto::Next
+                } else {
+                    SearchStepDto::Previous
+                };
+                self.pending_search_navigation = true;
+                self.send_current_search_query(Some(step));
                 CommandEffect::default()
             }
             AppCommand::ReloadConfiguration => {

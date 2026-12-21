@@ -67,6 +67,9 @@ pub enum AppCommand {
     SearchClose,
     SearchNext,
     SearchPrevious,
+    SearchToggleCaseSensitive,
+    SearchToggleRegex,
+    SearchCycleScope,
     /// Internal coalesced query edit, absent from the configurable registry.
     SearchChanged,
     ReloadConfiguration,
@@ -135,9 +138,12 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::ScrollToBottom => {
             AvailabilityPolicy::PrimaryScreen("Scrolling is unavailable in the alternate screen")
         }
-        AppCommand::SearchClose | AppCommand::SearchNext | AppCommand::SearchPrevious => {
-            AvailabilityPolicy::SearchOpen
-        }
+        AppCommand::SearchClose
+        | AppCommand::SearchNext
+        | AppCommand::SearchPrevious
+        | AppCommand::SearchToggleCaseSensitive
+        | AppCommand::SearchToggleRegex
+        | AppCommand::SearchCycleScope => AvailabilityPolicy::SearchOpen,
         AppCommand::Pane(pane_cmd) => match pane_cmd {
             PaneCommand::FocusLeft
             | PaneCommand::FocusRight
@@ -743,6 +749,27 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             default_chords: Vec::new(),
             palette_visible: true,
         },
+        CommandDescriptor {
+            id: "terminal.search-toggle-case-sensitive",
+            label: "Toggle match case in search",
+            command: AppCommand::SearchToggleCaseSensitive,
+            default_chords: Vec::new(),
+            palette_visible: true,
+        },
+        CommandDescriptor {
+            id: "terminal.search-toggle-regex",
+            label: "Toggle regular expression in search",
+            command: AppCommand::SearchToggleRegex,
+            default_chords: Vec::new(),
+            palette_visible: true,
+        },
+        CommandDescriptor {
+            id: "terminal.search-cycle-scope",
+            label: "Cycle search scope",
+            command: AppCommand::SearchCycleScope,
+            default_chords: Vec::new(),
+            palette_visible: true,
+        },
     ]);
     for (id, label, command) in [
         (
@@ -1152,7 +1179,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 65);
+        assert_eq!(registry.len(), 68);
         assert_eq!(
             registry
                 .iter()

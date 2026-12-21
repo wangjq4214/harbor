@@ -70,6 +70,13 @@ pub(crate) fn popup_icon_button_style(
     };
 
     if let Some((fill, backdrop)) = apply_state(InteractionState {
+        selected: true,
+        ..Default::default()
+    }) {
+        style.selected.background = fill;
+        style.selected_backdrop = backdrop;
+    }
+    if let Some((fill, backdrop)) = apply_state(InteractionState {
         hovered: true,
         ..Default::default()
     }) {

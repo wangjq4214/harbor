@@ -59,7 +59,7 @@ fn palette_row_height_is_uniform_across_navigation_and_filtered_result_counts() 
                 );
             }
             for (query, visible, title, lines) in [
-                ("terminal.search", 4, "Search current session", 1),
+                ("terminal.search", 5, "Search current session", 1),
                 ("terminal.page-", 2, "Page up", 1),
                 ("app.new-tab", 1, "New tab", 1),
                 ("terminal.search-close", 1, "Close search", 1),

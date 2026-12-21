@@ -239,6 +239,59 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
         let d_right = length(p - vec2<f32>(19.0, 12.0)) - 2.0;
         return min(d_mid, min(d_left, d_right));
     }
+    if mode == 15u {
+        // CaseSensitive: "Aa"
+        let d_cap = min(
+            segment_distance(p, vec2<f32>(3.0, 16.0), vec2<f32>(7.0, 7.0)),
+            min(
+                segment_distance(p, vec2<f32>(7.0, 7.0), vec2<f32>(11.0, 16.0)),
+                segment_distance(p, vec2<f32>(4.5, 13.0), vec2<f32>(9.5, 13.0)),
+            ),
+        );
+        let d_ring = abs(length(p - vec2<f32>(17.5, 12.5)) - 3.5) - 1.0;
+        let d_stem = segment_distance(p, vec2<f32>(21.0, 9.0), vec2<f32>(21.0, 16.0));
+        return min(d_cap, min(d_ring, d_stem));
+    }
+    if mode == 16u {
+        // Regex: ".*"
+        let d_dot = length(p - vec2<f32>(5.0, 17.0)) - 2.0;
+        let d_v = segment_distance(p, vec2<f32>(14.5, 5.5), vec2<f32>(14.5, 15.5));
+        let d_1 = segment_distance(p, vec2<f32>(10.17, 8.0), vec2<f32>(18.83, 13.0));
+        let d_2 = segment_distance(p, vec2<f32>(10.17, 13.0), vec2<f32>(18.83, 8.0));
+        return min(min(d_dot, d_v), min(d_1, d_2));
+    }
+    if mode == 17u {
+        // Square: current pane
+        return abs(rounded_box_distance(p - vec2<f32>(3.0, 3.0), vec2<f32>(18.0, 18.0), vec4<f32>(2.0))) - 1.0;
+    }
+    if mode == 18u {
+        // Columns2: current tab (split pane)
+        let d_box = abs(rounded_box_distance(p - vec2<f32>(3.0, 3.0), vec2<f32>(18.0, 18.0), vec4<f32>(2.0))) - 1.0;
+        let d_mid = segment_distance(p, vec2<f32>(12.0, 3.0), vec2<f32>(12.0, 21.0));
+        return min(d_box, d_mid);
+    }
+    if mode == 19u {
+        // Layers: all tabs
+        let d_top = min(
+            min(
+                segment_distance(p, vec2<f32>(12.0, 3.0), vec2<f32>(21.0, 8.0)),
+                segment_distance(p, vec2<f32>(21.0, 8.0), vec2<f32>(12.0, 13.0)),
+            ),
+            min(
+                segment_distance(p, vec2<f32>(12.0, 13.0), vec2<f32>(3.0, 8.0)),
+                segment_distance(p, vec2<f32>(3.0, 8.0), vec2<f32>(12.0, 3.0)),
+            ),
+        );
+        let d_mid = min(
+            segment_distance(p, vec2<f32>(3.0, 12.0), vec2<f32>(12.0, 17.0)),
+            segment_distance(p, vec2<f32>(12.0, 17.0), vec2<f32>(21.0, 12.0)),
+        );
+        let d_bot = min(
+            segment_distance(p, vec2<f32>(3.0, 16.0), vec2<f32>(12.0, 21.0)),
+            segment_distance(p, vec2<f32>(12.0, 21.0), vec2<f32>(21.0, 16.0)),
+        );
+        return min(d_top, min(d_mid, d_bot));
+    }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
 }
