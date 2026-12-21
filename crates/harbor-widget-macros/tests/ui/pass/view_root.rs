@@ -13,7 +13,7 @@ impl Component for Content {
     }
 }
 
-fn main() {
+pub fn main() {
     let mut cx = BuildCx::stub();
 
     // An already-built view is accepted both as a child and as the root;

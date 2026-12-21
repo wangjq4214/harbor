@@ -41,6 +41,8 @@ def toml_value(value: object) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, int):
+        return str(value)
     if isinstance(value, list):
         return "[" + ", ".join(toml_value(item) for item in value) + "]"
     if isinstance(value, dict):
@@ -101,6 +103,26 @@ def library_source(root: Path, files: list[Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _append_profile_sections(lines: list[str], workspace: dict[str, object]) -> None:
+    """Propagate workspace dev-profile settings so Cargo reuses compiled dependency artifacts."""
+    dev_profile = workspace.get("profile", {}).get("dev") if isinstance(workspace.get("profile"), dict) else None
+    if not isinstance(dev_profile, dict):
+        return
+    packages = dev_profile.get("package")
+    top_level = {key: value for key, value in dev_profile.items() if key != "package"}
+    if top_level:
+        lines.extend(["", "[profile.dev]"])
+        for key, value in top_level.items():
+            lines.append(f"{toml_value(key)} = {toml_value(value)}")
+    if isinstance(packages, dict):
+        for pkg_name, settings in packages.items():
+            if not isinstance(settings, dict):
+                continue
+            lines.extend(["", f"[profile.dev.package.{toml_value(pkg_name)}]"])
+            for key, value in settings.items():
+                lines.append(f"{toml_value(key)} = {toml_value(value)}")
+
+
 def cargo_manifest(root: Path) -> str:
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     dependencies = workspace["workspace"]["dependencies"]
@@ -115,6 +137,7 @@ def cargo_manifest(root: Path) -> str:
         lines.append(f"{name} = {toml_value(dependency)}")
     for name in EXTERNALS:
         lines.append(f"{name} = {toml_value(dependencies[name])}")
+    _append_profile_sections(lines, workspace)
     return "\n".join(lines) + "\n"
 
 

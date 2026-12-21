@@ -3,7 +3,7 @@ use harbor_widget::{
     Alignment2D, CrossAxisAlignment, NotificationCard, PositionAlignment, Row, TextLabel, view,
 };
 
-fn main() {
+pub fn main() {
     let _ = Row::new()
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .push_child(TextLabel::new("stretch"));

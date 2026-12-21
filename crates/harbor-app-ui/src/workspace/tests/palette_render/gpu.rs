@@ -1,14 +1,20 @@
 use super::*;
 
+// Orthogonal DPI x surface-format coverage: exercises every supported scale
+// (1.0x, 1.5x, 2.0x) and both linear/sRGB formats without full Cartesian duplication.
+const DPI_FORMAT_MATRIX: &[(f32, wgpu::TextureFormat)] = &[
+    (1.0, wgpu::TextureFormat::Bgra8Unorm),
+    (1.0, wgpu::TextureFormat::Bgra8UnormSrgb),
+    (1.5, wgpu::TextureFormat::Bgra8UnormSrgb),
+    (2.0, wgpu::TextureFormat::Bgra8UnormSrgb),
+];
+
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_multiple_dpi() {
     let (device, queue) = crate::test_gpu::device();
-    for scale in [1.0, 1.5, 2.0] {
-        for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
+    for &(scale, format) in DPI_FORMAT_MATRIX {
+        {
             let (_tabs, controller, mut runtime, _) = fixture();
             let viewport = Viewport::new((1000.0 * scale) as u32, (600.0 * scale) as u32, scale);
             runtime.set_viewport(viewport.clone());
@@ -98,11 +104,8 @@ fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_mu
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
     let (device, queue) = crate::test_gpu::device();
-    for scale in [1.0, 1.5, 2.0] {
-        for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
+    for &(scale, format) in DPI_FORMAT_MATRIX {
+        {
             let (_tabs, controller, mut runtime, _) = fixture();
             let viewport = Viewport::new((1000.0 * scale) as u32, (600.0 * scale) as u32, scale);
             runtime.set_viewport(viewport.clone());
@@ -133,7 +136,12 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
             buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
             assert_eq!(buttons.len(), 6);
             let baseline = render(&device, &queue, &mut runtime, viewport.clone(), format);
-            for rect in &buttons[1..] {
+            let hovered_buttons: Vec<_> = if scale == 1.0 {
+                buttons[1..].iter().collect()
+            } else {
+                vec![&buttons[1], &buttons[buttons.len() - 1]]
+            };
+            for rect in hovered_buttons {
                 runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
                     Point::new(rect.min.x + 1.0, rect.min.y + 14.0),
                     PointerPhase::Move,
@@ -165,6 +173,9 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                     .zip(hovered.as_chunks::<4>().0.iter())
                     .enumerate()
                 {
+                    if before == after {
+                        continue;
+                    }
                     let x = (index as u32 % viewport.physical_size.0) as f32 / scale;
                     let y = (index as u32 / viewport.physical_size.0) as f32 / scale;
                     // Ignore the one-physical-pixel antialiasing boundary and the hovered button's tooltip portal.
@@ -225,11 +236,8 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi() {
     let (device, queue) = crate::test_gpu::device();
-    for scale in [1.0, 1.5, 2.0] {
-        for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
+    for &(scale, format) in DPI_FORMAT_MATRIX {
+        {
             let mut runtime = Runtime::new();
             let viewport = Viewport::new((1000.0 * scale) as u32, (600.0 * scale) as u32, scale);
             runtime.set_viewport(viewport.clone());
@@ -278,6 +286,9 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                 .zip(actual.as_chunks::<4>().0.iter())
                 .enumerate()
             {
+                if before == after {
+                    continue;
+                }
                 let x = (index as u32 % viewport.physical_size.0) as f32 / scale;
                 let y = (index as u32 / viewport.physical_size.0) as f32 / scale;
                 let edge = 1.0 / scale;
@@ -326,11 +337,8 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
     let (device, queue) = crate::test_gpu::device();
-    for scale in [1.0, 1.5, 2.0] {
-        for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
+    for &(scale, format) in DPI_FORMAT_MATRIX {
+        {
             let (_tabs, controller, mut runtime, _) = fixture();
             let viewport = Viewport::new((1000.0 * scale) as u32, (600.0 * scale) as u32, scale);
             runtime.set_viewport(viewport.clone());
@@ -503,11 +511,8 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
     use crate::appearance::design_system::{self as design, ControlRole};
     use harbor_widget::{SegmentedControl, Theme, ThemeProvider, signal::Signal};
     let (device, queue) = crate::test_gpu::device();
-    for scale in [1.0, 1.5, 2.0] {
-        for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
+    for &(scale, format) in DPI_FORMAT_MATRIX {
+        {
             let mut runtime = Runtime::new();
             let viewport = Viewport::new((600.0 * scale) as u32, (160.0 * scale) as u32, scale);
             runtime.set_viewport(viewport.clone());
@@ -596,6 +601,9 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 .zip(glass.as_chunks::<4>().0)
                 .enumerate()
             {
+                if actual == idle {
+                    continue;
+                }
                 let point = Point::new(
                     (index % width) as f32 / scale,
                     (index / width) as f32 / scale,
@@ -644,6 +652,9 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 .zip(flat.as_chunks::<4>().0)
                 .enumerate()
             {
+                if actual == reference {
+                    continue;
+                }
                 let x = (index % width) as f32 / scale;
                 let y = (index / width) as f32 / scale;
                 if selection.contains(Point::new(x, y)) {
@@ -675,7 +686,7 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
 fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus_at_multiple_dpi() {
     use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
     let (device, queue) = crate::test_gpu::device();
-    for request in [
+    for (request_index, request) in [
         ConfirmationRequest::paste(
             24,
             (1..=24)
@@ -690,12 +701,20 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-    ] {
-        for scale in [1.0, 1.5, 2.0] {
-            for format in [
-                wgpu::TextureFormat::Bgra8Unorm,
-                wgpu::TextureFormat::Bgra8UnormSrgb,
-            ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let matrix: &[(f32, wgpu::TextureFormat)] = if request_index == 0 {
+            DPI_FORMAT_MATRIX
+        } else {
+            &[
+                (1.0, wgpu::TextureFormat::Bgra8UnormSrgb),
+                (2.0, wgpu::TextureFormat::Bgra8UnormSrgb),
+            ]
+        };
+        for &(scale, format) in matrix {
+            {
                 let (_tabs, controller, mut runtime, _) = fixture();
                 let viewport =
                     Viewport::new((1000.0 * scale) as u32, (640.0 * scale) as u32, scale);

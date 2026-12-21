@@ -8,7 +8,7 @@ use harbor_widget::{
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-fn main() {
+pub fn main() {
     // External providers remain Arc-backed, UI-local and 'static, not Send/Sync.
     let calls = Rc::new(Cell::new(0));
     let draw_calls = calls.clone();

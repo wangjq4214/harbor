@@ -6,7 +6,7 @@ use harbor_widget::{
     view,
 };
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let theme = Theme::default();
     theme.validate()?;
     let style: ControlStyle = theme.button.clone();

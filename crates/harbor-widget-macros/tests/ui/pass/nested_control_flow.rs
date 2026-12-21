@@ -5,7 +5,7 @@ use harbor_widget::widgets::column::Column;
 use harbor_widget::widgets::sized_box::SizedBox;
 use harbor_widget::{ComponentExt, view};
 
-fn main() {
+pub fn main() {
     let mut cx = BuildCx::stub();
     let existing = SizedBox::new(Size::new(3.0, 4.0)).unwrap().build(&mut cx);
     let sizes = [Size::new(5.0, 6.0), Size::new(7.0, 8.0)];

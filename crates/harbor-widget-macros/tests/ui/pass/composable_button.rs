@@ -1,7 +1,7 @@
 use harbor_widget::view::{BuildCx, Component};
 use harbor_widget::widgets::text_label::TextLabel;
 use harbor_widget::{Button, Column, IntoChildView, LucideIcon, view};
-fn main() {
+pub fn main() {
     let _ = Button::new();
     let _ = Button::text("Save");
     let _ = Button::icon(LucideIcon::Plus, "New");

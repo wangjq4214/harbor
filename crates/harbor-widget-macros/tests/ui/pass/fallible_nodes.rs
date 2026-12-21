@@ -7,7 +7,7 @@ use harbor_widget::{
     Children, ComponentExt, FlexOptions, Padding, Row, SizedBox, WithChildren, view,
 };
 
-fn main() {
+pub fn main() {
     let value: View = view! { SizedBox::width(440.0); };
     let _ = view! { Ok::<_, &str>(value); };
     let existing = TextLabel::new("existing")

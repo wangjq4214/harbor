@@ -31,13 +31,6 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      - name: Check out exact PR base
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: baseline
-          persist-credentials: false
-
       - name: Install stable Rust with llvm-tools
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,25 +46,69 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Compute coverage toolchain fingerprint
+        id: toolchain
+        run: |
+          $rustc = (& rustc --version) -join ' '
+          $cov = (& cargo llvm-cov --version) -join ' '
+          $bytes = [Text.Encoding]::UTF8.GetBytes("$rustc`n$cov")
+          $hash = ([Security.Cryptography.SHA256]::HashData($bytes) | ForEach-Object { $_.ToString('x2') }) -join ''
+          "key=$($hash.Substring(0, 16))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Exact match only (no restore-keys) so base coverage is never reused across SHAs or toolchains.
+      # Cross-PR base caches are published exclusively by trusted ci-cache-warmup.yml runs on main.
+      - name: Restore cached base coverage snapshot
+        id: base-cov-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/pr-coverage/base-cache.json
+          key: windows-pr-coverage-base-v1-${{ github.event.pull_request.base.sha }}-${{ steps.toolchain.outputs.key }}
+
+      - name: Check out exact PR base
+        if: steps.base-cov-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+
       - name: Cache instrumented coverage dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             candidate -> ../target/pr-coverage/build
-          key: windows-pr-coverage-v1
+          shared-key: windows-pr-coverage-v1
           cache-bin: false
           cache-on-failure: false
 
-      - name: Restore pinned ConPTY runtime for both revisions
+      - name: Restore pinned ConPTY runtime
         run: |
-          ./baseline/scripts/setup/fetch_conpty.ps1
+          if ('${{ steps.base-cov-cache.outputs.cache-hit }}' -ne 'true') {
+            ./baseline/scripts/setup/fetch_conpty.ps1
+          }
           ./candidate/scripts/setup/fetch_conpty.ps1
 
-      - name: Measure default workspace coverage for base and candidate
-        run: >-
-          python candidate/scripts/ci/coverage_report.py
-          --base baseline --candidate candidate --out target/pr-coverage
-          --event "$env:GITHUB_EVENT_PATH"
+      - name: Measure default workspace coverage for candidate (and base on cache miss)
+        run: |
+          $covArgs = @(
+            'candidate/scripts/ci/coverage_report.py',
+            '--candidate', 'candidate',
+            '--out', 'target/pr-coverage',
+            '--event', $env:GITHUB_EVENT_PATH,
+            '--base-cache', 'target/pr-coverage/base-cache.json'
+          )
+          if ('${{ steps.base-cov-cache.outputs.cache-hit }}' -ne 'true') {
+            $covArgs += @('--base', 'baseline', '--write-base-cache', 'target/pr-coverage/base-cache.json')
+          }
+          & python @covArgs
+          exit $LASTEXITCODE
+
+      - name: Save base coverage snapshot for this PR branch
+        if: success() && steps.base-cov-cache.outputs.cache-hit != 'true' && hashFiles('target/pr-coverage/base-cache.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: target/pr-coverage/base-cache.json
+          key: windows-pr-coverage-base-v1-${{ github.event.pull_request.base.sha }}-${{ steps.toolchain.outputs.key }}
 
       # Internal data handoff to a trusted workflow_run consumer, not a downloadable
       # report requirement. Raw stdout is never used as privileged Markdown/code.

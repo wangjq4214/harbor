@@ -113,6 +113,36 @@ widget-hot-reload = ["dep:hot-lib-reloader", "dep:harbor-dev-dylib", "harbor-wid
 [profile.dev.package."*"]
 debug = 0
 
+# Optimize runtime-heavy third-party crates used in GPU readback, parser
+# property tests, regex matching, and image encoding without slowing down
+# incremental rebuilds of workspace crates.
+[profile.dev.package.naga]
+opt-level = 2
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+
+[profile.dev.package.proptest]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+[profile.dev.package.regex-syntax]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 strip = true

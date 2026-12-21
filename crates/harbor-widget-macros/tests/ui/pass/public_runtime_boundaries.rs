@@ -19,7 +19,7 @@ impl PrimitiveLeaf for Leaf {
     }
 }
 
-fn main() {
+pub fn main() {
     let chord = KeyChord::new(Key::Character('A'), Modifiers::default());
     let _ = (chord.key(), chord.modifiers());
     let signal = Signal::new(1u32);

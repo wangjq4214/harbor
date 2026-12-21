@@ -39,6 +39,8 @@ fn ensure_server_binary() -> &'static PathBuf {
                 "build",
                 "--locked",
                 "-p",
+                "harbor",
+                "-p",
                 "harbor-server",
                 "--bin",
                 "harbor-server",

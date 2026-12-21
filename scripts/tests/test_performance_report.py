@@ -511,7 +511,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def test_performance_is_separate_from_required_quality(self):
         root = Path(__file__).resolve().parents[2]
         quality = (root / ".github/workflows/windows-quality-gates.yml").read_text(encoding="utf-8")
-        self.assertIn("needs: [quick, rust, package]", quality)
+        self.assertIn("needs: [quick, rust-lint-docs, rust-tests, rust-gpu-pty, package]", quality)
         measurement = (root / ".github/workflows/pr-performance.yml").read_text(encoding="utf-8")
         self.assertNotIn("pull-requests: write", measurement)
         self.assertNotIn("pull_request_target", measurement)

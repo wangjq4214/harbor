@@ -37,7 +37,7 @@ class QualityGateTests(unittest.TestCase):
 
     def test_only_all_success_combinations_pass(self):
         for results in itertools.product(
-                ("success", "failure", "cancelled", "skipped"), repeat=3):
+                ("success", "failure", "cancelled", "skipped"), repeat=len(gate.REQUIRED_JOBS)):
             with self.subTest(results=results):
                 raw = payload(**{job: {"result": result}
                                 for job, result in zip(gate.REQUIRED_JOBS, results)})
@@ -59,8 +59,8 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(gate.evaluate("{}")[0])
 
     def test_extra_success_cannot_mask_a_required_failure(self):
-        passed, _ = gate.evaluate(payload(rust={"result": "failure"},
-                                          unrelated={"result": "success"}))
+        passed, _ = gate.evaluate(payload(**{"rust-tests": {"result": "failure"},
+                                             "unrelated": {"result": "success"}}))
         self.assertFalse(passed)
 
     def test_invalid_json_or_top_level_shape_returns_failure(self):
