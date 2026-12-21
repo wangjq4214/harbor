@@ -631,15 +631,14 @@ impl SearchJob {
                     if let Some(previous) = state.units.last()
                         && (previous.range.end().line != fragment.line()
                             || previous.range.end().offset != fragment.atom_start())
-                    {
-                        if let Some(stop) = flush_regex_line(
+                        && let Some(stop) = flush_regex_line(
                             state,
                             &mut self.results.ranges,
                             &mut self.work,
                             &mut cancelled,
-                        ) {
-                            return self.stop(stop);
-                        }
+                        )
+                    {
+                        return self.stop(stop);
                     }
                     for (i, unit) in fragment.units().iter().enumerate() {
                         if cancelled() {
@@ -672,19 +671,7 @@ impl SearchJob {
                     if matches!(
                         fragment.end(),
                         FragmentEnd::HardBreak | FragmentEnd::RetainedEnd
-                    ) {
-                        if let Some(stop) = flush_regex_line(
-                            state,
-                            &mut self.results.ranges,
-                            &mut self.work,
-                            &mut cancelled,
-                        ) {
-                            return self.stop(stop);
-                        }
-                    }
-                }
-                if finished {
-                    if let Some(stop) = flush_regex_line(
+                    ) && let Some(stop) = flush_regex_line(
                         state,
                         &mut self.results.ranges,
                         &mut self.work,
@@ -692,6 +679,16 @@ impl SearchJob {
                     ) {
                         return self.stop(stop);
                     }
+                }
+                if finished
+                    && let Some(stop) = flush_regex_line(
+                        state,
+                        &mut self.results.ranges,
+                        &mut self.work,
+                        &mut cancelled,
+                    )
+                {
+                    return self.stop(stop);
                 }
             }
         }

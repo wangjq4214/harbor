@@ -74,15 +74,25 @@ other layouts.
 | `terminal.zoom-reset` | Ctrl+0 | Reset terminal font size back to the active `config.toml` `[font].size` baseline |
 | `terminal.clear-scrollback` | None | Clear primary scrollback history while keeping the live screen intact; alternate screen passes through |
 | `terminal.reset` | None | Perform a safe hard terminal state reset (`RIS`) without killing the running shell |
-| `terminal.search` | Ctrl+Shift+F | Open/refocus current-session search |
-| `terminal.search-next` | F3 | Next match, initially oldest, wrapping |
-| `terminal.search-previous` | Shift+F3 | Previous match, initially newest, wrapping |
+| `terminal.search` | Ctrl+Shift+F | Open/refocus session search |
+| `terminal.search-next` | F3 | Next match in current scope, wrapping across panes/tabs and auto-expanding collapsed tab groups |
+| `terminal.search-previous` | Shift+F3 | Previous match in current scope, wrapping across panes/tabs and auto-expanding collapsed tab groups |
+| `terminal.search-toggle-case-sensitive` | None globally | Toggle Unicode case-sensitive matching (`Aa`) in the open search bar |
+| `terminal.search-toggle-regex` | None globally | Toggle bounded linear-time single-line regex matching (`.*`) in the open search bar |
+| `terminal.search-cycle-scope` | None globally | Cycle search scope (`Current pane` → `Current tab` → `All tabs`) in the open search bar |
 | `terminal.search-close` | None globally | Close/cancel search, restore terminal focus |
 | `shell.previous-prompt` | Ctrl+Shift+Up | Scroll primary buffer to previous tracked OSC 133 prompt; alternate screen passes through |
 | `shell.next-prompt` | Ctrl+Shift+Down | Scroll primary buffer to next tracked OSC 133 prompt; alternate screen passes through |
 | `shell.copy-command-output` | Ctrl+Shift+O | Select and copy unwrapped output of the navigated or latest OSC 133 command; alternate screen passes through |
 
 Search commands consume their shortcuts even if no search or match is available; unbind them to allow those keys through. Escape in the query field closes search (or first cancels IME composition); Enter/Shift+Enter navigate. There is **no global Escape binding**.
+
+All search-bar controls are icon-only buttons with tooltips reflecting active state and current scope:
+
+- **Match case (`Aa`, default on):** toggles Unicode case-folding for literal and regex matching.
+- **Regular expression (`.*`, default off):** compiles patterns with bounded NFA/DFA size limits (linear-time, no backtracking/ReDoS) over a single logical line (soft wraps join across pages; hard breaks reset the matcher). Zero-width matches never emit empty ranges. Invalid syntax reports `Invalid regex` and oversized patterns report `Regex too large`, clearing highlights while keeping the query editable.
+- **Scope cycle (`Current pane` → `Current tab` → `All tabs`, default `Current pane`):** orders matches deterministically by tab-rail order → pane layout order → row/column order and caps total matches at `1024` across scoped panes (`partial/limited`). Oversized single logical lines exceeding the `64 KiB` scan buffer cap also report `partial/limited`. Stepping across a pane or tab boundary switches focus, scrolls to the revalidated match, auto-expands any collapsed tab group containing the target tab, and keeps the search bar open. Visible matching panes in the active tab display highlights simultaneously.
+- **Cooperative status:** queries remain capped at `128` UTF-8 bytes and advance cooperatively on server/host ticks; searches running longer than `200 ms` show `Searching…`. Opening search from a closed state resets `Aa`, `.*`, and scope to defaults (`case_sensitive = true`, `regex = false`, `scope = Current pane`).
 
 ### Attention and status notifications
 

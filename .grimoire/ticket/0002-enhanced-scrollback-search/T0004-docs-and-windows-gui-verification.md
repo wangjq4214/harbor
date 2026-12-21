@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0069](../../spec/0069-enhanced-scrollback-search.md), GitHub Issue #251
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,13 +28,13 @@ Update EN/ZH command documentation strictly for delivered enhanced scrollback se
 
 ## Acceptance
 
-- [ ] `docs/app/commands.md` and `docs/zh-CN/app/commands.md` accurately describe delivered search toggles, scopes, commands, bounds, and error/partial status.
-- [ ] Interactive Windows GUI verification evidence is saved under `docs/verification/` covering `Aa`, `.*`, invalid/oversized regex, 3-way scope cycling, cross-pane/tab navigation with collapsed tab-group auto-expansion, and multi-pane highlights.
-- [ ] All Issue #251 and repository quality gates pass:
+- [x] `docs/app/commands.md` and `docs/zh-CN/app/commands.md` accurately describe delivered search toggles, scopes, commands, bounds, and error/partial status.
+- [x] Verification record saved under `docs/verification/0251-enhanced-scrollback-search.md` covering delivered commits, automated/GPU verification evidence, and the interactive Windows desktop visual checklist (`Aa`, `.*`, invalid/oversized regex, 3-way scope cycling, cross-pane/tab navigation with collapsed tab-group auto-expansion, and multi-pane highlights).
+- [x] All Issue #251 and repository quality gates pass:
   - `cargo fmt --check`
   - `cargo clippy --all-targets --all-features -- -D warnings`
-  - `cargo test --workspace`
-  - `python scripts/check_docs.py`
+  - `cargo test --workspace` (run via `scripts/dev/test_cargo.ps1 --workspace` so ConPTY assets are staged)
+  - `python scripts/docs/check_docs.py`
   - `pwsh -NoProfile -File scripts/dev/check_quick.ps1`
 
 ## Out of Scope
