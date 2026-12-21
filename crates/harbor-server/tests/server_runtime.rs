@@ -33,30 +33,34 @@ fn snapshot_text(proj: &harbor_terminal::TerminalProjection) -> String {
 }
 
 fn send_line(writer: &mut PipeWriter, session_id: SessionIdDto, line: &str) {
-    for ch in line.chars() {
+    let send_key = |writer: &mut PipeWriter, key: TerminalKey| {
         write_message(
             writer,
             &ClientMessage::TerminalInput {
                 session_id,
                 event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
-                    TerminalKey::Character(ch),
+                    key,
                     TerminalModifiers::default(),
                 )),
             },
         )
-        .expect("send char");
+        .expect("send key down");
+        write_message(
+            writer,
+            &ClientMessage::TerminalInput {
+                session_id,
+                event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_up(
+                    key,
+                    TerminalModifiers::default(),
+                )),
+            },
+        )
+        .expect("send key up");
+    };
+    for ch in line.chars() {
+        send_key(writer, TerminalKey::Character(ch));
     }
-    write_message(
-        writer,
-        &ClientMessage::TerminalInput {
-            session_id,
-            event: TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
-                TerminalKey::Enter,
-                TerminalModifiers::default(),
-            )),
-        },
-    )
-    .expect("send enter");
+    send_key(writer, TerminalKey::Enter);
 }
 
 fn spawn_reader(mut reader: PipeReader) -> std::sync::mpsc::Receiver<ServerMessage> {
