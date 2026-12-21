@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
     CommandStatusDto, ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto,
-    RailItemDto, ServerMessage, SessionIdDto, TabIdDto,
+    ProgramStatusKindDto, ProgressStateDto, RailItemDto, ServerMessage, SessionIdDto, TabIdDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::{
     ClipboardDelivery, Terminal, TerminalSize, TerminalUpdate, WorkingDirectoryMetadata,
     literal_search::LiteralSearch,
 };
+
+use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
 mod project_launch;
@@ -92,6 +94,9 @@ struct ServerSession {
     shell_fallback: String,
     working_directory: Option<WorkingDirectoryMetadata>,
     command_status: Option<CommandStatusDto>,
+    progress: ProgressStateDto,
+    program_status: Option<ProgramStatusKindDto>,
+    needs_attention: bool,
     unread: bool,
     size: TerminalSize,
     next_update_id: u64,
@@ -99,11 +104,20 @@ struct ServerSession {
     synced_images: HashMap<u32, u64>,
 }
 
+/// OS tray notification queued by `ServerWorkspace` for `harbor-server`'s tray host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrayNotification {
+    pub session_id: SessionIdDto,
+    pub title: String,
+    pub body: String,
+}
+
 /// Outcome of draining PTY output and events for one session.
 pub struct DrainOutcome {
     pub terminal_update: Option<ServerMessage>,
     pub image_messages: Vec<ServerMessage>,
     pub host_effects: Vec<HostEffectDto>,
+    pub tray_notifications: Vec<TrayNotification>,
     pub topology_changed: bool,
     pub more_pending: bool,
 }
@@ -126,6 +140,7 @@ pub struct ServerWorkspace {
     backdrop_available: bool,
     search_gate: LiteralSearch,
     pending_quick_save: Option<crate::profile_save::SaveTransaction>,
+    notification_limiter: NotificationRateLimiter,
 }
 
 impl ServerWorkspace {
@@ -179,6 +194,7 @@ impl ServerWorkspace {
             backdrop_available: false,
             search_gate: LiteralSearch::default(),
             pending_quick_save: None,
+            notification_limiter: NotificationRateLimiter::default(),
         }
     }
 

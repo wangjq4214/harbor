@@ -229,6 +229,17 @@ impl ServerWorkspace {
         if session.command_status.take().is_some() {
             topology_changed = true;
         }
+        if session.progress != harbor_ipc::protocol::ProgressStateDto::Hidden {
+            session.progress = harbor_ipc::protocol::ProgressStateDto::Hidden;
+            topology_changed = true;
+        }
+        if session.program_status.take().is_some() {
+            topology_changed = true;
+        }
+        if session.needs_attention {
+            session.needs_attention = false;
+            topology_changed = true;
+        }
         if session.unread {
             session.unread = false;
             topology_changed = true;

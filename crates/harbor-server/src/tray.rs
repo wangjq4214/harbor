@@ -1,14 +1,17 @@
 //! Resident Windows system tray icon and context menu hosted by `harbor-server.exe`.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
+use harbor_ipc::protocol::SessionIdDto;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -22,9 +25,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::runtime::ServerControl;
+use crate::workspace::TrayNotification;
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 2;
+const WM_TRAY_NOTIFY: u32 = WM_APP + 3;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const TRAY_ICON_ID: u32 = 1;
 
 pub const IDM_OPEN_FOCUS: u32 = 1001;
@@ -104,12 +110,29 @@ fn build_notify_icon_data(hwnd: HWND, icon: HICON, portable: bool) -> NOTIFYICON
     nid
 }
 
+fn copy_utf16_truncated(dst: &mut [u16], text: &str) {
+    let limit = dst.len().saturating_sub(1);
+    let mut len = 0;
+    for unit in text.encode_utf16() {
+        if len >= limit {
+            break;
+        }
+        dst[len] = unit;
+        len += 1;
+    }
+    if len < dst.len() {
+        dst[len] = 0;
+    }
+}
+
 struct TrayWindowState {
     control_tx: mpsc::Sender<ServerControl>,
     taskbar_created_msg: u32,
     icon: HICON,
     portable: bool,
     icon_registered: bool,
+    notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
+    last_notified_session: Option<SessionIdDto>,
 }
 
 impl TrayWindowState {
@@ -120,6 +143,32 @@ impl TrayWindowState {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             self.icon_registered = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+        }
+    }
+
+    fn show_pending_notifications(&mut self, hwnd: HWND) {
+        let pending = {
+            let mut guard = self
+                .notifications
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.drain(..).collect::<Vec<_>>()
+        };
+        if pending.is_empty() || !self.icon_registered {
+            return;
+        }
+        // Windows displays one balloon at a time; present the latest in the batch and remember its session.
+        if let Some(notif) = pending.into_iter().last() {
+            let mut nid = build_notify_icon_data(hwnd, self.icon, self.portable);
+            nid.uFlags |= NIF_INFO;
+            nid.dwInfoFlags = NIIF_INFO;
+            copy_utf16_truncated(&mut nid.szInfoTitle, &notif.title);
+            copy_utf16_truncated(&mut nid.szInfo, &notif.body);
+            self.last_notified_session = Some(notif.session_id);
+            // SAFETY: `nid` is fully initialized with valid `hwnd`, `cbSize`, and NUL-terminated UTF-16 buffers.
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
         }
     }
 
@@ -244,8 +293,21 @@ unsafe extern "system" fn tray_wnd_proc(
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         state.show_context_menu(hwnd);
                     }
+                    NIN_BALLOONUSERCLICK => {
+                        if let Some(session_id) = state.last_notified_session.take() {
+                            let _ = state
+                                .control_tx
+                                .send(ServerControl::TrayFocusSession(session_id));
+                        } else {
+                            state.dispatch(TrayAction::OpenOrFocus);
+                        }
+                    }
                     _ => {}
                 }
+                return LRESULT(0);
+            }
+            WM_TRAY_NOTIFY => {
+                state.show_pending_notifications(hwnd);
                 return LRESULT(0);
             }
             WM_TRAY_SHUTDOWN => {
@@ -273,6 +335,7 @@ unsafe extern "system" fn tray_wnd_proc(
 pub struct TrayHandle {
     hwnd_raw: isize,
     shutting_down: Arc<AtomicBool>,
+    notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
     join_handle: Option<JoinHandle<()>>,
 }
 
@@ -282,11 +345,19 @@ impl TrayHandle {
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<isize>>();
         let shutting_down = Arc::new(AtomicBool::new(false));
         let thread_shutting_down = Arc::clone(&shutting_down);
+        let notifications = Arc::new(Mutex::new(VecDeque::new()));
+        let thread_notifications = Arc::clone(&notifications);
 
         let join_handle = thread::Builder::new()
             .name("harbor-server-tray".into())
             .spawn(move || {
-                run_tray_thread(control_tx, portable, thread_shutting_down, ready_tx);
+                run_tray_thread(
+                    control_tx,
+                    portable,
+                    thread_shutting_down,
+                    thread_notifications,
+                    ready_tx,
+                );
             })?;
 
         let hwnd_raw = ready_rx
@@ -296,8 +367,31 @@ impl TrayHandle {
         Ok(Self {
             hwnd_raw,
             shutting_down,
+            notifications,
             join_handle: Some(join_handle),
         })
+    }
+
+    /// Queues a `Shell_NotifyIconW` (`NIF_INFO`) balloon notification for the tray thread.
+    pub fn show_notification(&self, notification: TrayNotification) {
+        if self.shutting_down.load(Ordering::Acquire) || self.hwnd_raw == 0 {
+            return;
+        }
+        {
+            let mut guard = self
+                .notifications
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if guard.len() >= 16 {
+                guard.pop_front();
+            }
+            guard.push_back(notification);
+        }
+        let hwnd = HWND(self.hwnd_raw as *mut c_void);
+        // SAFETY: Posting `WM_TRAY_NOTIFY` wakes the tray thread to call `Shell_NotifyIconW(NIM_MODIFY, ...)`.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_TRAY_NOTIFY, WPARAM(0), LPARAM(0));
+        }
     }
 
     /// Removes the tray icon (`NIM_DELETE`), closes the hidden window, and joins the thread.
@@ -325,6 +419,7 @@ fn run_tray_thread(
     control_tx: mpsc::Sender<ServerControl>,
     portable: bool,
     shutting_down: Arc<AtomicBool>,
+    notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
     ready_tx: mpsc::Sender<anyhow::Result<isize>>,
 ) {
     #[repr(C)]
@@ -390,6 +485,8 @@ fn run_tray_thread(
         icon,
         portable,
         icon_registered: false,
+        notifications,
+        last_notified_session: None,
     });
     let state_ptr = (&mut *state) as *mut TrayWindowState;
 

@@ -40,6 +40,8 @@ pub(crate) struct ActiveSession {
     startup_retry_deadline: Option<Instant>,
     backdrop_controller: BackdropControllerHandle,
     last_reconciled_appearance: Option<ResolvedAppearance>,
+    #[cfg(windows)]
+    taskbar: crate::taskbar::TaskbarProgress,
     #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
     hmr_root_inputs: Rc<RefCell<Option<MainWindowRootInputs>>>,
     main_host: WinitWindowHost,
@@ -178,6 +180,26 @@ impl ActiveSession {
         event_loop.exiting()
     }
 
+    fn sync_taskbar_progress(&mut self) {
+        #[cfg(windows)]
+        if let Some(hwnd) = crate::chrome::win32_hwnd(self.main_host.window()) {
+            let state = self.remote.active_progress_state();
+            self.taskbar.sync(
+                windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+                state,
+            );
+        }
+    }
+
+    fn clear_taskbar_progress(&mut self) {
+        #[cfg(windows)]
+        if let Some(hwnd) = crate::chrome::win32_hwnd(self.main_host.window()) {
+            self.taskbar.clear(windows::Win32::Foundation::HWND(
+                hwnd as *mut std::ffi::c_void,
+            ));
+        }
+    }
+
     fn sync_appearance(&mut self) {
         let resolved = self.remote.workspace_ui.resolved_appearance();
         let effective_backdrop = self
@@ -251,6 +273,7 @@ impl ActiveSession {
                     self.remote
                         .apply_server_message(*msg, &mut self.main_host, event_loop),
                 );
+                self.sync_taskbar_progress();
                 if self.reconcile_appearance_if_changed() {
                     merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
@@ -339,6 +362,7 @@ impl ActiveSession {
 
         if matches!(&event, WindowEvent::CloseRequested) {
             tracing::info!("close requested; detaching from harbor-server");
+            self.clear_taskbar_progress();
             self.remote.detach_and_close();
             event_loop.exit();
             return;
@@ -370,6 +394,7 @@ impl ActiveSession {
         }
         if let Some(focused) = focus_changed {
             self.remote.workspace_ui.set_window_active(focused);
+            self.remote.set_window_focused(focused);
             self.sync_appearance();
             merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
@@ -570,11 +595,14 @@ impl Shell {
             startup_retry_deadline: None,
             backdrop_controller,
             last_reconciled_appearance: None,
+            #[cfg(windows)]
+            taskbar: crate::taskbar::TaskbarProgress::new(),
             #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
             hmr_root_inputs,
             main_host,
         };
         session.sync_appearance();
+        session.sync_taskbar_progress();
 
         let mut wait = None;
         let focus = session.remote.workspace_ui.terminal_focus();

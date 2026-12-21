@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use anyhow::{Result, anyhow};
 use harbor_ipc::protocol::{
     CommandStatusDto, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    PaneNodeDto, RailItemDto, SessionIdDto, SplitAxisDto, SplitBranchDto, TabActionDto,
-    TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    PaneNodeDto, ProgramStatusKindDto, ProgressStateDto, RailItemDto, SessionIdDto, SplitAxisDto,
+    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
@@ -237,12 +237,133 @@ impl ServerWorkspace {
 
     fn clear_tab_unread(&mut self, tab_id: TabIdDto) {
         if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+            let focused_pane = tab.focused_pane;
             for pane in &tab.panes {
                 if let Some(session) = self.sessions.get_mut(&pane.session_id) {
                     session.unread = false;
+                    if pane.id == focused_pane {
+                        session.needs_attention = false;
+                    }
                 }
             }
         }
+    }
+
+    pub fn clear_active_pane_attention(&mut self) -> bool {
+        let Some(sid) = self.active_session_id() else {
+            return false;
+        };
+        if let Some(session) = self.sessions.get_mut(&sid)
+            && session.needs_attention
+        {
+            session.needs_attention = false;
+            return true;
+        }
+        false
+    }
+
+    /// Focuses the pane owning `session_id`, expanding a collapsed group if needed,
+    /// and clears its `unread` and `needs_attention` flags.
+    pub fn focus_session(&mut self, session_id: SessionIdDto) -> bool {
+        let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
+        else {
+            return false;
+        };
+        let (tab_id, group_id, pane_id, tab_changed) = {
+            let tab = &mut self.tabs[tab_idx];
+            let Some(pane) = tab.panes.iter().find(|p| p.session_id == session_id) else {
+                return false;
+            };
+            let mut changed = self.active_tab != Some(tab.id) || tab.focused_pane != pane.id;
+            if let Some(max_pane) = tab.maximized_pane
+                && max_pane != pane.id
+            {
+                tab.maximized_pane = None;
+                changed = true;
+            }
+            tab.focused_pane = pane.id;
+            (tab.id, tab.group_id, pane.id, changed)
+        };
+        let mut expanded_persistent = false;
+        let mut topology_changed = tab_changed;
+        if let Some(gid) = group_id
+            && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+            && group.collapsed
+        {
+            group.collapsed = false;
+            expanded_persistent = group.persistent;
+            topology_changed = true;
+        }
+        self.active_tab = Some(tab_id);
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+            for pane in &tab.panes {
+                if let Some(session) = self.sessions.get_mut(&pane.session_id) {
+                    if session.unread {
+                        session.unread = false;
+                        topology_changed = true;
+                    }
+                    if pane.id == pane_id && session.needs_attention {
+                        session.needs_attention = false;
+                        topology_changed = true;
+                    }
+                }
+            }
+        }
+        if expanded_persistent {
+            self.sync_persisted_groups();
+        }
+        topology_changed
+    }
+
+    /// Cycles focus to the next pending-attention pane in tab-rail + pre-order pane order,
+    /// auto-expanding collapsed groups and clearing that pane's attention flag.
+    pub fn next_attention_pane(&mut self) -> bool {
+        fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+            match node {
+                PaneNodeDto::Leaf {
+                    pane_id,
+                    session_id,
+                } => out.push((*pane_id, *session_id)),
+                PaneNodeDto::Split { first, second, .. } => {
+                    collect_preorder(first, out);
+                    collect_preorder(second, out);
+                }
+            }
+        }
+
+        let mut ordered = Vec::new();
+        for tab in &self.tabs {
+            let mut leaves = Vec::new();
+            collect_preorder(&tab.tree, &mut leaves);
+            for (pane_id, session_id) in leaves {
+                ordered.push((tab.id, pane_id, session_id));
+            }
+        }
+        if ordered.is_empty() {
+            return false;
+        }
+
+        let current_idx = self.active_tab.and_then(|active_tab| {
+            let focused_pane = self
+                .tabs
+                .iter()
+                .find(|t| t.id == active_tab)
+                .map(|t| t.focused_pane)?;
+            ordered
+                .iter()
+                .position(|&(tid, pid, _)| tid == active_tab && pid == focused_pane)
+        });
+        let start = current_idx.map_or(0, |idx| (idx + 1) % ordered.len());
+        let target = (0..ordered.len())
+            .map(|offset| ordered[(start + offset) % ordered.len()])
+            .find(|&(_, _, sid)| self.sessions.get(&sid).is_some_and(|s| s.needs_attention));
+        let Some((_, _, target_session)) = target else {
+            return false;
+        };
+        self.focus_session(target_session)
     }
 
     pub fn execute_tab_action(
@@ -624,6 +745,10 @@ impl ServerWorkspace {
                     cur - 1
                 };
                 tab.focused_pane = tab.panes[next].id;
+                let sid = tab.panes[next].session_id;
+                if let Some(session) = self.sessions.get_mut(&sid) {
+                    session.needs_attention = false;
+                }
                 Ok((true, false))
             }
             PaneActionDto::Maximize => {
@@ -656,6 +781,11 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 }
                 tab.focused_pane = next_pane;
+                if let Some(sid) = tab.focused_session_id()
+                    && let Some(session) = self.sessions.get_mut(&sid)
+                {
+                    session.needs_attention = false;
+                }
                 Ok((true, false))
             }
             PaneActionDto::ResizeDirection(dir) => {
@@ -701,6 +831,11 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 }
                 tab.focused_pane = pane_id;
+                if let Some(sid) = tab.focused_session_id()
+                    && let Some(session) = self.sessions.get_mut(&sid)
+                {
+                    session.needs_attention = false;
+                }
                 Ok((true, false))
             }
         }
@@ -714,6 +849,7 @@ impl ServerWorkspace {
         else {
             return (false, self.tabs.is_empty());
         };
+        self.notification_limiter.remove_session(session_id);
         if let Some(mut session) = self.sessions.remove(&session_id) {
             session.retire();
         }
@@ -775,6 +911,20 @@ impl ServerWorkspace {
                         .map(CommandStatusDto::from)
                         .or(s.command_status)
                 });
+                let progress = focused_session
+                    .map(|s| s.progress)
+                    .unwrap_or(ProgressStateDto::Hidden);
+                let mut program_status = None;
+                let mut needs_attention = false;
+                for pane in &tab.panes {
+                    if let Some(session) = self.sessions.get(&pane.session_id) {
+                        program_status = ProgramStatusKindDto::merge_active(
+                            program_status,
+                            session.program_status,
+                        );
+                        needs_attention |= session.needs_attention;
+                    }
+                }
                 let unread = tab
                     .panes
                     .iter()
@@ -787,6 +937,9 @@ impl ServerWorkspace {
                     maximized_pane: tab.maximized_pane,
                     unread,
                     command_status,
+                    progress,
+                    program_status,
+                    needs_attention,
                     broadcast_input: tab.broadcast_input,
                     tree: tab.tree.clone(),
                 }

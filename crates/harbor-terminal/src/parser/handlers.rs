@@ -300,6 +300,12 @@ impl VtHandler for ScreenHandler<'_> {
                     .push(TerminalOutputEvent::WorkingDirectoryReset);
                 self.output_events
                     .push(TerminalOutputEvent::ShellIntegrationReset);
+                self.output_events
+                    .push(TerminalOutputEvent::ProgressChanged(
+                        crate::ProgressState::Hidden,
+                    ));
+                self.output_events
+                    .push(TerminalOutputEvent::ProgramStatusReset);
             }
             b'D' => {
                 self.screen.index();
@@ -422,6 +428,20 @@ impl VtHandler for ScreenHandler<'_> {
                 self.screen.reset_shell_integration();
                 self.output_events
                     .push(TerminalOutputEvent::ShellIntegrationReset);
+            }
+            Action::Progress(progress) => {
+                self.screen.set_progress_state(progress);
+                self.output_events
+                    .push(TerminalOutputEvent::ProgressChanged(progress));
+            }
+            Action::Notification(notification) => {
+                self.output_events
+                    .push(TerminalOutputEvent::Notification(notification));
+            }
+            Action::ProgramStatus(status) => {
+                self.screen.set_program_status(Some(status.clone()));
+                self.output_events
+                    .push(TerminalOutputEvent::ProgramStatusChanged(status));
             }
             Action::Project(project) => self
                 .output_events

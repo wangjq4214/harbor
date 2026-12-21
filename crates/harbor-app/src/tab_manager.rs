@@ -3,11 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
-pub use harbor_terminal::CommandStatus;
 use harbor_terminal::{
     ClipboardDelivery, ClipboardWrite, ShellIntegrationMarker, Terminal, TerminalOutputEvent,
     TerminalSize, WorkingDirectoryMetadata,
 };
+pub use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_widget::scene::primitive::ExternalDrawId;
 
 use crate::terminal_view::TerminalWidgetBridge;
@@ -212,7 +212,12 @@ impl TerminalSession {
                 self.shell_integration = Some(marker);
             }
             TerminalOutputEvent::ShellIntegrationReset => self.shell_integration = None,
-            TerminalOutputEvent::ClipboardWrite(_) | TerminalOutputEvent::Project(_) => {}
+            TerminalOutputEvent::ClipboardWrite(_)
+            | TerminalOutputEvent::ProgressChanged(_)
+            | TerminalOutputEvent::Notification(_)
+            | TerminalOutputEvent::ProgramStatusChanged(_)
+            | TerminalOutputEvent::ProgramStatusReset
+            | TerminalOutputEvent::Project(_) => {}
         }
     }
 }
@@ -227,6 +232,9 @@ pub struct TabSnapshot {
     pub working_directory: Option<WorkingDirectoryMetadata>,
     pub shell_integration: Option<ShellIntegrationMarker>,
     pub command_status: Option<CommandStatus>,
+    pub progress: ProgressState,
+    pub program_status: Option<ProgramStatusKind>,
+    pub needs_attention: bool,
     pub unread: bool,
     pub draw_id: ExternalDrawId,
     pub active: bool,
@@ -612,6 +620,9 @@ impl TabManager {
                     working_directory: tab.working_directory.clone(),
                     shell_integration: tab.shell_integration,
                     command_status: tab.command_status,
+                    progress: ProgressState::Hidden,
+                    program_status: None,
+                    needs_attention: false,
                     unread: workspace.panes.iter().any(|pane| {
                         self.sessions
                             .iter()

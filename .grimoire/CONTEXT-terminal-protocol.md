@@ -69,3 +69,11 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Alternate-Screen Buffer Isolation
   - references Local IPC Transport
   - references Application Keybindings
+
+### Agent & Long-Task Status Protocols
+- **Definition:** Bounded, untrusted terminal metadata protocols for long-running tasks and parallel AI coding agents: **OSC 9;4** progress (`0` hidden, `1` normal, `2` error, `3` indeterminate, `4` paused; optional `0..=100` percentage) driving `tab_rail` indicators and active-pane Windows taskbar `ITaskbarList3` progress; **OSC 9** (`9;<message>`, excluding `9;4;...`) and **OSC 777** (`777;notify;<title>;<body>`, coexisting with `777;harbor;...` project events) terminal notifications subject to bounded payload validation and rate limiting, delivered via `NotificationCard` when the window is foreground and the pane is focused or via `System Tray Host` (`Shell_NotifyIconW` / `NIF_INFO`) otherwise; and strict-allowlist **OSC 7501** program status (`running` | `waiting_input` | `idle` | `error` with optional message) taking precedence over `OSC 133` on `tab_rail` with `idle`/`RIS`/exit fallback and severity rollup (`waiting_input` > `error` > `running` > `idle`), synchronized over `harbor-ipc` (`PROTOCOL_VERSION` 12) ([ADR 0127](./adr/0127-agent-progress-status-notifications-and-attention-navigation.md)).
+- **Relationships:**
+  - references Shell Integration Workflows
+  - references Local IPC Transport
+  - references System Tray Host
+  - references Notification Presentation

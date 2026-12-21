@@ -21,10 +21,11 @@ use crate::protocol::{
     CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
     DirtyCellRunDto, GroupActionDto, GroupIdDto, HandshakeOutcome, HostEffectDto,
     ImagePlacementDescriptorDto, PaneActionDto, PaneDirectionDto, PaneGeometryDto, PaneIdDto,
-    PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProjectionCellsDto, QuickSaveDraftDto,
-    RailItemDto, RgbaImagePayload, ScrollActionDto, SearchStepDto, ServerHello, ServerMessage,
-    ServerStatusDto, SessionIdDto, SessionSnapshotDto, SplitAxisDto, SplitBranchDto, TabActionDto,
-    TabGroupDto, TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
+    PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProgramStatusKindDto, ProgressStateDto,
+    ProjectionCellsDto, QuickSaveDraftDto, RailItemDto, RgbaImagePayload, ScrollActionDto,
+    SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto, SessionSnapshotDto,
+    SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto,
+    TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
 
@@ -601,6 +602,21 @@ impl_enum_codec!(CommandStatusDto, "CommandStatusDto" {
     1 => Finished(Option<i32>),
 });
 
+impl_enum_codec!(ProgressStateDto, "ProgressStateDto" {
+    0 => Hidden,
+    1 => Normal(Option<u8>),
+    2 => Error(Option<u8>),
+    3 => Indeterminate,
+    4 => Paused(Option<u8>),
+});
+
+impl_enum_codec!(ProgramStatusKindDto, "ProgramStatusKindDto" {
+    0 => Running,
+    1 => WaitingInput,
+    2 => Idle,
+    3 => Error,
+});
+
 impl_struct_codec!(TabGroupDto {
     id: GroupIdDto,
     name: String,
@@ -622,6 +638,9 @@ impl_struct_codec!(TabSummaryDto {
     maximized_pane: Option<PaneIdDto>,
     unread: bool,
     command_status: Option<CommandStatusDto>,
+    progress: ProgressStateDto,
+    program_status: Option<ProgramStatusKindDto>,
+    needs_attention: bool,
     broadcast_input: bool,
     tree: PaneNodeDto,
 });
@@ -1067,6 +1086,8 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     25 => GroupAction(GroupActionDto),
     26 => ClearScrollback { session_id: SessionIdDto },
     27 => ResetTerminal { session_id: SessionIdDto },
+    28 => SetWindowFocused(bool),
+    29 => NextAttentionPane,
 });
 
 impl_enum_codec!(HostEffectDto, "HostEffectDto" {
@@ -1074,6 +1095,7 @@ impl_enum_codec!(HostEffectDto, "HostEffectDto" {
     1 => OpenHyperlink(String),
     2 => SetWindowTitle(String),
     3 => Notice { is_error: bool, message: String },
+    4 => TerminalNotification { title: Option<String>, body: String },
 });
 
 impl_enum_codec!(AppearanceMode, "AppearanceMode" {

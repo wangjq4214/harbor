@@ -212,6 +212,14 @@ impl RemoteSessionCoordinator {
         self.panes.active_window_title()
     }
 
+    pub(crate) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
+        self.panes.active_progress_state()
+    }
+
+    pub(crate) fn set_window_focused(&self, focused: bool) {
+        self.ipc.send(&ClientMessage::SetWindowFocused(focused));
+    }
+
     pub(crate) fn update_presentation(&self, host: &WinitWindowHost) -> bool {
         self.workspace_ui
             .tabs()
@@ -334,6 +342,10 @@ impl RemoteSessionCoordinator {
                         harbor_app::notifications::ConfigurationNoticeSource::Operation,
                         Some(message),
                     );
+                    merge_wait(&mut wait, host.request_frame().wait);
+                }
+                HostEffectDto::TerminalNotification { title, body } => {
+                    self.workspace_ui.publish_terminal_notification(title, body);
                     merge_wait(&mut wait, host.request_frame().wait);
                 }
             },
@@ -713,6 +725,9 @@ mod tests {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
+                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                program_status: None,
+                needs_attention: false,
                 broadcast_input: false,
                 tree,
             }

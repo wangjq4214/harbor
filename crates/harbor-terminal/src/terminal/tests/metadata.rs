@@ -14,7 +14,7 @@ fn osc_titles_enforce_utf8_control_and_scalar_limits() {
         terminal.put_bytes(format!("\x1b]2;bad{control}value\x07").as_bytes());
     }
     terminal.put_bytes(b"\x1b]2;bad\xffvalue\x07");
-    terminal.put_bytes(b"\x1b]9;ignored\x07");
+    terminal.put_bytes(b"\x1b]999;ignored\x07");
 
     assert_eq!(
         terminal.drain_output_events(),
@@ -71,6 +71,8 @@ fn osc7_reset_and_invalid_sequence_semantics_match_contract() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
+            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgramStatusReset,
         ]
     );
 }
@@ -117,6 +119,8 @@ fn osc_empty_and_ris_reset_title_and_cwd_but_cancellation_and_decstr_do_not() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
+            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgramStatusReset,
         ]
     );
 }
@@ -209,6 +213,8 @@ fn osc133_reset_and_cancellation_semantics() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
+            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgramStatusReset,
         ]
     );
 

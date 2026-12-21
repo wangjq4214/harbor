@@ -55,6 +55,8 @@ fn empty_payloads_and_ris_keep_reset_order_across_terminators() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
+            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgramStatusReset,
         ]
     );
     assert!(replies.is_empty());
@@ -110,4 +112,68 @@ fn invalid_and_oversized_payloads_are_ignored_without_swallowing_later_text() {
     assert!(events.is_empty(), "events: {events:?}");
     assert!(replies.is_empty());
     assert!(text.starts_with("OK"), "text: {text:?}");
+}
+
+#[test]
+fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
+    let mut parser = TerminalParser::default();
+    let mut screen = Screen::new(3, 80);
+    let stream = b"\x1b]9;4;1;45\x07\
+        \x1b]9;4;5;99\x07\
+        \x1b]9;Build complete\x1b\\\
+        \x1b]777;notify;Agent;Waiting; yes?\x07\
+        \x1b]777;harbor;project;start\x07\
+        \x1b]7501;waiting_input;Approve command\x1b\\\
+        \x1b]7501;unknown_state;ignored\x07";
+    assert_eq!(parser.put_bytes(&mut screen, stream).consumed, stream.len());
+    assert_eq!(
+        screen.progress_state(),
+        crate::ProgressState::Normal(Some(45))
+    );
+    assert_eq!(
+        screen.program_status(),
+        Some(&crate::ProgramStatus {
+            kind: crate::ProgramStatusKind::WaitingInput,
+            message: Some("Approve command".to_owned()),
+        })
+    );
+
+    let events = parser.drain_output_events();
+    assert_eq!(
+        events[0],
+        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Normal(Some(45)))
+    );
+    assert_eq!(
+        events[1],
+        TerminalOutputEvent::Notification(crate::TerminalNotification {
+            title: None,
+            body: "Build complete".to_owned(),
+        })
+    );
+    assert_eq!(
+        events[2],
+        TerminalOutputEvent::Notification(crate::TerminalNotification {
+            title: Some("Agent".to_owned()),
+            body: "Waiting; yes?".to_owned(),
+        })
+    );
+    assert!(matches!(events[3], TerminalOutputEvent::Project(_)));
+    assert_eq!(
+        events[4],
+        TerminalOutputEvent::ProgramStatusChanged(crate::ProgramStatus {
+            kind: crate::ProgramStatusKind::WaitingInput,
+            message: Some("Approve command".to_owned()),
+        })
+    );
+    assert_eq!(events.len(), 5);
+
+    // RIS clears retained progress and OSC 7501 program status.
+    parser.put_bytes(&mut screen, b"\x1bc");
+    assert_eq!(screen.progress_state(), crate::ProgressState::Hidden);
+    assert_eq!(screen.program_status(), None);
+    let reset_events = parser.drain_output_events();
+    assert!(reset_events.contains(&TerminalOutputEvent::ProgressChanged(
+        crate::ProgressState::Hidden
+    )));
+    assert!(reset_events.contains(&TerminalOutputEvent::ProgramStatusReset));
 }
