@@ -865,10 +865,8 @@ impl AtlasTexture {
     pub(super) fn write_rect(
         &self,
         queue: &wgpu::Queue,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        origin: [u32; 2],
+        size: [u32; 2],
         bytes_per_row: u32,
         data: &[u8],
     ) {
@@ -876,18 +874,22 @@ impl AtlasTexture {
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
+                origin: wgpu::Origin3d {
+                    x: origin[0],
+                    y: origin[1],
+                    z: 0,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             data,
             wgpu::TexelCopyBufferLayout {
                 bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(height),
+                rows_per_image: Some(size[1]),
                 offset: 0,
             },
             wgpu::Extent3d {
-                width,
-                height,
+                width: size[0],
+                height: size[1],
                 depth_or_array_layers: 1,
             },
         );

@@ -218,10 +218,8 @@ impl GpuGlyphAtlas {
         }
         self.inner.write_rect(
             queue,
-            0,
-            0,
-            side,
-            height,
+            [0, 0],
+            [side, height],
             side,
             &atlas.pixels()[..(height * side) as usize],
         );
@@ -253,10 +251,8 @@ impl GpuGlyphAtlas {
             }
             self.inner.write_rect(
                 queue,
-                glyph.atlas_x,
-                glyph.atlas_y,
-                glyph.width,
-                glyph.height,
+                [glyph.atlas_x, glyph.atlas_y],
+                [glyph.width, glyph.height],
                 glyph.width,
                 &tile_data,
             );

@@ -778,7 +778,7 @@ impl ColorGpu {
     fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
         let side = atlas.side();
         self.atlas
-            .write_rect(gpu.queue(), 0, 0, side, side, side * 4, &atlas.pixels);
+            .write_rect(gpu.queue(), [0, 0], [side, side], side * 4, &atlas.pixels);
     }
 
     fn upload_tile(
@@ -793,10 +793,8 @@ impl ColorGpu {
         };
         self.atlas.write_rect(
             gpu.queue(),
-            p.x,
-            p.y,
-            tile.bounds.width,
-            tile.bounds.height,
+            [p.x, p.y],
+            [tile.bounds.width, tile.bounds.height],
             tile.bounds.width * 4,
             &tile.rgba,
         );

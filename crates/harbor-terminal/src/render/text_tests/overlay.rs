@@ -327,15 +327,15 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
     let gpu_atlas = GpuGlyphAtlas::new(&device, &queue, &group_layout, &atlas);
     let pipeline = Text::create_pipeline(gpu.device(), gpu.format(), &group_layout);
     let actual = read_draw(&device, &queue, |p| {
-        cells.draw(p, &pipeline, &gpu_atlas.bind_group());
-        ime.draw(p, &pipeline, &gpu_atlas.bind_group());
+        cells.draw(p, &pipeline, gpu_atlas.bind_group());
+        ime.draw(p, &pipeline, gpu_atlas.bind_group());
     });
     let mut fresh_cells = CellOverlays::default();
     let mut fresh_ime = ImeOverlay::default();
     update(&mut fresh_cells, &mut fresh_ime, &atlas);
     let expected = read_draw(&device, &queue, |p| {
-        fresh_cells.draw(p, &pipeline, &gpu_atlas.bind_group());
-        fresh_ime.draw(p, &pipeline, &gpu_atlas.bind_group());
+        fresh_cells.draw(p, &pipeline, gpu_atlas.bind_group());
+        fresh_ime.draw(p, &pipeline, gpu_atlas.bind_group());
     });
     assert_pixels_equal(&actual, &expected, 1.0);
 }

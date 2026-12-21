@@ -69,10 +69,7 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
         previous_buffer = layer.vertex_buffer.clone();
         assert!(!layer.is_dirty());
         layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
-        assert_eq!(
-            layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()),
-            true
-        );
+        assert!(layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()));
         let now = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
         assert_eq!((now.atlas_x, now.atlas_y), (glyph.atlas_x, glyph.atlas_y));
         let (mut fresh, _) = text(gpu, &update.snapshot);

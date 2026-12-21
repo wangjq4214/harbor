@@ -364,8 +364,8 @@ impl ServerWorkspace {
             && self.search.scope == scope
             && self.search.ordered_sessions.contains(&session_id);
 
-        if step.is_some() && is_same_active {
-            return self.step_search(session_id, step.unwrap(), now);
+        if let Some(step) = step.filter(|_| is_same_active) {
+            return self.step_search(session_id, step, now);
         }
 
         self.search.cancel();
