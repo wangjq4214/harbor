@@ -801,7 +801,7 @@ impl Screen {
             self.active.cursor.clear_pending_wrap();
             self.active.normal.clear_scrollback();
             self.active.review_anchor = None;
-            if !self.active.is_alternate && !self.active.command_tracker.is_empty() {
+            if !self.active.is_alternate() && !self.active.command_tracker.is_empty() {
                 if let Ok(projection) = self.content_projection() {
                     self.active.command_tracker.prune_to_projection(&projection);
                 } else {
@@ -1364,17 +1364,19 @@ impl Screen {
 
         let rows = self.active.normal.rows();
         let cols = self.active.normal.cols();
-        if self.active.normal.history_limits() != self.history_limits {
-            self.active.normal =
-                NormalBuf::with_history_limits(rows, cols, self.history_limits).into();
+        if self.active.is_alternate() || self.active.normal.history_limits() != self.history_limits
+        {
+            self.active = BufferState::new(rows, cols, self.history_limits);
+            self.active
+                .anchor_mutations
+                .push(AnchorMutation::InvalidateAll);
         } else {
             self.active.normal.reset_all_retained();
+            self.active.cursor.reset(rows, cols);
+            self.active.pen_state.reset(cols);
+            self.active.hyperlinks.clear();
+            self.active.command_tracker.reset();
         }
-        self.active.is_alternate = false;
-        self.active.cursor.reset(rows, cols);
-        self.active.pen_state.reset(cols);
-        self.active.hyperlinks.clear();
-        self.active.command_tracker.reset();
         self.reset_agent_status();
         self.clear_graphics();
         self.mark_all_dirty();
@@ -1383,7 +1385,6 @@ impl Screen {
     pub fn soft_reset(&mut self) {
         let rows = self.active.normal.rows();
         let cols = self.active.normal.cols();
-        self.active.is_alternate = false;
         self.active.cursor.reset(rows, cols);
         self.active.pen_state.soft_reset();
     }
@@ -1427,7 +1428,7 @@ pub(in crate::screen) struct BufferState {
     pub(in crate::screen) cursor: Revisioned<CursorEngine>,
     pub(in crate::screen) pen_state: PenState,
     pub(in crate::screen) hyperlinks: HyperlinkRegistry,
-    pub(in crate::screen) is_alternate: bool,
+    is_alternate: bool,
     pub(in crate::screen) placements: PlacementModel,
 }
 
@@ -1472,6 +1473,10 @@ impl BufferState {
             is_alternate,
             placements: PlacementModel::default(),
         }
+    }
+
+    pub(in crate::screen) fn is_alternate(&self) -> bool {
+        self.is_alternate
     }
 
     pub(in crate::screen) fn rows(&self) -> usize {

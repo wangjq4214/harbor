@@ -246,7 +246,7 @@ impl Screen {
         self.next_placement_order = self.next_placement_order.wrapping_add(1).max(1);
         let cursor_row = self.cursor_y();
         let cursor_col = self.cursor_x();
-        let anchor = if self.active.is_alternate {
+        let anchor = if self.active.is_alternate() {
             PlacementAnchor::Alternate {
                 row: cursor_row,
                 col: cursor_col,
@@ -351,7 +351,7 @@ impl Screen {
     }
 
     pub(in crate::screen) fn prune_evicted_placements(&mut self) {
-        if !self.active.is_alternate
+        if !self.active.is_alternate()
             && self
                 .active
                 .placements

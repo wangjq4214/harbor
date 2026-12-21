@@ -14,7 +14,6 @@ use harbor_widget::{
 mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
-mod split_authentication;
 mod tab_groups;
 pub use palette::{
     PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState,
@@ -24,7 +23,6 @@ pub use quick_save::{
     ProjectReview, QuickSaveDraft, QuickSaveLifetime, QuickSaveState, QuickSaveSubmission,
 };
 pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState};
-pub use split_authentication::SplitAuthentication;
 use std::sync::{Arc, Mutex};
 pub use tab_groups::{
     GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,

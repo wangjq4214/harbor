@@ -122,7 +122,10 @@ fn map_query_error(err: QueryError) -> SearchStatusDto {
     }
 }
 
-fn empty_search_matches(session_id: SessionIdDto, status: SearchStatusDto) -> ServerMessage {
+pub(crate) fn empty_search_matches(
+    session_id: SessionIdDto,
+    status: SearchStatusDto,
+) -> ServerMessage {
     ServerMessage::SearchMatches {
         session_id,
         status,

@@ -17,7 +17,7 @@ impl Screen {
     }
 
     pub(crate) fn record_shell_integration_marker(&mut self, marker: ShellIntegrationMarker) {
-        if self.active.is_alternate {
+        if self.active.is_alternate() {
             return;
         }
         let cursor_pos = self.active.live_cursor_position();
@@ -33,7 +33,7 @@ impl Screen {
     }
 
     pub(crate) fn reset_shell_integration(&mut self) {
-        if self.active.is_alternate {
+        if self.active.is_alternate() {
             return;
         }
         self.active.command_tracker.reset();
@@ -58,7 +58,7 @@ impl Screen {
     }
 
     pub(crate) fn previous_prompt(&mut self) -> bool {
-        if self.active.is_alternate {
+        if self.active.is_alternate() {
             return false;
         }
         let Ok(projection) = self.content_projection() else {
@@ -77,7 +77,7 @@ impl Screen {
     }
 
     pub(crate) fn next_prompt(&mut self) -> bool {
-        if self.active.is_alternate {
+        if self.active.is_alternate() {
             return false;
         }
         let Ok(projection) = self.content_projection() else {
@@ -94,7 +94,7 @@ impl Screen {
         &self,
         selection: Option<SelectionBounds>,
     ) -> Option<(GenPos, GenPos)> {
-        if self.active.is_alternate {
+        if self.active.is_alternate() {
             return None;
         }
         let projection = self.content_projection().ok()?;

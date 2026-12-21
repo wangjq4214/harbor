@@ -403,9 +403,6 @@ fn render_popup_with_appearance(
         ActivePopupRef::QuickSave(save) => {
             crate::quick_save::render_with_appearance(cx, controller, save, generation, appearance)
         }
-        ActivePopupRef::SplitAuthentication(auth) => {
-            crate::split_authentication::render(cx, controller, auth, generation)
-        }
         ActivePopupRef::GroupContextMenu(menu) => {
             crate::group_popup::render_context_menu(cx, controller, menu, generation, appearance)
         }
@@ -450,15 +447,7 @@ fn command_outcome(
         AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
             ActionOutcome::PassThrough
         }
-        AppCommand::SearchNext
-        | AppCommand::SearchPrevious
-        | AppCommand::SearchToggleCaseSensitive
-        | AppCommand::SearchToggleRegex
-        | AppCommand::SearchCycleScope
-            if !search_open =>
-        {
-            ActionOutcome::PassThrough
-        }
+        cmd if cmd.requires_search_open() && !search_open => ActionOutcome::PassThrough,
         cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {
             ActionOutcome::PassThrough
         }

@@ -445,58 +445,6 @@ fn selection_copy_scroll_and_scrollbar_stay_with_hit_pane() {
 }
 
 #[test]
-#[allow(clippy::arc_with_non_send_sync)]
-fn unpublished_authentication_routes_to_reserved_session_across_source_changes() {
-    let mut f = Fixture::new(1.0);
-    let (target, draw) = f.tabs.reserve_split_ids(f.panes[0]).unwrap();
-    let data = Arc::new(Mutex::new(Vec::new()));
-    let (_tx, rx) = mpsc::channel();
-    let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
-        12,
-        30,
-        Reader(rx),
-        Writer(data.clone()),
-        || true,
-    )));
-    let bridge = TerminalWidgetBridge::new(draw, terminal.clone(), f.gate.clone());
-    let resources = TerminalTabResources::new(terminal.clone(), bridge.clone(), "unpublished");
-    let focus = f.ui.show_split_authentication(target, bridge);
-    f.rt.request_focus(&focus);
-    f.geometry();
-    // The source can cease to be the active workspace; no active-source lookup
-    // participates in authentication input.
-    f.tabs
-        .create_tab(|_, draw| {
-            let terminal = Arc::new(Mutex::new(Terminal::new_headless(12, 30)));
-            Ok(TerminalTabResources::new(
-                terminal.clone(),
-                TerminalWidgetBridge::new(draw, terminal, f.gate.clone()),
-                "other",
-            ))
-        })
-        .unwrap();
-    f.ui.sync_panes(&f.tabs, 1200.0);
-    f.rt.request_focus(&focus);
-    f.geometry();
-    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime(
-        "RESERVED_ONLY".into(),
-    )));
-    assert_eq!(*data.lock().unwrap(), b"RESERVED_ONLY");
-    assert!(f.bytes.iter().all(|bytes| bytes.lock().unwrap().is_empty()));
-    assert!(f.ui.drain_actions().is_empty());
-    f.rt.dispatch(UiEvent::ImePreedit(ImePreedit::new("pending", None)));
-    assert!(terminal.lock().unwrap().preedit().is_some());
-    f.ui.close_split_authentication(target);
-    drop(resources);
-    f.rt.request_focus(&f.ui.terminal_focus());
-    f.geometry();
-    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("late".into())));
-    assert!(terminal.lock().unwrap().is_session_closed());
-    assert!(terminal.lock().unwrap().preedit().is_none());
-    assert_eq!(*data.lock().unwrap(), b"RESERVED_ONLY");
-}
-
-#[test]
 fn native_shifted_pane_cycle_is_consumed_once() {
     use harbor_widget::winit::WinitAdapter;
     use winit::{

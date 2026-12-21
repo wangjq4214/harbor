@@ -46,7 +46,6 @@ pub enum AppCommand {
     Pane(PaneCommand),
     Group(TabGroupCommand),
     Appearance(AppearanceCommand),
-    CancelSplit(crate::tab_manager::PaneBinding),
     Copy,
     CopyOrInterrupt,
     Paste,
@@ -90,6 +89,12 @@ impl AppCommand {
             availability_policy(*self),
             AvailabilityPolicy::PrimaryScreen(_)
         )
+    }
+
+    /// Returns true for commands that only operate while the search bar is open
+    /// and must pass through to the terminal when search is closed.
+    pub fn requires_search_open(&self) -> bool {
+        matches!(availability_policy(*self), AvailabilityPolicy::SearchOpen)
     }
 }
 
@@ -193,7 +198,6 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::LaunchProfile
         | AppCommand::BackToCommands(_)
         | AppCommand::CloseCommandPalette(_)
-        | AppCommand::CancelSplit(_)
         | AppCommand::CopyOrInterrupt
         | AppCommand::SearchChanged
         | AppCommand::DismissNotification(_)
@@ -1875,5 +1879,12 @@ mod tests {
                 .map(|(_, cmd)| cmd),
             Some(AppCommand::NextAttentionPane)
         );
+    }
+
+    #[test]
+    fn search_close_requires_search_open() {
+        assert!(AppCommand::SearchClose.requires_search_open());
+        assert!(AppCommand::SearchNext.requires_search_open());
+        assert!(!AppCommand::SearchOpen.requires_search_open());
     }
 }

@@ -156,6 +156,14 @@ impl ServerWorkspace {
             .focused_session_id()
     }
 
+    pub(super) fn retire_session(&mut self, session_id: SessionIdDto) {
+        self.notification_limiter.remove_session(session_id);
+        self.prune_search_session(session_id);
+        if let Some(mut session) = self.sessions.remove(&session_id) {
+            session.retire();
+        }
+    }
+
     pub(super) fn split_active_pane(
         &mut self,
         active_id: TabIdDto,
@@ -167,15 +175,11 @@ impl ServerWorkspace {
         let new_session = self.spawn_session(size, cmd, wake_tx)?;
         let new_pane = self.alloc_pane_id();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
-            if let Some(mut session) = self.sessions.remove(&new_session) {
-                session.retire();
-            }
+            self.retire_session(new_session);
             return Err(anyhow!("active tab missing"));
         };
         if !tab.split_focused(new_pane, new_session, axis) {
-            if let Some(mut session) = self.sessions.remove(&new_session) {
-                session.retire();
-            }
+            self.retire_session(new_session);
             return Err(anyhow!("failed to split focused pane"));
         }
         Ok(())
@@ -200,10 +204,7 @@ impl ServerWorkspace {
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
-            self.prune_search_session(pane.session_id);
-            if let Some(mut session) = self.sessions.remove(&pane.session_id) {
-                session.retire();
-            }
+            self.retire_session(pane.session_id);
         }
         if self.active_tab == Some(tab_id) {
             self.active_tab = if self.tabs.is_empty() {
@@ -730,7 +731,7 @@ impl ServerWorkspace {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 {
+                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
                     return Ok((false, false));
                 }
                 let cur = tab
@@ -850,11 +851,7 @@ impl ServerWorkspace {
         else {
             return (false, self.tabs.is_empty());
         };
-        self.notification_limiter.remove_session(session_id);
-        self.prune_search_session(session_id);
-        if let Some(mut session) = self.sessions.remove(&session_id) {
-            session.retire();
-        }
+        self.retire_session(session_id);
         let tab = &mut self.tabs[tab_idx];
         let Some(pane_idx) = tab.panes.iter().position(|p| p.session_id == session_id) else {
             return (false, self.tabs.is_empty());

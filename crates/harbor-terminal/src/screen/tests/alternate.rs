@@ -447,6 +447,27 @@ fn alt_screen_park_restore_keeps_snapshot_rows_and_advances_damage_revisions() {
 }
 
 #[test]
+fn soft_reset_on_alternate_screen_preserves_buffer_role() {
+    let mut screen = Screen::new(4, 10);
+    screen.write_char('P');
+    screen.enter_alt(true);
+    screen.write_char('A');
+
+    screen.soft_reset();
+    assert!(screen.is_alt());
+    assert!(screen.active.is_alternate());
+
+    // Shell integration markers must still be ignored on the alternate screen.
+    screen.record_shell_integration_marker(crate::types::ShellIntegrationMarker::PromptStart);
+    assert!(screen.active.command_tracker.is_empty());
+
+    // Hard reset exits alternate screen and restores an immutable primary buffer.
+    screen.reset_display();
+    assert!(!screen.is_alt());
+    assert!(!screen.active.is_alternate());
+}
+
+#[test]
 fn alt_screen_exit_reconciles_saved_cursor_before_parking() {
     let mut screen = Screen::new(1, 10);
     screen.enter_alt(false);

@@ -18,6 +18,7 @@ use crate::notification_rate_limit::NotificationRateLimiter;
 mod commands;
 mod project_launch;
 mod search;
+pub(crate) use search::empty_search_matches;
 mod session;
 mod topology;
 

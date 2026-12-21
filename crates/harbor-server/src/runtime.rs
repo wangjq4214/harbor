@@ -603,16 +603,12 @@ impl ServerState {
                 }
             }
             ClientMessage::ResetTerminal { session_id } => {
-                let (msg, image_messages, topology_changed, effects) =
+                let (msg, image_messages, topology_changed) =
                     self.workspace.reset_terminal(session_id, now);
-                if !self.send(&ServerMessage::SearchMatches {
+                if !self.send(&crate::workspace::empty_search_matches(
                     session_id,
-                    status: harbor_ipc::protocol::SearchStatusDto::Idle,
-                    active_session_id: None,
-                    active_index: None,
-                    total: 0,
-                    session_spans: Vec::new(),
-                }) {
+                    harbor_ipc::protocol::SearchStatusDto::Idle,
+                )) {
                     return;
                 }
                 for img_msg in image_messages {
@@ -624,11 +620,6 @@ impl ServerState {
                     && !self.send(&m)
                 {
                     return;
-                }
-                for eff in effects {
-                    if !self.send(&ServerMessage::HostEffect(eff)) {
-                        break;
-                    }
                 }
                 self.broadcast_topology_or_close(topology_changed, false);
             }
@@ -927,11 +918,6 @@ fn run_server_loop(
             }
             ServerControl::TrayQuit | ServerControl::Shutdown => {
                 state.begin_shutdown();
-                #[cfg(windows)]
-                if let Some(mut tray) = state.tray_handle.take() {
-                    tray.shutdown();
-                }
-                listener.shutdown();
                 break;
             }
         }

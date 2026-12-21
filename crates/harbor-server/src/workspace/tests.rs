@@ -1071,13 +1071,9 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
         }
     ));
 
-    let (update, _images, topology_changed, effects) = ws.reset_terminal(sid, now);
+    let (update, _images, topology_changed) = ws.reset_terminal(sid, now);
     assert!(update.is_some());
     assert!(topology_changed);
-    assert_eq!(
-        effects,
-        vec![HostEffectDto::SetWindowTitle("pwsh — Harbor".to_owned())]
-    );
 
     let session = ws.sessions.get(&sid).unwrap();
     assert!(!session.terminal.is_alt_screen());
@@ -2281,4 +2277,68 @@ fn search_global_cap_errors_stale_text_and_session_close_pruning() {
         dirty,
         ServerMessage::SearchMatches { total: 0, .. }
     ));
+}
+
+#[test]
+fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximize() {
+    let s1 = SessionIdDto(1);
+    let s2 = SessionIdDto(2);
+    let p1 = PaneIdDto(1);
+    let p2 = PaneIdDto(2);
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Vertical,
+        ratio: 0.5,
+        first: Box::new(PaneNodeDto::Leaf {
+            pane_id: p1,
+            session_id: s1,
+        }),
+        second: Box::new(PaneNodeDto::Leaf {
+            pane_id: p2,
+            session_id: s2,
+        }),
+    };
+    let mut ws = workspace_with_tree(tree, p1);
+    let now = Instant::now();
+    for _ in 0..crate::notification_rate_limit::DEFAULT_PER_SESSION_LIMIT {
+        assert!(ws.notification_limiter.allow(s1, now));
+        assert!(ws.notification_limiter.allow(s2, now));
+    }
+    assert!(!ws.notification_limiter.allow(s1, now));
+    assert!(!ws.notification_limiter.allow(s2, now));
+
+    // Maximized pane blocks Next/Previous cycling just like explicit Focus.
+    ws.tabs[0].maximized_pane = Some(p1);
+    assert_eq!(
+        ws.execute_pane_action(
+            harbor_ipc::protocol::PaneActionDto::Next,
+            &(std::sync::mpsc::channel().0),
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, p1);
+    assert_eq!(
+        ws.execute_pane_action(
+            harbor_ipc::protocol::PaneActionDto::Previous,
+            &(std::sync::mpsc::channel().0),
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, p1);
+
+    // Closing a tab clears per-session notification limiter state for every retired session.
+    assert!(ws.close_tab(TabIdDto(1)));
+    assert!(ws.notification_limiter.allow(s1, now));
+    assert!(ws.notification_limiter.allow(s2, now));
+
+    // retire_all clears pending_quick_save too.
+    ws.pending_quick_save = Some(
+        crate::profile_save::SaveTransaction::begin(
+            std::env::temp_dir().join("harbor-dummy-retire-all.toml"),
+        )
+        .unwrap(),
+    );
+    ws.retire_all();
+    assert!(ws.pending_quick_save.is_none());
 }

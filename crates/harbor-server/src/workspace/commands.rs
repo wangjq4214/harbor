@@ -197,30 +197,17 @@ impl ServerWorkspace {
         &mut self,
         session_id: SessionIdDto,
         now: Instant,
-    ) -> (
-        Option<ServerMessage>,
-        Vec<ServerMessage>,
-        bool,
-        Vec<HostEffectDto>,
-    ) {
-        let is_focused_pane = self.active_session_id() == Some(session_id);
+    ) -> (Option<ServerMessage>, Vec<ServerMessage>, bool) {
         let Some(session) = self.sessions.get_mut(&session_id) else {
-            return (None, Vec::new(), false, Vec::new());
+            return (None, Vec::new(), false);
         };
         session.terminal.hard_reset();
         self.search.cancel();
 
         let mut topology_changed = false;
-        let mut host_effects = Vec::new();
         if session.title != session.shell_fallback {
             session.title.clone_from(&session.shell_fallback);
             topology_changed = true;
-            if is_focused_pane {
-                host_effects.push(HostEffectDto::SetWindowTitle(format!(
-                    "{} — Harbor",
-                    session.title
-                )));
-            }
         }
         if session.command_status.take().is_some() {
             topology_changed = true;
@@ -243,7 +230,7 @@ impl ServerWorkspace {
 
         let image_messages = session.collect_image_sync_messages();
         let update = session.capture_terminal_update(now, true);
-        (Some(update), image_messages, topology_changed, host_effects)
+        (Some(update), image_messages, topology_changed)
     }
 
     pub fn copy_command_output(
@@ -426,12 +413,14 @@ impl ServerWorkspace {
 
     pub fn retire_all(&mut self) {
         self.search.cancel();
+        self.pending_quick_save = None;
         self.groups.clear();
         self.rail_order.clear();
         self.tabs.clear();
         self.active_tab = None;
-        for (_, mut session) in self.sessions.drain() {
-            session.retire();
+        let session_ids: Vec<_> = self.sessions.keys().copied().collect();
+        for sid in session_ids {
+            self.retire_session(sid);
         }
     }
 }
