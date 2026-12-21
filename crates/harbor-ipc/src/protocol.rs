@@ -758,6 +758,51 @@ pub enum SearchStepDto {
     Previous,
 }
 
+/// Case-sensitivity and regex options for scrollback search.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SearchOptionsDto {
+    pub case_sensitive: bool,
+    pub regex: bool,
+}
+
+impl Default for SearchOptionsDto {
+    fn default() -> Self {
+        Self {
+            case_sensitive: true,
+            regex: false,
+        }
+    }
+}
+
+/// Target scope for cooperative scrollback search.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SearchScopeDto {
+    #[default]
+    CurrentPane,
+    CurrentTab,
+    AllTabs,
+}
+
+/// Structured status/error reported for the active search query.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SearchStatusDto {
+    #[default]
+    Idle,
+    Searching,
+    Complete,
+    Partial,
+    InvalidRegex,
+    RegexTooLarge,
+    TooLong,
+}
+
+/// Projected match highlight spans for one session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionSearchSpansDto {
+    pub session_id: SessionIdDto,
+    pub spans: Vec<(u64, usize, usize)>,
+}
+
 /// Transactional pane resize entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PaneResizeDto {
@@ -822,6 +867,8 @@ pub enum ClientMessage {
     SearchQuery {
         session_id: SessionIdDto,
         query: Option<String>,
+        options: SearchOptionsDto,
+        scope: SearchScopeDto,
         step: Option<SearchStepDto>,
     },
     ReloadConfiguration,
@@ -923,9 +970,11 @@ pub enum ServerMessage {
     ConfigReloaded(ConfigUpdateDto),
     SearchMatches {
         session_id: SessionIdDto,
+        status: SearchStatusDto,
+        active_session_id: Option<SessionIdDto>,
         active_index: Option<usize>,
         total: usize,
-        spans: Vec<(u64, usize, usize)>,
+        session_spans: Vec<SessionSearchSpansDto>,
     },
     Pong {
         seq: u64,

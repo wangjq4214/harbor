@@ -450,7 +450,13 @@ fn command_outcome(
         AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
             ActionOutcome::PassThrough
         }
-        AppCommand::SearchNext | AppCommand::SearchPrevious if !search_open => {
+        AppCommand::SearchNext
+        | AppCommand::SearchPrevious
+        | AppCommand::SearchToggleCaseSensitive
+        | AppCommand::SearchToggleRegex
+        | AppCommand::SearchCycleScope
+            if !search_open =>
+        {
             ActionOutcome::PassThrough
         }
         cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {

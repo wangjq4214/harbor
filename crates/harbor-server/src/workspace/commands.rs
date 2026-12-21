@@ -6,13 +6,9 @@ use anyhow::{Context as _, Result, anyhow};
 use harbor_config::{SessionProfile, SettingsLoad};
 use harbor_ipc::protocol::{
     ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
-    ScrollActionDto, SearchStepDto, ServerMessage, SessionIdDto,
+    ScrollActionDto, ServerMessage, SessionIdDto,
 };
-use harbor_terminal::{
-    RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage,
-    literal_search::SearchStatus,
-    read_model::{ReadBudget, ReadScope},
-};
+use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage};
 
 use super::ServerWorkspace;
 
@@ -212,7 +208,7 @@ impl ServerWorkspace {
             return (None, Vec::new(), false, Vec::new());
         };
         session.terminal.hard_reset();
-        self.search_gate.cancel();
+        self.search.cancel();
 
         let mut topology_changed = false;
         let mut host_effects = Vec::new();
@@ -263,74 +259,6 @@ impl ServerWorkspace {
         };
         let update = session.capture_terminal_update(now, false);
         (Some(update), vec![HostEffectDto::SetClipboard(text)])
-    }
-
-    pub fn search_query(
-        &mut self,
-        session_id: SessionIdDto,
-        query: Option<&str>,
-        _step: Option<SearchStepDto>,
-    ) -> ServerMessage {
-        let Some(session) = self.sessions.get(&session_id) else {
-            return ServerMessage::SearchMatches {
-                session_id,
-                active_index: None,
-                total: 0,
-                spans: Vec::new(),
-            };
-        };
-        let Some(query) = query.filter(|q| !q.is_empty()) else {
-            self.search_gate.cancel();
-            return ServerMessage::SearchMatches {
-                session_id,
-                active_index: None,
-                total: 0,
-                spans: Vec::new(),
-            };
-        };
-        self.search_gate.cancel();
-        let Ok(mut job) = self.search_gate.start(
-            &session.terminal,
-            query,
-            ReadScope::Retained {
-                start_row: 0,
-                row_count: usize::MAX,
-            },
-            ReadBudget::default(),
-        ) else {
-            return ServerMessage::SearchMatches {
-                session_id,
-                active_index: None,
-                total: 0,
-                spans: Vec::new(),
-            };
-        };
-        while job.step(&session.terminal) == SearchStatus::Running {}
-        if let Ok(accepted) = self
-            .search_gate
-            .accept(&session.terminal, job.into_results())
-        {
-            let total = accepted.ranges().len();
-            let spans = session
-                .terminal
-                .project_content_ranges(accepted.ranges())
-                .into_iter()
-                .map(|span| (span.row as u64, span.start_col, span.end_col))
-                .collect();
-            ServerMessage::SearchMatches {
-                session_id,
-                active_index: (total > 0).then_some(0),
-                total,
-                spans,
-            }
-        } else {
-            ServerMessage::SearchMatches {
-                session_id,
-                active_index: None,
-                total: 0,
-                spans: Vec::new(),
-            }
-        }
     }
 
     pub fn set_backdrop_available(&mut self, available: bool, now: Instant) -> Vec<ServerMessage> {
@@ -497,6 +425,7 @@ impl ServerWorkspace {
     }
 
     pub fn retire_all(&mut self) {
+        self.search.cancel();
         self.groups.clear();
         self.rail_order.clear();
         self.tabs.clear();

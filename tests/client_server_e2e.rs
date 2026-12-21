@@ -1429,6 +1429,8 @@ fn e3_e4_broadcast_routing_isolation_and_safety_shutoffs() {
     client.send(&ClientMessage::SearchQuery {
         session_id: s1,
         query: Some("HARBOR_BC_IME_9911".to_owned()),
+        options: harbor_ipc::protocol::SearchOptionsDto::default(),
+        scope: harbor_ipc::protocol::SearchScopeDto::CurrentPane,
         step: None,
     });
     client.recv_until(Duration::from_secs(3), |msg| match msg {

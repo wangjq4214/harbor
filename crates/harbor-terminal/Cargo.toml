@@ -19,6 +19,7 @@ bitvec = { workspace = true }
 bytemuck = { workspace = true }
 flate2 = { workspace = true }
 png = { workspace = true }
+regex = { workspace = true }
 tracing = { workspace = true }
 unicode-width = { workspace = true }
 icu_properties = { workspace = true }

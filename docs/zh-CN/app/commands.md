@@ -69,15 +69,25 @@
 | `terminal.zoom-reset` | Ctrl+0 | 将终端字体重置为当前 `config.toml` 中的 `[font].size` 基准值 |
 | `terminal.clear-scrollback` | 无 | 清空主缓冲区历史回滚（保留当前活动屏幕）；备用屏幕中透传给子程序 |
 | `terminal.reset` | 无 | 在不终止运行中 Shell 的前提下执行安全终端硬重置（`RIS`） |
-| `terminal.search` | Ctrl+Shift+F | 打开或聚焦当前会话搜索 |
-| `terminal.search-next` | F3 | 下一条匹配项（首次从最早开始，循环） |
-| `terminal.search-previous` | Shift+F3 | 上一条匹配项（首次从最新开始，循环） |
+| `terminal.search` | Ctrl+Shift+F | 打开或聚焦会话搜索 |
+| `terminal.search-next` | F3 | 当前范围内的下一条匹配项（支持跨窗格/标签页循环并自动展开折叠标签组） |
+| `terminal.search-previous` | Shift+F3 | 当前范围内的上一条匹配项（支持跨窗格/标签页循环并自动展开折叠标签组） |
+| `terminal.search-toggle-case-sensitive` | 无全局绑定 | 在已打开的搜索栏中切换 Unicode 区分大小写匹配（`Aa`） |
+| `terminal.search-toggle-regex` | 无全局绑定 | 在已打开的搜索栏中切换有界线性时间单行正则表达式匹配（`.*`） |
+| `terminal.search-cycle-scope` | 无全局绑定 | 在已打开的搜索栏中循环切换搜索范围（`Current pane` → `Current tab` → `All tabs`） |
 | `terminal.search-close` | 无全局绑定 | 关闭并取消搜索，恢复终端焦点 |
 | `shell.previous-prompt` | Ctrl+Shift+Up | 滚动主缓冲区至上一条已追踪的 OSC 133 提示符；备用屏幕透传 |
 | `shell.next-prompt` | Ctrl+Shift+Down | 滚动主缓冲区至下一条已追踪的 OSC 133 提示符；备用屏幕透传 |
 | `shell.copy-command-output` | Ctrl+Shift+O | 选中并复制定位到的或最近一条 OSC 133 命令的未折行输出；备用屏幕透传 |
 
 即使当前未打开搜索或没有匹配结果，搜索快捷键仍会被消费；如需让子程序接收这些按键，请将其显式解绑。在搜索框内按 `Escape` 可关闭搜索（若正处于输入法组合则先取消组合）；在输入框内按 `Enter`/`Shift+Enter` 可跳转匹配项。Harbor **没有全局 `Escape` 绑定**。
+
+搜索栏全部控件均为仅图标按钮，悬停提示会动态反映当前开关状态与搜索范围：
+
+- **区分大小写（`Aa`，默认开启）：** 在字面量与正则模式下切换 Unicode 大小写折叠。
+- **正则表达式（`.*`，默认关闭）：** 使用有界 NFA/DFA 大小上限编译（线性时间，无回溯 / 无 ReDoS），仅在单个逻辑行内匹配（软换行跨页拼接，硬换行重置匹配器）。零宽匹配不会生成空选区或死循环。语法错误显示 `Invalid regex`，超限模式显示 `Regex too large`，同时清除高亮并保留可编辑查询文本。
+- **范围循环（`Current pane` → `Current tab` → `All tabs`，默认 `Current pane`）：** 按标签栏顺序 → 窗格布局顺序 → 行/列顺序确定性排列匹配项，跨窗格总匹配数上限为 `1024`（触达时显示 `partial/limited`）。单逻辑行超过 `64 KiB` 扫描缓冲上限时同样报告 `partial/limited`。跨窗格或跨标签页跳转时会自动切换焦点、滚动至经重新校验的目标匹配、自动展开包含目标标签页的折叠标签组，并保持搜索栏打开；当前标签页内所有存在匹配的可见窗格会同时显示高亮。
+- **协作式状态反馈：** 查询长度上限为 `128` UTF-8 字节，搜索在服务端/宿主 tick 上协作式推进；耗时超过 `200 ms` 时显示 `Searching…`。从关闭状态重新打开搜索时，`Aa`、`.*` 与范围重置为默认值（`case_sensitive = true`、`regex = false`、`scope = Current pane`）。
 
 ### 注意标记与状态通知
 

@@ -34,15 +34,37 @@ fn assert_work(job: &SearchJob) {
     assert!(work.copied_units <= job.budget.units);
     assert!(work.copied_payload_bytes <= job.budget.payload_bytes);
     assert!(work.scanned_bytes <= work.copied_payload_bytes);
-    assert!(work.range_refreshes <= MAX_QUERY_BYTES);
     assert!(job.results.ranges.len() <= MAX_SEARCH_RESULTS);
     assert!(job.results.ranges.capacity() <= MAX_SEARCH_RESULTS);
     if let Some(scan) = &job.scan {
-        assert!(scan.pattern.len() <= MAX_QUERY_BYTES);
-        assert_eq!(scan.prefix.len(), scan.pattern.len());
-        assert!(scan.recent.len() <= scan.pattern.len());
-        assert!(scan.recent.capacity() <= 256);
+        match &scan.mode {
+            ScanMode::Kmp(kmp) => {
+                assert!(work.range_refreshes <= MAX_QUERY_BYTES);
+                assert!(kmp.pattern.len() <= MAX_QUERY_BYTES);
+                assert_eq!(kmp.prefix.len(), kmp.pattern.len());
+                assert!(kmp.recent.len() <= kmp.pattern.len());
+                assert!(kmp.recent.capacity() <= 256);
+            }
+            ScanMode::Regex(state) => {
+                assert!(state.text.len() <= MAX_LOGICAL_LINE_BYTES);
+            }
+        }
     }
+}
+
+fn search_with_options(
+    gate: &mut LiteralSearch,
+    terminal: &Terminal,
+    query: &str,
+    options: SearchOptions,
+    scope: ReadScope,
+    budget: ReadBudget,
+) -> AcceptedSearch {
+    let mut job = gate
+        .start_with_options(terminal, query, options, scope, budget)
+        .unwrap();
+    finish(&mut job, terminal);
+    gate.accept(terminal, job.into_results()).unwrap()
 }
 
 fn search(
@@ -766,6 +788,292 @@ fn stepping_completed_job_after_mutation_preserves_results() {
     t.put_str(" next");
     assert_eq!(job.step(&t), SearchStatus::Complete);
     assert_eq!(job.results.ranges.len(), count);
+}
+
+#[test]
+fn search_options_default_matches_exact_case_sensitive_literal_behavior() {
+    let opts = SearchOptions::default();
+    assert!(opts.case_sensitive);
+    assert!(!opts.regex);
+    let mut t = Terminal::new_headless(2, 12);
+    t.put_str("Abc abc a.c");
+    let mut gate = LiteralSearch::default();
+    let default_hits = search(&mut gate, &t, "a.c", retained(usize::MAX));
+    let explicit_hits =
+        search_with_options(&mut gate, &t, "a.c", opts, retained(usize::MAX), tiny());
+    assert_eq!(offsets(&default_hits), [(8, 11)]);
+    assert_eq!(offsets(&explicit_hits), [(8, 11)]);
+}
+
+#[test]
+fn case_insensitive_literal_and_regex_fold_unicode_across_soft_wraps_and_reset_on_hard_break() {
+    let mut t = Terminal::new_headless(4, 4);
+    t.put_str("CaFé\r\nΩω AbC\r\nfoo.bar");
+    let mut gate = LiteralSearch::default();
+    let ci_literal = SearchOptions {
+        case_sensitive: false,
+        regex: false,
+    };
+    let hits = search_with_options(
+        &mut gate,
+        &t,
+        "cafÉ",
+        ci_literal,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&hits), [(0, 4)]);
+    let greek = search_with_options(
+        &mut gate,
+        &t,
+        "ωΩ",
+        ci_literal,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&greek), [(0, 2)]);
+    let escaped = search_with_options(
+        &mut gate,
+        &t,
+        "foo.bar",
+        ci_literal,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&escaped), [(0, 7)]);
+
+    // Soft-wrapped logical line joins across page boundaries; hard breaks reset matcher state.
+    let mut wrapped = Terminal::new_headless(4, 3);
+    wrapped.put_str("HeLLoWoRLd\r\nAB\r\nCD");
+    let hits = search_with_options(
+        &mut gate,
+        &wrapped,
+        "helloworld",
+        ci_literal,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&hits), [(0, 10)]);
+    let ci_regex = SearchOptions {
+        case_sensitive: false,
+        regex: true,
+    };
+    let regex_hits = search_with_options(
+        &mut gate,
+        &wrapped,
+        "h[a-z]+d",
+        ci_regex,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&regex_hits), [(0, 10)]);
+    // Must not match across hard break between AB and CD.
+    let cross = search_with_options(
+        &mut gate,
+        &wrapped,
+        "ab.*cd",
+        ci_regex,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert!(cross.ranges().is_empty());
+    // Regex dot matches non-dot char when regex is enabled.
+    let dot_hits = search_with_options(
+        &mut gate,
+        &t,
+        "foo.bar",
+        ci_regex,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&dot_hits), [(0, 7)]);
+    // Anchors match single logical lines.
+    let anchored = search_with_options(
+        &mut gate,
+        &wrapped,
+        "^ab$",
+        ci_regex,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(offsets(&anchored), [(0, 2)]);
+}
+
+#[test]
+fn invalid_and_oversized_regex_return_errors_without_disturbing_current_query() {
+    let mut t = Terminal::new_headless(2, 12);
+    t.put_str("keep match");
+    let mut gate = LiteralSearch::default();
+    let active = search(&mut gate, &t, "keep", retained(2));
+    let regex_opts = SearchOptions {
+        case_sensitive: true,
+        regex: true,
+    };
+    assert_eq!(
+        gate.start_with_options(&t, "[unclosed", regex_opts, retained(2), tiny())
+            .err(),
+        Some(QueryError::InvalidRegex)
+    );
+    assert!(gate.target(&t, &active, 0).is_some());
+
+    // Deep bounded repetition blows past REGEX_SIZE_LIMIT without panic or ReDoS stall.
+    assert_eq!(
+        gate.start_with_options(&t, "a{1000}{1000}", regex_opts, retained(2), tiny())
+            .err(),
+        Some(QueryError::RegexTooLarge)
+    );
+    assert!(gate.target(&t, &active, 0).is_some());
+    assert_eq!(
+        gate.start_with_options(
+            &t,
+            &"a".repeat(MAX_QUERY_BYTES + 1),
+            regex_opts,
+            retained(2),
+            tiny()
+        )
+        .err(),
+        Some(QueryError::TooLong)
+    );
+    assert!(gate.target(&t, &active, 0).is_some());
+}
+
+#[test]
+fn zero_width_regex_matches_never_emit_empty_ranges_or_loop() {
+    let mut t = Terminal::new_headless(3, 12);
+    t.put_str("foo\r\nbar\r\nbaz");
+    let mut gate = LiteralSearch::default();
+    let regex_opts = SearchOptions {
+        case_sensitive: true,
+        regex: true,
+    };
+    for pattern in ["^", "$", "a*", "|bar", "bar|"] {
+        let result = search_with_options(
+            &mut gate,
+            &t,
+            pattern,
+            regex_opts,
+            retained(usize::MAX),
+            tiny(),
+        );
+        assert_eq!(
+            result.results().status(),
+            SearchStatus::Complete,
+            "pattern={pattern:?}"
+        );
+        for range in result.ranges() {
+            assert!(
+                range.start() != range.end(),
+                "zero-width range emitted for pattern={pattern:?}"
+            );
+        }
+        if pattern == "bar|" {
+            assert_eq!(offsets(&result), [(0, 3)]);
+        } else if pattern == "a*" {
+            assert_eq!(offsets(&result), [(1, 2), (1, 2)]);
+        } else {
+            assert!(result.ranges().is_empty());
+        }
+    }
+}
+
+#[test]
+fn regex_enforces_result_limit_and_logical_line_buffer_limit() {
+    let mut t = Terminal::new_headless_with_history(
+        2,
+        200,
+        crate::TerminalAppearance::default(),
+        harbor_config::HistoryLimits {
+            max_rows: 1000,
+            ..Default::default()
+        },
+    );
+    t.put_str(&"ab".repeat(1200));
+    let mut gate = LiteralSearch::default();
+    let regex_opts = SearchOptions {
+        case_sensitive: false,
+        regex: true,
+    };
+    let mut job = gate
+        .start_with_options(
+            &t,
+            "a",
+            regex_opts,
+            retained(usize::MAX),
+            ReadBudget::default(),
+        )
+        .unwrap();
+    finish(&mut job, &t);
+    assert_eq!(
+        job.status(),
+        SearchStatus::Partial(PartialReason::ResultLimit)
+    );
+    assert_eq!(job.results.ranges.len(), MAX_SEARCH_RESULTS);
+
+    // Oversized single logical line reports Partial(LineBufferLimit) without unbounded allocation.
+    let mut huge = Terminal::new_headless_with_history(
+        2,
+        200,
+        crate::TerminalAppearance::default(),
+        harbor_config::HistoryLimits {
+            max_rows: 1000,
+            ..Default::default()
+        },
+    );
+    huge.put_str(&"x".repeat(MAX_LOGICAL_LINE_BYTES + 200));
+    huge.put_str("\r\nneedle");
+    let mut job = gate
+        .start_with_options(
+            &huge,
+            "needle",
+            regex_opts,
+            retained(usize::MAX),
+            ReadBudget::default(),
+        )
+        .unwrap();
+    finish(&mut job, &huge);
+    assert_eq!(
+        job.status(),
+        SearchStatus::Partial(PartialReason::LineBufferLimit)
+    );
+    let accepted = gate.accept(&huge, job.into_results()).unwrap();
+    assert_eq!(accepted.ranges().len(), 1);
+    assert!(gate.target(&huge, &accepted, 0).is_some());
+}
+
+#[test]
+fn regex_cancellation_and_stale_target_rejection_behave_like_literal_search() {
+    let mut t = Terminal::new_headless(3, 12);
+    t.put_str("Match one\r\nMatch two");
+    let mut gate = LiteralSearch::default();
+    let regex_opts = SearchOptions {
+        case_sensitive: false,
+        regex: true,
+    };
+    let mut job = gate
+        .start_with_options(&t, "match", regex_opts, retained(usize::MAX), tiny())
+        .unwrap();
+    assert_eq!(job.step(&t), SearchStatus::Running);
+    gate.cancel();
+    assert_eq!(job.step(&t), SearchStatus::Cancelled);
+    assert!(job.scan.is_none());
+
+    let accepted = search_with_options(
+        &mut gate,
+        &t,
+        "match",
+        regex_opts,
+        retained(usize::MAX),
+        tiny(),
+    );
+    assert_eq!(accepted.ranges().len(), 2);
+    assert!(gate.target(&t, &accepted, 0).is_some());
+    t.put_str("\x1b[1;1HPatch");
+    assert!(gate.target(&t, &accepted, 0).is_none());
+    assert!(gate.target(&t, &accepted, 1).is_some());
+    assert_eq!(
+        gate.accept(&t, accepted.into_results()).unwrap_err(),
+        Rejection::StaleText
+    );
 }
 
 proptest::proptest! {

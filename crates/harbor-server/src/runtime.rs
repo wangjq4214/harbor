@@ -502,12 +502,20 @@ impl ServerState {
             ClientMessage::SearchQuery {
                 session_id,
                 query,
+                options,
+                scope,
                 step,
             } => {
-                let msg = self
-                    .workspace
-                    .search_query(session_id, query.as_deref(), step);
-                self.send(&msg);
+                let outcome = self.workspace.search_query(
+                    session_id,
+                    query.as_deref(),
+                    options,
+                    scope,
+                    step,
+                    now,
+                );
+                self.send_all(&outcome.messages);
+                self.broadcast_topology_or_close(outcome.topology_changed, false);
             }
             ClientMessage::ReloadConfiguration => self.handle_config_reload(now, false),
             ClientMessage::SetBackdropAvailable(available) => {
@@ -599,9 +607,11 @@ impl ServerState {
                     self.workspace.reset_terminal(session_id, now);
                 if !self.send(&ServerMessage::SearchMatches {
                     session_id,
+                    status: harbor_ipc::protocol::SearchStatusDto::Idle,
+                    active_session_id: None,
                     active_index: None,
                     total: 0,
-                    spans: Vec::new(),
+                    session_spans: Vec::new(),
                 }) {
                     return;
                 }
@@ -849,14 +859,18 @@ fn run_server_loop(
     };
 
     loop {
-        let timeout = state
-            .workspace
-            .earliest_deadline()
-            .map(|d| {
-                d.saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(50))
-            })
-            .unwrap_or_else(|| Duration::from_millis(100));
+        let timeout = if state.workspace.has_pending_search() {
+            Duration::from_millis(1)
+        } else {
+            state
+                .workspace
+                .earliest_deadline()
+                .map(|d| {
+                    d.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(50))
+                })
+                .unwrap_or_else(|| Duration::from_millis(100))
+        };
 
         let event = match control_rx.recv_timeout(timeout) {
             Ok(ev) => Some(ev),
@@ -872,6 +886,17 @@ fn run_server_loop(
             if !state.send(&msg) {
                 break;
             }
+        }
+        if state.workspace.has_pending_search() {
+            let search_msgs = state.workspace.advance_search();
+            if state.has_writable_client() {
+                state.send_all(&search_msgs);
+            }
+        }
+        if let Some(dirty_msg) = state.workspace.take_dirty_search_update()
+            && state.has_writable_client()
+        {
+            state.send(&dirty_msg);
         }
 
         let Some(event) = event else {

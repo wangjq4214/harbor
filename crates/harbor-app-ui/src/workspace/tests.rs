@@ -196,10 +196,10 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
                 refraction,
                 corner_radii,
                 material: Some(_),
-            } if rect.size() == harbor_widget::layout::Size::new(32.0, 32.0) => {
+            } if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0) => {
                 assert_eq!(refraction.width(), 6.0);
                 assert_eq!(refraction.displacement(), 2.0);
-                assert_eq!(corner_radii, [12.0; 4]);
+                assert_eq!(corner_radii, [7.0; 4]);
                 let alpha = items
                     .iter()
                     .find_map(|item| match item.primitive {

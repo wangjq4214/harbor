@@ -3,10 +3,14 @@
 use crate::{
     tab_manager::{SessionId, TabManager},
     terminal_view::TerminalWidgetBridge,
+    workspace::SearchScope,
 };
 use harbor_terminal::{
     Terminal,
-    literal_search::{AcceptedSearch, LiteralSearch, SearchJob, SearchResults, SearchStatus},
+    literal_search::{
+        AcceptedSearch, LiteralSearch, QueryError, SearchJob, SearchOptions, SearchResults,
+        SearchStatus,
+    },
     read_model::{ContentVersion, ReadBudget, ReadScope},
 };
 use std::time::{Duration, Instant};
@@ -35,6 +39,9 @@ pub(crate) struct SessionSearch {
     cancellation: Option<SearchCancellation>,
     bridge: Option<TerminalWidgetBridge>,
     query: String,
+    options: SearchOptions,
+    scope: SearchScope,
+    error_status: Option<&'static str>,
     gate: LiteralSearch,
     // The last published batch remains actionable while a same-query refresh runs.
     // Actual edits/cancellation invalidate BOTH tokens, never just the worker.
@@ -55,6 +62,13 @@ impl SessionSearch {
     }
 
     fn update_status_at(&mut self, now: Instant) -> bool {
+        if let Some(error) = self.error_status {
+            if self.status == error {
+                return false;
+            }
+            self.status = error.into();
+            return true;
+        }
         let searching = self.job.is_some()
             || self.completion.is_some()
             || (self.source.is_some() && self.observed.is_none());
@@ -123,6 +137,7 @@ impl SessionSearch {
         self.accepted = None;
         self.source = None;
         self.query.clear();
+        self.error_status = None;
         self.observed = None;
         self.selected = None;
         self.busy_since = None;
@@ -131,18 +146,30 @@ impl SessionSearch {
 
     fn start(&mut self, terminal: &Terminal) {
         self.observed = Some(terminal.content_version());
-        self.job = self
-            .gate
-            .start(
-                terminal,
-                &self.query,
-                ReadScope::Retained {
-                    start_row: 0,
-                    row_count: usize::MAX,
-                },
-                ReadBudget::default(),
-            )
-            .ok();
+        match self.gate.start_with_options(
+            terminal,
+            &self.query,
+            self.options,
+            ReadScope::Retained {
+                start_row: 0,
+                row_count: usize::MAX,
+            },
+            ReadBudget::default(),
+        ) {
+            Ok(job) => {
+                self.error_status = None;
+                self.job = Some(job);
+            }
+            Err(err) => {
+                self.job = None;
+                self.error_status = Some(match err {
+                    QueryError::InvalidRegex => "Invalid regex",
+                    QueryError::RegexTooLarge => "Regex too large",
+                    QueryError::TooLong => "Query exceeds 128 UTF-8 bytes",
+                    QueryError::Empty | QueryError::InvalidBudget => "No Result",
+                });
+            }
+        }
         self.update_status();
     }
 
@@ -258,7 +285,72 @@ impl TabManager {
                 if let Some((source, query)) = ui.search_query()
                     && self.active_session_id() == Some(source)
                 {
+                    if let Some((options, scope)) = ui.search_options() {
+                        self.search.options = options;
+                        self.search.scope = scope;
+                    }
                     self.set_search_query(&query);
+                    ui.publish_search_status(self.search_status());
+                    if let Some(cancellation) = &self.search.cancellation {
+                        ui.bind_search_cancellation(cancellation.clone());
+                    }
+                }
+                (None, CommandCompletion::Applied)
+            }
+            AppCommand::SearchToggleCaseSensitive => {
+                if ui.toggle_search_case_sensitive().is_none() {
+                    return SearchCommandOutcome {
+                        focus: None,
+                        completion: Ok(CommandCompletion::Unchanged),
+                    };
+                }
+                if let Some((options, scope)) = ui.search_options() {
+                    self.search.options = options;
+                    self.search.scope = scope;
+                }
+                if let Some((_, query)) = ui.search_query() {
+                    self.set_search_query(&query);
+                    ui.publish_search_status(self.search_status());
+                    if let Some(cancellation) = &self.search.cancellation {
+                        ui.bind_search_cancellation(cancellation.clone());
+                    }
+                }
+                (None, CommandCompletion::Applied)
+            }
+            AppCommand::SearchToggleRegex => {
+                if ui.toggle_search_regex().is_none() {
+                    return SearchCommandOutcome {
+                        focus: None,
+                        completion: Ok(CommandCompletion::Unchanged),
+                    };
+                }
+                if let Some((options, scope)) = ui.search_options() {
+                    self.search.options = options;
+                    self.search.scope = scope;
+                }
+                if let Some((_, query)) = ui.search_query() {
+                    self.set_search_query(&query);
+                    ui.publish_search_status(self.search_status());
+                    if let Some(cancellation) = &self.search.cancellation {
+                        ui.bind_search_cancellation(cancellation.clone());
+                    }
+                }
+                (None, CommandCompletion::Applied)
+            }
+            AppCommand::SearchCycleScope => {
+                if ui.cycle_search_scope().is_none() {
+                    return SearchCommandOutcome {
+                        focus: None,
+                        completion: Ok(CommandCompletion::Unchanged),
+                    };
+                }
+                if let Some((options, scope)) = ui.search_options() {
+                    self.search.options = options;
+                    self.search.scope = scope;
+                }
+                if let Some((_, query)) = ui.search_query() {
+                    self.set_search_query(&query);
+                    ui.publish_search_status(self.search_status());
                     if let Some(cancellation) = &self.search.cancellation {
                         ui.bind_search_cancellation(cancellation.clone());
                     }
@@ -292,6 +384,15 @@ impl TabManager {
 
     pub fn cancel_search(&mut self) {
         self.search.cancel();
+    }
+
+    pub fn set_search_options(&mut self, options: SearchOptions, scope: SearchScope) {
+        self.search.options = options;
+        self.search.scope = scope;
+    }
+
+    pub fn search_options(&self) -> (SearchOptions, SearchScope) {
+        (self.search.options, self.search.scope)
     }
 
     pub fn set_search_query(&mut self, query: &str) {

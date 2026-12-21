@@ -23,9 +23,10 @@ use crate::protocol::{
     ImagePlacementDescriptorDto, PaneActionDto, PaneDirectionDto, PaneGeometryDto, PaneIdDto,
     PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProgramStatusKindDto, ProgressStateDto,
     ProjectionCellsDto, QuickSaveDraftDto, RailItemDto, RgbaImagePayload, ScrollActionDto,
-    SearchStepDto, ServerHello, ServerMessage, ServerStatusDto, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto,
-    TerminalProjectionDto, WorkspaceTopologyDto,
+    SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto, ServerHello, ServerMessage,
+    ServerStatusDto, SessionIdDto, SessionSearchSpansDto, SessionSnapshotDto, SplitAxisDto,
+    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
+    WorkspaceTopologyDto,
 };
 use crate::{IpcError, MAX_FRAME_BYTES};
 
@@ -1036,6 +1037,32 @@ impl_enum_codec!(SearchStepDto, "SearchStepDto" {
     1 => Previous,
 });
 
+impl_struct_codec!(SearchOptionsDto {
+    case_sensitive: bool,
+    regex: bool,
+});
+
+impl_enum_codec!(SearchScopeDto, "SearchScopeDto" {
+    0 => CurrentPane,
+    1 => CurrentTab,
+    2 => AllTabs,
+});
+
+impl_enum_codec!(SearchStatusDto, "SearchStatusDto" {
+    0 => Idle,
+    1 => Searching,
+    2 => Complete,
+    3 => Partial,
+    4 => InvalidRegex,
+    5 => RegexTooLarge,
+    6 => TooLong,
+});
+
+impl_struct_codec!(SessionSearchSpansDto {
+    session_id: SessionIdDto,
+    spans: Vec<(u64, usize, usize)>,
+});
+
 impl_struct_codec!(PaneResizeDto {
     session_id: SessionIdDto,
     rows: usize,
@@ -1070,7 +1097,7 @@ impl_enum_codec!(ClientMessage, "ClientMessage" {
     9 => LaunchProfile { profile_id: String, in_new_tab: bool, source_session: Option<SessionIdDto>, target_group: Option<GroupIdDto> },
     10 => CopySelection { session_id: SessionIdDto },
     11 => ScrollAction { session_id: SessionIdDto, action: ScrollActionDto },
-    12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, step: Option<SearchStepDto> },
+    12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, options: SearchOptionsDto, scope: SearchScopeDto, step: Option<SearchStepDto> },
     13 => ReloadConfiguration,
     14 => SetBackdropAvailable(bool),
     15 => Ping { seq: u64 },
@@ -1250,7 +1277,7 @@ impl_enum_codec!(ServerMessage, "ServerMessage" {
     5 => LastTabClosed,
     6 => ServerQuitting,
     7 => ConfigReloaded(ConfigUpdateDto),
-    8 => SearchMatches { session_id: SessionIdDto, active_index: Option<usize>, total: usize, spans: Vec<(u64, usize, usize)> },
+    8 => SearchMatches { session_id: SessionIdDto, status: SearchStatusDto, active_session_id: Option<SessionIdDto>, active_index: Option<usize>, total: usize, session_spans: Vec<SessionSearchSpansDto> },
     9 => Pong { seq: u64 },
     10 => TerminalImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64, image: RgbaImagePayload },
     11 => TerminalImageEvict { session_id: SessionIdDto, image_ids: Vec<u32> },
