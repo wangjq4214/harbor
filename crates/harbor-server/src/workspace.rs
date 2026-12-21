@@ -8,7 +8,7 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
     SessionIdDto, TabIdDto,
 };
-use harbor_pty::ShellCommand;
+use harbor_pty::{LocalDirectory, ShellCommand};
 use harbor_terminal::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
     TerminalUpdate, WorkingDirectoryMetadata,
@@ -324,7 +324,30 @@ impl ServerWorkspace {
         resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
     }
 
-    pub(super) fn shell_command_for_group(
+    pub(super) fn validated_session_local_directory(
+        &self,
+        session_id: SessionIdDto,
+    ) -> Option<LocalDirectory> {
+        let meta = self.sessions.get(&session_id)?.working_directory.as_ref()?;
+        harbor_pty::local_directory(meta.host(), meta.path())
+    }
+
+    pub(super) fn session_group_id(&self, session_id: SessionIdDto) -> Option<GroupIdDto> {
+        self.tabs
+            .iter()
+            .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
+            .and_then(|t| t.group_id)
+    }
+
+    pub(super) fn active_session_in_group(&self, group_id: GroupIdDto) -> Option<SessionIdDto> {
+        let active_id = self.active_tab?;
+        let tab = self.tabs.iter().find(|t| t.id == active_id)?;
+        (tab.group_id == Some(group_id))
+            .then(|| tab.focused_session_id())
+            .flatten()
+    }
+
+    pub(super) fn shell_command_for_group_fallback(
         &self,
         group_id: Option<GroupIdDto>,
     ) -> anyhow::Result<ShellCommand> {
@@ -346,6 +369,26 @@ impl ServerWorkspace {
             }
         }
         Ok(self.default_shell_command())
+    }
+
+    pub(super) fn shell_command_for_group(
+        &self,
+        group_id: Option<GroupIdDto>,
+    ) -> anyhow::Result<(ShellCommand, Option<LocalDirectory>)> {
+        if let Some(gid) = group_id {
+            if !self.groups.iter().any(|g| g.id == gid) {
+                return Err(anyhow::anyhow!("tab group {} does not exist", gid.0));
+            }
+            if let Some(active_sid) = self.active_session_in_group(gid)
+                && let Some(local) = self.validated_session_local_directory(active_sid)
+            {
+                let mut cmd = self.default_shell_command();
+                cmd.directory = Some(local.path().to_path_buf());
+                return Ok((cmd, Some(local)));
+            }
+            return Ok((self.shell_command_for_group_fallback(Some(gid))?, None));
+        }
+        Ok((self.default_shell_command(), None))
     }
 
     fn clipboard_delivery(&self) -> ClipboardDelivery {

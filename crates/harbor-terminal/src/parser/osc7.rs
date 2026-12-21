@@ -3,8 +3,9 @@ use crate::WorkingDirectoryMetadata;
 
 const SCHEME: &[u8] = b"file://";
 const MAX_HOST_BYTES: usize = 255;
-const MAX_PATH_BYTES: usize = 2048;
+pub(super) const MAX_PATH_BYTES: usize = 2048;
 
+#[derive(Debug, Eq, PartialEq)]
 pub(super) enum Action {
     Change(WorkingDirectoryMetadata),
     Reset,

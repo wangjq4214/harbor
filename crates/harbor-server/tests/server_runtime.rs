@@ -868,9 +868,9 @@ fn cmd_exe_conpty_fallback_keeps_command_status_none_and_degrades_cleanly() {
 fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen() {
     let temp = tempfile::tempdir().expect("tempdir");
     let configured_dir = temp.path().join("configured_root");
-    let osc7_dir = temp.path().join("osc7_ignored");
+    let osc7_dir = temp.path().join("osc7_preferred");
     std::fs::create_dir_all(&configured_dir).expect("create configured_root");
-    std::fs::create_dir_all(&osc7_dir).expect("create osc7_ignored");
+    std::fs::create_dir_all(&osc7_dir).expect("create osc7_preferred");
 
     let config_path = temp.path().join("config.toml");
     let configured_toml = configured_dir.to_string_lossy().replace('\\', "/");
@@ -1006,7 +1006,7 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
         "alt-screen enter/exit must preserve primary OSC 133 command output extraction"
     );
 
-    // [shell].directory overrides OSC 7 when splitting.
+    // Active-pane validated local OSC 7 overrides [shell].directory when splitting (ADR 0128).
     write_message(
         &mut writer,
         &ClientMessage::PaneAction(PaneActionDto::SplitVertical),
@@ -1042,12 +1042,12 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
             "SPLIT_CFG:",
             Duration::from_secs(10),
         ),
-        "expected configured cwd output"
+        "expected split cwd output"
     );
     let split_text = snapshot_text(&split_proj).replace('\n', "");
     assert!(
-        split_text.contains("configured_root") && !split_text.contains("osc7_ignored"),
-        "configured [shell].directory must win over OSC 7 on split, got:\n{}",
+        split_text.contains("osc7_preferred") && !split_text.contains("configured_root"),
+        "active-pane OSC 7 must win over [shell].directory on split, got:\n{}",
         snapshot_text(&split_proj)
     );
 

@@ -1,4 +1,4 @@
-//! Host-side validation and handle pinning for untrusted OSC 7 local directories.
+//! Host-side validation and handle pinning for untrusted OSC 7 and OSC 9;9 local directories.
 
 use std::path::{Path, PathBuf};
 
@@ -85,7 +85,7 @@ pub fn native_local_path(host: Option<&str>, path: &str) -> Option<PathBuf> {
     }
 }
 
-/// Validates and pins a local directory from an already-parsed `(host, path)` OSC 7 pair.
+/// Validates and pins a local directory from an already-parsed `(host, path)` OSC 7 or OSC 9;9 pair.
 pub fn local_directory(host: Option<&str>, path: &str) -> Option<LocalDirectory> {
     let native = native_local_path(host, path)?;
     inspect_local_directory(native)
@@ -165,4 +165,78 @@ pub fn inspect_local_directory(path: PathBuf) -> Option<LocalDirectory> {
     path.ancestors()
         .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.is_symlink()))
         .then_some(LocalDirectory { path })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn normalized(path: &Path) -> String {
+        let s = path.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            s
+        } else {
+            format!("/{s}")
+        }
+    }
+
+    #[test]
+    fn accepts_valid_local_directories_with_spaces_semicolons_unicode_and_trailing_slash() {
+        let base =
+            std::env::temp_dir().join(format!("harbor-pty-local-dir-test-{}", std::process::id()));
+        let special = base.join("my;dir 项目");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&special).expect("create special dir");
+
+        let meta_path = normalized(&special);
+        let pinned = local_directory(None, &meta_path).expect("accept local special dir");
+        assert_eq!(pinned.path(), special.as_path());
+        drop(pinned);
+
+        let with_slash = format!("{meta_path}/");
+        assert!(local_directory(None, &with_slash).is_some());
+        assert!(local_directory(Some("localhost"), &meta_path).is_some());
+
+        #[cfg(windows)]
+        {
+            let drive = special.to_string_lossy();
+            let root = format!("/{}/", &drive[..2]);
+            assert!(local_directory(None, &root).is_some());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_remote_unc_traversal_forbidden_chars_control_chars_and_missing_dirs() {
+        for (host, path) in [
+            (Some("remote-host"), "/C:/Windows"),
+            (Some("127.0.0.1"), "/C:/Windows"),
+            (None, "//remote-host/share"),
+            (None, "/C:\\Windows"),
+            (None, "/C:/Users/./Alice"),
+            (None, "/C:/Users/../Windows"),
+            (None, "/C:/Users/trailing."),
+            (None, "/C:/Users/trailing "),
+            (None, "/C:/bad?name"),
+            (None, "/C:/bad*name"),
+            (None, "/C:/bad<name"),
+            (None, "/C:/bad>name"),
+            (None, "/C:/bad|name"),
+            (None, "/C:/bad\"name"),
+            (None, "/C:/bad:name"),
+            (None, "/C:/bad\0name"),
+            (None, "/C:/harbor-nonexistent-dir-99999"),
+        ] {
+            assert!(
+                local_directory(host, path).is_none(),
+                "must reject host={host:?} path={path:?}"
+            );
+        }
+
+        assert_eq!(native_local_path(Some("remote-host"), "/C:/Users"), None);
+        assert_eq!(native_local_path(None, "//server/share"), None);
+        assert_eq!(native_local_path(None, "/C:/a/../b"), None);
+        assert_eq!(native_local_path(None, "/C:/a\\b"), None);
+    }
 }

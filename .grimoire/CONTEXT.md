@@ -194,13 +194,13 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references TOML User Settings
 
 ### Named Session Profile
-- **Definition:** Independent named launch preset with no inheritance from other profiles or `[shell]`, failing visibly on error. Launch directory priority: explicit launch dir → profile dir → usable local OSC 7 dir → process dir ([ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md)).
+- **Definition:** Independent named launch preset with no inheritance from other profiles or `[shell]`, failing visibly on error. Launch directory priority: explicit launch dir → profile dir → target group `default_directory` → usable local `OSC 9;9` / `OSC 7` dir → user home `~` → process dir ([ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md)).
 - **Synonyms:** Session profile
 - **Relationships:**
   - references New-Session Launch Settings
 
 ### Tab Group
-- **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (taking precedence over `[shell].directory` and `~` for ordinary group launches, and serving as fallback when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json` or portable directory) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md)).
+- **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (for ordinary new tabs inside the active pane's own group, precedence is validated local active-pane `OSC 9;9`/`OSC 7` CWD → `default_directory` → `[shell].directory` → `~`; empty or non-active groups use `default_directory` → `[shell].directory` → `~`; `default_directory` also serves as split fallback after source-pane CWD and when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json` or portable directory) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md)).
 - **Relationships:**
   - belongs to Harbor Server
   - references Named Session Profile

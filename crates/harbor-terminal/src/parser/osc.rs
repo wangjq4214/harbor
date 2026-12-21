@@ -24,6 +24,7 @@ pub(super) fn parse(command: &[u8], payload: &[u8], bell_terminated: bool) -> Op
         b"8" => osc8::parse(payload).map(Action::Hyperlink),
         b"9" => osc9::parse(payload).map(|action| match action {
             osc9::Action::Progress(progress) => Action::Progress(progress),
+            osc9::Action::WorkingDirectory(wd) => Action::WorkingDirectory(wd),
             osc9::Action::Notification(notification) => Action::Notification(notification),
         }),
         b"4" | b"104" => osc_color::parse_palette(command, payload)

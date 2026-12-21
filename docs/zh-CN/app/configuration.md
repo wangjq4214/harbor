@@ -96,9 +96,9 @@ HARBOR_EXAMPLE = "literal value"
 
 表键 `work` 为稳定 ID（非空 ASCII 字母、数字、`_` 与 `-`）；修改显示名 `name` 不会改变稳定 ID。`name` 与 `program` 为必填项，且显示名不可为空、含控制字符或与其他配置重复（区分大小写）。命名配置中的 `directory` 同样支持 `~` / `~/...` / `~\...` 展开（项目预设目录不展开 `~`）。命名配置既不继承 `[shell]`，也不继承其他配置；出现不支持的字段视为错误。
 
-任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 OSC 7 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
+任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 `OSC 9;9` / `OSC 7` 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
 
-关于 OSC 7：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），拒绝远程主机、UNC/设备路径、网络映射驱动器及重解析点（reparse point），也不对已完成解码的路径做二次百分号解码。
+关于 `OSC 9;9` 与 `OSC 7`：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），拒绝远程主机、UNC/设备路径、网络映射驱动器及重解析点（reparse point）；`OSC 7` 不对已完成解码的路径做二次百分号解码，`OSC 9;9` 按原始 UTF-8 解析（可选成对外层双引号，不做百分号解码）。Harbor 绝不会自动改写用户的 PowerShell/bash 配置文件，也不强制要求加载 `scripts/shell/harbor-project.ps1`。
 
 ## 应用外观
 
@@ -160,7 +160,12 @@ HARBOR_EXAMPLE = "literal value"
 
 垂直标签组可在左侧标签栏中通过可折叠分组标题组织标签页，支持为分组设置可选默认启动目录（`default_directory`），并支持按需在 `harbor-server` 重启间保留分组定义。
 
-- **在标签组内新建标签页（点击分组标题 `+` 或通过命令面板）时的启动目录优先级：** 显式配置了 `directory` 的命名配置（Launch Profile） → `TabGroup.default_directory` → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。`TabGroup.default_directory` 支持 `~` / `~/...` / `~\...` 展开，相对路径基于当前生效 `config.toml` 所在目录解析。
+- **分屏与标签组内新建标签页的启动目录优先级：**
+  - **在当前标签页内分屏：** 源/活动窗格经校验的本地 `OSC 9;9` / `OSC 7` 目录（即使配置了 `[shell].directory` 仍优先继承） → 所属 `TabGroup.default_directory`（若位于组内） → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
+  - **在活动标签页所属标签组内新建标签页（`Ctrl+T` 或点击该组标题 `+`）：** 活动窗格经校验的本地 `OSC 9;9` / `OSC 7` 目录 → `TabGroup.default_directory` → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
+  - **在空组或非活动标签组内新建标签页（点击其他组 `+`）：** `TabGroup.default_directory` → `[shell].directory` → 用户主目录 `~`（不会继承其他组活动窗格的目录）。
+  - **未分组新建标签页（活动标签未分组时按 `Ctrl+T`）：** `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
+  - 若无可用活动窗格目录且目标/所属组显式配置了无效或缺失的 `TabGroup.default_directory`，将直接报错而非静默回退到 `[shell].directory`。`TabGroup.default_directory` 支持 `~` / `~/...` / `~\...` 展开，相对路径基于当前生效 `config.toml` 所在目录解析。
 - **独立状态持久化（`tab-groups.json`）：** 创建、编辑、折叠或开启持久化保存标签组时，Harbor **绝不会改写 `config.toml`**。仅开启“持久化”的标签组定义会被原子写入与当前配置作用域隔离的 `tab-groups.json`（标准安装模式下为 `~/.harbor/tab-groups.json`，Portable 便携模式下为可执行文件同目录的 `tab-groups.json`）。重启服务后仅恢复分组定义（名称、可选默认目录、折叠状态及相对位置），不会自动复活旧终端标签或子进程。
 
 ## 精简完整示例

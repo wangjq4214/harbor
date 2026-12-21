@@ -1,16 +1,17 @@
-//! Bounded parser for `OSC 9;4` progress indicators and `OSC 9` notifications.
+//! Bounded parser for `OSC 9;4` progress indicators, `OSC 9;9` working directories,
+//! and `OSC 9` notifications.
 //!
-//! `OSC 9;4` and `OSC 9;4;...` are strictly reserved for progress reporting;
-//! malformed `9;4;...` payloads are consume-ignored and never fall back to a
-//! notification message.
+//! `OSC 9;4` / `OSC 9;4;...` and `OSC 9;9` / `OSC 9;9;...` are strictly reserved;
+//! malformed payloads are consume-ignored and never fall back to a notification message.
 
-use crate::{ProgressState, TerminalNotification};
+use crate::{ProgressState, TerminalNotification, WorkingDirectoryMetadata};
 
 const MAX_MESSAGE_BYTES: usize = 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Action {
     Progress(ProgressState),
+    WorkingDirectory(super::osc7::Action),
     Notification(TerminalNotification),
 }
 
@@ -20,11 +21,70 @@ pub(super) fn parse(payload: &[u8]) -> Option<Action> {
         return parse_progress(rest).map(Action::Progress);
     }
 
+    if payload == b"9" || payload.starts_with(b"9;") {
+        let rest = payload.strip_prefix(b"9;")?;
+        return parse_working_directory(rest).map(Action::WorkingDirectory);
+    }
+
     let message = bounded_non_empty_control_free_utf8(payload, MAX_MESSAGE_BYTES)?;
     Some(Action::Notification(TerminalNotification {
         title: None,
         body: message.to_owned(),
     }))
+}
+
+fn parse_working_directory(rest: &[u8]) -> Option<super::osc7::Action> {
+    if rest.is_empty() {
+        return Some(super::osc7::Action::Reset);
+    }
+
+    let unquoted = if rest.starts_with(b"\"") || rest.ends_with(b"\"") {
+        if rest.len() < 2 || rest[0] != b'"' || rest[rest.len() - 1] != b'"' {
+            return None;
+        }
+        let inner = &rest[1..rest.len() - 1];
+        if inner.is_empty() {
+            return None;
+        }
+        inner
+    } else {
+        rest
+    };
+
+    if unquoted.contains(&b'"') || unquoted.len() > super::osc7::MAX_PATH_BYTES {
+        return None;
+    }
+
+    let raw = std::str::from_utf8(unquoted).ok()?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let mut path = String::with_capacity(raw.len() + 1);
+        path.push('/');
+        for ch in raw.chars() {
+            path.push(if ch == '\\' { '/' } else { ch });
+        }
+        return Some(super::osc7::Action::Change(WorkingDirectoryMetadata {
+            host: None,
+            path,
+        }));
+    }
+
+    if raw.starts_with('/') && !raw.starts_with("//") && !raw.contains('\\') {
+        return Some(super::osc7::Action::Change(WorkingDirectoryMetadata {
+            host: None,
+            path: raw.to_owned(),
+        }));
+    }
+
+    None
 }
 
 fn parse_progress(rest: &[u8]) -> Option<ProgressState> {
@@ -154,5 +214,107 @@ mod tests {
         assert_eq!(parse(b"bad\nline"), None);
         assert_eq!(parse(b"bad\x00nul"), None);
         assert_eq!(parse(b"\xff\xfe"), None);
+        assert_eq!(
+            parse(b"99 tasks done"),
+            Some(Action::Notification(TerminalNotification {
+                title: None,
+                body: "99 tasks done".to_owned(),
+            }))
+        );
+    }
+
+    fn wd_change(path: &str) -> Option<Action> {
+        Some(Action::WorkingDirectory(
+            super::super::osc7::Action::Change(WorkingDirectoryMetadata {
+                host: None,
+                path: path.to_owned(),
+            }),
+        ))
+    }
+
+    #[test]
+    fn parses_osc99_windows_quoted_unquoted_and_posix_paths() {
+        assert_eq!(parse(br"9;C:\Users\Alice"), wd_change("/C:/Users/Alice"));
+        assert_eq!(parse(b"9;C:/Users/Alice"), wd_change("/C:/Users/Alice"));
+        assert_eq!(parse(br"9;C:\"), wd_change("/C:/"));
+        assert_eq!(parse(b"9;C:/"), wd_change("/C:/"));
+        assert_eq!(parse(br"9;C:\Users\Alice\"), wd_change("/C:/Users/Alice/"));
+        assert_eq!(
+            parse(br"9;C:\Program Files\My App"),
+            wd_change("/C:/Program Files/My App")
+        );
+        assert_eq!(parse(br"9;C:\a;b\c"), wd_change("/C:/a;b/c"));
+        assert_eq!(parse(br"9;C:\100%done"), wd_change("/C:/100%done"));
+        assert_eq!(
+            parse("9;C:\\项目\\文档".as_bytes()),
+            wd_change("/C:/项目/文档")
+        );
+
+        assert_eq!(
+            parse(br#"9;"C:\Program Files\My App""#),
+            wd_change("/C:/Program Files/My App")
+        );
+        assert_eq!(parse(br#"9;"C:/My;Repo""#), wd_change("/C:/My;Repo"));
+        assert_eq!(parse(br#"9;"C:\""#), wd_change("/C:/"));
+
+        assert_eq!(parse(b"9;/home/alice"), wd_change("/home/alice"));
+        assert_eq!(parse(br#"9;"/home/my dir""#), wd_change("/home/my dir"));
+
+        assert_eq!(
+            parse(b"9;"),
+            Some(Action::WorkingDirectory(super::super::osc7::Action::Reset))
+        );
+    }
+
+    #[test]
+    fn enforces_osc99_bounds_and_rejects_malformed_without_notification_fallback() {
+        let exact_body = "a".repeat(super::super::osc7::MAX_PATH_BYTES - 3);
+        let over_body = "a".repeat(super::super::osc7::MAX_PATH_BYTES - 2);
+        let exact_unquoted = format!("9;C:/{exact_body}");
+        let over_unquoted = format!("9;C:/{over_body}");
+        let exact_quoted = format!("9;\"C:/{exact_body}\"");
+        let over_quoted = format!("9;\"C:/{over_body}\"");
+
+        assert!(matches!(
+            parse(exact_unquoted.as_bytes()),
+            Some(Action::WorkingDirectory(
+                super::super::osc7::Action::Change(_)
+            ))
+        ));
+        assert_eq!(parse(over_unquoted.as_bytes()), None);
+        assert!(matches!(
+            parse(exact_quoted.as_bytes()),
+            Some(Action::WorkingDirectory(
+                super::super::osc7::Action::Change(_)
+            ))
+        ));
+        assert_eq!(parse(over_quoted.as_bytes()), None);
+
+        for invalid in [
+            b"9".as_slice(),
+            br#"9;"""#,
+            br#"9;"C:\tmp"#,
+            br#"9;C:\tmp""#,
+            br#"9;C:\a"b"#,
+            b"9;C:\\bad\x00path",
+            b"9;C:\\bad\x07path",
+            b"9;C:\\bad\npath",
+            b"9;C:\\bad\x7fpath",
+            "9;C:\\bad\u{0080}path".as_bytes(),
+            b"9;C:\\\xff",
+            br"9;foo\bar",
+            br"9;.\foo",
+            br"9;..\foo",
+            b"9;C:foo",
+            b"9;C:",
+            br"9;\\server\share",
+            b"9;//server/share",
+            br"9;\\?\C:\Windows",
+            br"9;\\.\pipe\x",
+            b"9;file:///C:/Users",
+            br"9;/bad\slash",
+        ] {
+            assert_eq!(parse(invalid), None, "must reject {invalid:?}");
+        }
     }
 }
