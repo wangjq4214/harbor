@@ -96,7 +96,7 @@ pub(crate) fn popup_icon_button_style(
 
 /// Compact icon-button style dedicated to the session search bar.
 /// Uses `28x28` hit targets, `15px` icons, `7px` corners matching the input field,
-/// and an accent-tinted pill for active toggles (`Aa`, `.*`, non-default scope).
+/// and an accent-tinted liquid-glass pill for active toggles (`Aa`, `.*`, non-default scope).
 pub(crate) fn search_icon_button_style(
     cx: &BuildCx,
     appearance: ResolvedAppearance,
@@ -112,19 +112,19 @@ pub(crate) fn search_icon_button_style(
     style.hovered.border = Color::TRANSPARENT;
     style.pressed.border = Color::TRANSPARENT;
     style.disabled.border = Color::TRANSPARENT;
-    style.selected_backdrop = None;
     if appearance.preset == ResolvedAppearancePreset::HighContrast {
+        style.selected_backdrop = None;
         style.selected.background = tokens.accent;
         style.selected.foreground = Color::WHITE;
         style.selected.border = tokens.border_strong;
     } else {
         style.selected.background = Color {
-            a: 0.22,
+            a: 0.20,
             ..tokens.accent
         };
         style.selected.foreground = tokens.accent;
         style.selected.border = Color {
-            a: 0.42,
+            a: 0.36,
             ..tokens.accent
         };
     }

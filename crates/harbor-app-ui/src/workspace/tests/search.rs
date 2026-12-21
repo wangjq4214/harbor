@@ -393,9 +393,12 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
         let allocation = controller.latest_terminal_allocation();
         let buttons = search_button_rects(&runtime);
         assert_eq!(buttons.len(), 6);
-        // CaseSensitive is selected by default so it uses an accent-tinted pill (no blur backdrop);
+        // CaseSensitive is selected by default so it renders an accent-tinted liquid-glass pill;
         // unselected controls remain transparent until hovered or pressed.
-        assert!(search_button_surfaces(&runtime).is_empty());
+        let rest_surfaces = search_button_surfaces(&runtime);
+        assert_eq!(rest_surfaces.len(), 1);
+        assert_eq!(rest_surfaces[0].0, buttons[0]);
+        assert!((rest_surfaces[0].1 - 0.20).abs() < 1e-4);
         let tokens = crate::appearance::design_system::ProductTokens::resolve(
             controller.resolved_appearance(),
         );
@@ -410,7 +413,7 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 } if rect == buttons[0]
                     && corner_radii == [7.0; 4]
                     && (color.r - tokens.accent.r).abs() < 1e-4
-                    && (color.a - 0.22).abs() < 1e-4
+                    && (color.a - 0.20).abs() < 1e-4
             )
         }));
 
@@ -522,9 +525,10 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 91,
             )));
             runtime.update(Instant::now());
-            assert!(
-                search_button_surfaces(&runtime).is_empty(),
-                "leave restores transparency on unselected buttons while selected toggle keeps its accent pill"
+            assert_eq!(
+                search_button_surfaces(&runtime).len(),
+                1,
+                "leave restores transparency on unselected buttons while selected toggle keeps its glass pill"
             );
             assert_eq!(search_panel_rect(&runtime), panel);
             assert_eq!(controller.latest_terminal_allocation(), allocation);
