@@ -44,6 +44,7 @@ icu_properties = "2.3"
 png = "0.18"
 pollster = "1.0"
 proptest = "1.6"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "unicode-gencat", "perf"] }
 slotmap = "1"
 tempfile = "3.27"
 thiserror = "2.0"

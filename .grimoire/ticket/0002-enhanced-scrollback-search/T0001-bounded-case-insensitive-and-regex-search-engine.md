@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0069](../../spec/0069-enhanced-scrollback-search.md), GitHub Issue #251
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,13 +31,13 @@ Extend `harbor-terminal`'s bounded cooperative scrollback search with `SearchOpt
 
 ## Acceptance
 
-- [ ] `SearchOptions` defaults match N08 behavior (exact, case-sensitive literal search).
-- [ ] Unicode case-insensitive literal and regex searches match expected variants across soft wraps and page boundaries, and reset at hard breaks.
-- [ ] Invalid regex syntax returns `QueryError::InvalidRegex` and oversized/complex patterns exceeding automaton limits return `QueryError::RegexTooLarge` without panicking or ReDoS stalls.
-- [ ] Zero-width regex matches (e.g., `^`, `$`, `a*`) never emit empty `ContentRange`s or loop infinitely.
-- [ ] `MAX_QUERY_BYTES`, `MAX_SEARCH_RESULTS`, and logical-line scan buffer caps are enforced (oversized logical line reports `Partial`).
-- [ ] Cancellation during read/scan stops cleanly, and `accept`/`target` reject stale provenance or mutated text.
-- [ ] Unit tests in `crates/harbor-terminal` pass (`cargo test -p harbor-terminal`).
+- [x] `SearchOptions` defaults match N08 behavior (exact, case-sensitive literal search).
+- [x] Unicode case-insensitive literal and regex searches match expected variants across soft wraps and page boundaries, and reset at hard breaks.
+- [x] Invalid regex syntax returns `QueryError::InvalidRegex` and oversized/complex patterns exceeding automaton limits return `QueryError::RegexTooLarge` without panicking or ReDoS stalls.
+- [x] Zero-width regex matches (e.g., `^`, `$`, `a*`) never emit empty `ContentRange`s or loop infinitely.
+- [x] `MAX_QUERY_BYTES`, `MAX_SEARCH_RESULTS`, and logical-line scan buffer caps are enforced (oversized logical line reports `Partial`).
+- [x] Cancellation during read/scan stops cleanly, and `accept`/`target` reject stale provenance or mutated text.
+- [x] Unit tests in `crates/harbor-terminal` pass (`cargo test -p harbor-terminal`).
 
 ## Out of Scope
 
