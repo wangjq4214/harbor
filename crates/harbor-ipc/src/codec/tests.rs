@@ -190,6 +190,9 @@ fn client_and_server_messages_round_trip_all_variants() {
             maximized_pane: None,
             unread: true,
             command_status: Some(CommandStatusDto::Finished(Some(0))),
+            progress: ProgressStateDto::Paused(Some(60)),
+            program_status: Some(ProgramStatusKindDto::Error),
+            needs_attention: true,
             broadcast_input: true,
             tree: PaneNodeDto::Split {
                 axis: SplitAxisDto::Vertical,
@@ -355,6 +358,9 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::ResetTerminal {
             session_id: SessionIdDto(1),
         },
+        ClientMessage::SetWindowFocused(true),
+        ClientMessage::SetWindowFocused(false),
+        ClientMessage::NextAttentionPane,
     ];
 
     for msg in client_msgs {
@@ -402,6 +408,14 @@ fn client_and_server_messages_round_trip_all_variants() {
         ServerMessage::HostEffect(HostEffectDto::Notice {
             is_error: true,
             message: "failed".to_owned(),
+        }),
+        ServerMessage::HostEffect(HostEffectDto::TerminalNotification {
+            title: Some("Agent".to_owned()),
+            body: "Needs input".to_owned(),
+        }),
+        ServerMessage::HostEffect(HostEffectDto::TerminalNotification {
+            title: None,
+            body: "Build complete".to_owned(),
         }),
         ServerMessage::FocusWindow,
         ServerMessage::LastTabClosed,
@@ -483,7 +497,33 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 11);
+    assert_eq!(crate::PROTOCOL_VERSION, 12);
+
+    for progress in [
+        ProgressStateDto::Hidden,
+        ProgressStateDto::Normal(None),
+        ProgressStateDto::Normal(Some(45)),
+        ProgressStateDto::Error(Some(80)),
+        ProgressStateDto::Indeterminate,
+        ProgressStateDto::Paused(Some(60)),
+    ] {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &progress).unwrap();
+        let decoded: ProgressStateDto = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, progress);
+    }
+
+    for status in [
+        ProgramStatusKindDto::Running,
+        ProgramStatusKindDto::WaitingInput,
+        ProgramStatusKindDto::Idle,
+        ProgramStatusKindDto::Error,
+    ] {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &status).unwrap();
+        let decoded: ProgramStatusKindDto = read_message(&mut &buf[..]).unwrap();
+        assert_eq!(decoded, status);
+    }
 
     for status in [
         CommandStatusDto::Running,

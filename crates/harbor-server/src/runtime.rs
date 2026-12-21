@@ -58,6 +58,7 @@ pub enum ServerControl {
     ConfigChanged,
     TrayOpenOrFocus,
     TrayNewTab,
+    TrayFocusSession(SessionIdDto),
     TrayQuit,
     Shutdown,
 }
@@ -181,11 +182,14 @@ fn resolve_endpoint(options: &ServerOptions) -> harbor_ipc::endpoint::PipeEndpoi
 struct ServerState {
     workspace: ServerWorkspace,
     attached: Option<AttachedClient>,
+    client_window_focused: bool,
     next_client_id: u64,
     control_tx: mpsc::Sender<ServerControl>,
     quitting: Arc<AtomicBool>,
     pipe_override: Option<String>,
     portable: bool,
+    #[cfg(windows)]
+    tray_handle: Option<crate::tray::TrayHandle>,
 }
 
 impl ServerState {
@@ -228,6 +232,7 @@ impl ServerState {
     }
 
     fn detach_client(&mut self) {
+        self.client_window_focused = false;
         self.workspace.reset_client_image_sync();
         self.workspace.cancel_quick_save();
         if let Some(client) = self.attached.take() {
@@ -375,6 +380,7 @@ impl ServerState {
                 let snapshot = self.workspace.build_workspace_snapshot(Instant::now());
                 if client.send(&snapshot) {
                     self.attached = Some(client);
+                    self.client_window_focused = true;
                     let images = self.workspace.collect_all_image_sync_messages();
                     if !self.send_all(&images) {
                         return;
@@ -616,10 +622,27 @@ impl ServerState {
                 }
                 self.broadcast_topology_or_close(topology_changed, false);
             }
+            ClientMessage::SetWindowFocused(focused) => {
+                self.client_window_focused = focused;
+                if focused && self.workspace.clear_active_pane_attention() {
+                    self.broadcast_topology_or_close(true, false);
+                }
+            }
+            ClientMessage::NextAttentionPane => {
+                if self.workspace.next_attention_pane() {
+                    self.broadcast_topology_or_close(true, false);
+                }
+            }
         }
     }
 
     fn flush_drain_outcome(&mut self, outcome: crate::workspace::DrainOutcome) -> bool {
+        #[cfg(windows)]
+        if let Some(tray) = self.tray_handle.as_ref() {
+            for notif in outcome.tray_notifications {
+                tray.show_notification(notif);
+            }
+        }
         if !self.send_all(&outcome.image_messages) {
             return false;
         }
@@ -632,9 +655,12 @@ impl ServerState {
     }
 
     fn handle_pty_output(&mut self, session_id: SessionIdDto, now: Instant) {
-        let outcome =
-            self.workspace
-                .drain_session_output(session_id, self.has_writable_client(), now);
+        let outcome = self.workspace.drain_session_output(
+            session_id,
+            self.has_writable_client(),
+            self.client_window_focused,
+            now,
+        );
         if outcome.more_pending {
             let _ = self.control_tx.send(ServerControl::PtyOutput(session_id));
         }
@@ -652,9 +678,12 @@ impl ServerState {
 
     fn handle_pty_exited(&mut self, session_id: SessionIdDto, now: Instant) {
         // Drain any remaining buffered output before closing the pane.
-        let outcome =
-            self.workspace
-                .drain_session_output(session_id, self.has_writable_client(), now);
+        let outcome = self.workspace.drain_session_output(
+            session_id,
+            self.has_writable_client(),
+            self.client_window_focused,
+            now,
+        );
         let _ = self.flush_drain_outcome(outcome);
         if self.workspace.is_session_closed(session_id) {
             let (removed, last_closed) = self.workspace.remove_session_pane(session_id);
@@ -670,6 +699,23 @@ impl ServerState {
             tracing::warn!(%err, "tray open failed to create default tab");
         }
         spawn_sibling_frontend(self.pipe_override.as_deref());
+    }
+
+    fn handle_tray_focus_session(&mut self, session_id: SessionIdDto) {
+        let changed = self.workspace.focus_session(session_id);
+        let topology = self.workspace.topology();
+        let title = self.workspace.active_window_title();
+        let mut notified = true;
+        if changed {
+            notified &= self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
+                && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
+                    title,
+                )));
+        }
+        notified &= self.send(&ServerMessage::FocusWindow);
+        if !notified {
+            spawn_sibling_frontend(self.pipe_override.as_deref());
+        }
     }
 
     fn handle_tray_new_tab(&mut self) {
@@ -720,18 +766,18 @@ fn run_server_loop(
     .ok();
 
     #[cfg(windows)]
-    let mut tray_handle =
-        if options.enable_tray && std::env::var_os("HARBOR_SERVER_NO_TRAY").is_none() {
-            match crate::tray::TrayHandle::start(control_tx.clone(), portable) {
-                Ok(handle) => Some(handle),
-                Err(err) => {
-                    tracing::warn!(%err, "failed to initialize system tray icon");
-                    None
-                }
+    let tray_handle = if options.enable_tray && std::env::var_os("HARBOR_SERVER_NO_TRAY").is_none()
+    {
+        match crate::tray::TrayHandle::start(control_tx.clone(), portable) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                tracing::warn!(%err, "failed to initialize system tray icon");
+                None
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
 
     let quitting = Arc::new(AtomicBool::new(false));
 
@@ -792,11 +838,14 @@ fn run_server_loop(
     let mut state = ServerState {
         workspace,
         attached: None,
+        client_window_focused: false,
         next_client_id: 1,
         control_tx,
         quitting: Arc::clone(&quitting),
         pipe_override: options.pipe_override,
         portable,
+        #[cfg(windows)]
+        tray_handle,
     };
 
     loop {
@@ -848,10 +897,13 @@ fn run_server_loop(
             ServerControl::ConfigChanged => state.handle_config_reload(now, true),
             ServerControl::TrayOpenOrFocus => state.handle_tray_open_or_focus(),
             ServerControl::TrayNewTab => state.handle_tray_new_tab(),
+            ServerControl::TrayFocusSession(session_id) => {
+                state.handle_tray_focus_session(session_id);
+            }
             ServerControl::TrayQuit | ServerControl::Shutdown => {
                 state.begin_shutdown();
                 #[cfg(windows)]
-                if let Some(mut tray) = tray_handle.take() {
+                if let Some(mut tray) = state.tray_handle.take() {
                     tray.shutdown();
                 }
                 listener.shutdown();
@@ -862,7 +914,7 @@ fn run_server_loop(
 
     quitting.store(true, Ordering::Release);
     #[cfg(windows)]
-    if let Some(mut tray) = tray_handle.take() {
+    if let Some(mut tray) = state.tray_handle.take() {
         tray.shutdown();
     }
     listener.shutdown();
@@ -926,17 +978,21 @@ mod tests {
                 reader_thread: None,
                 write_broken: false,
             }),
+            client_window_focused: true,
             next_client_id: 2,
             control_tx,
             quitting: Arc::new(AtomicBool::new(false)),
             pipe_override: None,
             portable: false,
+            #[cfg(windows)]
+            tray_handle: None,
         };
 
         let sent = state.flush_drain_outcome(crate::workspace::DrainOutcome {
             terminal_update: None,
             image_messages: Vec::new(),
             host_effects: vec![HostEffectDto::SetWindowTitle("final-title".into())],
+            tray_notifications: Vec::new(),
             topology_changed: false,
             more_pending: false,
         });

@@ -125,6 +125,9 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
+                progress: harbor_ipc::protocol::ProgressStateDto::Normal(Some(42)),
+                program_status: Some(harbor_ipc::protocol::ProgramStatusKindDto::WaitingInput),
+                needs_attention: true,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),

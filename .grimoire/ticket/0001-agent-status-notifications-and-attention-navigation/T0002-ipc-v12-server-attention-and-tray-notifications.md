@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0068](../../spec/0068-agent-status-notifications-and-attention-navigation.md), [ADR 0127](../../adr/0127-agent-progress-status-notifications-and-attention-navigation.md), GitHub Issue #264
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -34,11 +34,11 @@ Synchronize per-pane/tab progress, `OSC 7501` program status, attention state, t
 
 ## Acceptance
 
-- [ ] `harbor-ipc` `PROTOCOL_VERSION` is `12`; handshake and serialization roundtrip tests cover all new progress, status, attention, notification, and navigation messages.
-- [ ] Bounded per-session and global notification rate-limit unit tests verify burst capping and recovery after the rate window.
-- [ ] Non-focused panes are marked requiring attention on `OSC 7501` `waiting_input`/`error`, `OSC 9`/`777` notifications, and `OSC 9;4` `error`/`paused`; focusing/activating clears the mark.
-- [ ] Multi-pane and tab-group rollups honor `waiting_input` > `error` > `running` > `idle` with `OSC 133` fallback when `OSC 7501` is `idle` or cleared.
-- [ ] Routing suppresses OS tray notifications when foreground and focused, and emits `Shell_NotifyIconW` (`NIF_INFO`) when backgrounded/detached or unfocused, with balloon click waking/focusing the originating pane.
+- [x] `harbor-ipc` `PROTOCOL_VERSION` is `12`; handshake and serialization roundtrip tests cover all new progress, status, attention, notification, and navigation messages.
+- [x] Bounded per-session and global notification rate-limit unit tests verify burst capping and recovery after the rate window.
+- [x] Non-focused panes are marked requiring attention on `OSC 7501` `waiting_input`/`error`, `OSC 9`/`777` notifications, and `OSC 9;4` `error`/`paused`; focusing/activating clears the mark.
+- [x] Multi-pane and tab-group rollups honor `waiting_input` > `error` > `running` > `idle` with `OSC 133` fallback when `OSC 7501` is `idle` or cleared.
+- [x] Routing suppresses OS tray notifications when foreground and focused, and emits `Shell_NotifyIconW` (`NIF_INFO`) when backgrounded/detached or unfocused, with balloon click waking/focusing the originating pane.
 
 ## Out of Scope
 

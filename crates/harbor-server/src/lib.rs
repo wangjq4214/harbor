@@ -3,6 +3,7 @@
 pub mod config_watch;
 pub mod diagnostics;
 mod group_state;
+pub mod notification_rate_limit;
 mod profile_save;
 pub mod runtime;
 #[cfg(windows)]

@@ -8,16 +8,19 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::Osc52WritePolicy;
 use harbor_ipc::protocol::{
-    CommandStatusDto, GroupIdDto, HostEffectDto, RgbaImagePayload, ServerMessage, SessionIdDto,
-    SessionSnapshotDto, SplitAxisDto, TerminalProjectionDto,
+    CommandStatusDto, GroupIdDto, HostEffectDto, ProgramStatusKindDto, ProgressStateDto,
+    RgbaImagePayload, ServerMessage, SessionIdDto, SessionSnapshotDto, SplitAxisDto,
+    TerminalProjectionDto,
 };
 use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
-    Terminal, TerminalAppearance, TerminalOutputEvent, TerminalSize, TerminalUpdate, UpdateDamage,
+    ProgramStatusKind, ProgressState, Terminal, TerminalAppearance, TerminalOutputEvent,
+    TerminalSize, TerminalUpdate, UpdateDamage,
 };
 
 use super::{
     DEFAULT_COLS, DEFAULT_ROWS, DrainOutcome, MAX_PENDING_UPDATES, ServerSession, ServerWorkspace,
+    TrayNotification,
 };
 use crate::runtime::ServerControl;
 
@@ -179,6 +182,9 @@ impl ServerWorkspace {
                 shell_fallback: shell_name,
                 working_directory: None,
                 command_status: None,
+                progress: ProgressStateDto::Hidden,
+                program_status: None,
+                needs_attention: false,
                 unread: false,
                 size,
                 next_update_id: 1,
@@ -399,6 +405,7 @@ impl ServerWorkspace {
         &mut self,
         session_id: SessionIdDto,
         client_attached: bool,
+        client_window_focused: bool,
         now: Instant,
     ) -> DrainOutcome {
         let is_active_tab = self
@@ -406,6 +413,7 @@ impl ServerWorkspace {
             .and_then(|active| self.tabs.iter().find(|t| t.id == active))
             .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
         let is_focused_pane = self.active_session_id() == Some(session_id);
+        let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;
         let osc52_policy = self.settings.clipboard.osc52_write;
 
         let Some(session) = self.sessions.get_mut(&session_id) else {
@@ -413,6 +421,7 @@ impl ServerWorkspace {
                 terminal_update: None,
                 image_messages: Vec::new(),
                 host_effects: Vec::new(),
+                tray_notifications: Vec::new(),
                 topology_changed: false,
                 more_pending: false,
             };
@@ -434,6 +443,7 @@ impl ServerWorkspace {
 
         let mut topology_changed = false;
         let mut host_effects = Vec::new();
+        let mut tray_notifications = Vec::new();
         for event in session.terminal.drain_output_events() {
             match event {
                 TerminalOutputEvent::TitleChanged(title) => {
@@ -478,6 +488,82 @@ impl ServerWorkspace {
                         host_effects.push(HostEffectDto::SetClipboard(write.into_text()));
                     }
                 }
+                TerminalOutputEvent::ProgressChanged(state) => {
+                    let dto = ProgressStateDto::from(state);
+                    if session.progress != dto {
+                        session.progress = dto;
+                        topology_changed = true;
+                    }
+                    if !pane_actively_viewed
+                        && matches!(state, ProgressState::Error(_) | ProgressState::Paused(_))
+                        && !session.needs_attention
+                    {
+                        session.needs_attention = true;
+                        topology_changed = true;
+                    }
+                }
+                TerminalOutputEvent::Notification(notif) => {
+                    if !pane_actively_viewed && !session.needs_attention {
+                        session.needs_attention = true;
+                        topology_changed = true;
+                    }
+                    if self.notification_limiter.allow(session_id, now) {
+                        if pane_actively_viewed {
+                            host_effects.push(HostEffectDto::TerminalNotification {
+                                title: notif.title,
+                                body: notif.body,
+                            });
+                        } else {
+                            let title = notif.title.unwrap_or_else(|| session.title.clone());
+                            tray_notifications.push(TrayNotification {
+                                session_id,
+                                title,
+                                body: notif.body,
+                            });
+                        }
+                    }
+                }
+                TerminalOutputEvent::ProgramStatusChanged(status) => {
+                    let next = match status.kind {
+                        ProgramStatusKind::Idle => None,
+                        other => Some(ProgramStatusKindDto::from(other)),
+                    };
+                    if session.program_status != next {
+                        session.program_status = next;
+                        topology_changed = true;
+                    }
+                    if !pane_actively_viewed
+                        && matches!(
+                            status.kind,
+                            ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
+                        )
+                        && !session.needs_attention
+                    {
+                        session.needs_attention = true;
+                        topology_changed = true;
+                    }
+                    if let Some(message) = status.message
+                        && self.notification_limiter.allow(session_id, now)
+                    {
+                        if pane_actively_viewed {
+                            host_effects.push(HostEffectDto::TerminalNotification {
+                                title: Some(session.title.clone()),
+                                body: message,
+                            });
+                        } else {
+                            tray_notifications.push(TrayNotification {
+                                session_id,
+                                title: session.title.clone(),
+                                body: message,
+                            });
+                        }
+                    }
+                }
+                TerminalOutputEvent::ProgramStatusReset => {
+                    if session.program_status.take().is_some() {
+                        topology_changed = true;
+                    }
+                }
                 TerminalOutputEvent::ShellIntegration(_)
                 | TerminalOutputEvent::ShellIntegrationReset
                 | TerminalOutputEvent::Project(_) => {}
@@ -520,6 +606,7 @@ impl ServerWorkspace {
             terminal_update,
             image_messages,
             host_effects,
+            tray_notifications,
             topology_changed,
             more_pending,
         }

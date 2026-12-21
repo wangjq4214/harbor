@@ -11,8 +11,8 @@ use harbor_config::{
 use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
 use harbor_terminal::{
     Cell, CellAttrs, CommandStatus, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes,
-    Preedit, SelectionBounds, SnapshotCells, TerminalAppearance, TerminalEvent, TerminalProjection,
-    TerminalSnapshot, TextUnitOverflow, UpdateDamage,
+    Preedit, ProgramStatusKind, ProgressState, SelectionBounds, SnapshotCells, TerminalAppearance,
+    TerminalEvent, TerminalProjection, TerminalSnapshot, TextUnitOverflow, UpdateDamage,
 };
 
 use crate::IpcError;
@@ -142,6 +142,104 @@ impl From<CommandStatusDto> for CommandStatus {
     }
 }
 
+/// Wire representation of `OSC 9;4` progress state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProgressStateDto {
+    #[default]
+    Hidden,
+    Normal(Option<u8>),
+    Error(Option<u8>),
+    Indeterminate,
+    Paused(Option<u8>),
+}
+
+impl From<ProgressState> for ProgressStateDto {
+    fn from(state: ProgressState) -> Self {
+        match state {
+            ProgressState::Hidden => Self::Hidden,
+            ProgressState::Normal(pct) => Self::Normal(pct),
+            ProgressState::Error(pct) => Self::Error(pct),
+            ProgressState::Indeterminate => Self::Indeterminate,
+            ProgressState::Paused(pct) => Self::Paused(pct),
+        }
+    }
+}
+
+impl From<ProgressStateDto> for ProgressState {
+    fn from(state: ProgressStateDto) -> Self {
+        match state {
+            ProgressStateDto::Hidden => Self::Hidden,
+            ProgressStateDto::Normal(pct) => Self::Normal(pct),
+            ProgressStateDto::Error(pct) => Self::Error(pct),
+            ProgressStateDto::Indeterminate => Self::Indeterminate,
+            ProgressStateDto::Paused(pct) => Self::Paused(pct),
+        }
+    }
+}
+
+/// Wire representation of strict-allowlist `OSC 7501` program status kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgramStatusKindDto {
+    Running,
+    WaitingInput,
+    Idle,
+    Error,
+}
+
+impl ProgramStatusKindDto {
+    pub const fn severity(self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Running => 1,
+            Self::Error => 2,
+            Self::WaitingInput => 3,
+        }
+    }
+
+    pub const fn merge_active(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        let a = match a {
+            Some(Self::Idle) | None => None,
+            Some(kind) => Some(kind),
+        };
+        let b = match b {
+            Some(Self::Idle) | None => None,
+            Some(kind) => Some(kind),
+        };
+        match (a, b) {
+            (None, other) | (other, None) => other,
+            (Some(x), Some(y)) => {
+                if y.severity() > x.severity() {
+                    Some(y)
+                } else {
+                    Some(x)
+                }
+            }
+        }
+    }
+}
+
+impl From<ProgramStatusKind> for ProgramStatusKindDto {
+    fn from(kind: ProgramStatusKind) -> Self {
+        match kind {
+            ProgramStatusKind::Running => Self::Running,
+            ProgramStatusKind::WaitingInput => Self::WaitingInput,
+            ProgramStatusKind::Idle => Self::Idle,
+            ProgramStatusKind::Error => Self::Error,
+        }
+    }
+}
+
+impl From<ProgramStatusKindDto> for ProgramStatusKind {
+    fn from(kind: ProgramStatusKindDto) -> Self {
+        match kind {
+            ProgramStatusKindDto::Running => Self::Running,
+            ProgramStatusKindDto::WaitingInput => Self::WaitingInput,
+            ProgramStatusKindDto::Idle => Self::Idle,
+            ProgramStatusKindDto::Error => Self::Error,
+        }
+    }
+}
+
 /// Wire summary of a single workspace tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabSummaryDto {
@@ -152,6 +250,9 @@ pub struct TabSummaryDto {
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,
     pub command_status: Option<CommandStatusDto>,
+    pub progress: ProgressStateDto,
+    pub program_status: Option<ProgramStatusKindDto>,
+    pub needs_attention: bool,
     /// Whether input is broadcast across all panes in this tab.
     pub broadcast_input: bool,
     pub tree: PaneNodeDto,
@@ -759,6 +860,8 @@ pub enum ClientMessage {
     ResetTerminal {
         session_id: SessionIdDto,
     },
+    SetWindowFocused(bool),
+    NextAttentionPane,
 }
 
 /// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
@@ -776,6 +879,7 @@ pub enum HostEffectDto {
     OpenHyperlink(String),
     SetWindowTitle(String),
     Notice { is_error: bool, message: String },
+    TerminalNotification { title: Option<String>, body: String },
 }
 
 /// Serializable subset of `harbor_config::Settings` needed by the frontend UI.

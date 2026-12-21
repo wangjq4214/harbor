@@ -26,6 +26,9 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            program_status: None,
+            needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
             next_update_id: 1,
@@ -511,6 +514,9 @@ fn add_headless_tab(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            program_status: None,
+            needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
             next_update_id: 1,
@@ -1025,7 +1031,7 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
             .terminal
             .put_bytes(b"\x1b]7;file:///D:/Code/harbor\x07");
     }
-    let _ = ws.drain_session_output(sid, true, now);
+    let _ = ws.drain_session_output(sid, true, true, now);
     let cwd = ws.sessions.get(&sid).unwrap().working_directory.clone();
     assert_eq!(cwd.as_ref().map(|m| m.path()), Some("/D:/Code/harbor"));
     {
@@ -1091,6 +1097,9 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
+                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                program_status: None,
+                needs_attention: false,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
                 next_update_id: 1,
@@ -1416,6 +1425,9 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            program_status: None,
+            needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
             next_update_id: 1,
@@ -1643,6 +1655,9 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
+                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                program_status: None,
+                needs_attention: false,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
                 next_update_id: 1,
@@ -1742,4 +1757,165 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     assert!(remaining.contains(&pane_2));
     assert!(remaining.contains(&pane_3));
     assert!(!remaining.contains(&pane_1));
+}
+
+#[test]
+fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
+    use harbor_ipc::protocol::{ProgramStatusKindDto, ProgressStateDto};
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, s2) = add_headless_tab(&mut ws, None);
+    ws.active_tab = Some(tab1);
+    let now = Instant::now();
+
+    // Foreground + focused pane: notification goes to HostEffect, no tray toast, no attention mark.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]777;notify;Agent;Foreground notice\x07");
+    let out = ws.drain_session_output(s1, true, true, now);
+    assert!(out.tray_notifications.is_empty());
+    assert_eq!(
+        out.host_effects,
+        vec![HostEffectDto::TerminalNotification {
+            title: Some("Agent".to_owned()),
+            body: "Foreground notice".to_owned(),
+        }]
+    );
+    assert!(!ws.sessions[&s1].needs_attention);
+
+    // Backgrounded window on focused pane: tray toast emitted and attention marked.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]9;Background notice\x07");
+    let out = ws.drain_session_output(s1, true, false, now);
+    assert!(out.host_effects.is_empty());
+    assert_eq!(out.tray_notifications.len(), 1);
+    assert_eq!(out.tray_notifications[0].session_id, s1);
+    assert_eq!(out.tray_notifications[0].body, "Background notice");
+    assert!(ws.sessions[&s1].needs_attention);
+
+    // Refocusing foreground window clears active pane attention.
+    assert!(ws.clear_active_pane_attention());
+    assert!(!ws.sessions[&s1].needs_attention);
+
+    // Unfocused tab: OSC 7501 waiting_input and OSC 9;4 error mark attention and emit tray toast.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]7501;waiting_input;Need ok\x07\x1b]9;4;2;80\x07");
+    let out2 = ws.drain_session_output(s2, true, true, now);
+    assert_eq!(out2.tray_notifications.len(), 1);
+    assert_eq!(out2.tray_notifications[0].session_id, s2);
+    assert!(ws.sessions[&s2].needs_attention);
+    assert_eq!(
+        ws.sessions[&s2].program_status,
+        Some(ProgramStatusKindDto::WaitingInput)
+    );
+    assert_eq!(ws.sessions[&s2].progress, ProgressStateDto::Error(Some(80)));
+
+    // Activating tab2 clears its attention flag.
+    assert!(ws.activate_tab(tab2));
+    assert!(!ws.sessions[&s2].needs_attention);
+
+    // Burst notifications are capped per session.
+    for i in 0..6 {
+        ws.sessions
+            .get_mut(&s1)
+            .unwrap()
+            .terminal
+            .put_bytes(format!("\x1b]9;burst {i}\x07").as_bytes());
+    }
+    let burst = ws.drain_session_output(s1, false, false, now);
+    assert!(burst.tray_notifications.len() <= 3);
+}
+
+#[test]
+fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups() {
+    use harbor_ipc::protocol::ProgramStatusKindDto;
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let gid = ws.alloc_group_id();
+    ws.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Agents".to_owned(),
+        default_directory: None,
+        collapsed: true,
+        persistent: false,
+    });
+    ws.rail_order.push(RailItemDto::Group(gid));
+    let (tab2, s2) = add_headless_tab(&mut ws, Some(gid));
+    let s3 = ws.alloc_session_id();
+    let p3 = ws.alloc_pane_id();
+    ws.sessions.insert(
+        s3,
+        ServerSession {
+            id: s3,
+            terminal: Terminal::new_headless(8, 20),
+            title: "s3".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            program_status: Some(ProgramStatusKindDto::Error),
+            needs_attention: true,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    ws.tabs
+        .iter_mut()
+        .find(|t| t.id == tab2)
+        .unwrap()
+        .split_focused(p3, s3, SplitAxisDto::Vertical);
+    ws.sessions.get_mut(&s2).unwrap().program_status = Some(ProgramStatusKindDto::WaitingInput);
+    ws.sessions.get_mut(&s2).unwrap().needs_attention = true;
+    ws.sessions.get_mut(&s1).unwrap().program_status = Some(ProgramStatusKindDto::Running);
+    ws.active_tab = Some(tab1);
+
+    // Tab 2 rolls up waiting_input > error.
+    let topo = ws.topology();
+    let tab2_summary = topo.tabs.iter().find(|t| t.id == tab2).unwrap();
+    assert_eq!(
+        tab2_summary.program_status,
+        Some(ProgramStatusKindDto::WaitingInput)
+    );
+    assert!(tab2_summary.needs_attention);
+
+    // Empty attention set is a no-op when only tab2 panes need attention and we cycle through them.
+    assert!(ws.next_attention_pane());
+    assert_eq!(ws.active_tab, Some(tab2));
+    assert!(!ws.groups.iter().find(|g| g.id == gid).unwrap().collapsed);
+    assert_eq!(ws.active_session_id(), Some(s2));
+    assert!(!ws.sessions[&s2].needs_attention);
+
+    // Next cycle moves to sibling pane s3 in pre-order and clears its attention.
+    assert!(ws.next_attention_pane());
+    assert_eq!(ws.active_tab, Some(tab2));
+    assert_eq!(ws.active_session_id(), Some(s3));
+    assert!(!ws.sessions[&s3].needs_attention);
+
+    // No remaining attention panes -> no-op.
+    assert!(!ws.next_attention_pane());
 }
