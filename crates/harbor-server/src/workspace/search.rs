@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use harbor_ipc::protocol::{
-    PaneNodeDto, SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto, ServerMessage,
-    SessionIdDto, SessionSearchSpansDto,
+    SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto, ServerMessage, SessionIdDto,
+    SessionSearchSpansDto,
 };
 use harbor_terminal::{
     literal_search::{
@@ -122,7 +122,10 @@ fn map_query_error(err: QueryError) -> SearchStatusDto {
     }
 }
 
-fn empty_search_matches(session_id: SessionIdDto, status: SearchStatusDto) -> ServerMessage {
+pub(crate) fn empty_search_matches(
+    session_id: SessionIdDto,
+    status: SearchStatusDto,
+) -> ServerMessage {
     ServerMessage::SearchMatches {
         session_id,
         status,
@@ -133,17 +136,33 @@ fn empty_search_matches(session_id: SessionIdDto, status: SearchStatusDto) -> Se
     }
 }
 
-fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<SessionIdDto>) {
-    match node {
-        PaneNodeDto::Leaf { session_id, .. } => out.push(*session_id),
-        PaneNodeDto::Split { first, second, .. } => {
-            collect_preorder(first, out);
-            collect_preorder(second, out);
-        }
-    }
-}
+use super::pane_tree::collect_preorder_sessions as collect_preorder;
 
 impl ServerWorkspace {
+    fn start_session_scan(
+        &self,
+        session_id: SessionIdDto,
+        query: &str,
+        options: harbor_terminal::literal_search::SearchOptions,
+    ) -> Result<ActiveScan, QueryError> {
+        let session = self.sessions.get(&session_id).ok_or(QueryError::Empty)?;
+        let mut gate = LiteralSearch::default();
+        let job = gate.start_with_options(
+            &session.terminal,
+            query,
+            options,
+            ReadScope::Retained {
+                start_row: 0,
+                row_count: usize::MAX,
+            },
+            ReadBudget::default(),
+        )?;
+        Ok(ActiveScan {
+            session_id,
+            gate,
+            job,
+        })
+    }
     fn collect_scoped_sessions(
         &self,
         origin: SessionIdDto,
@@ -222,26 +241,12 @@ impl ServerWorkspace {
         while self.search.next_session_idx < self.search.ordered_sessions.len() {
             let sid = self.search.ordered_sessions[self.search.next_session_idx];
             self.search.next_session_idx += 1;
-            let Some(session) = self.sessions.get(&sid) else {
+            if !self.sessions.contains_key(&sid) {
                 continue;
-            };
-            let mut gate = LiteralSearch::default();
-            match gate.start_with_options(
-                &session.terminal,
-                &self.search.query,
-                options,
-                ReadScope::Retained {
-                    start_row: 0,
-                    row_count: usize::MAX,
-                },
-                ReadBudget::default(),
-            ) {
-                Ok(job) => {
-                    self.search.active_scan = Some(ActiveScan {
-                        session_id: sid,
-                        gate,
-                        job,
-                    });
+            }
+            match self.start_session_scan(sid, &self.search.query, options) {
+                Ok(scan) => {
+                    self.search.active_scan = Some(scan);
                     self.search.status = SearchStatusDto::Searching;
                     return;
                 }
@@ -359,8 +364,8 @@ impl ServerWorkspace {
             && self.search.scope == scope
             && self.search.ordered_sessions.contains(&session_id);
 
-        if step.is_some() && is_same_active {
-            return self.step_search(session_id, step.unwrap(), now);
+        if let Some(step) = step.filter(|_| is_same_active) {
+            return self.step_search(session_id, step, now);
         }
 
         self.search.cancel();
@@ -377,24 +382,14 @@ impl ServerWorkspace {
                 topology_changed: false,
             };
         };
-        let Some(first_session) = self.sessions.get(&first_sid) else {
+        if !self.sessions.contains_key(&first_sid) {
             return SearchQueryOutcome {
                 messages: vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
                 topology_changed: false,
             };
-        };
-        let mut gate = LiteralSearch::default();
-        let job = match gate.start_with_options(
-            &first_session.terminal,
-            query,
-            to_terminal_options(options),
-            ReadScope::Retained {
-                start_row: 0,
-                row_count: usize::MAX,
-            },
-            ReadBudget::default(),
-        ) {
-            Ok(job) => job,
+        }
+        let scan = match self.start_session_scan(first_sid, query, to_terminal_options(options)) {
+            Ok(scan) => scan,
             Err(err) => {
                 return SearchQueryOutcome {
                     messages: vec![empty_search_matches(session_id, map_query_error(err))],
@@ -402,6 +397,7 @@ impl ServerWorkspace {
                 };
             }
         };
+        let ActiveScan { gate, job, .. } = scan;
 
         self.search.query = query.to_owned();
         self.search.options = options;

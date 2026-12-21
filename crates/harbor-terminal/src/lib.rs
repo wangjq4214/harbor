@@ -596,24 +596,26 @@ impl Terminal {
     ///
     /// Queued output is parsed first so routing and coordinate units agree; local
     /// pointer intent then preserves a browsed viewport instead of snapping it.
+    fn sync_scroll_snap_for_pointer(&mut self) {
+        let local_pointer = self.pointer.has_viewport()
+            && self.screen.input_modes().mouse_tracking == MouseTrackingMode::Disabled;
+        if local_pointer {
+            // Preserve the review position while applying local pointer intent; queued
+            // output must not snap it before hit testing.
+            self.io.set_suppress_scroll_snap(true);
+        } else if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
+            self.io.set_suppress_scroll_snap(false);
+        }
+    }
+
     fn handle_pointer_sample(
         &mut self,
         pointer: TerminalPointerEvent,
         before: (usize, usize),
     ) -> anyhow::Result<TerminalEventOutcome> {
-        if self.pointer.has_viewport()
-            && self.screen.input_modes().mouse_tracking == MouseTrackingMode::Disabled
-        {
-            self.io.set_suppress_scroll_snap(true);
-        }
+        self.sync_scroll_snap_for_pointer();
         self.ingest_screen(|io, screen, pointer| io.drain(screen, pointer));
-        if self.pointer.has_viewport()
-            && self.screen.input_modes().mouse_tracking == MouseTrackingMode::Disabled
-        {
-            // Preserve the review position while applying local pointer intent; queued
-            // output must not snap it before hit testing.
-            self.io.set_suppress_scroll_snap(true);
-        }
+        self.sync_scroll_snap_for_pointer();
         let modes = self.screen.input_modes();
         match self
             .pointer

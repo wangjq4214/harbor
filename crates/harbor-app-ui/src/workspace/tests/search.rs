@@ -89,7 +89,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
         runtime.request_focus(&controller.search_focus());
         runtime.update(Instant::now());
         let focused = runtime.input().focused();
-        let allocation = controller.latest_terminal_allocation();
+        let allocation = terminal_surface_rect(&runtime);
         let geometry = |runtime: &Runtime| {
             let panel = search_panel_rect(runtime);
             let rect_for = |widget_type| {
@@ -165,7 +165,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
                     "status={status}, viewport={width}x{height}@{scale}"
                 );
                 assert_eq!(runtime.input().focused(), focused);
-                assert_eq!(controller.latest_terminal_allocation(), allocation);
+                assert_eq!(terminal_surface_rect(&runtime), allocation);
             }
         }
     }
@@ -185,11 +185,11 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         runtime.update(Instant::now());
         runtime.request_focus(&controller.terminal_focus());
         let terminal_focus = runtime.input().focused();
-        let allocation = controller.latest_terminal_allocation();
+        let allocation = terminal_surface_rect(&runtime);
         controller.open_search(SessionId(1));
         runtime.request_focus(&controller.search_focus());
         runtime.update(Instant::now());
-        assert_eq!(controller.latest_terminal_allocation(), allocation);
+        assert_eq!(terminal_surface_rect(&runtime), allocation);
         let panel = search_panel_rect(&runtime);
         assert_eq!(panel.min.y, SEARCH_PANEL_INSET);
         assert_eq!(panel.max.x, width as f32 / scale - SEARCH_PANEL_INSET);
@@ -371,7 +371,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
             terminal_focus,
             "terminal fiber survives open/close"
         );
-        assert_eq!(controller.latest_terminal_allocation(), allocation);
+        assert_eq!(terminal_surface_rect(&runtime), allocation);
     }
 }
 
@@ -390,7 +390,7 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
         runtime.request_focus(&controller.search_focus());
         runtime.update(Instant::now());
         let panel = search_panel_rect(&runtime);
-        let allocation = controller.latest_terminal_allocation();
+        let allocation = terminal_surface_rect(&runtime);
         let buttons = search_button_rects(&runtime);
         assert_eq!(buttons.len(), 6);
         // CaseSensitive is selected by default so it renders an accent-tinted liquid-glass pill;
@@ -531,7 +531,7 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 "leave restores transparency on unselected buttons while selected toggle keeps its glass pill"
             );
             assert_eq!(search_panel_rect(&runtime), panel);
-            assert_eq!(controller.latest_terminal_allocation(), allocation);
+            assert_eq!(terminal_surface_rect(&runtime), allocation);
             assert!(runtime.drain_external_input().is_empty());
             runtime.request_focus(&controller.search_focus());
             runtime.update(Instant::now());
@@ -604,12 +604,12 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
             .unwrap()
     };
     let original_y = notice_top_y(&runtime);
-    let allocation = controller.latest_terminal_allocation();
+    let allocation = terminal_surface_rect(&runtime);
     controller.open_search(SessionId(1));
     runtime.update(Instant::now());
     let panel = search_panel_rect(&runtime);
     assert!(notice_top_y(&runtime) > panel.max.y);
-    assert_eq!(controller.latest_terminal_allocation(), allocation);
+    assert_eq!(terminal_surface_rect(&runtime), allocation);
     controller.close_search();
     runtime.update(Instant::now());
     assert_eq!(notice_top_y(&runtime), original_y);
@@ -618,28 +618,22 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
 
 #[test]
 fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
-    use harbor_app::tab_manager::{TabManager, TerminalTabResources};
     let bytes = Arc::new(Mutex::new(Vec::new()));
-    let mut tabs = TabManager::new();
-    tabs.create_tab(|_, draw| {
-        #[allow(clippy::arc_with_non_send_sync)]
-        let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
-            4,
-            20,
-            std::io::empty(),
-            Writer(bytes.clone()),
-            || true,
-        )));
-        engine
-            .lock()
-            .unwrap()
-            .put_str("needle\r\nneedle\r\nother\r\nlive\r\n");
-        let bridge =
-            TerminalWidgetBridge::new(draw, engine.clone(), Arc::new(AtomicBool::new(false)));
-        Ok(TerminalTabResources::new(engine, bridge, "test"))
-    })
-    .unwrap();
-    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
+    #[allow(clippy::arc_with_non_send_sync)]
+    let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(bytes.clone()),
+        || true,
+    )));
+    engine
+        .lock()
+        .unwrap()
+        .put_str("needle\r\nneedle\r\nother\r\nlive\r\n");
+    let (bridge, _handle) = remote_bridge_with_terminal(1, engine);
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     let key = |key, modifiers| UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers));
@@ -656,10 +650,8 @@ fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
         actions,
         [AppCommandRequest::shortcut(AppCommand::SearchOpen)]
     );
-    let focus = tabs
-        .dispatch_search_command(actions[0].command, &controller)
-        .unwrap();
-    runtime.request_focus(&focus); // requests before mount must survive reconciliation
+    controller.open_search(SessionId(1));
+    runtime.request_focus(&controller.search_focus()); // requests before mount must survive reconciliation
     runtime.update(Instant::now());
     for ch in "needle".chars() {
         runtime.dispatch(key(Key::Character(ch), Modifiers::default()));
@@ -671,40 +663,29 @@ fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
     runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("界".into())));
     runtime.dispatch(key(Key::Backspace, Modifiers::default()));
     assert_eq!(controller.search_query().unwrap().1, "needle");
-    for action in controller.drain_actions() {
-        tabs.dispatch_search_command(action.command, &controller);
-    }
-    for _ in 0..100 {
-        if !tabs.advance_search().pending {
-            break;
-        }
-    }
-    assert_eq!(tabs.active_bridge().unwrap().decoration_ranges().len(), 2);
-    for event in [
-        key(Key::Enter, Modifiers::default()),
-        key(
-            Key::Enter,
-            Modifiers {
-                shift: true,
-                ..Modifiers::default()
-            },
+    controller.drain_actions();
+    for (event, expected) in [
+        (
+            key(Key::Enter, Modifiers::default()),
+            AppCommand::SearchNext,
         ),
-        key(Key::F3, Modifiers::default()),
+        (
+            key(
+                Key::Enter,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            ),
+            AppCommand::SearchPrevious,
+        ),
+        (key(Key::F3, Modifiers::default()), AppCommand::SearchNext),
     ] {
         runtime.dispatch(event);
         let actions = controller.drain_actions();
         assert_eq!(actions.len(), 1);
-        tabs.dispatch_search_command(actions[0].command, &controller);
+        assert_eq!(actions[0].command, expected);
     }
-    assert!(
-        tabs.active_terminal()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .screen()
-            .view_offset()
-            > 0
-    );
     assert!(
         bytes.lock().unwrap().is_empty(),
         "all consumed query/IME/navigation input stays out of PTY"
@@ -712,12 +693,10 @@ fn current_session_search_entry_routes_typed_commands_without_pty_leakage() {
     runtime.dispatch(key(Key::Escape, Modifiers::default()));
     let actions = controller.drain_actions();
     assert_eq!(actions[0].command, AppCommand::SearchClose);
-    let focus = tabs
-        .dispatch_search_command(actions[0].command, &controller)
-        .unwrap();
-    runtime.request_focus(&focus);
+    controller.close_search();
+    runtime.request_focus(&controller.terminal_focus());
     runtime.update(Instant::now());
-    assert!(tabs.active_bridge().unwrap().decoration_ranges().is_empty());
+    assert!(controller.search_query().is_none());
     runtime.dispatch(key(Key::Character('x'), Modifiers::default()));
     assert_eq!(
         &*bytes.lock().unwrap(),
@@ -844,7 +823,7 @@ fn f3_and_shift_f3_pass_through_when_search_is_closed() {
         Writer(bytes.clone()),
         || true,
     )));
-    let test_bridge = TerminalWidgetBridge::new(1, terminal, Arc::new(AtomicBool::new(false)));
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, terminal);
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let mut runtime = mount(controller.clone(), 1000, 500);
     controller

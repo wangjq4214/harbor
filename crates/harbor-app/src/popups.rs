@@ -15,7 +15,6 @@ pub enum ActivePopupRef<'a> {
     Confirmation(&'a crate::confirmation::ConfirmationOverlayState),
     Palette(&'a crate::workspace::PaletteState),
     QuickSave(&'a crate::workspace::QuickSaveState),
-    SplitAuthentication(&'a crate::workspace::SplitAuthentication),
     GroupContextMenu(&'a crate::workspace::GroupContextMenuState),
     GroupEditor(&'a crate::workspace::GroupEditorState),
     Custom(&'a dyn Popup),

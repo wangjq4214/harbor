@@ -170,12 +170,14 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                                                 terminal_panel(
                                                     cx,
                                                     &controller,
-                                                    active_bridge.clone(),
-                                                    tab_state.layout.as_ref(),
-                                                    active_broadcast,
-                                                    &popups,
-                                                    &bindings_owned,
-                                                    resolved_appearance,
+                                                    TerminalPanelProps {
+                                                        active_bridge: active_bridge.clone(),
+                                                        layout: tab_state.layout.as_ref(),
+                                                        active_broadcast,
+                                                        popups: &popups,
+                                                        bindings: &bindings_owned,
+                                                        appearance: resolved_appearance,
+                                                    },
                                                 );
                                             }
                                         }
@@ -215,12 +217,8 @@ fn build_pane_layout(
                 ));
             let focus_ui = ui.clone();
             let target = *binding;
-            let geometry = allocations.clone();
-            let leaf = terminal_widget_with_focus(
-                bridge.clone(),
-                move || focus_ui.pane_focused(target),
-                move || geometry.input_geometry(target),
-            );
+            let leaf =
+                terminal_widget_with_focus(bridge.clone(), move || focus_ui.pane_focused(target));
             let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
             let container = if broadcast_active {
                 let tokens = ProductTokens::resolve(appearance);
@@ -337,31 +335,40 @@ fn broadcast_warning_banner(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TerminalPanelProps<'a> {
+    active_bridge: Option<TerminalWidgetBridge>,
+    layout: Option<&'a PaneLayout>,
+    active_broadcast: bool,
+    popups: &'a PopupSlot,
+    bindings: &'a ResolvedKeybindings,
+    appearance: ResolvedAppearance,
+}
+
 fn terminal_panel(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
-    active_bridge: Option<TerminalWidgetBridge>,
-    layout: Option<&PaneLayout>,
-    active_broadcast: bool,
-    popups: &PopupSlot,
-    bindings: &ResolvedKeybindings,
-    appearance: ResolvedAppearance,
+    props: TerminalPanelProps<'_>,
 ) -> View {
+    let TerminalPanelProps {
+        active_bridge,
+        layout,
+        active_broadcast,
+        popups,
+        bindings,
+        appearance,
+    } = props;
     harbor_widget::view! { Expanded::new() => {
         harbor_widget::Column::new() => {
             Expanded::new().keyed("terminal-surface") => {
                 Stack::new() => {
-                    controller.allocation_observer() => {
-                        if let Some(layout) = layout {
-                            build_pane_layout(cx, layout, controller, appearance, active_broadcast);
-                        } else if let Some(active_bridge) = active_bridge {
-                            TerminalDecorationPreset::container_for(appearance) => {
-                                Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
-                            }
-                        } else {
-                            harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
+                    if let Some(layout) = layout {
+                        build_pane_layout(cx, layout, controller, appearance, active_broadcast);
+                    } else if let Some(active_bridge) = active_bridge {
+                        TerminalDecorationPreset::container_for(appearance) => {
+                            Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
                         }
+                    } else {
+                        harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
                     }
                     if active_broadcast {
                         broadcast_warning_banner(cx, controller, appearance);
@@ -402,9 +409,6 @@ fn render_popup_with_appearance(
         }
         ActivePopupRef::QuickSave(save) => {
             crate::quick_save::render_with_appearance(cx, controller, save, generation, appearance)
-        }
-        ActivePopupRef::SplitAuthentication(auth) => {
-            crate::split_authentication::render(cx, controller, auth, generation)
         }
         ActivePopupRef::GroupContextMenu(menu) => {
             crate::group_popup::render_context_menu(cx, controller, menu, generation, appearance)
@@ -450,15 +454,7 @@ fn command_outcome(
         AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
             ActionOutcome::PassThrough
         }
-        AppCommand::SearchNext
-        | AppCommand::SearchPrevious
-        | AppCommand::SearchToggleCaseSensitive
-        | AppCommand::SearchToggleRegex
-        | AppCommand::SearchCycleScope
-            if !search_open =>
-        {
-            ActionOutcome::PassThrough
-        }
+        cmd if cmd.requires_search_open() && !search_open => ActionOutcome::PassThrough,
         cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {
             ActionOutcome::PassThrough
         }

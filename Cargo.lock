@@ -861,7 +861,6 @@ dependencies = [
 name = "harbor-app"
 version = "0.1.1"
 dependencies = [
- "anyhow",
  "harbor-config",
  "harbor-terminal",
  "harbor-widget",
@@ -927,10 +926,20 @@ name = "harbor-ipc"
 version = "0.1.1"
 dependencies = [
  "harbor-config",
+ "harbor-ipc-macros",
  "harbor-terminal",
  "thiserror 2.0.20",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "harbor-ipc-macros"
+version = "0.1.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

@@ -201,8 +201,8 @@ pub(super) struct SequenceLayer {
     owner_id: u64,
     pub color: Rc<RefCell<SharedColorAtlas>>,
     last_color_revision: u64,
-    pub emoji_cells: HashSet<usize>,
-    pub tile_cells: HashSet<usize>,
+    emoji_cells: HashSet<usize>,
+    tile_cells: HashSet<usize>,
     rows: Vec<SequenceRow>,
     key: Option<ProjectionKey>,
     scratch: SequenceScratch,
@@ -342,6 +342,26 @@ impl SequenceLayer {
             true,
             true,
         );
+    }
+
+    pub(super) fn suppressed_cells(&self) -> &HashSet<usize> {
+        &self.tile_cells
+    }
+
+    pub(super) fn has_tiles(&self) -> bool {
+        !self.tile_cells.is_empty()
+    }
+
+    pub(super) fn has_emojis(&self) -> bool {
+        !self.emoji_cells.is_empty()
+    }
+
+    pub(super) fn is_suppressed(&self, idx: usize) -> bool {
+        self.tile_cells.contains(&idx)
+    }
+
+    pub(super) fn is_emoji_cell(&self, idx: usize) -> bool {
+        self.emoji_cells.contains(&idx)
     }
 
     /// Content damage is borrowed, never consumed. Returns extra scalar suppression damage.
@@ -598,47 +618,12 @@ impl SequenceLayer {
             let _ = (tile_bytes, cue_bytes);
         }
         let shared_color = &mut *shared_color_guard;
-        if self.rows.iter().any(|r| !r.vertices.is_empty()) && shared_color.gpu.is_none() {
-            let gpu_atlas = ColorGpu::new(gpu, &shared_color.atlas);
-            // The texture may have accumulated tiles before its first visible quad.
-            if !shared_color.atlas.pixels.is_empty() {
-                gpu_atlas.upload_full(gpu, &shared_color.atlas);
-                #[cfg(test)]
-                {
-                    super::observations::record_sequence(|work| {
-                        work.texture_bytes += shared_color.atlas.pixels.len()
-                    });
-                }
-            }
-            shared_color.gpu = Some(gpu_atlas);
-        } else if let Some(color) = &mut shared_color.gpu {
-            if (changes.full || color.side != shared_color.atlas.side())
-                && !shared_color.atlas.pixels.is_empty()
-            {
-                color.sync_full(gpu, &shared_color.atlas);
-                #[cfg(test)]
-                {
-                    super::observations::record_sequence(|work| {
-                        work.texture_bytes += shared_color.atlas.pixels.len()
-                    });
-                }
-            } else {
-                for request in &changes.added {
-                    color.upload_tile(gpu, &shared_color.atlas, request);
-                    #[cfg(test)]
-                    {
-                        super::observations::record_sequence(|work| {
-                            work.texture_bytes += shared_color.atlas.entries[request]
-                                .tile
-                                .as_ref()
-                                .unwrap()
-                                .rgba
-                                .len();
-                        });
-                    }
-                }
-            }
-        }
+        sync_color_gpu(
+            gpu,
+            shared_color,
+            self.rows.iter().any(|r| !r.vertices.is_empty()),
+            &changes,
+        );
         self.last_color_revision = shared_color.atlas.revision;
         drop(shared_color_guard);
         if self.rows.iter().any(|r| !r.missing.is_empty()) && self.missing.is_none() {
@@ -653,7 +638,7 @@ impl SequenceLayer {
         if let Some(color) = &shared_color.gpu {
             for row in &self.rows {
                 if let Some(quads) = &row.quads {
-                    quads.draw(pass, &color.pipeline, Some(&color.bind_group));
+                    quads.draw(pass, &color.pipeline, Some(&color.atlas.bind_group));
                 }
             }
         }
@@ -699,65 +684,65 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
 @fragment fn fs_main(i: Out) -> @location(0) vec4<f32> { return textureSample(atlas, atlas_sampler, i.uv); }
 "#;
 
+fn sync_color_gpu(
+    gpu: TerminalGpuAccess<'_>,
+    shared_color: &mut SharedColorAtlas,
+    has_quads: bool,
+    changes: &super::color_atlas::AtlasChanges,
+) {
+    if has_quads && shared_color.gpu.is_none() {
+        let gpu_atlas = ColorGpu::new(gpu, &shared_color.atlas);
+        // The texture may have accumulated tiles before its first visible quad.
+        if !shared_color.atlas.pixels.is_empty() {
+            gpu_atlas.upload_full(gpu, &shared_color.atlas);
+            #[cfg(test)]
+            {
+                super::observations::record_sequence(|work| {
+                    work.texture_bytes += shared_color.atlas.pixels.len()
+                });
+            }
+        }
+        shared_color.gpu = Some(gpu_atlas);
+    } else if let Some(color) = &mut shared_color.gpu {
+        if (changes.full || color.side != shared_color.atlas.side())
+            && !shared_color.atlas.pixels.is_empty()
+        {
+            color.sync_full(gpu, &shared_color.atlas);
+            #[cfg(test)]
+            {
+                super::observations::record_sequence(|work| {
+                    work.texture_bytes += shared_color.atlas.pixels.len()
+                });
+            }
+        } else {
+            for request in &changes.added {
+                color.upload_tile(gpu, &shared_color.atlas, request);
+                #[cfg(test)]
+                {
+                    super::observations::record_sequence(|work| {
+                        work.texture_bytes += shared_color.atlas.entries[request]
+                            .tile
+                            .as_ref()
+                            .unwrap()
+                            .rgba
+                            .len();
+                    });
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct ColorGpu {
-    pub texture: wgpu::Texture,
-    sampler: wgpu::Sampler,
-    bind_group_layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
+    pub(super) atlas: gpu::AtlasTexture,
     pipeline: wgpu::RenderPipeline,
     side: u32,
 }
 impl ColorGpu {
-    fn create_texture_and_bind_group(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        side: u32,
-    ) -> (wgpu::Texture, wgpu::BindGroup) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("terminal color atlas"),
-            size: wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            // PresentationTile provides linear-light premultiplied RGBA8, so upload as Rgba8Unorm.
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terminal color atlas"),
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        });
-        (texture, bind_group)
-    }
-
     fn new(gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) -> Self {
         let device = gpu.device();
         let side = atlas.side();
         let layout = gpu::create_texture_bind_group_layout(device);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let (texture, bind_group) =
-            Self::create_texture_and_bind_group(device, &layout, &sampler, side);
         let pipeline = gpu::textured_pipeline(
             device,
             gpu.format(),
@@ -767,11 +752,17 @@ impl ColorGpu {
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             "terminal textured pipeline",
         );
+        // PresentationTile provides linear-light premultiplied RGBA8, so upload as Rgba8Unorm.
+        let atlas = gpu::AtlasTexture::new(
+            device,
+            layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::FilterMode::Linear,
+            "terminal color atlas",
+            side,
+        );
         Self {
-            texture,
-            sampler,
-            bind_group_layout: layout,
-            bind_group,
+            atlas,
             pipeline,
             side,
         }
@@ -779,42 +770,17 @@ impl ColorGpu {
 
     fn sync_full(&mut self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
         let side = atlas.side();
-        if self.side != side {
-            let (texture, bind_group) = Self::create_texture_and_bind_group(
-                gpu.device(),
-                &self.bind_group_layout,
-                &self.sampler,
-                side,
-            );
-            self.texture = texture;
-            self.bind_group = bind_group;
-            self.side = side;
-        }
+        self.atlas.ensure_side(gpu.device(), side);
+        self.side = side;
         self.upload_full(gpu, atlas);
     }
 
     fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
         let side = atlas.side();
-        gpu.queue().write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &atlas.pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(side * 4),
-                rows_per_image: Some(side),
-            },
-            wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-        );
+        self.atlas
+            .write_rect(gpu.queue(), [0, 0], [side, side], side * 4, &atlas.pixels);
     }
+
     fn upload_tile(
         &self,
         gpu: TerminalGpuAccess<'_>,
@@ -825,28 +791,12 @@ impl ColorGpu {
         let (Some(tile), Some(p)) = (&entry.tile, entry.placement) else {
             return;
         };
-        gpu.queue().write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: p.x,
-                    y: p.y,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
+        self.atlas.write_rect(
+            gpu.queue(),
+            [p.x, p.y],
+            [tile.bounds.width, tile.bounds.height],
+            tile.bounds.width * 4,
             &tile.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(tile.bounds.width * 4),
-                rows_per_image: Some(tile.bounds.height),
-            },
-            wgpu::Extent3d {
-                width: tile.bounds.width,
-                height: tile.bounds.height,
-                depth_or_array_layers: 1,
-            },
         );
     }
 }

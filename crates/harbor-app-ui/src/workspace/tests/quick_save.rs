@@ -470,7 +470,7 @@ fn quick_save_entry_and_palette_reach_input_only_naming_and_equivalent_advance()
     tap(&mut runtime, Key::Enter);
     let request = take_one(&ui);
     assert_eq!(request.command, AppCommand::SaveCurrentSession);
-    ui.take_palette_request(request, &tabs, false).unwrap();
+    take_palette(&ui, request, &tabs, false).unwrap();
     start(&ui, &mut runtime, draft());
     assert!(!painted(&runtime).contains("No matching commands"));
     replace(&mut runtime, "Saved source");

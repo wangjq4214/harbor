@@ -48,7 +48,7 @@ fn probe(ui: &WorkspaceUiController, runtime: &mut Runtime, closes: Rc<Cell<usiz
 #[test]
 fn third_popup_uses_the_same_slot_cleanup_focus_and_notification_contract() {
     let (tabs, ui, mut runtime, bytes) = fixture();
-    let allocation = ui.latest_terminal_allocation();
+    let allocation = terminal_surface_rect(&runtime);
     let closes = Rc::new(Cell::new(0));
     for iteration in 0..3 {
         let generation = probe(&ui, &mut runtime, closes.clone());
@@ -82,7 +82,7 @@ fn third_popup_uses_the_same_slot_cleanup_focus_and_notification_contract() {
         );
         open(&ui, &mut runtime);
         assert!(ui.search_query().is_none());
-        assert_eq!(ui.latest_terminal_allocation(), allocation);
+        assert_eq!(terminal_surface_rect(&runtime), allocation);
         probe(&ui, &mut runtime, closes.clone());
         assert!(!ui.palette_is_open());
         ui.open_palette();

@@ -116,28 +116,14 @@ fn palette_filters_navigates_and_executes_one_real_tab_reduction_without_pty_inp
     down(&mut runtime, Key::Enter, Modifiers::default()); // repeat while Host has not drained
     let request = take_one(&controller);
     assert!(matches!(request.source, CommandSource::Palette { .. }));
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
+    take_palette(&controller, request, &tabs, false).unwrap();
     let AppCommand::Tab(command) = request.command else {
         panic!("tab request")
     };
-    let mut executions = 0;
     let resulting_bytes = Arc::new(Mutex::new(Vec::new()));
-    let outcome = tabs
-        .execute_command(command, |_, draw| {
-            executions += 1;
-            Ok(resources(draw, &resulting_bytes))
-        })
-        .unwrap();
-    assert_eq!(executions, 1);
-    assert!(outcome.active_bridge_changed);
+    tabs.execute_tab_command(command, &resulting_bytes);
     assert_eq!(tabs.snapshots().len(), 2);
-    assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
-            .is_err()
-    );
+    assert!(take_palette(&controller, request, &tabs, false).is_err());
     controller
         .tabs()
         .sync(tabs.snapshots(), tabs.active_bridge(), 1000.0);
@@ -249,11 +235,9 @@ fn palette_rechecks_host_context_disposes_stale_requests_and_preserves_new_edito
     replace(&mut runtime, "app.new-tab");
     tap(&mut runtime, Key::Enter);
     let request = take_one(&controller);
-    tabs.create_tab(|_, draw| Ok(resources(draw, &bytes)))
-        .unwrap(); // authoritative context changes before drain
+    tabs.create_tab(&bytes); // authoritative context changes before drain
     assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
+        take_palette(&controller, request, &tabs, false)
             .unwrap_err()
             .contains("changed")
     );
@@ -265,11 +249,7 @@ fn palette_rechecks_host_context_disposes_stale_requests_and_preserves_new_edito
     runtime.request_focus(&focus);
     runtime.update(Instant::now());
     let new_editor = input(&controller);
-    assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
-            .is_err()
-    );
+    assert!(take_palette(&controller, request, &tabs, false).is_err());
     assert!(
         controller.palette_is_open(),
         "old requests cannot close the replacement editor"
@@ -282,8 +262,7 @@ fn palette_rechecks_host_context_disposes_stale_requests_and_preserves_new_edito
 #[test]
 fn palette_tab_navigation_numeric_bounds_and_final_close_use_existing_model_semantics() {
     let (mut tabs, controller, mut runtime, bytes) = fixture();
-    tabs.create_tab(|_, draw| Ok(resources(draw, &bytes)))
-        .unwrap();
+    tabs.create_tab(&bytes);
     for query in [
         "app.previous-tab",
         "app.next-tab",
@@ -300,20 +279,16 @@ fn palette_tab_navigation_numeric_bounds_and_final_close_use_existing_model_sema
         replace(&mut runtime, query);
         tap(&mut runtime, Key::Enter);
         let request = take_one(&controller);
-        controller
-            .take_palette_request(request, &tabs, false)
-            .unwrap();
+        take_palette(&controller, request, &tabs, false).unwrap();
         let AppCommand::Tab(command) = request.command else {
             panic!("tab")
         };
-        let outcome = tabs
-            .execute_command(command, |_, _| panic!("no creation"))
-            .unwrap();
+        let close_window = tabs.execute_tab_command(command, &bytes);
         if tabs.snapshots().is_empty() {
-            assert!(outcome.close_window);
+            assert!(close_window);
             break;
         }
-        assert!(!outcome.close_window);
+        assert!(!close_window);
         assert!(tabs.active_id().is_some());
     }
     assert!(tabs.snapshots().is_empty());
@@ -353,9 +328,7 @@ fn palette_appearance_switching_updates_ui_without_disk_writes_or_pty_leakage_an
         request.command,
         AppCommand::Appearance(harbor_app::command::AppearanceCommand::Light)
     );
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
+    take_palette(&controller, request, &tabs, false).unwrap();
     controller.apply_appearance_command(harbor_app::command::AppearanceCommand::Light);
     runtime.request_focus(&controller.terminal_focus());
     runtime.update(Instant::now());

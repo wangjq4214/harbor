@@ -22,7 +22,7 @@ fn canceled_paste_press_cannot_replay_after_gate_focus_loss_or_surface_suspend()
             Writer(bytes.clone()),
             || true,
         )));
-        let test_bridge = TerminalWidgetBridge::new(1, engine, Arc::new(AtomicBool::new(false)));
+        let (test_bridge, _handle) = remote_bridge_with_terminal(1, engine);
         let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
         let mut runtime = mount(controller.clone(), 1000, 320);
         controller
@@ -164,15 +164,9 @@ fn restoring_terminal_after_palette_blur_waits_for_window_focus_to_blink() {
     use winit::event::WindowEvent;
 
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
-    let controller = WorkspaceUiController::new(
-        vec![snapshot(1, true, false)],
-        Some(TerminalWidgetBridge::new(
-            1,
-            Arc::clone(&terminal),
-            Arc::new(AtomicBool::new(false)),
-        )),
-        1000.0,
-    );
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&terminal));
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
     let mut adapter = WinitAdapter::new();
     let blinking = || {
@@ -201,15 +195,9 @@ fn restoring_terminal_after_palette_blur_waits_for_window_focus_to_blink() {
 #[allow(clippy::arc_with_non_send_sync)]
 fn programmatic_terminal_focus_reaches_ime_provider_and_preedit_input() {
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
-    let controller = WorkspaceUiController::new(
-        vec![snapshot(1, true, false)],
-        Some(TerminalWidgetBridge::new(
-            1,
-            Arc::clone(&terminal),
-            Arc::new(AtomicBool::new(false)),
-        )),
-        1000.0,
-    );
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&terminal));
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
 
     let focus = runtime.request_focus(&controller.terminal_focus());
@@ -281,8 +269,7 @@ fn ctrl_c_and_ctrl_shift_c_preserve_selection_across_real_modifier_key_down_befo
             assert!(guard.has_non_empty_selection());
         }
 
-        let test_bridge =
-            TerminalWidgetBridge::new(1, Arc::clone(&engine), Arc::new(AtomicBool::new(false)));
+        let (test_bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&engine));
         let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
         let mut runtime = mount(controller.clone(), 1000, 320);
         controller

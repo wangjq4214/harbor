@@ -140,33 +140,21 @@ impl SharedTerminalRenderResources {
             super::decoration::valid_metrics(&metrics),
             "invalid terminal text metrics"
         );
-        let allocation = gpu
-            .device()
-            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = gpu.device().push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
-
-        let (scalar_atlas, scalar_gpu) = {
-            let state = self.inner.borrow();
-            let scalar_atlas = GlyphAtlas::new();
-            let scalar_gpu = GpuGlyphAtlas::new(
-                gpu.device(),
-                gpu.queue(),
-                &state.text_bind_group_layout,
-                &scalar_atlas,
-            );
-            (scalar_atlas, scalar_gpu)
-        };
-
-        let mut gpu_error = None;
-        for scope in [validation, internal, allocation] {
-            if let Some(error) = pollster::block_on(scope.pop()) {
-                gpu_error = Some(error);
-            }
-        }
-        if let Some(error) = gpu_error {
-            anyhow::bail!("shared terminal font resource preparation failed: {error}");
-        }
+        let (scalar_atlas, scalar_gpu) = super::gpu::with_error_scopes(
+            gpu.device(),
+            "shared terminal font resource preparation failed",
+            || {
+                let state = self.inner.borrow();
+                let scalar_atlas = GlyphAtlas::new();
+                let scalar_gpu = GpuGlyphAtlas::new(
+                    gpu.device(),
+                    gpu.queue(),
+                    &state.text_bind_group_layout,
+                    &scalar_atlas,
+                );
+                Ok((scalar_atlas, scalar_gpu))
+            },
+        )?;
 
         Ok(PreparedFontSwap {
             fonts,

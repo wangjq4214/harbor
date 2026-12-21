@@ -311,7 +311,7 @@ impl Screen {
             }
         }
 
-        if !self.active.is_alternate && !self.active.command_tracker.is_empty() {
+        if !self.active.is_alternate() && !self.active.command_tracker.is_empty() {
             if globally_invalidated {
                 self.active.command_tracker.reset();
             } else {
@@ -335,7 +335,7 @@ impl Screen {
 
     pub(crate) fn requires_anchor_baseline(&self) -> bool {
         self.active.review_anchor.is_some()
-            || (!self.active.is_alternate && !self.active.command_tracker.is_empty())
+            || (!self.active.is_alternate() && !self.active.command_tracker.is_empty())
             || self
                 .active
                 .cursor

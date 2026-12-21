@@ -1,23 +1,26 @@
-//! Server-owned headless workspace (`TabManager` equivalent), sessions, and PTY lifecycle.
+//! Server-owned headless workspace, sessions, and PTY lifecycle.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    CommandStatusDto, ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto,
-    ProgramStatusKindDto, ProgressStateDto, RailItemDto, ServerMessage, SessionIdDto, TabIdDto,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
+    SessionIdDto, TabIdDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::{
-    ClipboardDelivery, Terminal, TerminalSize, TerminalUpdate, WorkingDirectoryMetadata,
+    ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
+    TerminalUpdate, WorkingDirectoryMetadata,
 };
 
 use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
+mod pane_tree;
 mod project_launch;
 mod search;
+pub(crate) use search::empty_search_matches;
 mod session;
 mod topology;
 
@@ -64,7 +67,7 @@ impl ServerTab {
         new_session: SessionIdDto,
         axis: harbor_ipc::protocol::SplitAxisDto,
     ) -> bool {
-        if !topology::split_tree(
+        if !pane_tree::split_tree(
             &mut self.tree,
             self.focused_pane,
             new_pane,
@@ -95,15 +98,62 @@ struct ServerSession {
     title: String,
     shell_fallback: String,
     working_directory: Option<WorkingDirectoryMetadata>,
-    command_status: Option<CommandStatusDto>,
-    progress: ProgressStateDto,
-    program_status: Option<ProgramStatusKindDto>,
+    command_status: Option<CommandStatus>,
+    progress: ProgressState,
+    program_status: Option<ProgramStatusKind>,
     needs_attention: bool,
     unread: bool,
     size: TerminalSize,
     next_update_id: u64,
     pending_updates: BTreeMap<u64, TerminalUpdate>,
     synced_images: HashMap<u32, u64>,
+}
+
+impl ServerSession {
+    pub(super) fn window_title(&self) -> String {
+        format!("{} — Harbor", self.title)
+    }
+
+    pub(super) fn reset_metadata(&mut self) -> bool {
+        let mut changed = false;
+        if self.title != self.shell_fallback {
+            self.title.clone_from(&self.shell_fallback);
+            changed = true;
+        }
+        if self.command_status.take().is_some() {
+            changed = true;
+        }
+        if self.progress != ProgressState::Hidden {
+            self.progress = ProgressState::Hidden;
+            changed = true;
+        }
+        if self.program_status.take().is_some() {
+            changed = true;
+        }
+        if self.needs_attention {
+            self.needs_attention = false;
+            changed = true;
+        }
+        if self.unread {
+            self.unread = false;
+            changed = true;
+        }
+        changed
+    }
+}
+
+pub(super) fn map_config_diagnostics(
+    diagnostics: &[harbor_config::Diagnostic],
+) -> Vec<(bool, String)> {
+    diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.level == harbor_config::DiagnosticLevel::Error,
+                d.message.clone(),
+            )
+        })
+        .collect()
 }
 
 /// OS tray notification queued by `ServerWorkspace` for `harbor-server`'s tray host.
@@ -147,16 +197,7 @@ pub struct ServerWorkspace {
 
 impl ServerWorkspace {
     pub fn new(config_path: Option<PathBuf>, loaded: SettingsLoad) -> Self {
-        let config_diagnostics = loaded
-            .diagnostics
-            .iter()
-            .map(|d| {
-                (
-                    d.level == harbor_config::DiagnosticLevel::Error,
-                    d.message.clone(),
-                )
-            })
-            .collect();
+        let config_diagnostics = map_config_diagnostics(&loaded.diagnostics);
         let group_state_path = config_path
             .as_deref()
             .and_then(std::path::Path::parent)

@@ -15,13 +15,12 @@ use harbor_ipc::protocol::{
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
-use harbor_widget::FocusHandle;
-use harbor_widget::effects::{ControlFlowEffect, ExternalInvalidation};
+use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::winit::WinitWindowHost;
 use winit::event_loop::ActiveEventLoop;
 
-use super::RemoteSessionCoordinator;
 use super::pane_registry::FontZoomAction;
+use super::{HostEffects as CommandEffect, RemoteSessionCoordinator};
 use crate::effects::merge_wait;
 use crate::event::AppEvent;
 
@@ -46,47 +45,19 @@ enum AppActionAdmission {
     },
 }
 
-/// Declarative host side effects returned by pure/IPC command handlers.
-#[derive(Default)]
-struct CommandEffect {
-    focus: Option<FocusHandle>,
-    invalidate_external: bool,
-    request_frame: bool,
-}
-
-impl CommandEffect {
-    fn frame() -> Self {
-        Self {
-            request_frame: true,
-            ..Self::default()
-        }
-    }
-
-    fn focus_and_frame(focus: FocusHandle) -> Self {
-        Self {
-            focus: Some(focus),
-            request_frame: true,
-            ..Self::default()
-        }
-    }
-
-    fn apply(self, host: &mut WinitWindowHost, wait: &mut Option<ControlFlowEffect>) {
-        if self.invalidate_external {
-            merge_wait(
-                wait,
-                host.invalidate_external(ExternalInvalidation::new()).wait,
-            );
-        }
-        if let Some(focus) = self.focus {
-            merge_wait(wait, host.request_focus(&focus).wait);
-        }
-        if self.request_frame {
-            merge_wait(wait, host.request_frame().wait);
-        }
-    }
-}
-
 impl RemoteSessionCoordinator {
+    fn complete_palette(
+        &self,
+        command: AppCommand,
+        from_palette: bool,
+        completion: CommandCompletion,
+    ) {
+        if from_palette {
+            self.workspace_ui
+                .report_palette_completion(command, Ok(completion));
+        }
+    }
+
     pub(crate) fn drain_app_commands(
         &mut self,
         host: &mut WinitWindowHost,
@@ -245,15 +216,33 @@ impl RemoteSessionCoordinator {
             AppCommand::ConfirmConfirmation | AppCommand::CancelConfirmation => {
                 self.dispatch_confirmation_command(request)
             }
-            AppCommand::PageUp
-            | AppCommand::PageDown
-            | AppCommand::ScrollToTop
-            | AppCommand::ScrollToBottom => self.dispatch_scroll_command(request.command),
-            AppCommand::PreviousPrompt | AppCommand::NextPrompt | AppCommand::CopyCommandOutput => {
-                self.dispatch_shell_integration_command(request.command, from_palette)
+            AppCommand::PageUp => self.dispatch_scroll_command(ScrollActionDto::PageUp),
+            AppCommand::PageDown => self.dispatch_scroll_command(ScrollActionDto::PageDown),
+            AppCommand::ScrollToTop => self.dispatch_scroll_command(ScrollActionDto::Top),
+            AppCommand::ScrollToBottom => self.dispatch_scroll_command(ScrollActionDto::Bottom),
+            AppCommand::PreviousPrompt => self.dispatch_shell_integration_command(
+                request.command,
+                from_palette,
+                |session_id| ClientMessage::PreviousPrompt { session_id },
+            ),
+            AppCommand::NextPrompt => self.dispatch_shell_integration_command(
+                request.command,
+                from_palette,
+                |session_id| ClientMessage::NextPrompt { session_id },
+            ),
+            AppCommand::CopyCommandOutput => self.dispatch_shell_integration_command(
+                request.command,
+                from_palette,
+                |session_id| ClientMessage::CopyCommandOutput { session_id },
+            ),
+            AppCommand::ZoomIn => {
+                self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::In)
             }
-            AppCommand::ZoomIn | AppCommand::ZoomOut | AppCommand::ZoomReset => {
-                self.dispatch_zoom_command(request.command, from_palette)
+            AppCommand::ZoomOut => {
+                self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::Out)
+            }
+            AppCommand::ZoomReset => {
+                self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::Reset)
             }
             AppCommand::ClearScrollback => {
                 if let Some(sid) = self.panes.active_session_id() {
@@ -303,7 +292,7 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::SearchClose => {
                 self.clear_all_search_highlights();
-                self.pending_search_navigation = false;
+                self.search.pending_navigation = false;
                 if let Some(sid) = self.panes.active_session_id() {
                     self.ipc.send(&ClientMessage::SearchQuery {
                         session_id: sid,
@@ -344,7 +333,7 @@ impl RemoteSessionCoordinator {
                 } else {
                     SearchStepDto::Previous
                 };
-                self.pending_search_navigation = true;
+                self.search.pending_navigation = true;
                 self.send_current_search_query(Some(step));
                 CommandEffect::default()
             }
@@ -424,9 +413,7 @@ impl RemoteSessionCoordinator {
                     CommandEffect::default()
                 }
             }
-            AppCommand::CancelSplit(_) | AppCommand::RestartServer | AppCommand::ExitHarbor => {
-                CommandEffect::default()
-            }
+            AppCommand::RestartServer | AppCommand::ExitHarbor => CommandEffect::default(),
         }
     }
 
@@ -465,85 +452,42 @@ impl RemoteSessionCoordinator {
         command: AppCommand,
         from_palette: bool,
     ) -> CommandEffect {
-        match cmd {
-            PaneCommand::SplitHorizontal | PaneCommand::SplitVertical | PaneCommand::Close => {
-                let action = match cmd {
-                    PaneCommand::SplitHorizontal => PaneActionDto::SplitHorizontal,
-                    PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
-                    PaneCommand::Close => PaneActionDto::Close,
-                    _ => unreachable!(),
-                };
-                self.ipc.send(&ClientMessage::PaneAction(action));
-                if from_palette {
-                    self.workspace_ui.report_palette_result(command, Ok(()));
-                }
-                CommandEffect::default()
-            }
-            PaneCommand::Next => {
-                self.ipc
-                    .send(&ClientMessage::PaneAction(PaneActionDto::Next));
-                CommandEffect::default()
-            }
-            PaneCommand::Previous => {
-                self.ipc
-                    .send(&ClientMessage::PaneAction(PaneActionDto::Previous));
-                CommandEffect::default()
-            }
-            PaneCommand::Maximize => {
-                self.ipc
-                    .send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
-                CommandEffect::default()
-            }
-            PaneCommand::Focus(binding) => {
-                self.ipc
-                    .send(&ClientMessage::PaneAction(PaneActionDto::Focus(PaneIdDto(
-                        binding.pane.0,
-                    ))));
-                CommandEffect::default()
-            }
+        let action = match cmd {
+            PaneCommand::SplitHorizontal => PaneActionDto::SplitHorizontal,
+            PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
+            PaneCommand::Close => PaneActionDto::Close,
+            PaneCommand::Next => PaneActionDto::Next,
+            PaneCommand::Previous => PaneActionDto::Previous,
+            PaneCommand::Maximize => PaneActionDto::Maximize,
+            PaneCommand::Focus(binding) => PaneActionDto::Focus(PaneIdDto(binding.pane.0)),
+            PaneCommand::FocusLeft => PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            PaneCommand::FocusRight => PaneActionDto::FocusDirection(PaneDirectionDto::Right),
+            PaneCommand::FocusUp => PaneActionDto::FocusDirection(PaneDirectionDto::Up),
+            PaneCommand::FocusDown => PaneActionDto::FocusDirection(PaneDirectionDto::Down),
+            PaneCommand::ResizeLeft => PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
+            PaneCommand::ResizeRight => PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            PaneCommand::ResizeUp => PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
+            PaneCommand::ResizeDown => PaneActionDto::ResizeDirection(PaneDirectionDto::Down),
+            PaneCommand::ToggleBroadcastInput => PaneActionDto::ToggleBroadcastInput,
+        };
+        let always_focus_and_frame = matches!(cmd, PaneCommand::ToggleBroadcastInput);
+        let focus_on_palette = matches!(
+            cmd,
             PaneCommand::FocusLeft
-            | PaneCommand::FocusRight
-            | PaneCommand::FocusUp
-            | PaneCommand::FocusDown
-            | PaneCommand::ResizeLeft
-            | PaneCommand::ResizeRight
-            | PaneCommand::ResizeUp
-            | PaneCommand::ResizeDown => {
-                let action = match cmd {
-                    PaneCommand::FocusLeft => PaneActionDto::FocusDirection(PaneDirectionDto::Left),
-                    PaneCommand::FocusRight => {
-                        PaneActionDto::FocusDirection(PaneDirectionDto::Right)
-                    }
-                    PaneCommand::FocusUp => PaneActionDto::FocusDirection(PaneDirectionDto::Up),
-                    PaneCommand::FocusDown => PaneActionDto::FocusDirection(PaneDirectionDto::Down),
-                    PaneCommand::ResizeLeft => {
-                        PaneActionDto::ResizeDirection(PaneDirectionDto::Left)
-                    }
-                    PaneCommand::ResizeRight => {
-                        PaneActionDto::ResizeDirection(PaneDirectionDto::Right)
-                    }
-                    PaneCommand::ResizeUp => PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
-                    PaneCommand::ResizeDown => {
-                        PaneActionDto::ResizeDirection(PaneDirectionDto::Down)
-                    }
-                    _ => unreachable!(),
-                };
-                self.ipc.send(&ClientMessage::PaneAction(action));
-                if from_palette {
-                    self.workspace_ui.report_palette_result(command, Ok(()));
-                    return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
-                }
-                CommandEffect::default()
-            }
-            PaneCommand::ToggleBroadcastInput => {
-                self.ipc.send(&ClientMessage::PaneAction(
-                    PaneActionDto::ToggleBroadcastInput,
-                ));
-                if from_palette {
-                    self.workspace_ui.report_palette_result(command, Ok(()));
-                }
-                CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
-            }
+                | PaneCommand::FocusRight
+                | PaneCommand::FocusUp
+                | PaneCommand::FocusDown
+                | PaneCommand::ResizeLeft
+                | PaneCommand::ResizeRight
+                | PaneCommand::ResizeUp
+                | PaneCommand::ResizeDown
+        );
+        self.ipc.send(&ClientMessage::PaneAction(action));
+        self.complete_palette(command, from_palette, CommandCompletion::Applied);
+        if always_focus_and_frame || (from_palette && focus_on_palette) {
+            CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+        } else {
+            CommandEffect::default()
         }
     }
 
@@ -768,15 +712,8 @@ impl RemoteSessionCoordinator {
         CommandEffect::default()
     }
 
-    fn dispatch_scroll_command(&self, command: AppCommand) -> CommandEffect {
+    fn dispatch_scroll_command(&self, action: ScrollActionDto) -> CommandEffect {
         if let Some(sid) = self.panes.active_session_id() {
-            let action = match command {
-                AppCommand::PageUp => ScrollActionDto::PageUp,
-                AppCommand::PageDown => ScrollActionDto::PageDown,
-                AppCommand::ScrollToTop => ScrollActionDto::Top,
-                AppCommand::ScrollToBottom => ScrollActionDto::Bottom,
-                _ => unreachable!(),
-            };
             self.ipc.send(&ClientMessage::ScrollAction {
                 session_id: sid,
                 action,
@@ -789,47 +726,33 @@ impl RemoteSessionCoordinator {
         &self,
         command: AppCommand,
         from_palette: bool,
+        build: fn(SessionIdDto) -> ClientMessage,
     ) -> CommandEffect {
         if let Some(sid) = self.panes.active_session_id() {
-            let msg = match command {
-                AppCommand::PreviousPrompt => ClientMessage::PreviousPrompt { session_id: sid },
-                AppCommand::NextPrompt => ClientMessage::NextPrompt { session_id: sid },
-                AppCommand::CopyCommandOutput => {
-                    ClientMessage::CopyCommandOutput { session_id: sid }
-                }
-                _ => unreachable!(),
-            };
-            self.ipc.send(&msg);
-            if from_palette {
-                self.workspace_ui.report_palette_result(command, Ok(()));
-            }
+            self.ipc.send(&build(sid));
+            self.complete_palette(command, from_palette, CommandCompletion::Applied);
         }
         CommandEffect::default()
     }
 
-    fn dispatch_zoom_command(&mut self, command: AppCommand, from_palette: bool) -> CommandEffect {
-        let action = match command {
-            AppCommand::ZoomIn => FontZoomAction::In,
-            AppCommand::ZoomOut => FontZoomAction::Out,
-            AppCommand::ZoomReset => FontZoomAction::Reset,
-            _ => unreachable!(),
-        };
+    fn dispatch_zoom_command(
+        &mut self,
+        command: AppCommand,
+        from_palette: bool,
+        action: FontZoomAction,
+    ) -> CommandEffect {
         let changed = self.panes.apply_font_zoom(action);
-        let focus = if from_palette {
-            self.workspace_ui.report_palette_completion(
-                command,
-                Ok(if changed {
-                    CommandCompletion::Applied
-                } else {
-                    CommandCompletion::Unchanged
-                }),
-            );
-            Some(self.workspace_ui.terminal_focus())
-        } else {
-            None
-        };
+        self.complete_palette(
+            command,
+            from_palette,
+            if changed {
+                CommandCompletion::Applied
+            } else {
+                CommandCompletion::Unchanged
+            },
+        );
         CommandEffect {
-            focus,
+            focus: from_palette.then(|| self.workspace_ui.terminal_focus()),
             invalidate_external: changed,
             request_frame: changed,
         }

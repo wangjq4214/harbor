@@ -41,7 +41,7 @@ fn sample_snapshot() -> ServerMessage {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
-                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                progress: harbor_terminal::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 broadcast_input: false,

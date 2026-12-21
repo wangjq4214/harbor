@@ -252,7 +252,6 @@ mod tests {
     use harbor_app::confirmation::ConfirmationRequest;
     use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
     use harbor_app::terminal_view::TerminalWidgetBridge;
-    use harbor_terminal::Terminal;
     use harbor_widget::{
         fiber::FiberId,
         input::event::{Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase},
@@ -262,7 +261,7 @@ mod tests {
         scene::primitive::ExternalDrawId,
     };
     use std::sync::atomic::AtomicBool;
-    use std::{sync::Mutex, time::Instant};
+    use std::time::Instant;
 
     #[allow(clippy::arc_with_non_send_sync)]
     fn mounted_workspace(width: u32, height: u32) -> (WorkspaceUiController, Runtime) {
@@ -288,10 +287,13 @@ mod tests {
             maximized: false,
             broadcast_input: false,
         }];
-        let bridge = TerminalWidgetBridge::new(
+        let (bridge, _handle) = TerminalWidgetBridge::new_remote(
             ExternalDrawId::new(1),
-            Arc::new(Mutex::new(Terminal::new_headless(4, 20))),
+            None,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
         );
         let ui = WorkspaceUiController::new(snapshots, Some(bridge), width as f64);
         let mut runtime = Runtime::new();

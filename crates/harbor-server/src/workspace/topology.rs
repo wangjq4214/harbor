@@ -4,14 +4,18 @@ use std::sync::mpsc;
 
 use anyhow::{Result, anyhow};
 use harbor_ipc::protocol::{
-    CommandStatusDto, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    PaneNodeDto, ProgramStatusKindDto, ProgressStateDto, RailItemDto, SessionIdDto, SplitAxisDto,
-    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    GroupActionDto, GroupIdDto, PaneActionDto, PaneNodeDto, RailItemDto, SessionIdDto,
+    SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
-use harbor_terminal::TerminalSize;
+use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
 
+use super::pane_tree::{
+    collect_preorder, remove_from_tree, resize_split_direction, select_directional_pane,
+    set_split_ratio,
+};
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
+use crate::group_state::{normalize_group_directory, normalize_group_name};
 use crate::runtime::ServerControl;
 
 impl ServerWorkspace {
@@ -156,6 +160,14 @@ impl ServerWorkspace {
             .focused_session_id()
     }
 
+    pub(super) fn retire_session(&mut self, session_id: SessionIdDto) {
+        self.notification_limiter.remove_session(session_id);
+        self.prune_search_session(session_id);
+        if let Some(mut session) = self.sessions.remove(&session_id) {
+            session.retire();
+        }
+    }
+
     pub(super) fn split_active_pane(
         &mut self,
         active_id: TabIdDto,
@@ -167,15 +179,11 @@ impl ServerWorkspace {
         let new_session = self.spawn_session(size, cmd, wake_tx)?;
         let new_pane = self.alloc_pane_id();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
-            if let Some(mut session) = self.sessions.remove(&new_session) {
-                session.retire();
-            }
+            self.retire_session(new_session);
             return Err(anyhow!("active tab missing"));
         };
         if !tab.split_focused(new_pane, new_session, axis) {
-            if let Some(mut session) = self.sessions.remove(&new_session) {
-                session.retire();
-            }
+            self.retire_session(new_session);
             return Err(anyhow!("failed to split focused pane"));
         }
         Ok(())
@@ -200,10 +208,7 @@ impl ServerWorkspace {
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
-            self.prune_search_session(pane.session_id);
-            if let Some(mut session) = self.sessions.remove(&pane.session_id) {
-                session.retire();
-            }
+            self.retire_session(pane.session_id);
         }
         if self.active_tab == Some(tab_id) {
             self.active_tab = if self.tabs.is_empty() {
@@ -236,18 +241,24 @@ impl ServerWorkspace {
         }
     }
 
-    fn clear_tab_unread(&mut self, tab_id: TabIdDto) {
+    fn clear_tab_unread(&mut self, tab_id: TabIdDto) -> bool {
+        let mut changed = false;
         if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
             let focused_pane = tab.focused_pane;
             for pane in &tab.panes {
                 if let Some(session) = self.sessions.get_mut(&pane.session_id) {
-                    session.unread = false;
-                    if pane.id == focused_pane {
+                    if session.unread {
+                        session.unread = false;
+                        changed = true;
+                    }
+                    if pane.id == focused_pane && session.needs_attention {
                         session.needs_attention = false;
+                        changed = true;
                     }
                 }
             }
         }
+        changed
     }
 
     pub fn clear_active_pane_attention(&mut self) -> bool {
@@ -299,20 +310,8 @@ impl ServerWorkspace {
             topology_changed = true;
         }
         self.active_tab = Some(tab_id);
-        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
-            for pane in &tab.panes {
-                if let Some(session) = self.sessions.get_mut(&pane.session_id) {
-                    if session.unread {
-                        session.unread = false;
-                        topology_changed = true;
-                    }
-                    if pane.id == pane_id && session.needs_attention {
-                        session.needs_attention = false;
-                        topology_changed = true;
-                    }
-                }
-            }
-        }
+        let _ = pane_id;
+        topology_changed |= self.clear_tab_unread(tab_id);
         if expanded_persistent {
             self.sync_persisted_groups();
         }
@@ -322,19 +321,6 @@ impl ServerWorkspace {
     /// Cycles focus to the next pending-attention pane in tab-rail + pre-order pane order,
     /// auto-expanding collapsed groups and clearing that pane's attention flag.
     pub fn next_attention_pane(&mut self) -> bool {
-        fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
-            match node {
-                PaneNodeDto::Leaf {
-                    pane_id,
-                    session_id,
-                } => out.push((*pane_id, *session_id)),
-                PaneNodeDto::Split { first, second, .. } => {
-                    collect_preorder(first, out);
-                    collect_preorder(second, out);
-                }
-            }
-        }
-
         let mut ordered = Vec::new();
         for tab in &self.tabs {
             let mut leaves = Vec::new();
@@ -727,12 +713,9 @@ impl ServerWorkspace {
                 Ok((removed, last_closed))
             }
             PaneActionDto::Next | PaneActionDto::Previous => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 {
-                    return Ok((false, false));
-                }
                 let cur = tab
                     .panes
                     .iter()
@@ -768,12 +751,9 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::FocusDirection(dir) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
-                    return Ok((false, false));
-                }
                 let Some(next_pane) = select_directional_pane(&tab.tree, tab.focused_pane, dir)
                 else {
                     return Ok((false, false));
@@ -790,32 +770,23 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::ResizeDirection(dir) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
-                    return Ok((false, false));
-                }
                 let changed = resize_split_direction(&mut tab.tree, tab.focused_pane, dir);
                 Ok((changed, false))
             }
             PaneActionDto::SetSplitRatio { path, ratio } => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
-                    return Ok((false, false));
-                }
                 let changed = set_split_ratio(&mut tab.tree, &path, ratio);
                 Ok((changed, false))
             }
             PaneActionDto::ToggleBroadcastInput => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 || tab.maximized_pane.is_some() {
-                    return Ok((false, false));
-                }
                 tab.broadcast_input = !tab.broadcast_input;
                 Ok((true, false))
             }
@@ -850,11 +821,7 @@ impl ServerWorkspace {
         else {
             return (false, self.tabs.is_empty());
         };
-        self.notification_limiter.remove_session(session_id);
-        self.prune_search_session(session_id);
-        if let Some(mut session) = self.sessions.remove(&session_id) {
-            session.retire();
-        }
+        self.retire_session(session_id);
         let tab = &mut self.tabs[tab_idx];
         let Some(pane_idx) = tab.panes.iter().position(|p| p.session_id == session_id) else {
             return (false, self.tabs.is_empty());
@@ -907,23 +874,17 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let command_status = focused_session.and_then(|s| {
-                    s.terminal
-                        .latest_command_status()
-                        .map(CommandStatusDto::from)
-                        .or(s.command_status)
-                });
+                let command_status = focused_session
+                    .and_then(|s| s.terminal.latest_command_status().or(s.command_status));
                 let progress = focused_session
                     .map(|s| s.progress)
-                    .unwrap_or(ProgressStateDto::Hidden);
+                    .unwrap_or(ProgressState::Hidden);
                 let mut program_status = None;
                 let mut needs_attention = false;
                 for pane in &tab.panes {
                     if let Some(session) = self.sessions.get(&pane.session_id) {
-                        program_status = ProgramStatusKindDto::merge_active(
-                            program_status,
-                            session.program_status,
-                        );
+                        program_status =
+                            ProgramStatusKind::merge_active(program_status, session.program_status);
                         needs_attention |= session.needs_attention;
                     }
                 }
@@ -960,360 +921,13 @@ impl ServerWorkspace {
             .active_session_id()
             .and_then(|sid| self.sessions.get(&sid))
         {
-            return format!("{} — Harbor", session.title);
+            return session.window_title();
         }
         "Harbor".to_owned()
     }
-}
 
-pub(super) fn split_tree(
-    node: &mut PaneNodeDto,
-    source: PaneIdDto,
-    target: PaneIdDto,
-    target_session: SessionIdDto,
-    axis: SplitAxisDto,
-) -> bool {
-    match node {
-        PaneNodeDto::Leaf { pane_id, .. } if *pane_id == source => {
-            let first = Box::new(node.clone());
-            let second = Box::new(PaneNodeDto::Leaf {
-                pane_id: target,
-                session_id: target_session,
-            });
-            *node = PaneNodeDto::Split {
-                axis,
-                ratio: 0.5,
-                first,
-                second,
-            };
-            true
-        }
-        PaneNodeDto::Leaf { .. } => false,
-        PaneNodeDto::Split { first, second, .. } => {
-            split_tree(first, source, target, target_session, axis)
-                || split_tree(second, source, target, target_session, axis)
-        }
+    fn active_multi_pane_unmaximized_mut(&mut self, active_id: TabIdDto) -> Option<&mut ServerTab> {
+        let tab = self.tabs.iter_mut().find(|t| t.id == active_id)?;
+        (tab.panes.len() > 1 && tab.maximized_pane.is_none()).then_some(tab)
     }
-}
-
-fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto> {
-    match node {
-        PaneNodeDto::Leaf { pane_id, .. } => (pane_id != target).then_some(node),
-        PaneNodeDto::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => match (
-            remove_from_tree(*first, target),
-            remove_from_tree(*second, target),
-        ) {
-            (Some(first), Some(second)) => Some(PaneNodeDto::Split {
-                axis,
-                ratio,
-                first: Box::new(first),
-                second: Box::new(second),
-            }),
-            (first, second) => first.or(second),
-        },
-    }
-}
-
-use crate::group_state::{normalize_group_directory, normalize_group_name};
-
-#[derive(Clone, Copy, Debug)]
-struct NormRect {
-    min_x: f32,
-    min_y: f32,
-    max_x: f32,
-    max_y: f32,
-}
-
-fn collect_pane_rects(node: &PaneNodeDto, rect: NormRect, out: &mut Vec<(PaneIdDto, NormRect)>) {
-    match node {
-        PaneNodeDto::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
-        PaneNodeDto::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => {
-            let r = if ratio.is_finite() {
-                ratio.clamp(
-                    harbor_config::SPLIT_RATIO_MIN,
-                    harbor_config::SPLIT_RATIO_MAX,
-                )
-            } else {
-                0.5
-            };
-            match axis {
-                SplitAxisDto::Horizontal => {
-                    let split_x = rect.min_x + (rect.max_x - rect.min_x) * r;
-                    collect_pane_rects(
-                        first,
-                        NormRect {
-                            max_x: split_x,
-                            ..rect
-                        },
-                        out,
-                    );
-                    collect_pane_rects(
-                        second,
-                        NormRect {
-                            min_x: split_x,
-                            ..rect
-                        },
-                        out,
-                    );
-                }
-                SplitAxisDto::Vertical => {
-                    let split_y = rect.min_y + (rect.max_y - rect.min_y) * r;
-                    collect_pane_rects(
-                        first,
-                        NormRect {
-                            max_y: split_y,
-                            ..rect
-                        },
-                        out,
-                    );
-                    collect_pane_rects(
-                        second,
-                        NormRect {
-                            min_y: split_y,
-                            ..rect
-                        },
-                        out,
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn select_directional_pane(
-    tree: &PaneNodeDto,
-    focused: PaneIdDto,
-    dir: PaneDirectionDto,
-) -> Option<PaneIdDto> {
-    const EPS: f32 = 1e-4;
-    let mut rects = Vec::new();
-    collect_pane_rects(
-        tree,
-        NormRect {
-            min_x: 0.0,
-            min_y: 0.0,
-            max_x: 1.0,
-            max_y: 1.0,
-        },
-        &mut rects,
-    );
-    let current = rects.iter().find(|(id, _)| *id == focused)?.1;
-
-    struct Candidate {
-        id: PaneIdDto,
-        dist_bucket: i64,
-        overlap: f32,
-        edge_dist: f32,
-        center_delta: f32,
-    }
-
-    let mut best: Option<Candidate> = None;
-    for (id, rect) in rects {
-        if id == focused {
-            continue;
-        }
-        let (edge_dist, overlap, center_delta) = match dir {
-            PaneDirectionDto::Left => {
-                if rect.max_x > current.min_x + EPS {
-                    continue;
-                }
-                let dist = (current.min_x - rect.max_x).max(0.0);
-                let overlap = rect.max_y.min(current.max_y) - rect.min_y.max(current.min_y);
-                let cur_cy = (current.min_y + current.max_y) * 0.5;
-                let cand_cy = (rect.min_y + rect.max_y) * 0.5;
-                (dist, overlap, (cand_cy - cur_cy).abs())
-            }
-            PaneDirectionDto::Right => {
-                if rect.min_x < current.max_x - EPS {
-                    continue;
-                }
-                let dist = (rect.min_x - current.max_x).max(0.0);
-                let overlap = rect.max_y.min(current.max_y) - rect.min_y.max(current.min_y);
-                let cur_cy = (current.min_y + current.max_y) * 0.5;
-                let cand_cy = (rect.min_y + rect.max_y) * 0.5;
-                (dist, overlap, (cand_cy - cur_cy).abs())
-            }
-            PaneDirectionDto::Up => {
-                if rect.max_y > current.min_y + EPS {
-                    continue;
-                }
-                let dist = (current.min_y - rect.max_y).max(0.0);
-                let overlap = rect.max_x.min(current.max_x) - rect.min_x.max(current.min_x);
-                let cur_cx = (current.min_x + current.max_x) * 0.5;
-                let cand_cx = (rect.min_x + rect.max_x) * 0.5;
-                (dist, overlap, (cand_cx - cur_cx).abs())
-            }
-            PaneDirectionDto::Down => {
-                if rect.min_y < current.max_y - EPS {
-                    continue;
-                }
-                let dist = (rect.min_y - current.max_y).max(0.0);
-                let overlap = rect.max_x.min(current.max_x) - rect.min_x.max(current.min_x);
-                let cur_cx = (current.min_x + current.max_x) * 0.5;
-                let cand_cx = (rect.min_x + rect.max_x) * 0.5;
-                (dist, overlap, (cand_cx - cur_cx).abs())
-            }
-        };
-        if overlap <= EPS {
-            continue;
-        }
-        let cand = Candidate {
-            id,
-            dist_bucket: (edge_dist / EPS).round() as i64,
-            overlap,
-            edge_dist,
-            center_delta,
-        };
-        let is_better = match &best {
-            None => true,
-            Some(prev) => {
-                if cand.dist_bucket != prev.dist_bucket {
-                    cand.dist_bucket < prev.dist_bucket
-                } else if (cand.overlap - prev.overlap).abs() > EPS {
-                    cand.overlap > prev.overlap
-                } else if (cand.edge_dist - prev.edge_dist).abs() > EPS {
-                    cand.edge_dist < prev.edge_dist
-                } else if (cand.center_delta - prev.center_delta).abs() > EPS {
-                    cand.center_delta < prev.center_delta
-                } else {
-                    cand.id.0 < prev.id.0
-                }
-            }
-        };
-        if is_better {
-            best = Some(cand);
-        }
-    }
-    best.map(|c| c.id)
-}
-
-fn resize_split_direction(
-    node: &mut PaneNodeDto,
-    focused: PaneIdDto,
-    dir: PaneDirectionDto,
-) -> bool {
-    let required_axis = match dir {
-        PaneDirectionDto::Left | PaneDirectionDto::Right => SplitAxisDto::Horizontal,
-        PaneDirectionDto::Up | PaneDirectionDto::Down => SplitAxisDto::Vertical,
-    };
-    let delta = match dir {
-        PaneDirectionDto::Left | PaneDirectionDto::Up => -0.05_f32,
-        PaneDirectionDto::Right | PaneDirectionDto::Down => 0.05_f32,
-    };
-
-    fn find_path(node: &PaneNodeDto, target: PaneIdDto, path: &mut Vec<SplitBranchDto>) -> bool {
-        match node {
-            PaneNodeDto::Leaf { pane_id, .. } => *pane_id == target,
-            PaneNodeDto::Split { first, second, .. } => {
-                path.push(SplitBranchDto::First);
-                if find_path(first, target, path) {
-                    return true;
-                }
-                path.pop();
-                path.push(SplitBranchDto::Second);
-                if find_path(second, target, path) {
-                    return true;
-                }
-                path.pop();
-                false
-            }
-        }
-    }
-
-    let mut path = Vec::new();
-    if !find_path(node, focused, &mut path) {
-        return false;
-    }
-
-    let mut deepest_match = None;
-    let mut cursor: &PaneNodeDto = node;
-    for (depth, branch) in path.iter().enumerate() {
-        let PaneNodeDto::Split {
-            axis,
-            first,
-            second,
-            ..
-        } = cursor
-        else {
-            break;
-        };
-        if *axis == required_axis {
-            deepest_match = Some(depth);
-        }
-        cursor = match branch {
-            SplitBranchDto::First => first,
-            SplitBranchDto::Second => second,
-        };
-    }
-
-    let Some(target_depth) = deepest_match else {
-        return false;
-    };
-
-    let mut mut_cursor = node;
-    for branch in path.iter().take(target_depth) {
-        mut_cursor = match mut_cursor {
-            PaneNodeDto::Split { first, second, .. } => match branch {
-                SplitBranchDto::First => first,
-                SplitBranchDto::Second => second,
-            },
-            PaneNodeDto::Leaf { .. } => return false,
-        };
-    }
-    if let PaneNodeDto::Split { ratio, .. } = mut_cursor {
-        let base = if ratio.is_finite() {
-            ratio.clamp(
-                harbor_config::SPLIT_RATIO_MIN,
-                harbor_config::SPLIT_RATIO_MAX,
-            )
-        } else {
-            0.5
-        };
-        let next = (base + delta).clamp(
-            harbor_config::SPLIT_RATIO_MIN,
-            harbor_config::SPLIT_RATIO_MAX,
-        );
-        if (next - *ratio).abs() > 1e-5 {
-            *ratio = next;
-            return true;
-        }
-    }
-    false
-}
-
-fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], ratio: f32) -> bool {
-    if !ratio.is_finite() {
-        return false;
-    }
-    let mut cursor = node;
-    for branch in path {
-        cursor = match cursor {
-            PaneNodeDto::Split { first, second, .. } => match branch {
-                SplitBranchDto::First => first,
-                SplitBranchDto::Second => second,
-            },
-            PaneNodeDto::Leaf { .. } => return false,
-        };
-    }
-    if let PaneNodeDto::Split { ratio: current, .. } = cursor {
-        let clamped = ratio.clamp(
-            harbor_config::SPLIT_RATIO_MIN,
-            harbor_config::SPLIT_RATIO_MAX,
-        );
-        if (clamped - *current).abs() > 1e-5 {
-            *current = clamped;
-            return true;
-        }
-    }
-    false
 }

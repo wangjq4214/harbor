@@ -8,7 +8,8 @@ use harbor_config::{
     AppearanceSettings, Color, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
     ShellSettings,
 };
-use harbor_terminal::graphics::{ImagePlacementDescriptor, PlacementZBand};
+use harbor_ipc_macros::{Decode, Encode};
+use harbor_terminal::graphics::ImagePlacementDescriptor;
 use harbor_terminal::{
     Cell, CellAttrs, CommandStatus, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes,
     Preedit, ProgramStatusKind, ProgressState, SelectionBounds, SnapshotCells, TerminalAppearance,
@@ -18,7 +19,7 @@ use harbor_terminal::{
 use crate::IpcError;
 
 /// Connection intent presented in `ClientHello`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ConnectMode {
     Attach,
     FocusOnly,
@@ -27,7 +28,7 @@ pub enum ConnectMode {
 }
 
 /// Initial client handshake frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct ClientHello {
     pub protocol_version: u32,
     pub client_pid: u32,
@@ -35,7 +36,7 @@ pub struct ClientHello {
 }
 
 /// Live server status returned for `ConnectMode::ProbeStatus`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct ServerStatusDto {
     pub server_pid: u32,
     pub tab_count: usize,
@@ -44,7 +45,7 @@ pub struct ServerStatusDto {
 }
 
 /// Result of the server's handshake validation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum HandshakeOutcome {
     Accepted,
     VersionMismatch { server_version: u32 },
@@ -55,7 +56,7 @@ pub enum HandshakeOutcome {
 }
 
 /// Initial server handshake reply frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct ServerHello {
     pub protocol_version: u32,
     pub server_pid: u32,
@@ -63,23 +64,23 @@ pub struct ServerHello {
 }
 
 /// Stable workspace (tab) identity on the wire.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]
 pub struct TabIdDto(pub u64);
 
 /// Stable pane identity on the wire.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]
 pub struct PaneIdDto(pub u64);
 
 /// Stable terminal session identity on the wire.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]
 pub struct SessionIdDto(pub u64);
 
 /// Stable tab group identity on the wire.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]
 pub struct GroupIdDto(pub u64);
 
 /// Wire summary of a single vertical tab group.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct TabGroupDto {
     pub id: GroupIdDto,
     pub name: String,
@@ -89,21 +90,21 @@ pub struct TabGroupDto {
 }
 
 /// Top-level entry in the vertical tab rail order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum RailItemDto {
     Tab(TabIdDto),
     Group(GroupIdDto),
 }
 
 /// Split axis mirroring `harbor_widget::SplitAxis`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum SplitAxisDto {
     Horizontal,
     Vertical,
 }
 
 /// Recursive binary pane split tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum PaneNodeDto {
     Leaf {
         pane_id: PaneIdDto,
@@ -117,131 +118,8 @@ pub enum PaneNodeDto {
     },
 }
 
-/// Latest primary-buffer OSC 133 command status for a tab's focused session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CommandStatusDto {
-    Running,
-    Finished(Option<i32>),
-}
-
-impl From<CommandStatus> for CommandStatusDto {
-    fn from(status: CommandStatus) -> Self {
-        match status {
-            CommandStatus::Running => Self::Running,
-            CommandStatus::Finished(code) => Self::Finished(code),
-        }
-    }
-}
-
-impl From<CommandStatusDto> for CommandStatus {
-    fn from(status: CommandStatusDto) -> Self {
-        match status {
-            CommandStatusDto::Running => Self::Running,
-            CommandStatusDto::Finished(code) => Self::Finished(code),
-        }
-    }
-}
-
-/// Wire representation of `OSC 9;4` progress state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ProgressStateDto {
-    #[default]
-    Hidden,
-    Normal(Option<u8>),
-    Error(Option<u8>),
-    Indeterminate,
-    Paused(Option<u8>),
-}
-
-impl From<ProgressState> for ProgressStateDto {
-    fn from(state: ProgressState) -> Self {
-        match state {
-            ProgressState::Hidden => Self::Hidden,
-            ProgressState::Normal(pct) => Self::Normal(pct),
-            ProgressState::Error(pct) => Self::Error(pct),
-            ProgressState::Indeterminate => Self::Indeterminate,
-            ProgressState::Paused(pct) => Self::Paused(pct),
-        }
-    }
-}
-
-impl From<ProgressStateDto> for ProgressState {
-    fn from(state: ProgressStateDto) -> Self {
-        match state {
-            ProgressStateDto::Hidden => Self::Hidden,
-            ProgressStateDto::Normal(pct) => Self::Normal(pct),
-            ProgressStateDto::Error(pct) => Self::Error(pct),
-            ProgressStateDto::Indeterminate => Self::Indeterminate,
-            ProgressStateDto::Paused(pct) => Self::Paused(pct),
-        }
-    }
-}
-
-/// Wire representation of strict-allowlist `OSC 7501` program status kind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProgramStatusKindDto {
-    Running,
-    WaitingInput,
-    Idle,
-    Error,
-}
-
-impl ProgramStatusKindDto {
-    pub const fn severity(self) -> u8 {
-        match self {
-            Self::Idle => 0,
-            Self::Running => 1,
-            Self::Error => 2,
-            Self::WaitingInput => 3,
-        }
-    }
-
-    pub const fn merge_active(a: Option<Self>, b: Option<Self>) -> Option<Self> {
-        let a = match a {
-            Some(Self::Idle) | None => None,
-            Some(kind) => Some(kind),
-        };
-        let b = match b {
-            Some(Self::Idle) | None => None,
-            Some(kind) => Some(kind),
-        };
-        match (a, b) {
-            (None, other) | (other, None) => other,
-            (Some(x), Some(y)) => {
-                if y.severity() > x.severity() {
-                    Some(y)
-                } else {
-                    Some(x)
-                }
-            }
-        }
-    }
-}
-
-impl From<ProgramStatusKind> for ProgramStatusKindDto {
-    fn from(kind: ProgramStatusKind) -> Self {
-        match kind {
-            ProgramStatusKind::Running => Self::Running,
-            ProgramStatusKind::WaitingInput => Self::WaitingInput,
-            ProgramStatusKind::Idle => Self::Idle,
-            ProgramStatusKind::Error => Self::Error,
-        }
-    }
-}
-
-impl From<ProgramStatusKindDto> for ProgramStatusKind {
-    fn from(kind: ProgramStatusKindDto) -> Self {
-        match kind {
-            ProgramStatusKindDto::Running => Self::Running,
-            ProgramStatusKindDto::WaitingInput => Self::WaitingInput,
-            ProgramStatusKindDto::Idle => Self::Idle,
-            ProgramStatusKindDto::Error => Self::Error,
-        }
-    }
-}
-
 /// Wire summary of a single workspace tab.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TabSummaryDto {
     pub id: TabIdDto,
     pub group_id: Option<GroupIdDto>,
@@ -249,9 +127,9 @@ pub struct TabSummaryDto {
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,
-    pub command_status: Option<CommandStatusDto>,
-    pub progress: ProgressStateDto,
-    pub program_status: Option<ProgramStatusKindDto>,
+    pub command_status: Option<CommandStatus>,
+    pub progress: ProgressState,
+    pub program_status: Option<ProgramStatusKind>,
     pub needs_attention: bool,
     /// Whether input is broadcast across all panes in this tab.
     pub broadcast_input: bool,
@@ -259,7 +137,7 @@ pub struct TabSummaryDto {
 }
 
 /// Full workspace topology snapshot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct WorkspaceTopologyDto {
     pub groups: Vec<TabGroupDto>,
     pub rail_order: Vec<RailItemDto>,
@@ -268,7 +146,7 @@ pub struct WorkspaceTopologyDto {
 }
 
 /// Wire representation of one terminal grid cell.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct CellDto {
     pub ch: char,
     pub suffix: String,
@@ -325,7 +203,7 @@ impl CellDto {
 }
 
 /// Contiguous run of dirty cells within one visible terminal row.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct DirtyCellRunDto {
     pub row: usize,
     pub start_col: usize,
@@ -333,124 +211,14 @@ pub struct DirtyCellRunDto {
 }
 
 /// Either a complete visible grid or only the damaged cell runs since the last acknowledged update.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ProjectionCellsDto {
     Full(Vec<CellDto>),
     Delta(Vec<DirtyCellRunDto>),
 }
 
-/// Wire z-order band mirroring `harbor_terminal::graphics::PlacementZBand`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PlacementZBandDto {
-    BelowText,
-    AboveText,
-}
-
-impl From<PlacementZBand> for PlacementZBandDto {
-    fn from(band: PlacementZBand) -> Self {
-        match band {
-            PlacementZBand::BelowText => Self::BelowText,
-            PlacementZBand::AboveText => Self::AboveText,
-        }
-    }
-}
-
-impl From<PlacementZBandDto> for PlacementZBand {
-    fn from(band: PlacementZBandDto) -> Self {
-        match band {
-            PlacementZBandDto::BelowText => Self::BelowText,
-            PlacementZBandDto::AboveText => Self::AboveText,
-        }
-    }
-}
-
-/// Lightweight wire descriptor for a visible Kitty image placement (no RGBA pixels).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ImagePlacementDescriptorDto {
-    pub image_id: u32,
-    pub image_revision: u64,
-    pub placement_id: u32,
-    pub placement_order: u64,
-    pub z_index: i32,
-    pub z_band: PlacementZBandDto,
-    pub row: i32,
-    pub col: i32,
-    pub cols: u32,
-    pub rows: u32,
-    pub cell_x_offset: u32,
-    pub cell_y_offset: u32,
-    pub src_x: u32,
-    pub src_y: u32,
-    pub src_width: u32,
-    pub src_height: u32,
-    pub image_width: u32,
-    pub image_height: u32,
-    pub clip_row_start: u32,
-    pub clip_row_end: u32,
-    pub clip_col_start: u32,
-    pub clip_col_end: u32,
-}
-
-impl From<&ImagePlacementDescriptor> for ImagePlacementDescriptorDto {
-    fn from(desc: &ImagePlacementDescriptor) -> Self {
-        Self {
-            image_id: desc.image_id,
-            image_revision: desc.image_revision,
-            placement_id: desc.placement_id,
-            placement_order: desc.placement_order,
-            z_index: desc.z_index,
-            z_band: desc.z_band.into(),
-            row: desc.row,
-            col: desc.col,
-            cols: desc.cols,
-            rows: desc.rows,
-            cell_x_offset: desc.cell_x_offset,
-            cell_y_offset: desc.cell_y_offset,
-            src_x: desc.src_x,
-            src_y: desc.src_y,
-            src_width: desc.src_width,
-            src_height: desc.src_height,
-            image_width: desc.image_width,
-            image_height: desc.image_height,
-            clip_row_start: desc.clip_row_start,
-            clip_row_end: desc.clip_row_end,
-            clip_col_start: desc.clip_col_start,
-            clip_col_end: desc.clip_col_end,
-        }
-    }
-}
-
-impl From<ImagePlacementDescriptorDto> for ImagePlacementDescriptor {
-    fn from(dto: ImagePlacementDescriptorDto) -> Self {
-        Self {
-            image_id: dto.image_id,
-            image_revision: dto.image_revision,
-            placement_id: dto.placement_id,
-            placement_order: dto.placement_order,
-            z_index: dto.z_index,
-            z_band: dto.z_band.into(),
-            row: dto.row,
-            col: dto.col,
-            cols: dto.cols,
-            rows: dto.rows,
-            cell_x_offset: dto.cell_x_offset,
-            cell_y_offset: dto.cell_y_offset,
-            src_x: dto.src_x,
-            src_y: dto.src_y,
-            src_width: dto.src_width,
-            src_height: dto.src_height,
-            image_width: dto.image_width,
-            image_height: dto.image_height,
-            clip_row_start: dto.clip_row_start,
-            clip_row_end: dto.clip_row_end,
-            clip_col_start: dto.clip_col_start,
-            clip_col_end: dto.clip_col_end,
-        }
-    }
-}
-
 /// Serializable snapshot or incremental delta of a `TerminalProjection`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TerminalProjectionDto {
     pub rows: usize,
     pub cols: usize,
@@ -475,7 +243,7 @@ pub struct TerminalProjectionDto {
     pub deadline_after_ms: Option<u64>,
     pub ordinary_present_eligible: bool,
     pub blink_visible: bool,
-    pub image_placements: Vec<ImagePlacementDescriptorDto>,
+    pub image_placements: Vec<ImagePlacementDescriptor>,
     pub image_inventory_revision: u64,
 }
 
@@ -547,11 +315,7 @@ impl TerminalProjectionDto {
             deadline_after_ms,
             ordinary_present_eligible: projection.frame_demand.ordinary_present_eligible,
             blink_visible,
-            image_placements: projection
-                .image_placements
-                .iter()
-                .map(ImagePlacementDescriptorDto::from)
-                .collect(),
+            image_placements: projection.image_placements.to_vec(),
             image_inventory_revision: projection.image_inventory_revision,
         }
     }
@@ -639,12 +403,7 @@ impl TerminalProjectionDto {
                     .map(|ms| now + Duration::from_millis(ms)),
                 ordinary_present_eligible: self.ordinary_present_eligible,
             },
-            image_placements: self
-                .image_placements
-                .into_iter()
-                .map(Into::into)
-                .collect::<Vec<_>>()
-                .into(),
+            image_placements: self.image_placements.into(),
             image_inventory_revision: self.image_inventory_revision,
         };
         Ok((projection, self.blink_visible))
@@ -652,7 +411,7 @@ impl TerminalProjectionDto {
 }
 
 /// Initial session payload delivered in `ServerMessage::WorkspaceSnapshot`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct SessionSnapshotDto {
     pub session_id: SessionIdDto,
     pub update_id: u64,
@@ -660,20 +419,20 @@ pub struct SessionSnapshotDto {
 }
 
 /// Tab control actions sent by the frontend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum TabActionDto {
     New,
-    NewInGroup(GroupIdDto),
     Close(TabIdDto),
     CloseActive,
     Activate(TabIdDto),
     Next,
     Previous,
     Numeric(u8),
+    NewInGroup(GroupIdDto),
 }
 
 /// Tab group lifecycle and membership actions sent by the frontend.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum GroupActionDto {
     Create {
         name: String,
@@ -708,14 +467,14 @@ pub enum GroupActionDto {
 }
 
 /// Branch selector along a path in `PaneNodeDto`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum SplitBranchDto {
     First,
     Second,
 }
 
 /// Cardinal direction for spatial pane focus and divider resizing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum PaneDirectionDto {
     Left,
     Right,
@@ -724,7 +483,7 @@ pub enum PaneDirectionDto {
 }
 
 /// Pane control actions sent by the frontend.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum PaneActionDto {
     SplitHorizontal,
     SplitVertical,
@@ -743,7 +502,7 @@ pub enum PaneActionDto {
 }
 
 /// Scrollback commands sent by the frontend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ScrollActionDto {
     PageUp,
     PageDown,
@@ -752,14 +511,14 @@ pub enum ScrollActionDto {
 }
 
 /// Search navigation step.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum SearchStepDto {
     Next,
     Previous,
 }
 
 /// Case-sensitivity and regex options for scrollback search.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct SearchOptionsDto {
     pub case_sensitive: bool,
     pub regex: bool,
@@ -775,7 +534,7 @@ impl Default for SearchOptionsDto {
 }
 
 /// Target scope for cooperative scrollback search.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Encode, Decode)]
 pub enum SearchScopeDto {
     #[default]
     CurrentPane,
@@ -784,7 +543,7 @@ pub enum SearchScopeDto {
 }
 
 /// Structured status/error reported for the active search query.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Encode, Decode)]
 pub enum SearchStatusDto {
     #[default]
     Idle,
@@ -797,14 +556,14 @@ pub enum SearchStatusDto {
 }
 
 /// Projected match highlight spans for one session.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct SessionSearchSpansDto {
     pub session_id: SessionIdDto,
     pub spans: Vec<(u64, usize, usize)>,
 }
 
 /// Transactional pane resize entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct PaneResizeDto {
     pub session_id: SessionIdDto,
     pub rows: usize,
@@ -812,7 +571,7 @@ pub struct PaneResizeDto {
 }
 
 /// Client-observed physical geometry and font metrics used for server-side pointer hit-testing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Encode, Decode)]
 pub struct PaneGeometryDto {
     pub session_id: SessionIdDto,
     pub allocation_origin: (f32, f32),
@@ -829,7 +588,7 @@ pub struct PaneGeometryDto {
 }
 
 /// Messages sent from `harbor.exe` to `harbor-server.exe`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum ClientMessage {
     Detach,
     QuitServer,
@@ -912,7 +671,7 @@ pub enum ClientMessage {
 }
 
 /// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct QuickSaveDraftDto {
     pub session_id: SessionIdDto,
     pub launch: ShellSettings,
@@ -920,7 +679,7 @@ pub struct QuickSaveDraftDto {
 }
 
 /// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum HostEffectDto {
     SetClipboard(String),
     OpenHyperlink(String),
@@ -930,7 +689,7 @@ pub enum HostEffectDto {
 }
 
 /// Serializable subset of `harbor_config::Settings` needed by the frontend UI.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct ConfigUpdateDto {
     pub font_family: Option<String>,
     pub font_size: f32,
@@ -950,7 +709,7 @@ pub struct RgbaImagePayload {
 }
 
 /// Messages sent from `harbor-server.exe` to `harbor.exe`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum ServerMessage {
     WorkspaceSnapshot {
         topology: WorkspaceTopologyDto,

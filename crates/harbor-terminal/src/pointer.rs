@@ -427,9 +427,7 @@ impl PointerInteraction {
     ) -> Option<(f32, f32)> {
         let viewport = self.viewport?;
         if mouse_encoding == crate::model::MouseEncoding::SgrPixel {
-            let physical = self.physical_position(position);
-            let x = physical.0 - viewport.allocation_origin.0 - viewport.padding;
-            let y = physical.1 - viewport.allocation_origin.1 - viewport.padding;
+            let (x, y) = viewport.content_local_pixel(self.physical_position(position));
             if !x.is_finite() || !y.is_finite() {
                 return None;
             }
@@ -825,12 +823,7 @@ impl PointerInteraction {
         cols: usize,
         viewport: &RenderViewport,
     ) -> (usize, usize) {
-        let position = self.physical_position(position);
-        let x = (position.0 - viewport.allocation_origin.0 - viewport.padding).max(0.0);
-        let y = (position.1 - viewport.allocation_origin.1 - viewport.padding).max(0.0);
-        let row = ((y / viewport.line_height).floor() as usize).min(rows.saturating_sub(1));
-        let col = ((x / viewport.cell_width).floor() as usize).min(cols.saturating_sub(1));
-        (row, col)
+        viewport.pixel_to_cell_clamped(self.physical_position(position), rows, cols)
     }
 
     fn pixel_to_cell_in_screen(

@@ -69,10 +69,7 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
         previous_buffer = layer.vertex_buffer.clone();
         assert!(!layer.is_dirty());
         layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
-        assert_eq!(
-            layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()),
-            true
-        );
+        assert!(layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()));
         let now = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
         assert_eq!((now.atlas_x, now.atlas_y), (glyph.atlas_x, glyph.atlas_y));
         let (mut fresh, _) = text(gpu, &update.snapshot);
@@ -293,8 +290,8 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
     let (mut layer, viewport) = text(gpu, &snap);
     let spacing_glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char('B').unwrap());
     assert!(spacing_glyph.width > 0 && spacing_glyph.height > 0);
-    assert!(!layer.sequences.tile_cells.contains(&0));
-    assert!(!layer.sequences.tile_cells.contains(&1));
+    assert!(!layer.sequences.is_suppressed(0));
+    assert!(!layer.sequences.is_suppressed(1));
     layer.prepare_preedit(gpu, None, &snap, &viewport);
     let count = layer.cell_overlays.count();
     assert!(count > 0);
@@ -386,7 +383,7 @@ fn ordinary_only_keeps_r8_and_never_shapes_or_allocates_color_resources() {
     assert_eq!(stats.native.offscreen_creations, 0);
     assert_eq!(stats.color_atlas_bytes, 0);
     assert_eq!(stats.cached_requests, 0);
-    assert!(layer.sequences.emoji_cells.is_empty());
+    assert!(!layer.sequences.has_emojis());
     assert!(layer.cell_overlays.count() + layer.ime_overlay.count() > 0);
 }
 
@@ -586,9 +583,9 @@ fn unsupported_sequence_keeps_a_fitted_leading_glyph_and_source_then_overwrites_
     let mut snap = (*engine.read_update(Instant::now()).snapshot).clone();
     snap.cells[0].set_suffix("\u{200d}A".into());
     let (mut layer, viewport) = text(gpu, &snap);
-    assert!(layer.sequences.emoji_cells.contains(&0));
+    assert!(layer.sequences.is_emoji_cell(0));
     assert!(
-        !layer.sequences.tile_cells.contains(&0),
+        !layer.sequences.is_suppressed(0),
         "usable leading glyph fallback uses R8"
     );
     assert!(layer.with_color_atlas(|a| {

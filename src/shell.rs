@@ -154,22 +154,41 @@ impl ApplicationHandler<AppEvent> for Shell {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut session) = self.session.take() {
+            session.clear_taskbar_progress();
             session.remote.detach_and_close();
         }
     }
 }
 
 impl ActiveSession {
+    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.clear_taskbar_progress();
+        self.remote.detach_and_close();
+        event_loop.exit();
+    }
+
     fn exit_gpu_fault(
         &mut self,
         event_loop: &ActiveEventLoop,
         fault: harbor_widget::winit::GpuFault,
     ) {
-        self.remote.clear_active_confirmation();
         tracing::error!(%fault, "fatal shared GPU error");
         crate::diagnostics::report_fatal("gpu", &fault.to_string(), &format!("{fault:?}"));
-        self.remote.detach_and_close();
-        event_loop.exit();
+        self.shutdown(event_loop);
+    }
+
+    fn arbitrate_timed_work(
+        &mut self,
+        combined_flow: &mut ControlFlowEffect,
+        changed: bool,
+        deadline: Option<Instant>,
+    ) {
+        if changed && let Some(wait) = self.main_host.request_frame().wait {
+            *combined_flow = combined_flow.arbitrate(wait);
+        }
+        if let Some(deadline) = deadline {
+            *combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+        }
     }
 
     fn stop_for_gpu_fault(&mut self, event_loop: &ActiveEventLoop) -> bool {
@@ -317,32 +336,22 @@ impl ActiveSession {
             combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
         }
 
+        let (search_busy_changed, search_deadline) = self.remote.advance_timers(now);
+        self.arbitrate_timed_work(&mut combined_flow, search_busy_changed, search_deadline);
+
         let (notices_expired, notice_deadline) =
             self.remote.workspace_ui.advance_notifications(now);
-        if notices_expired && let Some(wait) = self.main_host.request_frame().wait {
-            combined_flow = combined_flow.arbitrate(wait);
-        }
-        if let Some(deadline) = notice_deadline {
-            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
-        }
+        self.arbitrate_timed_work(&mut combined_flow, notices_expired, notice_deadline);
 
         let (drag_changed, drag_deadline) = self.remote.workspace_ui.advance_tab_drag(now);
-        if drag_changed && let Some(wait) = self.main_host.request_frame().wait {
-            combined_flow = combined_flow.arbitrate(wait);
-        }
-        if let Some(deadline) = drag_deadline {
-            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
-        }
+        self.arbitrate_timed_work(&mut combined_flow, drag_changed, drag_deadline);
 
         if let Some(deadline) = self.startup_retry_deadline {
-            if now >= deadline {
+            let due = now >= deadline;
+            if due {
                 self.startup_retry_deadline = None;
-                if let Some(wait) = self.main_host.request_frame().wait {
-                    combined_flow = combined_flow.arbitrate(wait);
-                }
-            } else {
-                combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
             }
+            self.arbitrate_timed_work(&mut combined_flow, due, (!due).then_some(deadline));
         }
 
         apply_control_flow(event_loop, combined_flow);
@@ -362,9 +371,7 @@ impl ActiveSession {
 
         if matches!(&event, WindowEvent::CloseRequested) {
             tracing::info!("close requested; detaching from harbor-server");
-            self.clear_taskbar_progress();
-            self.remote.detach_and_close();
-            event_loop.exit();
+            self.shutdown(event_loop);
             return;
         }
 
@@ -389,7 +396,7 @@ impl ActiveSession {
             self.exit_gpu_fault(event_loop, fault);
             return;
         }
-        if self.stop_for_gpu_fault(event_loop) {
+        if event_loop.exiting() {
             return;
         }
         if let Some(focused) = focus_changed {
@@ -428,8 +435,7 @@ impl ActiveSession {
             merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
         if command_outcome.close_window {
-            self.remote.detach_and_close();
-            event_loop.exit();
+            self.shutdown(event_loop);
             return;
         }
 
@@ -474,8 +480,7 @@ impl ActiveSession {
             tracing::error!(?error, "fatal main-window frame error");
             let detail = format!("{error:?}");
             crate::diagnostics::report_fatal("gpu", &detail, &detail);
-            self.remote.detach_and_close();
-            event_loop.exit();
+            self.shutdown(event_loop);
         }
         if policy.schedule_hidden_retry {
             self.startup_retry_deadline = Some(Instant::now() + HIDDEN_STARTUP_RETRY_DELAY);

@@ -37,7 +37,7 @@ impl RailPresentation {
 }
 
 /// Requests are queued during widget routing and reduced by the Host afterward.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TabCommand {
     New,
     NewInGroup(TabGroupId),
@@ -165,11 +165,6 @@ impl TabUiController {
         });
     }
 
-    pub(crate) fn publish_layout(&self, layout: Option<crate::pane_layout::PaneLayout>) {
-        let mut state = self.state.read().clone();
-        state.layout = layout;
-        self.state.set(state);
-    }
     pub fn update_presentation(&self, logical_width: f64) -> bool {
         let current = self.state.read().clone();
         let presentation = RailPresentation::for_logical_width(logical_width);

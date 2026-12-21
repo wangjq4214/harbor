@@ -16,7 +16,6 @@ pub(crate) mod notifications;
 pub(crate) mod palette;
 pub(crate) mod quick_save;
 pub(crate) mod search_bar;
-pub(crate) mod split_authentication;
 pub(crate) mod tab_rail;
 pub mod workspace;
 

@@ -1,35 +1,29 @@
 use super::*;
 use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
 use harbor_app::notifications::ConfigurationNoticeSource;
-use harbor_app::tab_manager::{TabManager, TerminalTabResources};
 use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette};
 use harbor_widget::scene::primitive::Primitive;
 
 fn appearance_controller(
     appearance: AppearanceSettings,
     window_active: bool,
-) -> (TabManager, WorkspaceUiController, Runtime) {
-    let mut tabs = TabManager::new();
+) -> (Arc<Mutex<Terminal>>, WorkspaceUiController, Runtime) {
     let bytes = Arc::new(Mutex::new(Vec::new()));
-    tabs.create_tab(|_, draw| {
-        #[allow(clippy::arc_with_non_send_sync)]
-        let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
-            4,
-            20,
-            std::io::empty(),
-            Writer(bytes.clone()),
-            || true,
-        )));
-        let bridge =
-            TerminalWidgetBridge::new(draw, engine.clone(), Arc::new(AtomicBool::new(false)));
-        Ok(TerminalTabResources::new(engine, bridge, "test"))
-    })
-    .unwrap();
-    let controller = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
+    #[allow(clippy::arc_with_non_send_sync)]
+    let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(bytes),
+        || true,
+    )));
+    let (bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&engine));
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge), 1000.0);
     controller.publish_appearance_config(appearance);
     controller.set_window_active(window_active);
     let runtime = mount(controller.clone(), 1000, 640);
-    (tabs, controller, runtime)
+    (engine, controller, runtime)
 }
 
 #[test]
@@ -141,7 +135,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
 
 #[test]
 fn active_inactive_state_and_light_dark_presets_update_chrome_without_altering_terminal_palette() {
-    let (tabs, controller, mut runtime) = appearance_controller(
+    let (engine, controller, mut runtime) = appearance_controller(
         AppearanceSettings {
             mode: AppearanceMode::Light,
             reduced_transparency: AccessibilityOverride::Disabled,
@@ -189,13 +183,7 @@ fn active_inactive_state_and_light_dark_presets_update_chrome_without_altering_t
     );
 
     // Terminal engine palette remains strictly isolated (ADR 0058).
-    let active_session = tabs.active_session_id().unwrap();
-    let projection = tabs
-        .session_terminal(active_session)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .read_update(Instant::now());
+    let projection = engine.lock().unwrap().read_update(Instant::now());
     assert_eq!(projection.appearance.palette(), custom_palette);
     let _ = ConfirmationOverlayState::kind;
 }

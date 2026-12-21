@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Application chrome appearance and accessibility commands exposed in the Command Palette.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppearanceCommand {
     UseSystem,
     Dark,
@@ -26,7 +26,7 @@ pub enum AppearanceCommand {
 }
 
 /// An application operation that may be invoked by UI controls or keybindings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppCommand {
     OpenCommandPalette,
     OpenProfileChooser,
@@ -46,7 +46,6 @@ pub enum AppCommand {
     Pane(PaneCommand),
     Group(TabGroupCommand),
     Appearance(AppearanceCommand),
-    CancelSplit(crate::tab_manager::PaneBinding),
     Copy,
     CopyOrInterrupt,
     Paste,
@@ -90,6 +89,12 @@ impl AppCommand {
             availability_policy(*self),
             AvailabilityPolicy::PrimaryScreen(_)
         )
+    }
+
+    /// Returns true for commands that only operate while the search bar is open
+    /// and must pass through to the terminal when search is closed.
+    pub fn requires_search_open(&self) -> bool {
+        matches!(availability_policy(*self), AvailabilityPolicy::SearchOpen)
     }
 }
 
@@ -193,7 +198,6 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::LaunchProfile
         | AppCommand::BackToCommands(_)
         | AppCommand::CloseCommandPalette(_)
-        | AppCommand::CancelSplit(_)
         | AppCommand::CopyOrInterrupt
         | AppCommand::SearchChanged
         | AppCommand::DismissNotification(_)
@@ -203,7 +207,7 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
 }
 
 /// Workspace operations; explicit focus carries the complete original binding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PaneCommand {
     SplitHorizontal,
     SplitVertical,
@@ -224,7 +228,7 @@ pub enum PaneCommand {
 }
 
 /// Vertical tab group management commands from rail headers, context menu, or palette.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TabGroupCommand {
     OpenCreateEditor,
     OpenContextMenu {
@@ -361,478 +365,502 @@ pub fn command_registry() -> Vec<CommandDescriptor> {
 }
 
 fn build_command_registry() -> Vec<CommandDescriptor> {
-    let mut entries = vec![
-        descriptor(
-            "app.command-palette",
-            "Open command palette",
-            AppCommand::OpenCommandPalette,
-            chord(Key::Character('p'), true, true),
-            false,
-        ),
-        descriptor(
-            "app.reload-configuration",
-            "Reload configuration",
-            AppCommand::ReloadConfiguration,
-            chord(Key::Character('r'), true, true),
-            true,
-        ),
-        descriptor(
-            "app.new-tab",
-            "New tab",
-            AppCommand::Tab(TabCommand::New),
-            chord(Key::Character('t'), true, false),
-            true,
-        ),
-        descriptor(
-            "app.close-active-tab",
-            "Close active tab",
-            AppCommand::Tab(TabCommand::CloseActive),
-            chord(Key::Character('w'), true, true),
-            true,
-        ),
-        descriptor(
-            "app.next-tab",
-            "Next tab",
-            AppCommand::Tab(TabCommand::Next),
-            chord(Key::Tab, true, false),
-            true,
-        ),
-        descriptor(
-            "app.previous-tab",
-            "Previous tab",
-            AppCommand::Tab(TabCommand::Previous),
-            chord(Key::Tab, true, true),
-            true,
-        ),
-    ];
-    for (id, label, command, key) in [
-        (
-            "app.split-horizontal",
-            "Split left/right",
-            PaneCommand::SplitHorizontal,
-            'd',
-        ),
-        (
-            "app.split-vertical",
-            "Split top/bottom",
-            PaneCommand::SplitVertical,
-            'e',
-        ),
-        ("app.next-pane", "Focus next pane", PaneCommand::Next, '}'),
-        (
-            "app.previous-pane",
-            "Focus previous pane",
-            PaneCommand::Previous,
-            '{',
-        ),
-        (
-            "app.maximize-pane",
-            "Maximize/restore pane",
-            PaneCommand::Maximize,
-            'm',
-        ),
-    ] {
-        entries.push(descriptor(
-            id,
-            label,
-            AppCommand::Pane(command),
-            chord(Key::Character(key), true, true),
-            true,
-        ));
-    }
-    entries.push(descriptor(
-        "app.close-pane",
-        "Close focused pane",
-        AppCommand::Pane(PaneCommand::Close),
-        chord(Key::Character('w'), true, false),
-        true,
-    ));
-    for (id, label, command, key, shift) in [
-        (
-            "app.focus-pane-left",
-            "Focus pane left",
-            PaneCommand::FocusLeft,
-            Key::ArrowLeft,
-            false,
-        ),
-        (
-            "app.focus-pane-right",
-            "Focus pane right",
-            PaneCommand::FocusRight,
-            Key::ArrowRight,
-            false,
-        ),
-        (
-            "app.focus-pane-up",
-            "Focus pane up",
-            PaneCommand::FocusUp,
-            Key::ArrowUp,
-            false,
-        ),
-        (
-            "app.focus-pane-down",
-            "Focus pane down",
-            PaneCommand::FocusDown,
-            Key::ArrowDown,
-            false,
-        ),
-        (
-            "app.resize-pane-left",
-            "Resize pane left",
-            PaneCommand::ResizeLeft,
-            Key::ArrowLeft,
-            true,
-        ),
-        (
-            "app.resize-pane-right",
-            "Resize pane right",
-            PaneCommand::ResizeRight,
-            Key::ArrowRight,
-            true,
-        ),
-        (
-            "app.resize-pane-up",
-            "Resize pane up",
-            PaneCommand::ResizeUp,
-            Key::ArrowUp,
-            true,
-        ),
-        (
-            "app.resize-pane-down",
-            "Resize pane down",
-            PaneCommand::ResizeDown,
-            Key::ArrowDown,
-            true,
-        ),
-    ] {
-        entries.push(descriptor(
-            id,
-            label,
-            AppCommand::Pane(command),
-            KeyChord::new(
-                key,
-                Modifiers {
-                    alt: true,
-                    shift,
-                    ..Modifiers::default()
-                },
-            ),
-            true,
-        ));
-    }
-    entries.push(CommandDescriptor {
-        id: "app.toggle-broadcast-input",
-        label: "Toggle broadcast input",
-        command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
-        default_chords: Vec::new(),
-        palette_visible: true,
-    });
-    for (index, (id, label)) in (1..=9_u8).zip([
-        ("app.select-tab-1", "Select tab 1"),
-        ("app.select-tab-2", "Select tab 2"),
-        ("app.select-tab-3", "Select tab 3"),
-        ("app.select-tab-4", "Select tab 4"),
-        ("app.select-tab-5", "Select tab 5"),
-        ("app.select-tab-6", "Select tab 6"),
-        ("app.select-tab-7", "Select tab 7"),
-        ("app.select-tab-8", "Select tab 8"),
-        ("app.select-tab-9", "Select tab 9"),
-    ]) {
-        entries.push(descriptor(
-            id,
-            label,
-            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(index))),
-            chord(
-                Key::Character(char::from_digit(u32::from(index), 10).expect("valid digit")),
-                true,
-                false,
-            ),
-            true,
-        ));
-    }
-    entries.push(CommandDescriptor {
-        id: "app.open-profile",
-        label: "New session from profile…",
-        command: AppCommand::OpenProfileChooser,
-        default_chords: Vec::new(),
-        palette_visible: true,
-    });
-    for (id, label, command) in [
-        (
-            "app.tab-group-new",
-            "New tab group…",
-            TabGroupCommand::OpenCreateEditor,
-        ),
-        (
-            "app.tab-group-edit",
-            "Edit active tab group…",
-            TabGroupCommand::OpenEditEditor(None),
-        ),
-        (
-            "app.tab-group-toggle-collapse",
-            "Toggle active tab group collapse",
-            TabGroupCommand::ToggleCollapse(None),
-        ),
-        (
-            "app.tab-group-toggle-persistence",
-            "Toggle active tab group persistence",
-            TabGroupCommand::TogglePersistent(None),
-        ),
-        (
-            "app.tab-group-delete",
-            "Delete active tab group (ungroup tabs)",
-            TabGroupCommand::Delete(None),
-        ),
-    ] {
-        entries.push(CommandDescriptor {
-            id,
-            label,
-            command: AppCommand::Group(command),
-            default_chords: Vec::new(),
-            palette_visible: true,
-        });
-    }
-    entries.push(CommandDescriptor {
-        id: "app.save-current-session",
-        label: "Save current session as preset…",
-        command: AppCommand::SaveCurrentSession,
-        default_chords: Vec::new(),
-        palette_visible: true,
-    });
-    entries.push(CommandDescriptor {
-        id: "app.export-diagnostics",
-        label: "Export diagnostics",
-        command: AppCommand::ExportDiagnostics,
-        default_chords: Vec::new(),
-        palette_visible: true,
-    });
-    entries.extend([
-        descriptor(
-            "terminal.copy",
-            "Copy",
-            AppCommand::Copy,
-            chord(Key::Character('c'), true, true),
-            true,
-        ),
-        descriptor(
-            "terminal.copy-or-interrupt",
-            "Copy or interrupt",
-            AppCommand::CopyOrInterrupt,
-            chord(Key::Character('c'), true, false),
-            false,
-        ),
-        descriptor(
-            "terminal.paste",
-            "Paste",
-            AppCommand::Paste,
-            chord(Key::Character('v'), true, false),
-            true,
-        ),
-        descriptor(
-            "terminal.page-up",
-            "Page up",
-            AppCommand::PageUp,
-            chord(Key::PageUp, false, false),
-            true,
-        ),
-        descriptor(
-            "terminal.page-down",
-            "Page down",
-            AppCommand::PageDown,
-            chord(Key::PageDown, false, false),
-            true,
-        ),
-        descriptor(
-            "terminal.scroll-to-top",
-            "Scroll to top",
-            AppCommand::ScrollToTop,
-            chord(Key::Home, false, false),
-            true,
-        ),
-        descriptor(
-            "terminal.scroll-to-bottom",
-            "Scroll to bottom",
-            AppCommand::ScrollToBottom,
-            chord(Key::End, false, false),
-            true,
-        ),
-        descriptor(
-            "shell.previous-prompt",
-            "Previous prompt",
-            AppCommand::PreviousPrompt,
-            chord(Key::ArrowUp, true, true),
-            true,
-        ),
-        descriptor(
-            "shell.next-prompt",
-            "Next prompt",
-            AppCommand::NextPrompt,
-            chord(Key::ArrowDown, true, true),
-            true,
-        ),
-        descriptor(
-            "shell.copy-command-output",
-            "Copy command output",
-            AppCommand::CopyCommandOutput,
-            chord(Key::Character('o'), true, true),
-            true,
-        ),
-        descriptor(
-            "terminal.zoom-in",
-            "Zoom in",
-            AppCommand::ZoomIn,
-            chord(Key::Character('='), true, false),
-            true,
-        ),
-        descriptor(
-            "terminal.zoom-out",
-            "Zoom out",
-            AppCommand::ZoomOut,
-            chord(Key::Character('-'), true, false),
-            true,
-        ),
-        descriptor(
-            "terminal.zoom-reset",
-            "Reset zoom",
-            AppCommand::ZoomReset,
-            chord(Key::Character('0'), true, false),
-            true,
-        ),
-        CommandDescriptor {
-            id: "terminal.clear-scrollback",
-            label: "Clear scrollback",
-            command: AppCommand::ClearScrollback,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-        CommandDescriptor {
-            id: "terminal.reset",
-            label: "Reset terminal",
-            command: AppCommand::ResetTerminal,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-        descriptor(
-            "app.next-attention-pane",
-            "Next attention pane",
-            AppCommand::NextAttentionPane,
-            chord(Key::Character('a'), true, true),
-            true,
-        ),
-    ]);
-    entries.extend([
-        descriptor(
-            "terminal.search",
-            "Search current session",
-            AppCommand::SearchOpen,
-            chord(Key::Character('f'), true, true),
-            true,
-        ),
-        descriptor(
-            "terminal.search-next",
-            "Next search match",
-            AppCommand::SearchNext,
-            chord(Key::F3, false, false),
-            true,
-        ),
-        descriptor(
-            "terminal.search-previous",
-            "Previous search match",
-            AppCommand::SearchPrevious,
-            chord(Key::F3, false, true),
-            true,
-        ),
-        CommandDescriptor {
-            id: "terminal.search-close",
-            label: "Close search",
-            command: AppCommand::SearchClose,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-        CommandDescriptor {
-            id: "terminal.search-toggle-case-sensitive",
-            label: "Toggle match case in search",
-            command: AppCommand::SearchToggleCaseSensitive,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-        CommandDescriptor {
-            id: "terminal.search-toggle-regex",
-            label: "Toggle regular expression in search",
-            command: AppCommand::SearchToggleRegex,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-        CommandDescriptor {
-            id: "terminal.search-cycle-scope",
-            label: "Cycle search scope",
-            command: AppCommand::SearchCycleScope,
-            default_chords: Vec::new(),
-            palette_visible: true,
-        },
-    ]);
-    for (id, label, command) in [
-        (
-            "app.appearance-system",
-            "Appearance: Use system",
-            AppearanceCommand::UseSystem,
-        ),
-        (
-            "app.appearance-dark",
-            "Appearance: Dark",
-            AppearanceCommand::Dark,
-        ),
-        (
-            "app.appearance-light",
-            "Appearance: Light",
-            AppearanceCommand::Light,
-        ),
-        (
-            "app.appearance-high-contrast",
-            "Appearance: High contrast",
-            AppearanceCommand::HighContrast,
-        ),
-        (
-            "app.appearance-toggle-reduced-transparency",
-            "Appearance: Toggle reduced transparency",
-            AppearanceCommand::ToggleReducedTransparency,
-        ),
-        (
-            "app.appearance-toggle-reduced-motion",
-            "Appearance: Toggle reduced motion",
-            AppearanceCommand::ToggleReducedMotion,
-        ),
-        (
-            "app.appearance-reset",
-            "Appearance: Reset to config",
-            AppearanceCommand::ResetToConfig,
-        ),
-    ] {
-        entries.push(CommandDescriptor {
-            id,
-            label,
-            command: AppCommand::Appearance(command),
-            default_chords: Vec::new(),
-            palette_visible: true,
-        });
-    }
-    entries
-}
-
-fn descriptor(
-    id: &'static str,
-    label: &'static str,
-    command: AppCommand,
-    default_chord: KeyChord,
-    palette_visible: bool,
-) -> CommandDescriptor {
-    CommandDescriptor {
+    let spec = |id: &'static str,
+                label: &'static str,
+                command: AppCommand,
+                default_chord: Option<KeyChord>,
+                palette_visible: bool| CommandDescriptor {
         id,
         label,
         command,
-        default_chords: vec![default_chord],
+        default_chords: default_chord.into_iter().collect(),
         palette_visible,
-    }
+    };
+    let alt = |key: Key, shift: bool| {
+        KeyChord::new(
+            key,
+            Modifiers {
+                alt: true,
+                shift,
+                ..Modifiers::default()
+            },
+        )
+    };
+    let cs = |c: char| Some(chord(Key::Character(c), true, true));
+    let ctrl = |c: char| Some(chord(Key::Character(c), true, false));
+
+    vec![
+        spec(
+            "app.command-palette",
+            "Open command palette",
+            AppCommand::OpenCommandPalette,
+            cs('p'),
+            false,
+        ),
+        spec(
+            "app.reload-configuration",
+            "Reload configuration",
+            AppCommand::ReloadConfiguration,
+            cs('r'),
+            true,
+        ),
+        spec(
+            "app.new-tab",
+            "New tab",
+            AppCommand::Tab(TabCommand::New),
+            ctrl('t'),
+            true,
+        ),
+        spec(
+            "app.close-active-tab",
+            "Close active tab",
+            AppCommand::Tab(TabCommand::CloseActive),
+            cs('w'),
+            true,
+        ),
+        spec(
+            "app.next-tab",
+            "Next tab",
+            AppCommand::Tab(TabCommand::Next),
+            Some(chord(Key::Tab, true, false)),
+            true,
+        ),
+        spec(
+            "app.previous-tab",
+            "Previous tab",
+            AppCommand::Tab(TabCommand::Previous),
+            Some(chord(Key::Tab, true, true)),
+            true,
+        ),
+        spec(
+            "app.split-horizontal",
+            "Split left/right",
+            AppCommand::Pane(PaneCommand::SplitHorizontal),
+            cs('d'),
+            true,
+        ),
+        spec(
+            "app.split-vertical",
+            "Split top/bottom",
+            AppCommand::Pane(PaneCommand::SplitVertical),
+            cs('e'),
+            true,
+        ),
+        spec(
+            "app.next-pane",
+            "Focus next pane",
+            AppCommand::Pane(PaneCommand::Next),
+            cs('}'),
+            true,
+        ),
+        spec(
+            "app.previous-pane",
+            "Focus previous pane",
+            AppCommand::Pane(PaneCommand::Previous),
+            cs('{'),
+            true,
+        ),
+        spec(
+            "app.maximize-pane",
+            "Maximize/restore pane",
+            AppCommand::Pane(PaneCommand::Maximize),
+            cs('m'),
+            true,
+        ),
+        spec(
+            "app.close-pane",
+            "Close focused pane",
+            AppCommand::Pane(PaneCommand::Close),
+            ctrl('w'),
+            true,
+        ),
+        spec(
+            "app.focus-pane-left",
+            "Focus pane left",
+            AppCommand::Pane(PaneCommand::FocusLeft),
+            Some(alt(Key::ArrowLeft, false)),
+            true,
+        ),
+        spec(
+            "app.focus-pane-right",
+            "Focus pane right",
+            AppCommand::Pane(PaneCommand::FocusRight),
+            Some(alt(Key::ArrowRight, false)),
+            true,
+        ),
+        spec(
+            "app.focus-pane-up",
+            "Focus pane up",
+            AppCommand::Pane(PaneCommand::FocusUp),
+            Some(alt(Key::ArrowUp, false)),
+            true,
+        ),
+        spec(
+            "app.focus-pane-down",
+            "Focus pane down",
+            AppCommand::Pane(PaneCommand::FocusDown),
+            Some(alt(Key::ArrowDown, false)),
+            true,
+        ),
+        spec(
+            "app.resize-pane-left",
+            "Resize pane left",
+            AppCommand::Pane(PaneCommand::ResizeLeft),
+            Some(alt(Key::ArrowLeft, true)),
+            true,
+        ),
+        spec(
+            "app.resize-pane-right",
+            "Resize pane right",
+            AppCommand::Pane(PaneCommand::ResizeRight),
+            Some(alt(Key::ArrowRight, true)),
+            true,
+        ),
+        spec(
+            "app.resize-pane-up",
+            "Resize pane up",
+            AppCommand::Pane(PaneCommand::ResizeUp),
+            Some(alt(Key::ArrowUp, true)),
+            true,
+        ),
+        spec(
+            "app.resize-pane-down",
+            "Resize pane down",
+            AppCommand::Pane(PaneCommand::ResizeDown),
+            Some(alt(Key::ArrowDown, true)),
+            true,
+        ),
+        spec(
+            "app.toggle-broadcast-input",
+            "Toggle broadcast input",
+            AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
+            None,
+            true,
+        ),
+        spec(
+            "app.select-tab-1",
+            "Select tab 1",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(1))),
+            ctrl('1'),
+            true,
+        ),
+        spec(
+            "app.select-tab-2",
+            "Select tab 2",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(2))),
+            ctrl('2'),
+            true,
+        ),
+        spec(
+            "app.select-tab-3",
+            "Select tab 3",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(3))),
+            ctrl('3'),
+            true,
+        ),
+        spec(
+            "app.select-tab-4",
+            "Select tab 4",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(4))),
+            ctrl('4'),
+            true,
+        ),
+        spec(
+            "app.select-tab-5",
+            "Select tab 5",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(5))),
+            ctrl('5'),
+            true,
+        ),
+        spec(
+            "app.select-tab-6",
+            "Select tab 6",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(6))),
+            ctrl('6'),
+            true,
+        ),
+        spec(
+            "app.select-tab-7",
+            "Select tab 7",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(7))),
+            ctrl('7'),
+            true,
+        ),
+        spec(
+            "app.select-tab-8",
+            "Select tab 8",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(8))),
+            ctrl('8'),
+            true,
+        ),
+        spec(
+            "app.select-tab-9",
+            "Select tab 9",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(9))),
+            ctrl('9'),
+            true,
+        ),
+        spec(
+            "app.open-profile",
+            "New session from profile…",
+            AppCommand::OpenProfileChooser,
+            None,
+            true,
+        ),
+        spec(
+            "app.tab-group-new",
+            "New tab group…",
+            AppCommand::Group(TabGroupCommand::OpenCreateEditor),
+            None,
+            true,
+        ),
+        spec(
+            "app.tab-group-edit",
+            "Edit active tab group…",
+            AppCommand::Group(TabGroupCommand::OpenEditEditor(None)),
+            None,
+            true,
+        ),
+        spec(
+            "app.tab-group-toggle-collapse",
+            "Toggle active tab group collapse",
+            AppCommand::Group(TabGroupCommand::ToggleCollapse(None)),
+            None,
+            true,
+        ),
+        spec(
+            "app.tab-group-toggle-persistence",
+            "Toggle active tab group persistence",
+            AppCommand::Group(TabGroupCommand::TogglePersistent(None)),
+            None,
+            true,
+        ),
+        spec(
+            "app.tab-group-delete",
+            "Delete active tab group (ungroup tabs)",
+            AppCommand::Group(TabGroupCommand::Delete(None)),
+            None,
+            true,
+        ),
+        spec(
+            "app.save-current-session",
+            "Save current session as preset…",
+            AppCommand::SaveCurrentSession,
+            None,
+            true,
+        ),
+        spec(
+            "app.export-diagnostics",
+            "Export diagnostics",
+            AppCommand::ExportDiagnostics,
+            None,
+            true,
+        ),
+        spec("terminal.copy", "Copy", AppCommand::Copy, cs('c'), true),
+        spec(
+            "terminal.copy-or-interrupt",
+            "Copy or interrupt",
+            AppCommand::CopyOrInterrupt,
+            ctrl('c'),
+            false,
+        ),
+        spec(
+            "terminal.paste",
+            "Paste",
+            AppCommand::Paste,
+            ctrl('v'),
+            true,
+        ),
+        spec(
+            "terminal.page-up",
+            "Page up",
+            AppCommand::PageUp,
+            Some(chord(Key::PageUp, false, false)),
+            true,
+        ),
+        spec(
+            "terminal.page-down",
+            "Page down",
+            AppCommand::PageDown,
+            Some(chord(Key::PageDown, false, false)),
+            true,
+        ),
+        spec(
+            "terminal.scroll-to-top",
+            "Scroll to top",
+            AppCommand::ScrollToTop,
+            Some(chord(Key::Home, false, false)),
+            true,
+        ),
+        spec(
+            "terminal.scroll-to-bottom",
+            "Scroll to bottom",
+            AppCommand::ScrollToBottom,
+            Some(chord(Key::End, false, false)),
+            true,
+        ),
+        spec(
+            "shell.previous-prompt",
+            "Previous prompt",
+            AppCommand::PreviousPrompt,
+            Some(chord(Key::ArrowUp, true, true)),
+            true,
+        ),
+        spec(
+            "shell.next-prompt",
+            "Next prompt",
+            AppCommand::NextPrompt,
+            Some(chord(Key::ArrowDown, true, true)),
+            true,
+        ),
+        spec(
+            "shell.copy-command-output",
+            "Copy command output",
+            AppCommand::CopyCommandOutput,
+            cs('o'),
+            true,
+        ),
+        spec(
+            "terminal.zoom-in",
+            "Zoom in",
+            AppCommand::ZoomIn,
+            ctrl('='),
+            true,
+        ),
+        spec(
+            "terminal.zoom-out",
+            "Zoom out",
+            AppCommand::ZoomOut,
+            ctrl('-'),
+            true,
+        ),
+        spec(
+            "terminal.zoom-reset",
+            "Reset zoom",
+            AppCommand::ZoomReset,
+            ctrl('0'),
+            true,
+        ),
+        spec(
+            "terminal.clear-scrollback",
+            "Clear scrollback",
+            AppCommand::ClearScrollback,
+            None,
+            true,
+        ),
+        spec(
+            "terminal.reset",
+            "Reset terminal",
+            AppCommand::ResetTerminal,
+            None,
+            true,
+        ),
+        spec(
+            "app.next-attention-pane",
+            "Next attention pane",
+            AppCommand::NextAttentionPane,
+            cs('a'),
+            true,
+        ),
+        spec(
+            "terminal.search",
+            "Search current session",
+            AppCommand::SearchOpen,
+            cs('f'),
+            true,
+        ),
+        spec(
+            "terminal.search-next",
+            "Next search match",
+            AppCommand::SearchNext,
+            Some(chord(Key::F3, false, false)),
+            true,
+        ),
+        spec(
+            "terminal.search-previous",
+            "Previous search match",
+            AppCommand::SearchPrevious,
+            Some(chord(Key::F3, false, true)),
+            true,
+        ),
+        spec(
+            "terminal.search-close",
+            "Close search",
+            AppCommand::SearchClose,
+            None,
+            true,
+        ),
+        spec(
+            "terminal.search-toggle-case-sensitive",
+            "Toggle match case in search",
+            AppCommand::SearchToggleCaseSensitive,
+            None,
+            true,
+        ),
+        spec(
+            "terminal.search-toggle-regex",
+            "Toggle regular expression in search",
+            AppCommand::SearchToggleRegex,
+            None,
+            true,
+        ),
+        spec(
+            "terminal.search-cycle-scope",
+            "Cycle search scope",
+            AppCommand::SearchCycleScope,
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-system",
+            "Appearance: Use system",
+            AppCommand::Appearance(AppearanceCommand::UseSystem),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-dark",
+            "Appearance: Dark",
+            AppCommand::Appearance(AppearanceCommand::Dark),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-light",
+            "Appearance: Light",
+            AppCommand::Appearance(AppearanceCommand::Light),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-high-contrast",
+            "Appearance: High contrast",
+            AppCommand::Appearance(AppearanceCommand::HighContrast),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-toggle-reduced-transparency",
+            "Appearance: Toggle reduced transparency",
+            AppCommand::Appearance(AppearanceCommand::ToggleReducedTransparency),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-toggle-reduced-motion",
+            "Appearance: Toggle reduced motion",
+            AppCommand::Appearance(AppearanceCommand::ToggleReducedMotion),
+            None,
+            true,
+        ),
+        spec(
+            "app.appearance-reset",
+            "Appearance: Reset to config",
+            AppCommand::Appearance(AppearanceCommand::ResetToConfig),
+            None,
+            true,
+        ),
+    ]
 }
 
 fn default_bindings(registry: &[CommandDescriptor]) -> ResolvedKeybindings {
@@ -1875,5 +1903,12 @@ mod tests {
                 .map(|(_, cmd)| cmd),
             Some(AppCommand::NextAttentionPane)
         );
+    }
+
+    #[test]
+    fn search_close_requires_search_open() {
+        assert!(AppCommand::SearchClose.requires_search_open());
+        assert!(AppCommand::SearchNext.requires_search_open());
+        assert!(!AppCommand::SearchOpen.requires_search_open());
     }
 }

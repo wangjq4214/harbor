@@ -10,9 +10,9 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Column, ComponentExt as _, ConstrainedBox, ControlColors, CrossAxisAlignment, Expanded,
-    IconButton, InteractiveRegion, LucideIcon, ModalOverlay, Row, ScrollView, ShortcutBadge,
-    TextField,
+    Column, ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
+    Expanded, IconButton, InteractiveRegion, LucideIcon, ModalOverlay, Row, ScrollView,
+    ShortcutBadge, TextField,
     decoration::{Border, BorderRadius, BoxDecoration},
     layout::{BoxConstraints, Rect, Size},
     scene::primitive::{Color, Primitive},
@@ -44,9 +44,41 @@ impl PrimitiveLeaf for PaletteRowHeight {
     }
 }
 
+struct PaletteCtx<'a> {
+    controller: &'a WorkspaceUiController,
+    palette: &'a PaletteState,
+    snapshots: &'a [TabSnapshot],
+    context: Option<CommandContext>,
+    shortcut_map: &'a std::collections::HashMap<AppCommand, Vec<harbor_widget::KeyChord>>,
+    shortcut_rows: usize,
+    profiles_revision: u64,
+    tokens: &'a ProductTokens,
+}
+
+fn transparent_row_style(theme: &harbor_widget::Theme, foreground: Color) -> ControlStyle {
+    let mut style = theme.button.clone();
+    let transparent = ControlColors {
+        background: Color::TRANSPARENT,
+        border: Color::TRANSPARENT,
+        foreground,
+    };
+    style.min_height = 0.0;
+    style.horizontal_padding = 0.0;
+    style.border_width = 0.0;
+    style.radius = crate::appearance::design_system::PANEL_RADIUS;
+    style.normal = transparent;
+    style.hovered = transparent;
+    style.pressed = transparent;
+    style.selected = transparent;
+    style.disabled = transparent;
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style
+}
+
 fn shortcut_badges(
-    bindings: &ResolvedKeybindings,
-    command: AppCommand,
+    chords: &[harbor_widget::KeyChord],
     foreground: Color,
     tokens: &ProductTokens,
 ) -> View {
@@ -55,11 +87,6 @@ fn shortcut_badges(
         .unwrap()
         .border(Border::all(tokens.keycap_border, 1.0).unwrap())
         .border_radius(BorderRadius::all(4.0).unwrap());
-    let chords: Vec<_> = bindings
-        .bindings()
-        .filter(|(_, bound)| *bound == command)
-        .map(|(chord, _)| chord)
-        .collect();
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::End)
@@ -69,7 +96,7 @@ fn shortcut_badges(
                     .foreground(foreground)
                     .expect("valid color");
             } else {
-                for chord in chords {
+                for &chord in chords {
                     ShortcutBadge::new(chord)
                         .decoration(keycap.clone())
                         .foreground(foreground)
@@ -130,20 +157,27 @@ pub(crate) fn render_with_appearance(
     let (entries, profiles_revision, snapshots, context) =
         controller.palette_view_snapshot(palette);
     let foreground = tokens.foreground;
-    let mut counts: Vec<(AppCommand, usize)> = Vec::new();
-    for (_, command) in bindings.bindings() {
-        if let Some((_, count)) = counts.iter_mut().find(|(cmd, _)| *cmd == command) {
-            *count += 1;
-        } else {
-            counts.push((command, 1));
-        }
+    let mut shortcut_map: std::collections::HashMap<AppCommand, Vec<harbor_widget::KeyChord>> =
+        std::collections::HashMap::new();
+    for (chord, command) in bindings.bindings() {
+        shortcut_map.entry(command).or_default().push(chord);
     }
-    let shortcut_rows = counts
-        .into_iter()
-        .map(|(_, count)| count)
+    let shortcut_rows = shortcut_map
+        .values()
+        .map(Vec::len)
         .max()
         .unwrap_or(1)
         .max(1);
+    let pctx = PaletteCtx {
+        controller,
+        palette,
+        snapshots: &snapshots,
+        context,
+        shortcut_map: &shortcut_map,
+        shortcut_rows,
+        profiles_revision,
+        tokens: &tokens,
+    };
     let entries_count = entries.len();
     let input = input.keyed(format!("palette-editor-{generation}"));
     let visible = entries.len().min(5);
@@ -179,17 +213,7 @@ pub(crate) fn render_with_appearance(
                                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                                     .gap(4.0) => {
                                         if profiles_level {
-                                        profile_input_row(
-                                            cx,
-                                            controller,
-                                            palette,
-                                            &entries,
-                                            &snapshots,
-                                            context,
-                                            profiles_revision,
-                                            input,
-                                            resolved_appearance,
-                                        )
+                                        profile_input_row(cx, &pctx, &entries, input)
                                         .keyed(format!("profile-input-row-{generation}"));
                                     } else {
                                         input;
@@ -241,16 +265,9 @@ pub(crate) fn render_with_appearance(
                                                             {
                                                                 palette_entry_row(
                                                                     cx,
-                                                                    controller,
-                                                                    bindings,
-                                                                    palette,
+                                                                    &pctx,
                                                                     index,
                                                                     entry,
-                                                                    shortcut_rows,
-                                                                    profiles_revision,
-                                                                    &snapshots,
-                                                                    context.expect("non-empty entries computed command context"),
-                                                                    &tokens,
                                                                 );
                                                             }
                                                         }
@@ -275,22 +292,21 @@ pub(crate) fn render_with_appearance(
         }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn profile_input_row<I: Component + Clone + 'static>(
     cx: &BuildCx,
-    controller: &WorkspaceUiController,
-    palette: &PaletteState,
+    pctx: &PaletteCtx<'_>,
     entries: &[PaletteEntry],
-    snapshots: &[TabSnapshot],
-    context: Option<CommandContext>,
-    revision: u64,
     input: I,
-    _resolved_appearance: ResolvedAppearance,
 ) -> impl Component + use<I> {
+    let controller = pctx.controller;
+    let palette = pctx.palette;
+    let snapshots = pctx.snapshots;
+    let context = pctx.context;
+    let revision = pctx.profiles_revision;
     let generation = palette.generation;
     let back = controller.dispatcher();
     let confirm = controller.clone();
-    let style = popup_icon_button_style(cx, _resolved_appearance);
+    let style = popup_icon_button_style(cx, pctx.tokens.appearance);
     let pending = palette.invocation.is_some();
     let confirm_disabled = pending
         || entries.get(palette.selected).is_none_or(|entry| {
@@ -345,20 +361,21 @@ fn profile_input_row<I: Component + Clone + 'static>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn palette_entry_row(
     cx: &mut BuildCx,
-    controller: &WorkspaceUiController,
-    bindings: &ResolvedKeybindings,
-    palette: &PaletteState,
+    pctx: &PaletteCtx<'_>,
     index: usize,
     entry: &PaletteEntry,
-    shortcut_rows: usize,
-    profiles_revision: u64,
-    snapshots: &[TabSnapshot],
-    context: CommandContext,
-    tokens: &ProductTokens,
 ) -> impl Component + use<> {
+    let controller = pctx.controller;
+    let palette = pctx.palette;
+    let shortcut_rows = pctx.shortcut_rows;
+    let profiles_revision = pctx.profiles_revision;
+    let snapshots = pctx.snapshots;
+    let context = pctx
+        .context
+        .expect("non-empty entries computed command context");
+    let tokens = pctx.tokens;
     let generation = palette.generation;
     let profiles_level = palette.level == PaletteLevel::Profiles;
     let disabled = palette.invocation.is_some()
@@ -381,8 +398,14 @@ fn palette_entry_row(
             .foreground(foreground)
             .expect("valid color")
     });
-    let shortcuts =
-        (!profiles_level).then(|| shortcut_badges(bindings, entry.command, foreground, tokens));
+    let shortcuts = (!profiles_level).then(|| {
+        let chords = pctx
+            .shortcut_map
+            .get(&entry.command)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        shortcut_badges(chords, foreground, tokens)
+    });
     let row = harbor_widget::view! {
         Row::new().cross_axis_alignment(CrossAxisAlignment::Center) => {
             View::leaf(PaletteRowHeight { shortcut_rows });
@@ -403,24 +426,7 @@ fn palette_entry_row(
     };
     let activate = controller.clone();
     let selected_entry = entry.clone();
-    let mut style = cx.theme().button.clone();
-    let transparent = ControlColors {
-        background: Color::TRANSPARENT,
-        border: Color::TRANSPARENT,
-        foreground,
-    };
-    style.min_height = 0.0;
-    style.horizontal_padding = 0.0;
-    style.border_width = 0.0;
-    style.radius = crate::appearance::design_system::PANEL_RADIUS;
-    style.normal = transparent;
-    style.hovered = transparent;
-    style.pressed = transparent;
-    style.selected = transparent;
-    style.disabled = transparent;
-    style.normal_backdrop = None;
-    style.selected_backdrop = None;
-    style.hovered_backdrop = None;
+    let style = transparent_row_style(cx.theme(), foreground);
     let resolved_appearance = tokens.appearance;
     let region = InteractiveRegion::new()
         .style(style)

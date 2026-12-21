@@ -90,16 +90,8 @@ fn palette_single_click_runs_the_clicked_command_once_instead_of_the_keyboard_se
         let request = take_one(&controller);
         assert_eq!(request.command, AppCommand::Tab(TabCommand::New));
         assert!(matches!(request.source, CommandSource::Palette { .. }));
-        controller
-            .take_palette_request(request, &tabs, false)
-            .unwrap();
-        let mut executions = 0;
-        tabs.execute_command(TabCommand::New, |_, draw| {
-            executions += 1;
-            Ok(resources(draw, &bytes))
-        })
-        .unwrap();
-        assert_eq!(executions, 1);
+        take_palette(&controller, request, &tabs, false).unwrap();
+        tabs.execute_tab_command(TabCommand::New, &bytes);
         assert_eq!(tabs.snapshots().len(), 2);
         assert!(!controller.palette_is_open());
         assert!(bytes.lock().unwrap().is_empty());

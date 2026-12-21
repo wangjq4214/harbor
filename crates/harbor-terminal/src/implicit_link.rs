@@ -43,31 +43,14 @@ pub fn visible_cell_at_position(
     cols: usize,
     viewport: &RenderViewport,
 ) -> Option<(usize, usize)> {
-    if rows == 0
-        || cols == 0
-        || !input_scale.is_finite()
-        || input_scale <= 0.0
-        || !viewport.cell_width.is_finite()
-        || viewport.cell_width <= 0.0
-        || !viewport.line_height.is_finite()
-        || viewport.line_height <= 0.0
-    {
+    if !input_scale.is_finite() || input_scale <= 0.0 {
         return None;
     }
-    let px = position.0 * input_scale;
-    let py = position.1 * input_scale;
-    let origin_x = viewport.allocation_origin.0 + viewport.padding;
-    let origin_y = viewport.allocation_origin.1 + viewport.padding;
-    let x = px - origin_x;
-    let y = py - origin_y;
-    let grid_w = cols as f32 * viewport.cell_width;
-    let grid_h = rows as f32 * viewport.line_height;
-    if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 || x >= grid_w || y >= grid_h {
-        return None;
-    }
-    let col = (x / viewport.cell_width).floor() as usize;
-    let row = (y / viewport.line_height).floor() as usize;
-    (row < rows && col < cols).then_some((row, col))
+    viewport.pixel_to_cell_checked(
+        (position.0 * input_scale, position.1 * input_scale),
+        rows,
+        cols,
+    )
 }
 
 /// Detects a bare `http://` or `https://` URL covering visible cell `(row, col)`.

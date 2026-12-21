@@ -175,15 +175,6 @@ fn map_pointer_button(button: PointerButton) -> TerminalPointerButton {
     }
 }
 
-pub(super) fn forward_hyperlink_activation(
-    uri: Option<String>,
-    callback: &(dyn Fn(String) + Send + Sync),
-) {
-    if let Some(uri) = uri {
-        callback(uri);
-    }
-}
-
 pub(super) fn is_terminal_wheel(event: &UiEvent) -> bool {
     matches!(
         event,

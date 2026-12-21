@@ -39,11 +39,189 @@ pub(crate) struct RemoteSessionCoordinator {
     pub(crate) workspace_ui: WorkspaceUiController,
     paste_confirmation: PasteConfirmationState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
-    search_highlighted_sessions: HashSet<SessionIdDto>,
-    search_busy_since: Option<Instant>,
-    search_last_total: usize,
-    search_last_active_index: Option<usize>,
-    pending_search_navigation: bool,
+    search: RemoteSearchState,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SearchBusyState {
+    #[default]
+    Idle,
+    Pending(Instant),
+    Published,
+}
+
+#[derive(Default)]
+struct RemoteSearchState {
+    highlighted_sessions: HashSet<SessionIdDto>,
+    busy: SearchBusyState,
+    last_total: usize,
+    last_active_index: Option<usize>,
+    pending_navigation: bool,
+}
+
+impl RemoteSearchState {
+    fn format_position(active_index: Option<usize>, total: usize) -> String {
+        if total == 0 {
+            "No Result".to_owned()
+        } else {
+            let idx = active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
+            format!("{idx} / {total}")
+        }
+    }
+
+    fn format_searching_label(active_index: Option<usize>, total: usize) -> String {
+        if total > 0 {
+            format!(
+                "Searching… · {}",
+                Self::format_position(active_index, total)
+            )
+        } else {
+            "Searching…".to_owned()
+        }
+    }
+
+    fn clear(&mut self) -> Vec<SessionIdDto> {
+        let stale = self.highlighted_sessions.drain().collect();
+        self.busy = SearchBusyState::Idle;
+        self.last_total = 0;
+        self.last_active_index = None;
+        stale
+    }
+
+    /// Returns `(published_label, next_deadline)`. Transitions `Pending -> Published`
+    /// once the delay elapses so repeated timer ticks do not re-publish `"Searching…"`.
+    fn advance_busy_timer(&mut self, now: Instant) -> (Option<String>, Option<Instant>) {
+        let SearchBusyState::Pending(since) = self.busy else {
+            return (None, None);
+        };
+        let deadline = since + SEARCH_BUSY_DELAY;
+        if now >= deadline {
+            self.busy = SearchBusyState::Published;
+            let label = Self::format_searching_label(self.last_active_index, self.last_total);
+            (Some(label), None)
+        } else {
+            (None, Some(deadline))
+        }
+    }
+
+    fn apply_matches(
+        &mut self,
+        status: SearchStatusDto,
+        active_index: Option<usize>,
+        total: usize,
+        next_sessions: HashSet<SessionIdDto>,
+        now: Instant,
+    ) -> (Vec<SessionIdDto>, String) {
+        let stale = self
+            .highlighted_sessions
+            .difference(&next_sessions)
+            .copied()
+            .collect();
+        self.highlighted_sessions = next_sessions;
+        self.last_total = total;
+        self.last_active_index = active_index;
+
+        let label = match status {
+            SearchStatusDto::InvalidRegex => {
+                self.busy = SearchBusyState::Idle;
+                "Invalid regex".to_owned()
+            }
+            SearchStatusDto::RegexTooLarge => {
+                self.busy = SearchBusyState::Idle;
+                "Regex too large".to_owned()
+            }
+            SearchStatusDto::TooLong => {
+                self.busy = SearchBusyState::Idle;
+                "Query exceeds 128 UTF-8 bytes".to_owned()
+            }
+            SearchStatusDto::Searching => match self.busy {
+                SearchBusyState::Published => Self::format_searching_label(active_index, total),
+                SearchBusyState::Pending(since)
+                    if now.saturating_duration_since(since) >= SEARCH_BUSY_DELAY =>
+                {
+                    self.busy = SearchBusyState::Published;
+                    Self::format_searching_label(active_index, total)
+                }
+                SearchBusyState::Pending(_) => Self::format_position(active_index, total),
+                SearchBusyState::Idle => {
+                    self.busy = SearchBusyState::Pending(now);
+                    Self::format_position(active_index, total)
+                }
+            },
+            SearchStatusDto::Partial => {
+                self.busy = SearchBusyState::Idle;
+                if total == 0 {
+                    "partial/limited · 0".to_owned()
+                } else {
+                    format!(
+                        "partial/limited · {}",
+                        Self::format_position(active_index, total)
+                    )
+                }
+            }
+            SearchStatusDto::Idle | SearchStatusDto::Complete => {
+                self.busy = SearchBusyState::Idle;
+                Self::format_position(active_index, total)
+            }
+        };
+        (stale, label)
+    }
+}
+
+/// Declarative host side effects returned by IPC message and command handlers.
+#[derive(Default)]
+pub(super) struct HostEffects {
+    focus: Option<harbor_widget::FocusHandle>,
+    invalidate_external: bool,
+    request_frame: bool,
+}
+
+impl HostEffects {
+    fn frame() -> Self {
+        Self {
+            request_frame: true,
+            ..Self::default()
+        }
+    }
+
+    fn invalidate() -> Self {
+        Self {
+            invalidate_external: true,
+            ..Self::default()
+        }
+    }
+
+    fn invalidate_and_frame() -> Self {
+        Self {
+            invalidate_external: true,
+            request_frame: true,
+            ..Self::default()
+        }
+    }
+
+    fn focus_and_frame(focus: harbor_widget::FocusHandle) -> Self {
+        Self {
+            focus: Some(focus),
+            request_frame: true,
+            ..Self::default()
+        }
+    }
+
+    fn apply(self, host: &mut WinitWindowHost, wait: &mut Option<ControlFlowEffect>) {
+        if self.invalidate_external {
+            merge_wait(
+                wait,
+                host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
+                    .wait,
+            );
+        }
+        if let Some(focus) = self.focus {
+            merge_wait(wait, host.request_focus(&focus).wait);
+        }
+        if self.request_frame {
+            merge_wait(wait, host.request_frame().wait);
+        }
+    }
 }
 
 struct PasteConfirmationState {
@@ -132,11 +310,7 @@ impl RemoteSessionCoordinator {
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
             paste_confirmation,
             config_diagnostics: Vec::new(),
-            search_highlighted_sessions: HashSet::new(),
-            search_busy_since: None,
-            search_last_total: 0,
-            search_last_active_index: None,
-            pending_search_navigation: false,
+            search: RemoteSearchState::default(),
         };
 
         coordinator
@@ -163,10 +337,6 @@ impl RemoteSessionCoordinator {
         self.paste_confirmation.clear(&self.workspace_ui);
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
-    }
-
-    pub(crate) fn clear_active_confirmation(&mut self) {
-        self.paste_confirmation.clear(&self.workspace_ui);
     }
 
     fn apply_workspace_snapshot(
@@ -248,48 +418,24 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
-        let mut deadline = self
-            .panes
-            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc);
-        if let Some(since) = self.search_busy_since {
-            let busy_deadline = since + SEARCH_BUSY_DELAY;
-            if Instant::now() >= busy_deadline {
-                self.publish_search_busy_status();
-            } else {
-                deadline = Some(deadline.map_or(busy_deadline, |d| d.min(busy_deadline)));
-            }
+        self.panes
+            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)
+    }
+
+    pub(crate) fn advance_timers(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let (label, deadline) = self.search.advance_busy_timer(now);
+        if let Some(label) = label {
+            self.workspace_ui.publish_search_status(&label);
+            (true, deadline)
+        } else {
+            (false, deadline)
         }
-        deadline
     }
 
     pub(crate) fn clear_all_search_highlights(&mut self) {
-        for sid in self.search_highlighted_sessions.drain() {
+        for sid in self.search.clear() {
             self.panes.clear_highlight_spans(&sid);
         }
-        self.search_busy_since = None;
-        self.search_last_total = 0;
-        self.search_last_active_index = None;
-    }
-
-    fn format_search_position(active_index: Option<usize>, total: usize) -> String {
-        if total == 0 {
-            "No Result".to_owned()
-        } else {
-            let idx = active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
-            format!("{idx} / {total}")
-        }
-    }
-
-    fn publish_search_busy_status(&self) {
-        let label = if self.search_last_total > 0 {
-            format!(
-                "Searching… · {}",
-                Self::format_search_position(self.search_last_active_index, self.search_last_total)
-            )
-        } else {
-            "Searching…".to_owned()
-        };
-        self.workspace_ui.publish_search_status(&label);
     }
 
     fn apply_search_matches(
@@ -307,57 +453,12 @@ impl RemoteSessionCoordinator {
             self.panes
                 .set_highlight_spans(&entry.session_id, entry.spans);
         }
-        for stale in self.search_highlighted_sessions.difference(&next_sessions) {
-            self.panes.clear_highlight_spans(stale);
+        let (stale_sessions, label) =
+            self.search
+                .apply_matches(status, active_index, total, next_sessions, now);
+        for stale in stale_sessions {
+            self.panes.clear_highlight_spans(&stale);
         }
-        self.search_highlighted_sessions = next_sessions;
-        self.search_last_total = total;
-        self.search_last_active_index = active_index;
-
-        let label = match status {
-            SearchStatusDto::InvalidRegex => {
-                self.search_busy_since = None;
-                "Invalid regex".to_owned()
-            }
-            SearchStatusDto::RegexTooLarge => {
-                self.search_busy_since = None;
-                "Regex too large".to_owned()
-            }
-            SearchStatusDto::TooLong => {
-                self.search_busy_since = None;
-                "Query exceeds 128 UTF-8 bytes".to_owned()
-            }
-            SearchStatusDto::Searching => {
-                let since = *self.search_busy_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= SEARCH_BUSY_DELAY {
-                    if total > 0 {
-                        format!(
-                            "Searching… · {}",
-                            Self::format_search_position(active_index, total)
-                        )
-                    } else {
-                        "Searching…".to_owned()
-                    }
-                } else {
-                    Self::format_search_position(active_index, total)
-                }
-            }
-            SearchStatusDto::Partial => {
-                self.search_busy_since = None;
-                if total == 0 {
-                    "partial/limited · 0".to_owned()
-                } else {
-                    format!(
-                        "partial/limited · {}",
-                        Self::format_search_position(active_index, total)
-                    )
-                }
-            }
-            SearchStatusDto::Idle | SearchStatusDto::Complete => {
-                self.search_busy_since = None;
-                Self::format_search_position(active_index, total)
-            }
-        };
         self.workspace_ui.publish_search_status(&label);
     }
 
@@ -406,6 +507,7 @@ impl RemoteSessionCoordinator {
         let now = Instant::now();
         let surface = host.viewport().physical_size;
         let logical_w = logical_window_width(host.window());
+        let mut effects = HostEffects::default();
 
         match msg {
             ServerMessage::WorkspaceSnapshot {
@@ -420,17 +522,12 @@ impl RemoteSessionCoordinator {
                     tracing::warn!(%err, "failed to apply workspace snapshot");
                 }
                 host.window().set_title(&self.active_window_title());
-                merge_wait(
-                    &mut wait,
-                    host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
-                        .wait,
-                );
-                merge_wait(&mut wait, host.request_frame().wait);
+                effects = HostEffects::invalidate_and_frame();
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
                 let preserve_search =
-                    self.pending_search_navigation && self.workspace_ui.search_query().is_some();
-                self.pending_search_navigation = false;
+                    self.search.pending_navigation && self.workspace_ui.search_query().is_some();
+                self.search.pending_navigation = false;
                 self.panes
                     .apply_topology_changed(topology, surface, logical_w, &self.workspace_ui);
                 if preserve_search && let Some(active) = self.panes.active_session_id() {
@@ -438,18 +535,11 @@ impl RemoteSessionCoordinator {
                         .retarget_search_source(SessionId(active.0));
                 }
                 host.window().set_title(&self.active_window_title());
-                merge_wait(
-                    &mut wait,
-                    host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
-                        .wait,
-                );
-                if !preserve_search {
-                    merge_wait(
-                        &mut wait,
-                        host.request_focus(&self.workspace_ui.terminal_focus()).wait,
-                    );
-                }
-                merge_wait(&mut wait, host.request_frame().wait);
+                effects = HostEffects {
+                    focus: (!preserve_search).then(|| self.workspace_ui.terminal_focus()),
+                    invalidate_external: true,
+                    request_frame: true,
+                };
             }
             ServerMessage::TerminalUpdate {
                 session_id,
@@ -471,13 +561,7 @@ impl RemoteSessionCoordinator {
                                     image_revision,
                                 });
                             }
-                            merge_wait(
-                                &mut wait,
-                                host.invalidate_external(
-                                    harbor_widget::effects::ExternalInvalidation::new(),
-                                )
-                                .wait,
-                            );
+                            effects = HostEffects::invalidate();
                         }
                         Err(err) => {
                             tracing::debug!(%err, "delta apply failed; requesting full sync");
@@ -509,11 +593,11 @@ impl RemoteSessionCoordinator {
                         harbor_app::notifications::ConfigurationNoticeSource::Operation,
                         Some(message),
                     );
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::frame();
                 }
                 HostEffectDto::TerminalNotification { title, body } => {
                     self.workspace_ui.publish_terminal_notification(title, body);
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::frame();
                 }
             },
             ServerMessage::FocusWindow => {
@@ -529,7 +613,7 @@ impl RemoteSessionCoordinator {
                         );
                     }
                 }
-                merge_wait(&mut wait, host.request_frame().wait);
+                effects = HostEffects::frame();
             }
             ServerMessage::LastTabClosed | ServerMessage::ServerQuitting => {
                 self.ipc.close_from_server();
@@ -537,12 +621,7 @@ impl RemoteSessionCoordinator {
             }
             ServerMessage::ConfigReloaded(config) => {
                 self.apply_config_dto(&config, true);
-                merge_wait(
-                    &mut wait,
-                    host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
-                        .wait,
-                );
-                merge_wait(&mut wait, host.request_frame().wait);
+                effects = HostEffects::invalidate_and_frame();
             }
             ServerMessage::SearchMatches {
                 session_id: _,
@@ -560,7 +639,7 @@ impl RemoteSessionCoordinator {
                     session_spans,
                     now,
                 );
-                merge_wait(&mut wait, host.request_frame().wait);
+                effects = HostEffects::frame();
             }
             ServerMessage::Pong { .. } => {}
             ServerMessage::TerminalImageData {
@@ -577,14 +656,7 @@ impl RemoteSessionCoordinator {
                     image.height,
                     image.rgba,
                 ) {
-                    merge_wait(
-                        &mut wait,
-                        host.invalidate_external(
-                            harbor_widget::effects::ExternalInvalidation::new(),
-                        )
-                        .wait,
-                    );
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::invalidate_and_frame();
                 }
             }
             ServerMessage::TerminalImageEvict {
@@ -592,14 +664,7 @@ impl RemoteSessionCoordinator {
                 image_ids,
             } => {
                 if self.panes.evict_images(session_id, &image_ids) {
-                    merge_wait(
-                        &mut wait,
-                        host.invalidate_external(
-                            harbor_widget::effects::ExternalInvalidation::new(),
-                        )
-                        .wait,
-                    );
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::invalidate_and_frame();
                 }
             }
             ServerMessage::QuickSaveCaptured { result } => match result {
@@ -616,8 +681,7 @@ impl RemoteSessionCoordinator {
                                 launch: draft.launch,
                                 project: draft.project,
                             });
-                        merge_wait(&mut wait, host.request_focus(&focus).wait);
-                        merge_wait(&mut wait, host.request_frame().wait);
+                        effects = HostEffects::focus_and_frame(focus);
                     }
                 }
                 Err(err) => {
@@ -625,16 +689,16 @@ impl RemoteSessionCoordinator {
                         harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
                         Some(err),
                     );
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::frame();
                 }
             },
             ServerMessage::QuickSaveFinished { generation, result } => {
                 if let Some(focus) = self.workspace_ui.finish_quick_save(generation, result) {
-                    merge_wait(&mut wait, host.request_focus(&focus).wait);
-                    merge_wait(&mut wait, host.request_frame().wait);
+                    effects = HostEffects::focus_and_frame(focus);
                 }
             }
         }
+        effects.apply(host, &mut wait);
         wait
     }
 
@@ -894,7 +958,7 @@ mod tests {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
-                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                progress: harbor_terminal::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 broadcast_input: false,
@@ -1065,6 +1129,43 @@ mod tests {
             assert_eq!(registry.shared_resources().font_revision(), rev0 + 2);
             assert_eq!(registry.font_size(), 20.0);
             assert_eq!(registry.metrics().line_height, metrics_20.line_height);
+        }
+
+        #[test]
+        fn remote_search_state_publishes_busy_status_once_per_delay_window() {
+            let start = Instant::now();
+            let mut search = RemoteSearchState::default();
+
+            let (_, label) =
+                search.apply_matches(SearchStatusDto::Searching, None, 0, HashSet::new(), start);
+            assert_eq!(label, "No Result");
+            assert_eq!(search.busy, SearchBusyState::Pending(start));
+
+            let (busy, next_deadline) =
+                search.advance_busy_timer(start + Duration::from_millis(50));
+            assert_eq!(busy, None);
+            assert_eq!(next_deadline, Some(start + SEARCH_BUSY_DELAY));
+
+            let (busy, next_deadline) = search.advance_busy_timer(start + SEARCH_BUSY_DELAY);
+            assert_eq!(busy.as_deref(), Some("Searching…"));
+            assert_eq!(next_deadline, None);
+            assert_eq!(search.busy, SearchBusyState::Published);
+
+            // Subsequent timer ticks must not re-publish "Searching…".
+            let (busy, next_deadline) = search.advance_busy_timer(start + Duration::from_secs(1));
+            assert_eq!(busy, None);
+            assert_eq!(next_deadline, None);
+
+            // Completion resets the state to Idle.
+            let (_, label) = search.apply_matches(
+                SearchStatusDto::Complete,
+                Some(0),
+                2,
+                HashSet::new(),
+                start + Duration::from_secs(2),
+            );
+            assert_eq!(label, "1 / 2");
+            assert_eq!(search.busy, SearchBusyState::Idle);
         }
     }
 }

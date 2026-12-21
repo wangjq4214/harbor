@@ -206,9 +206,9 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
         let (_tabs, controller, mut runtime, bytes) = fixture();
         runtime.set_viewport(Viewport::new(width, height, scale));
         runtime.update(Instant::now());
-        let allocation = controller.latest_terminal_allocation();
+        let allocation = terminal_surface_rect(&runtime);
         open(&controller, &mut runtime);
-        assert_eq!(controller.latest_terminal_allocation(), allocation);
+        assert_eq!(terminal_surface_rect(&runtime), allocation);
 
         let delta = runtime.pending_delta().unwrap();
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();

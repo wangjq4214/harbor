@@ -39,23 +39,23 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, Mutex, atomic::AtomicBool},
+        sync::{Arc, atomic::AtomicBool},
         time::Instant,
     };
 
     use harbor_app::{
         command::AppCommand,
-        tab_manager::{TabManager, TerminalTabResources},
+        tab_manager::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
         tab_view::TabCommand,
         terminal_view::TerminalWidgetBridge,
         workspace::{MainWindowRootInputs, WorkspaceUiController},
     };
-    use harbor_terminal::Terminal;
     use harbor_widget::{
         effects::ExternalInvalidation,
         input::event::{Key, KeyboardEvent, Modifiers, UiEvent},
         renderer::Viewport,
         runtime::Runtime,
+        scene::primitive::ExternalDrawId,
         view::{BuildCx, Component, View},
     };
 
@@ -72,19 +72,38 @@ mod tests {
     #[test]
     #[allow(clippy::arc_with_non_send_sync)]
     fn dynamic_generation_accepts_host_contract_and_builds_a_view() {
-        let mut tabs = TabManager::new();
-        tabs.create_tab(|_, draw_id| {
-            let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
-            let bridge = TerminalWidgetBridge::new(
-                draw_id,
-                Arc::clone(&terminal),
-                Arc::new(AtomicBool::new(false)),
-            );
-            Ok(TerminalTabResources::new(terminal, bridge, "test-shell"))
-        })
-        .expect("create reload smoke-test tab");
-        let controller =
-            WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1_200.0);
+        let draw_id = ExternalDrawId::new(1);
+        let (bridge, _handle) = TerminalWidgetBridge::new_remote(
+            draw_id,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        );
+        let snapshot = TabSnapshot {
+            id: TabId(1),
+            group_id: None,
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            title: "test-shell".into(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            progress: ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            draw_id,
+            active: true,
+            pane_count: 1,
+            maximized: false,
+            broadcast_input: false,
+        };
+        let controller = WorkspaceUiController::new(vec![snapshot], Some(bridge), 1_200.0);
 
         let published = controller.clone();
         let keybindings =

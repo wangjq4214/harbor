@@ -532,7 +532,7 @@ impl BufferState {
                     .or_else(|| projection.oldest_anchor())
             };
             let command_tracker =
-                (!self.is_alternate && !self.command_tracker.is_empty()).then(|| {
+                (!self.is_alternate() && !self.command_tracker.is_empty()).then(|| {
                     self.command_tracker
                         .reprojected(&self.anchor_mutations, &projection)
                 });
@@ -585,10 +585,11 @@ impl BufferState {
             }
             PreparedProjection::Absent | PreparedProjection::Invalid => None,
         };
-        let command_tracker = (!self.is_alternate && !self.command_tracker.is_empty()).then(|| {
-            self.command_tracker
-                .reprojected(&self.anchor_mutations, &projection)
-        });
+        let command_tracker =
+            (!self.is_alternate() && !self.command_tracker.is_empty()).then(|| {
+                self.command_tracker
+                    .reprojected(&self.anchor_mutations, &projection)
+            });
         Ok(RoleBuffers {
             normal,
             projection,

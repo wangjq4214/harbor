@@ -24,6 +24,30 @@ use harbor_widget::{
     widgets::{Tooltip, padding::Padding, text_label::TextLabel},
 };
 
+struct RailCtx<'a> {
+    presentation: RailPresentation,
+    drag_visual: Option<TabDragVisual>,
+    controller: &'a TabUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &'a ProductTokens,
+}
+
+struct GroupRollup {
+    any_unread: bool,
+    any_attention: bool,
+    any_active: bool,
+    rolled_status: Option<CommandStatus>,
+    rolled_program_status: Option<ProgramStatusKind>,
+}
+
+fn status_dot(size: f32, color: Color) -> Icon {
+    Icon::new(LucideIcon::Dot)
+        .size(size)
+        .expect("valid icon size")
+        .foreground(color)
+        .expect("valid color")
+}
+
 pub(crate) fn tab_rail(
     cx: &mut BuildCx,
     state: &TabUiState,
@@ -64,6 +88,13 @@ pub(crate) fn tab_rail(
         ..Default::default()
     };
     let drag_listener = rail_drag_listener(controller.clone(), dispatcher.clone(), tokens.accent);
+    let rail_ctx = RailCtx {
+        presentation: state.presentation,
+        drag_visual,
+        controller,
+        dispatcher,
+        tokens: &tokens,
+    };
     harbor_widget::view! { SizedBox::width(state.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
@@ -75,12 +106,12 @@ pub(crate) fn tab_rail(
                                     match *item {
                                         RailItem::Tab(tab_id) => {
                                             if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
-                                                tab_row(cx, snapshot, state.presentation, drag_visual, controller, dispatcher.clone(), &tokens);
+                                                tab_row(cx, snapshot, &rail_ctx);
                                             }
                                         }
                                         RailItem::Group(group_id) => {
                                             if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
-                                                group_section(cx, group, &state.snapshots, state.presentation, drag_visual, controller, dispatcher.clone(), &tokens);
+                                                group_section(cx, group, &state.snapshots, &rail_ctx);
                                             }
                                         }
                                     }
@@ -103,15 +134,12 @@ pub(crate) fn tab_rail(
     } }
 }
 
-fn tab_row(
-    cx: &mut BuildCx,
-    snapshot: &TabSnapshot,
-    presentation: RailPresentation,
-    drag_visual: Option<TabDragVisual>,
-    controller: &TabUiController,
-    dispatcher: Dispatcher<AppCommandRequest>,
-    tokens: &ProductTokens,
-) -> impl Component + use<> {
+fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl Component + use<> {
+    let presentation = rctx.presentation;
+    let drag_visual = rctx.drag_visual;
+    let controller = rctx.controller;
+    let dispatcher = rctx.dispatcher.clone();
+    let tokens = rctx.tokens;
     let id = snapshot.id;
     let title = snapshot.title.clone();
     let compact = presentation == RailPresentation::Compact;
@@ -165,36 +193,26 @@ fn tab_row(
                                 Icon::new(LucideIcon::Terminal).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
                                 if unread {
                                     Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
-                                        Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(color).expect("valid color");
+                                        status_dot(12.0, color);
                                     }
                                 }
                                 if broadcast_input {
                                     Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
-                                        Icon::new(LucideIcon::Dot).size(12.0).expect("valid icon size").foreground(tokens_copy.warning).expect("valid color").keyed(format!("tab-broadcast-indicator-{id}"));
+                                        status_dot(12.0, tokens_copy.warning).keyed(format!("tab-broadcast-indicator-{id}"));
                                     }
                                 }
                                 if needs_attention {
                                     Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
-                                        Icon::new(LucideIcon::Dot)
-                                            .size(12.0)
-                                            .expect("valid icon size")
-                                            .foreground(tokens_copy.accent)
-                                            .expect("valid color")
-                                            .keyed(format!("tab-attention-{id}"));
+                                        status_dot(12.0, tokens_copy.accent).keyed(format!("tab-attention-{id}"));
                                     }
                                 }
                                 if let Some(kind) = program_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        Icon::new(LucideIcon::Dot)
-                                            .size(10.0)
-                                            .expect("valid icon size")
-                                            .foreground(program_status_color(kind, &tokens_copy))
-                                            .expect("valid color")
-                                            .keyed(format!("tab-program-status-{id}"));
+                                        status_dot(10.0, program_status_color(kind, &tokens_copy)).keyed(format!("tab-program-status-{id}"));
                                     }
                                 } else if let Some(status) = command_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        Icon::new(LucideIcon::Dot).size(10.0).expect("valid icon size").foreground(command_status_color(status, color, &tokens_copy)).expect("valid color");
+                                        status_dot(10.0, command_status_color(status, color, &tokens_copy));
                                     }
                                 }
                             }
@@ -260,43 +278,27 @@ fn tab_row(
         .keyed(format!("terminal-tab-{id}"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn group_section(
     cx: &mut BuildCx,
     group: &TabGroupSnapshot,
     snapshots: &[TabSnapshot],
-    presentation: RailPresentation,
-    drag_visual: Option<TabDragVisual>,
-    controller: &TabUiController,
-    dispatcher: Dispatcher<AppCommandRequest>,
-    tokens: &ProductTokens,
+    rctx: &RailCtx<'_>,
 ) -> View {
     let members: Vec<&TabSnapshot> = snapshots
         .iter()
         .filter(|s| s.group_id == Some(group.id))
         .collect();
-    let any_unread = members.iter().any(|s| s.unread);
-    let any_attention = members.iter().any(|s| s.needs_attention);
-    let any_active = members.iter().any(|s| s.active);
-    let rolled_status = roll_up_command_status(&members);
-    let rolled_program_status = roll_up_program_status(&members);
-    let compact = presentation == RailPresentation::Compact;
+    let rollup = GroupRollup {
+        any_unread: members.iter().any(|s| s.unread),
+        any_attention: members.iter().any(|s| s.needs_attention),
+        any_active: members.iter().any(|s| s.active),
+        rolled_status: roll_up_command_status(&members),
+        rolled_program_status: roll_up_program_status(&members),
+    };
+    let compact = rctx.presentation == RailPresentation::Compact;
     let indent = if compact { 4.0 } else { 10.0 };
 
-    let header = group_header_row(
-        cx,
-        group,
-        any_unread,
-        any_attention,
-        any_active,
-        rolled_status,
-        rolled_program_status,
-        presentation,
-        drag_visual,
-        controller,
-        dispatcher.clone(),
-        tokens,
-    );
+    let header = group_header_row(cx, group, rollup, rctx);
     harbor_widget::view! {
         Disclosure::new("")
             .header(header)
@@ -320,7 +322,7 @@ fn group_section(
                         })
                         .expect("valid indent")
                         .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
-                            tab_row(cx, member, presentation, drag_visual, controller, dispatcher.clone(), tokens);
+                            tab_row(cx, member, rctx);
                         }
                     }
                 }
@@ -329,21 +331,24 @@ fn group_section(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn group_header_row(
     cx: &mut BuildCx,
     group: &TabGroupSnapshot,
-    any_unread: bool,
-    any_attention: bool,
-    any_active: bool,
-    rolled_status: Option<CommandStatus>,
-    rolled_program_status: Option<ProgramStatusKind>,
-    presentation: RailPresentation,
-    drag_visual: Option<TabDragVisual>,
-    controller: &TabUiController,
-    dispatcher: Dispatcher<AppCommandRequest>,
-    tokens: &ProductTokens,
+    rollup: GroupRollup,
+    rctx: &RailCtx<'_>,
 ) -> impl Component + use<> {
+    let GroupRollup {
+        any_unread,
+        any_attention,
+        any_active,
+        rolled_status,
+        rolled_program_status,
+    } = rollup;
+    let presentation = rctx.presentation;
+    let drag_visual = rctx.drag_visual;
+    let controller = rctx.controller;
+    let dispatcher = rctx.dispatcher.clone();
+    let tokens = rctx.tokens;
     let gid = group.id;
     let name = group.name.clone();
     let compact = presentation == RailPresentation::Compact;
@@ -757,43 +762,36 @@ const RAIL_ICON_BADGE_PADDING: Insets = Insets {
     left: 4.0,
 };
 
+fn rail_icon_badge(icon: LucideIcon, fg: Color, tokens: &ProductTokens) -> Badge {
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
+    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid rail badge style");
+    Badge::icon(icon)
+        .icon_size(12.0)
+        .expect("valid rail badge icon size")
+        .padding(RAIL_ICON_BADGE_PADDING)
+        .expect("valid rail badge padding")
+        .decoration(decoration)
+        .foreground(fg)
+        .expect("valid rail badge color")
+}
+
 fn command_status_badge(
     status: CommandStatus,
     base_foreground: Color,
     tokens: &ProductTokens,
 ) -> Badge {
     let fg = command_status_color(status, base_foreground, tokens);
-    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
-    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid status badge style");
     let icon = match status {
         CommandStatus::Running => LucideIcon::Ellipsis,
         CommandStatus::Finished(Some(0)) => LucideIcon::Check,
         CommandStatus::Finished(Some(_)) => LucideIcon::X,
         CommandStatus::Finished(None) => LucideIcon::Dot,
     };
-    Badge::icon(icon)
-        .icon_size(12.0)
-        .expect("valid status badge icon size")
-        .padding(RAIL_ICON_BADGE_PADDING)
-        .expect("valid status badge padding")
-        .decoration(decoration)
-        .foreground(fg)
-        .expect("valid status badge color")
+    rail_icon_badge(icon, fg, tokens)
 }
 
 fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
-    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast)
-        .then_some(tokens.warning);
-    let decoration =
-        Badge::tinted_decoration(tokens.warning, border, 4.0).expect("valid broadcast badge style");
-    Badge::icon(LucideIcon::Radio)
-        .icon_size(12.0)
-        .expect("valid broadcast badge icon size")
-        .padding(RAIL_ICON_BADGE_PADDING)
-        .expect("valid broadcast badge padding")
-        .decoration(decoration)
-        .foreground(tokens.warning)
-        .expect("valid broadcast badge color")
+    rail_icon_badge(LucideIcon::Radio, tokens.warning, tokens)
 }
 
 fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Color {
@@ -807,23 +805,13 @@ fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Colo
 
 fn program_status_badge(kind: ProgramStatusKind, tokens: &ProductTokens) -> Badge {
     let fg = program_status_color(kind, tokens);
-    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
-    let decoration =
-        Badge::tinted_decoration(fg, border, 4.0).expect("valid program status badge style");
     let icon = match kind {
         ProgramStatusKind::WaitingInput => LucideIcon::Bell,
         ProgramStatusKind::Error => LucideIcon::TriangleAlert,
         ProgramStatusKind::Running => LucideIcon::Ellipsis,
         ProgramStatusKind::Idle => LucideIcon::Dot,
     };
-    Badge::icon(icon)
-        .icon_size(12.0)
-        .expect("valid program status badge icon size")
-        .padding(RAIL_ICON_BADGE_PADDING)
-        .expect("valid program status badge padding")
-        .decoration(decoration)
-        .foreground(fg)
-        .expect("valid program status badge color")
+    rail_icon_badge(icon, fg, tokens)
 }
 
 fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {

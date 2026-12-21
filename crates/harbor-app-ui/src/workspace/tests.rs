@@ -19,10 +19,14 @@ use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
 use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
 use harbor_app::tab_view::{COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy};
+use harbor_app::terminal_view::RemoteTerminalHandle;
 use harbor_app::workspace::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 use harbor_terminal::Terminal;
 use harbor_widget::{Align, FocusHandle, LucideIcon, Portal, TextField, layout::Rect};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 mod palette {
     pub use harbor_app::workspace::PaletteState;
@@ -65,13 +69,90 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
     }
 }
 
+fn sync_remote_projection(
+    terminal: &Arc<Mutex<Terminal>>,
+    handle: &RemoteTerminalHandle,
+    update_id: u64,
+) {
+    let update = terminal.lock().unwrap().read_update(Instant::now());
+    handle.apply_projection(update_id, update.projection().clone(), true);
+}
+
 #[allow(clippy::arc_with_non_send_sync)]
+fn remote_bridge_with_terminal_and_gate(
+    draw_id: impl Into<ExternalDrawId>,
+    terminal: Arc<Mutex<Terminal>>,
+    gate: Arc<AtomicBool>,
+) -> (TerminalWidgetBridge, RemoteTerminalHandle) {
+    let (bridge, handle) =
+        remote_bridge_with_terminal_renderer_and_gate(draw_id, terminal, None, gate);
+    (bridge, handle)
+}
+
+#[allow(clippy::arc_with_non_send_sync)]
+fn remote_bridge_with_terminal_renderer_and_gate(
+    draw_id: impl Into<ExternalDrawId>,
+    terminal: Arc<Mutex<Terminal>>,
+    renderer: Option<harbor_terminal::TerminalRenderPipeline>,
+    gate: Arc<AtomicBool>,
+) -> (TerminalWidgetBridge, RemoteTerminalHandle) {
+    let seq = Arc::new(AtomicU64::new(1));
+    let event_term = Arc::clone(&terminal);
+    let event_seq = Arc::clone(&seq);
+    let event_handle_slot: Arc<Mutex<Option<RemoteTerminalHandle>>> = Arc::new(Mutex::new(None));
+    let slot_for_cb = Arc::clone(&event_handle_slot);
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        draw_id,
+        renderer,
+        gate,
+        Arc::new(move |ev| {
+            let update = {
+                let mut guard = event_term.lock().unwrap();
+                let _ = guard.handle_event(ev);
+                guard.read_update(Instant::now())
+            };
+            if let Some(h) = slot_for_cb.lock().unwrap().as_ref() {
+                let id = event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                h.apply_projection(id, update.projection().clone(), true);
+            }
+        }),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    *event_handle_slot.lock().unwrap() = Some(handle.clone());
+    sync_remote_projection(&terminal, &handle, 1);
+    (bridge, handle)
+}
+
+#[allow(clippy::arc_with_non_send_sync)]
+fn remote_bridge_with_terminal(
+    draw_id: impl Into<ExternalDrawId>,
+    terminal: Arc<Mutex<Terminal>>,
+) -> (TerminalWidgetBridge, RemoteTerminalHandle) {
+    remote_bridge_with_terminal_and_gate(draw_id, terminal, Arc::new(AtomicBool::new(false)))
+}
+
 fn bridge(draw_id: u64) -> TerminalWidgetBridge {
-    TerminalWidgetBridge::new(
+    let (bridge, _handle) = TerminalWidgetBridge::new_remote(
         ExternalDrawId::new(draw_id),
-        Arc::new(Mutex::new(Terminal::new_headless(4, 20))),
+        None,
         Arc::new(AtomicBool::new(false)),
-    )
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    bridge
+}
+
+fn terminal_surface_rect(runtime: &Runtime) -> Option<Rect> {
+    fiber_ids(runtime).into_iter().find_map(|id| {
+        let fiber = runtime.arena().get(id)?;
+        fiber
+            .key()
+            .is_some_and(|k| k.text() == "terminal-surface")
+            .then(|| fiber.layout_rect())
+            .flatten()
+    })
 }
 
 fn controller(width: f64, snapshots: Vec<TabSnapshot>, active_draw: u64) -> WorkspaceUiController {
