@@ -173,16 +173,21 @@ fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
 }
 
 #[test]
-fn split_command_inherits_validated_osc7_respects_shell_directory_and_rejects_untrusted_uris() {
+fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_rejects_untrusted()
+{
     let temp = tempfile::tempdir().expect("tempdir");
-    let valid_dir = temp.path().join("split_target");
+    let osc7_dir = temp.path().join("split_osc7_target");
+    let osc99_dir = temp.path().join("split osc99;target");
+    let group_dir = temp.path().join("group_dir");
     let configured_dir = temp.path().join("configured_dir");
-    std::fs::create_dir_all(&valid_dir).expect("create valid dir");
+    std::fs::create_dir_all(&osc7_dir).expect("create osc7 dir");
+    std::fs::create_dir_all(&osc99_dir).expect("create osc99 dir");
+    std::fs::create_dir_all(&group_dir).expect("create group dir");
     std::fs::create_dir_all(&configured_dir).expect("create configured dir");
 
     let valid_uri = format!(
         "file://localhost/{}",
-        valid_dir
+        osc7_dir
             .to_string_lossy()
             .replace('\\', "/")
             .trim_start_matches('/')
@@ -202,51 +207,121 @@ fn split_command_inherits_validated_osc7_respects_shell_directory_and_rejects_un
     }
 
     // With [shell].directory unset, SplitPane inherits validated local OSC 7 directory,
-    // while NewTab (default_shell_command) uses the default launch directory (~).
+    // while ungrouped NewTab (default_shell_command / shell_command_for_group(None)) uses ~.
     let default_dir = harbor_config::default_launch_directory().unwrap();
-    let (split_cmd, pinned) = ws.resolve_split_command(sid);
-    assert_eq!(split_cmd.directory.as_deref(), Some(valid_dir.as_path()));
+    let (split_cmd, pinned) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(split_cmd.directory.as_deref(), Some(osc7_dir.as_path()));
     assert!(pinned.is_some());
     assert_eq!(
         ws.default_shell_command().directory.as_deref(),
         Some(default_dir.as_path())
     );
 
-    // When [shell].directory is configured, SplitPane prefers [shell].directory over OSC 7.
+    // Even when [shell].directory AND owning group.default_directory are configured,
+    // SplitPane still prioritizes the active pane's validated local CWD.
     ws.settings.shell.directory = Some(configured_dir.clone());
-    let (override_cmd, override_pinned) = ws.resolve_split_command(sid);
-    assert_eq!(
-        override_cmd.directory.as_deref(),
-        Some(configured_dir.as_path())
-    );
-    assert!(override_pinned.is_none());
-    ws.settings.shell.directory = None;
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "Repo".to_owned(),
+        default_directory: Some(group_dir.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(GroupIdDto(1)),
+        index: None,
+    })
+    .unwrap();
+    let (override_cmd, override_pinned) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(override_cmd.directory.as_deref(), Some(osc7_dir.as_path()));
+    assert!(override_pinned.is_some());
 
-    // Untrusted, remote, UNC, traversal, backslash, and missing paths must be rejected safely.
-    for bad_uri in [
-        "file://remote-host/C:/Windows",
-        "file://127.0.0.1/C:/Windows",
-        "file:////remote-host/share",
-        "file:///C:/../Windows",
-        "file:///C:/%5C%5Cremote/share",
-        "file:///C:/harbor-nonexistent-osc7-dir-99999",
-    ] {
+    // Quoted OSC 9;9 with space and semicolon overrides prior OSC 7 and still beats config/group.
+    {
         let session = ws.sessions.get_mut(&sid).unwrap();
-        session.working_directory = None;
-        session.terminal.put_str(&format!("\x1b]7;{bad_uri}\x07"));
+        let osc99_raw = osc99_dir.to_string_lossy();
+        session
+            .terminal
+            .put_str(&format!("\x1b]9;9;\"{osc99_raw}\"\x1b\\"));
         for event in session.terminal.drain_output_events() {
             if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
                 session.working_directory = Some(meta);
             }
         }
-        let (fallback_cmd, fallback_pinned) = ws.resolve_split_command(sid);
+    }
+    let (osc99_cmd, osc99_pinned) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(osc99_cmd.directory.as_deref(), Some(osc99_dir.as_path()));
+    assert!(osc99_pinned.is_some());
+
+    // Ungrouped NewTab still ignores active CWD and keeps [shell].directory.
+    let (new_ungrouped_cmd, new_ungrouped_pinned) = ws.shell_command_for_group(None).unwrap();
+    assert_eq!(
+        new_ungrouped_cmd.directory.as_deref(),
+        Some(configured_dir.as_path())
+    );
+    assert!(new_ungrouped_pinned.is_none());
+
+    // When CWD is absent/untrusted, SplitPane falls back to owning group.default_directory.
+    for bad_seq in [
+        "\x1b]7;file://remote-host/C:/Windows\x07",
+        "\x1b]7;file://127.0.0.1/C:/Windows\x07",
+        "\x1b]7;file:////remote-host/share\x07",
+        "\x1b]7;file:///C:/../Windows\x07",
+        "\x1b]7;file:///C:/%5C%5Cremote/share\x07",
+        "\x1b]7;file:///C:/harbor-nonexistent-osc7-dir-99999\x07",
+        "\x1b]9;9;\\\\remote-host\\share\x07",
+        "\x1b]9;9;relative\\path\x07",
+        "\x1b]9;9;C:\\harbor-nonexistent-osc99-dir-99999\x07",
+    ] {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.working_directory = None;
+        session.terminal.put_str(bad_seq);
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+        let (fallback_cmd, fallback_pinned) = ws.resolve_split_command(sid).unwrap();
         assert_eq!(
             fallback_cmd.directory.as_deref(),
-            Some(default_dir.as_path()),
-            "uri must not inherit: {bad_uri}"
+            Some(group_dir.as_path()),
+            "sequence must not inherit: {bad_seq:?}"
         );
-        assert!(fallback_pinned.is_none(), "uri must not pin: {bad_uri}");
+        assert!(
+            fallback_pinned.is_none(),
+            "sequence must not pin: {bad_seq:?}"
+        );
     }
+
+    // Without owning group default_directory, fallback is [shell].directory -> ~.
+    ws.execute_group_action(GroupActionDto::Update {
+        group_id: GroupIdDto(1),
+        name: "Repo".to_owned(),
+        default_directory: None,
+    })
+    .unwrap();
+    ws.sessions.get_mut(&sid).unwrap().working_directory = None;
+    let (shell_fb, shell_fb_pinned) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(
+        shell_fb.directory.as_deref(),
+        Some(configured_dir.as_path())
+    );
+    assert!(shell_fb_pinned.is_none());
+
+    ws.settings.shell.directory = None;
+    let (home_fb, home_fb_pinned) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(home_fb.directory.as_deref(), Some(default_dir.as_path()));
+    assert!(home_fb_pinned.is_none());
+
+    // Without valid CWD, an invalid/missing owning group default_directory fails visibly.
+    let missing_group_dir = temp.path().join("missing-split-group-dir");
+    ws.execute_group_action(GroupActionDto::Update {
+        group_id: GroupIdDto(1),
+        name: "Repo".to_owned(),
+        default_directory: Some(missing_group_dir.to_string_lossy().into_owned()),
+    })
+    .unwrap();
+    assert!(ws.resolve_split_command(sid).is_err());
 }
 
 #[test]
@@ -683,7 +758,7 @@ fn group_directory_inheritance_tilde_expansion_and_missing_dir_error() {
         persistent: false,
     })
     .unwrap();
-    let cmd = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
+    let (cmd, _) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
     assert_eq!(cmd.directory.as_deref(), Some(sub.as_path()));
 
     // Group without default_directory falls back to [shell].directory.
@@ -693,7 +768,7 @@ fn group_directory_inheritance_tilde_expansion_and_missing_dir_error() {
         persistent: false,
     })
     .unwrap();
-    let plain_cmd = ws.shell_command_for_group(Some(GroupIdDto(2))).unwrap();
+    let (plain_cmd, _) = ws.shell_command_for_group(Some(GroupIdDto(2))).unwrap();
     assert_eq!(plain_cmd.directory.as_deref(), Some(shell_dir.as_path()));
 
     // Group with missing directory fails visibly (never falls back to [shell].directory).
@@ -705,6 +780,160 @@ fn group_directory_inheritance_tilde_expansion_and_missing_dir_error() {
     })
     .unwrap();
     assert!(ws.shell_command_for_group(Some(GroupIdDto(3))).is_err());
+}
+
+#[test]
+fn in_group_new_tab_prioritizes_active_pane_cwd_only_for_active_group() {
+    let temp = tempfile::tempdir().unwrap();
+    let active_cwd = temp.path().join("active_cwd");
+    let group_a_dir = temp.path().join("group_a_dir");
+    let group_b_dir = temp.path().join("group_b_dir");
+    let shell_dir = temp.path().join("shell_dir");
+    std::fs::create_dir_all(&active_cwd).unwrap();
+    std::fs::create_dir_all(&group_a_dir).unwrap();
+    std::fs::create_dir_all(&group_b_dir).unwrap();
+    std::fs::create_dir_all(&shell_dir).unwrap();
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    ws.settings.shell.directory = Some(shell_dir.clone());
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "GroupA".to_owned(),
+        default_directory: Some(group_a_dir.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "GroupB".to_owned(),
+        default_directory: Some(group_b_dir.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(GroupIdDto(1)),
+        index: None,
+    })
+    .unwrap();
+
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        let raw = active_cwd.to_string_lossy();
+        session.terminal.put_str(&format!("\x1b]9;9;{raw}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    // Active tab belongs to GroupA: new tab in GroupA prioritizes active pane CWD over GroupA default and [shell].directory.
+    let (same_cmd, same_pinned) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
+    assert_eq!(same_cmd.directory.as_deref(), Some(active_cwd.as_path()));
+    assert!(same_pinned.is_some());
+
+    // GroupB is inactive/empty: ignores GroupA's active pane CWD and uses GroupB default_directory.
+    let (other_cmd, other_pinned) = ws.shell_command_for_group(Some(GroupIdDto(2))).unwrap();
+    assert_eq!(other_cmd.directory.as_deref(), Some(group_b_dir.as_path()));
+    assert!(other_pinned.is_none());
+
+    // Ungrouped NewTab keeps [shell].directory.
+    let (ungrouped_cmd, ungrouped_pinned) = ws.shell_command_for_group(None).unwrap();
+    assert_eq!(
+        ungrouped_cmd.directory.as_deref(),
+        Some(shell_dir.as_path())
+    );
+    assert!(ungrouped_pinned.is_none());
+
+    // If GroupA's active pane has no valid CWD, falls back to GroupA default_directory (and fails visibly if broken).
+    ws.sessions.get_mut(&sid).unwrap().working_directory = None;
+    let (fb_cmd, fb_pinned) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
+    assert_eq!(fb_cmd.directory.as_deref(), Some(group_a_dir.as_path()));
+    assert!(fb_pinned.is_none());
+
+    let missing = temp.path().join("missing-group-a");
+    ws.execute_group_action(GroupActionDto::Update {
+        group_id: GroupIdDto(1),
+        name: "GroupA".to_owned(),
+        default_directory: Some(missing.to_string_lossy().into_owned()),
+    })
+    .unwrap();
+    assert!(ws.shell_command_for_group(Some(GroupIdDto(1))).is_err());
+}
+
+#[test]
+fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let osc99_dir = temp.path().join("osc99-repo");
+    let group_dir = temp.path().join("group-override");
+    std::fs::create_dir_all(&osc99_dir).unwrap();
+    std::fs::create_dir_all(&group_dir).unwrap();
+
+    let (mut ws, _sid1) = test_workspace_with_headless_session();
+    ws.next_tab_id = 2;
+    ws.next_pane_id = 2;
+    ws.next_session_id = 100;
+    let (t2, s2) = add_headless_tab(&mut ws, None);
+    {
+        let session = ws.sessions.get_mut(&s2).unwrap();
+        let raw = osc99_dir.to_string_lossy();
+        session.terminal.put_str(&format!("\x1b]9;9;{raw}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("no_dir").unwrap(),
+        harbor_config::SessionProfile {
+            name: "NoDir".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh".into()),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                directory: None,
+            },
+            project: None,
+        },
+    );
+
+    // Ungrouped profile without directory inherits OSC 9;9.
+    let (cmd, pinned) = ws
+        .resolve_profile_launch("no_dir", Some(s2), None, None)
+        .unwrap();
+    assert_eq!(cmd.directory.as_deref(), Some(osc99_dir.as_path()));
+    assert!(pinned.is_some());
+
+    // Hover-merge infers group name and default_directory from OSC 9;9.
+    assert!(
+        ws.execute_group_action(GroupActionDto::CreateFromTabs {
+            dragged_tab: TabIdDto(1),
+            target_tab: t2,
+        })
+        .unwrap()
+    );
+    let topo = ws.topology();
+    assert_eq!(topo.groups[0].name, "osc99-repo");
+    assert_eq!(
+        topo.groups[0]
+            .default_directory
+            .as_deref()
+            .map(std::path::Path::new),
+        Some(osc99_dir.as_path())
+    );
+
+    // Once grouped with a distinct default_directory, profile precedence keeps group dir > OSC 9;9.
+    ws.execute_group_action(GroupActionDto::Update {
+        group_id: GroupIdDto(1),
+        name: "osc99-repo".to_owned(),
+        default_directory: Some(group_dir.to_string_lossy().into_owned()),
+    })
+    .unwrap();
+    let (grouped_cmd, _) = ws
+        .resolve_profile_launch("no_dir", Some(s2), None, None)
+        .unwrap();
+    assert_eq!(grouped_cmd.directory.as_deref(), Some(group_dir.as_path()));
 }
 
 #[test]

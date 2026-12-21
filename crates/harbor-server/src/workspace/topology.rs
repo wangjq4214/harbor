@@ -44,8 +44,8 @@ impl ServerWorkspace {
             rows: DEFAULT_ROWS,
             cols: DEFAULT_COLS,
         });
-        let cmd = match override_command {
-            Some(cmd) => cmd.clone(),
+        let (cmd, _pinned_dir) = match override_command {
+            Some(cmd) => (cmd.clone(), None),
             None => self.shell_command_for_group(group_id)?,
         };
         let session_id = self.spawn_session(size, &cmd, wake_tx)?;
@@ -696,7 +696,7 @@ impl ServerWorkspace {
                         });
                     (source_session_id, size)
                 };
-                let (cmd, _pinned_dir) = self.resolve_split_command(source_session_id);
+                let (cmd, _pinned_dir) = self.resolve_split_command(source_session_id)?;
                 self.split_active_pane(active_id, axis, &cmd, size, wake_tx)?;
                 Ok((true, false))
             }

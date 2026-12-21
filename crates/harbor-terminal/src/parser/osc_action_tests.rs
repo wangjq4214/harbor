@@ -177,3 +177,54 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
     )));
     assert!(reset_events.contains(&TerminalOutputEvent::ProgramStatusReset));
 }
+
+#[test]
+fn osc99_coexists_with_osc7_rejects_malformed_without_notification_and_resets_on_ris() {
+    let stream = b"\x1b]9;9;C:\\Users\\Alice\x07\
+        \x1b]9;9;\x07\
+        \x1b]9;9;\"C:\\Program Files\\My;App\"\x1b\\\
+        \x1b]7;file://localhost/C:/repo\x07\
+        \x1b]9;9\x07\
+        \x1b]9;9;\"\"\x07\
+        \x1b]9;9;\\\\server\\share\x1b\\\
+        \x1b]9;9;relative\\path\x07\
+        \x1b]9;9;C:\\bad\x00nul\x07\
+        \x1b]9;9;C:\\a\"b\x07\
+        \x1b]9;9;C:\\Users\\Bob\x1b\\\
+        \x1bc";
+    let expected = vec![
+        TerminalOutputEvent::WorkingDirectoryChanged(WorkingDirectoryMetadata {
+            host: None,
+            path: "/C:/Users/Alice".into(),
+        }),
+        TerminalOutputEvent::WorkingDirectoryReset,
+        TerminalOutputEvent::WorkingDirectoryChanged(WorkingDirectoryMetadata {
+            host: None,
+            path: "/C:/Program Files/My;App".into(),
+        }),
+        TerminalOutputEvent::WorkingDirectoryChanged(WorkingDirectoryMetadata {
+            host: Some("localhost".into()),
+            path: "/C:/repo".into(),
+        }),
+        TerminalOutputEvent::WorkingDirectoryChanged(WorkingDirectoryMetadata {
+            host: None,
+            path: "/C:/Users/Bob".into(),
+        }),
+        TerminalOutputEvent::TitleReset,
+        TerminalOutputEvent::WorkingDirectoryReset,
+        TerminalOutputEvent::ShellIntegrationReset,
+        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+        TerminalOutputEvent::ProgramStatusReset,
+    ];
+    let bulk = observed(stream, stream.len());
+    assert_eq!(bulk.0, expected);
+    assert!(
+        !bulk
+            .0
+            .iter()
+            .any(|event| matches!(event, TerminalOutputEvent::Notification(_)))
+    );
+    for chunk in [1, 2, 7] {
+        assert_eq!(observed(stream, chunk), bulk, "fragment size {chunk}");
+    }
+}

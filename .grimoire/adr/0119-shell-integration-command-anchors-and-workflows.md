@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-15
+**Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (adds OSC 9;9 and prioritizes active-pane CWD over `[shell].directory` on splits and same-group new tabs).
 
 ## Context
 

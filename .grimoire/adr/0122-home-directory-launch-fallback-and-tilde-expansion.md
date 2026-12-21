@@ -3,6 +3,7 @@
 **Status:** Completed
 **Date:** 2026-12-18
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md).
+**Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (prioritizes validated active-pane CWD over `[shell].directory` on splits and same-group new tabs).
 
 ## Context
 

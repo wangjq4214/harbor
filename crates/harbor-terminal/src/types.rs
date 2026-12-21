@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use harbor_config::{Palette, Rgba};
 
-/// Validated, platform-neutral working-directory metadata reported by OSC 7.
+/// Validated, platform-neutral working-directory metadata reported by OSC 7 or OSC 9;9.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkingDirectoryMetadata {
     pub(crate) host: Option<String>,

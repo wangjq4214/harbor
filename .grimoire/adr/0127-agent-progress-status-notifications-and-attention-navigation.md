@@ -2,6 +2,7 @@
 
 **Status:** Proposed
 **Date:** 2026-12-20
+**Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (additionally reserves `OSC 9;9;...` for working-directory reporting so malformed `9;9;...` never falls back to `OSC 9` notifications).
 
 ## Context
 

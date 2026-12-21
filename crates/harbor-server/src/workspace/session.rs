@@ -327,20 +327,15 @@ impl ServerWorkspace {
     pub(super) fn resolve_split_command(
         &self,
         source_session_id: SessionIdDto,
-    ) -> (ShellCommand, Option<LocalDirectory>) {
-        let mut cmd = self.default_shell_command();
-        let mut pinned = None;
-        if self.settings.shell.directory.is_none()
-            && let Some(meta) = self
-                .sessions
-                .get(&source_session_id)
-                .and_then(|s| s.working_directory.as_ref())
-            && let Some(local) = harbor_pty::local_directory(meta.host(), meta.path())
-        {
+    ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
+        if let Some(local) = self.validated_session_local_directory(source_session_id) {
+            let mut cmd = self.default_shell_command();
             cmd.directory = Some(local.path().to_path_buf());
-            pinned = Some(local);
+            return Ok((cmd, Some(local)));
         }
-        (cmd, pinned)
+        let group_id = self.session_group_id(source_session_id);
+        let cmd = self.shell_command_for_group_fallback(group_id)?;
+        Ok((cmd, None))
     }
 
     pub fn build_workspace_snapshot(&mut self, now: Instant) -> ServerMessage {
