@@ -20,6 +20,7 @@ harbor-widget = { path = "crates/harbor-widget", default-features = false }
 harbor-app = { path = "crates/harbor-app" }
 harbor-app-ui = { path = "crates/harbor-app-ui" }
 harbor-ipc = { path = "crates/harbor-ipc" }
+harbor-ipc-macros = { path = "crates/harbor-ipc-macros" }
 harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 

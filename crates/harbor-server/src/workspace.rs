@@ -5,12 +5,13 @@ use std::path::PathBuf;
 
 use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    CommandStatusDto, ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto,
-    ProgramStatusKindDto, ProgressStateDto, RailItemDto, ServerMessage, SessionIdDto, TabIdDto,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
+    SessionIdDto, TabIdDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::{
-    ClipboardDelivery, Terminal, TerminalSize, TerminalUpdate, WorkingDirectoryMetadata,
+    ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
+    TerminalUpdate, WorkingDirectoryMetadata,
 };
 
 use crate::notification_rate_limit::NotificationRateLimiter;
@@ -96,9 +97,9 @@ struct ServerSession {
     title: String,
     shell_fallback: String,
     working_directory: Option<WorkingDirectoryMetadata>,
-    command_status: Option<CommandStatusDto>,
-    progress: ProgressStateDto,
-    program_status: Option<ProgramStatusKindDto>,
+    command_status: Option<CommandStatus>,
+    progress: ProgressState,
+    program_status: Option<ProgramStatusKind>,
     needs_attention: bool,
     unread: bool,
     size: TerminalSize,

@@ -5,8 +5,9 @@ use harbor_config::{
     RawKeybindings,
 };
 use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
-    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalEvent, TerminalFocusEvent,
+    TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
+    TerminalPointerEvent, TerminalPointerPhase,
 };
 
 use super::*;
@@ -189,9 +190,9 @@ fn client_and_server_messages_round_trip_all_variants() {
             focused_pane: PaneIdDto(1),
             maximized_pane: None,
             unread: true,
-            command_status: Some(CommandStatusDto::Finished(Some(0))),
-            progress: ProgressStateDto::Paused(Some(60)),
-            program_status: Some(ProgramStatusKindDto::Error),
+            command_status: Some(CommandStatus::Finished(Some(0))),
+            progress: ProgressState::Paused(Some(60)),
+            program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
             broadcast_input: true,
             tree: PaneNodeDto::Split {
@@ -510,40 +511,40 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
     assert_eq!(crate::PROTOCOL_VERSION, 13);
 
     for progress in [
-        ProgressStateDto::Hidden,
-        ProgressStateDto::Normal(None),
-        ProgressStateDto::Normal(Some(45)),
-        ProgressStateDto::Error(Some(80)),
-        ProgressStateDto::Indeterminate,
-        ProgressStateDto::Paused(Some(60)),
+        ProgressState::Hidden,
+        ProgressState::Normal(None),
+        ProgressState::Normal(Some(45)),
+        ProgressState::Error(Some(80)),
+        ProgressState::Indeterminate,
+        ProgressState::Paused(Some(60)),
     ] {
         let mut buf = Vec::new();
         write_message(&mut buf, &progress).unwrap();
-        let decoded: ProgressStateDto = read_message(&mut &buf[..]).unwrap();
+        let decoded: ProgressState = read_message(&mut &buf[..]).unwrap();
         assert_eq!(decoded, progress);
     }
 
     for status in [
-        ProgramStatusKindDto::Running,
-        ProgramStatusKindDto::WaitingInput,
-        ProgramStatusKindDto::Idle,
-        ProgramStatusKindDto::Error,
+        ProgramStatusKind::Running,
+        ProgramStatusKind::WaitingInput,
+        ProgramStatusKind::Idle,
+        ProgramStatusKind::Error,
     ] {
         let mut buf = Vec::new();
         write_message(&mut buf, &status).unwrap();
-        let decoded: ProgramStatusKindDto = read_message(&mut &buf[..]).unwrap();
+        let decoded: ProgramStatusKind = read_message(&mut &buf[..]).unwrap();
         assert_eq!(decoded, status);
     }
 
     for status in [
-        CommandStatusDto::Running,
-        CommandStatusDto::Finished(None),
-        CommandStatusDto::Finished(Some(0)),
-        CommandStatusDto::Finished(Some(2)),
+        CommandStatus::Running,
+        CommandStatus::Finished(None),
+        CommandStatus::Finished(Some(0)),
+        CommandStatus::Finished(Some(2)),
     ] {
         let mut buf = Vec::new();
         write_message(&mut buf, &status).unwrap();
-        let decoded: CommandStatusDto = read_message(&mut &buf[..]).unwrap();
+        let decoded: CommandStatus = read_message(&mut &buf[..]).unwrap();
         assert_eq!(decoded, status);
     }
 
@@ -638,7 +639,10 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
     let dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
     assert_eq!(dto.image_placements.len(), 1);
     assert_eq!(dto.image_placements[0].image_id, 5);
-    assert_eq!(dto.image_placements[0].z_band, PlacementZBandDto::BelowText);
+    assert_eq!(
+        dto.image_placements[0].z_band,
+        harbor_terminal::graphics::PlacementZBand::BelowText
+    );
 
     let msg = ServerMessage::TerminalUpdate {
         session_id: SessionIdDto(1),

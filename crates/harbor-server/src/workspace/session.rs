@@ -8,9 +8,8 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::Osc52WritePolicy;
 use harbor_ipc::protocol::{
-    CommandStatusDto, GroupIdDto, HostEffectDto, ProgramStatusKindDto, ProgressStateDto,
-    RgbaImagePayload, ServerMessage, SessionIdDto, SessionSnapshotDto, SplitAxisDto,
-    TerminalProjectionDto,
+    GroupIdDto, HostEffectDto, RgbaImagePayload, ServerMessage, SessionIdDto, SessionSnapshotDto,
+    SplitAxisDto, TerminalProjectionDto,
 };
 use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
@@ -182,7 +181,7 @@ impl ServerWorkspace {
                 shell_fallback: shell_name,
                 working_directory: None,
                 command_status: None,
-                progress: ProgressStateDto::Hidden,
+                progress: ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 unread: false,
@@ -489,9 +488,8 @@ impl ServerWorkspace {
                     }
                 }
                 TerminalOutputEvent::ProgressChanged(state) => {
-                    let dto = ProgressStateDto::from(state);
-                    if session.progress != dto {
-                        session.progress = dto;
+                    if session.progress != state {
+                        session.progress = state;
                         topology_changed = true;
                     }
                     if !pane_actively_viewed
@@ -526,7 +524,7 @@ impl ServerWorkspace {
                 TerminalOutputEvent::ProgramStatusChanged(status) => {
                     let next = match status.kind {
                         ProgramStatusKind::Idle => None,
-                        other => Some(ProgramStatusKindDto::from(other)),
+                        other => Some(other),
                     };
                     if session.program_status != next {
                         session.program_status = next;
@@ -570,10 +568,7 @@ impl ServerWorkspace {
             }
         }
 
-        let next_command_status = session
-            .terminal
-            .latest_command_status()
-            .map(CommandStatusDto::from);
+        let next_command_status = session.terminal.latest_command_status();
         if session.command_status != next_command_status {
             session.command_status = next_command_status;
             topology_changed = true;

@@ -4,12 +4,12 @@ use std::sync::mpsc;
 
 use anyhow::{Result, anyhow};
 use harbor_ipc::protocol::{
-    CommandStatusDto, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    PaneNodeDto, ProgramStatusKindDto, ProgressStateDto, RailItemDto, SessionIdDto, SplitAxisDto,
-    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto, PaneNodeDto,
+    RailItemDto, SessionIdDto, SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto,
+    TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
-use harbor_terminal::TerminalSize;
+use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
 
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
 use crate::runtime::ServerControl;
@@ -904,23 +904,17 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let command_status = focused_session.and_then(|s| {
-                    s.terminal
-                        .latest_command_status()
-                        .map(CommandStatusDto::from)
-                        .or(s.command_status)
-                });
+                let command_status = focused_session
+                    .and_then(|s| s.terminal.latest_command_status().or(s.command_status));
                 let progress = focused_session
                     .map(|s| s.progress)
-                    .unwrap_or(ProgressStateDto::Hidden);
+                    .unwrap_or(ProgressState::Hidden);
                 let mut program_status = None;
                 let mut needs_attention = false;
                 for pane in &tab.panes {
                     if let Some(session) = self.sessions.get(&pane.session_id) {
-                        program_status = ProgramStatusKindDto::merge_active(
-                            program_status,
-                            session.program_status,
-                        );
+                        program_status =
+                            ProgramStatusKind::merge_active(program_status, session.program_status);
                         needs_attention |= session.needs_attention;
                     }
                 }

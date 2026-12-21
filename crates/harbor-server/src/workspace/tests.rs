@@ -26,7 +26,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            progress: harbor_terminal::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -262,19 +262,16 @@ fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
         session.terminal.put_str(
             "\x1b]133;A\x07$ \x1b]133;B\x07fail\x1b]133;C\x07\r\nsecond-out\r\n\x1b]133;D;2\x07",
         );
-        session.command_status = session
-            .terminal
-            .latest_command_status()
-            .map(CommandStatusDto::from);
+        session.command_status = session.terminal.latest_command_status();
     }
 
-    // Detach/reattach snapshot preserves latest CommandStatusDto.
+    // Detach/reattach snapshot preserves latest CommandStatus.
     let ServerMessage::WorkspaceSnapshot { topology, .. } = ws.build_workspace_snapshot(now) else {
         panic!("expected WorkspaceSnapshot");
     };
     assert_eq!(
         topology.tabs[0].command_status,
-        Some(CommandStatusDto::Finished(Some(2)))
+        Some(CommandStatus::Finished(Some(2)))
     );
 
     // Prompt navigation + CopyCommandOutput target navigated command.
@@ -514,7 +511,7 @@ fn add_headless_tab(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            progress: harbor_terminal::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -1037,7 +1034,7 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
     {
         let session = ws.sessions.get_mut(&sid).unwrap();
         session.title = "vim".to_owned();
-        session.command_status = Some(CommandStatusDto::Finished(Some(1)));
+        session.command_status = Some(CommandStatus::Finished(Some(1)));
         session.unread = true;
         session.terminal.put_bytes(b"\x1b[?1049hALT");
     }
@@ -1117,7 +1114,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
-                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                progress: harbor_terminal::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 unread: false,
@@ -1445,7 +1442,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            progress: harbor_terminal::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -1675,7 +1672,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
-                progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+                progress: harbor_terminal::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 unread: false,
@@ -1781,7 +1778,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
 
 #[test]
 fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
-    use harbor_ipc::protocol::{ProgramStatusKindDto, ProgressStateDto};
+    use harbor_terminal::{ProgramStatusKind, ProgressState};
 
     let mut ws = ServerWorkspace::new(
         None,
@@ -1841,9 +1838,9 @@ fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
     assert!(ws.sessions[&s2].needs_attention);
     assert_eq!(
         ws.sessions[&s2].program_status,
-        Some(ProgramStatusKindDto::WaitingInput)
+        Some(ProgramStatusKind::WaitingInput)
     );
-    assert_eq!(ws.sessions[&s2].progress, ProgressStateDto::Error(Some(80)));
+    assert_eq!(ws.sessions[&s2].progress, ProgressState::Error(Some(80)));
 
     // Activating tab2 clears its attention flag.
     assert!(ws.activate_tab(tab2));
@@ -1863,7 +1860,7 @@ fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
 
 #[test]
 fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups() {
-    use harbor_ipc::protocol::ProgramStatusKindDto;
+    use harbor_terminal::ProgramStatusKind;
 
     let mut ws = ServerWorkspace::new(
         None,
@@ -1894,8 +1891,8 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
-            program_status: Some(ProgramStatusKindDto::Error),
+            progress: harbor_terminal::ProgressState::Hidden,
+            program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -1909,9 +1906,9 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         .find(|t| t.id == tab2)
         .unwrap()
         .split_focused(p3, s3, SplitAxisDto::Vertical);
-    ws.sessions.get_mut(&s2).unwrap().program_status = Some(ProgramStatusKindDto::WaitingInput);
+    ws.sessions.get_mut(&s2).unwrap().program_status = Some(ProgramStatusKind::WaitingInput);
     ws.sessions.get_mut(&s2).unwrap().needs_attention = true;
-    ws.sessions.get_mut(&s1).unwrap().program_status = Some(ProgramStatusKindDto::Running);
+    ws.sessions.get_mut(&s1).unwrap().program_status = Some(ProgramStatusKind::Running);
     ws.active_tab = Some(tab1);
 
     // Tab 2 rolls up waiting_input > error.
@@ -1919,7 +1916,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
     let tab2_summary = topo.tabs.iter().find(|t| t.id == tab2).unwrap();
     assert_eq!(
         tab2_summary.program_status,
-        Some(ProgramStatusKindDto::WaitingInput)
+        Some(ProgramStatusKind::WaitingInput)
     );
     assert!(tab2_summary.needs_attention);
 
@@ -1984,7 +1981,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            progress: harbor_terminal::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,

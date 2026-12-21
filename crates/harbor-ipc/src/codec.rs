@@ -9,25 +9,17 @@ use harbor_config::{
     ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba,
     SessionProfile, ShellSettings,
 };
-use harbor_terminal::graphics::{MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION};
+use harbor_terminal::graphics::{
+    ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION, PlacementZBand,
+};
 use harbor_terminal::{
-    CursorShape, DirtyRange, InputModes, MouseTrackingMode, Preedit, SelectionBounds,
-    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
-    TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
-    TerminalPointerPhase,
+    CommandStatus, CursorShape, DirtyRange, InputModes, MouseTrackingMode, Preedit,
+    ProgramStatusKind, ProgressState, SelectionBounds, TerminalEvent, TerminalFocusEvent,
+    TerminalKey, TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent,
+    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
 
-use crate::protocol::{
-    CellDto, ClientHello, ClientMessage, CommandStatusDto, ConfigUpdateDto, ConnectMode,
-    DirtyCellRunDto, GroupActionDto, GroupIdDto, HandshakeOutcome, HostEffectDto,
-    ImagePlacementDescriptorDto, PaneActionDto, PaneDirectionDto, PaneGeometryDto, PaneIdDto,
-    PaneNodeDto, PaneResizeDto, PlacementZBandDto, ProgramStatusKindDto, ProgressStateDto,
-    ProjectionCellsDto, QuickSaveDraftDto, RailItemDto, RgbaImagePayload, ScrollActionDto,
-    SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto, ServerHello, ServerMessage,
-    ServerStatusDto, SessionIdDto, SessionSearchSpansDto, SessionSnapshotDto, SplitAxisDto,
-    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, TerminalProjectionDto,
-    WorkspaceTopologyDto,
-};
+use crate::protocol::RgbaImagePayload;
 use crate::{IpcError, MAX_FRAME_BYTES};
 
 /// Writes one `u32` little-endian length-prefixed frame.
@@ -426,23 +418,6 @@ impl Decode for PathBuf {
     }
 }
 
-macro_rules! impl_newtype_codec {
-    ($($ty:ty => $inner:ty),* $(,)?) => {
-        $(
-            impl Encode for $ty {
-                fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-                    self.0.encode(out)
-                }
-            }
-            impl Decode for $ty {
-                fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-                    Ok(Self(<$inner>::decode(input)?))
-                }
-            }
-        )*
-    };
-}
-
 macro_rules! impl_struct_codec {
     ($ty:path { $($field:ident : $fty:ty),* $(,)? }) => {
         impl Encode for $ty {
@@ -546,64 +521,12 @@ macro_rules! impl_enum_codec {
     };
 }
 
-impl_newtype_codec! {
-    TabIdDto => u64,
-    PaneIdDto => u64,
-    SessionIdDto => u64,
-    GroupIdDto => u64,
-}
-
-impl_enum_codec!(ConnectMode, "ConnectMode" {
-    0 => Attach,
-    1 => FocusOnly,
-    2 => ProbeStatus,
-    3 => RequestQuit,
-});
-
-impl_struct_codec!(ClientHello {
-    protocol_version: u32,
-    client_pid: u32,
-    mode: ConnectMode,
-});
-
-impl_struct_codec!(ServerStatusDto {
-    server_pid: u32,
-    tab_count: usize,
-    attached: bool,
-    portable: bool,
-});
-
-impl_enum_codec!(HandshakeOutcome, "HandshakeOutcome" {
-    0 => Accepted,
-    1 => VersionMismatch { server_version: u32 },
-    2 => FocusedExisting,
-    3 => AlreadyAttached,
-    4 => Status(ServerStatusDto),
-    5 => Quitting,
-});
-
-impl_struct_codec!(ServerHello {
-    protocol_version: u32,
-    server_pid: u32,
-    outcome: HandshakeOutcome,
-});
-
-impl_enum_codec!(SplitAxisDto, "SplitAxisDto" {
-    0 => Horizontal,
-    1 => Vertical,
-});
-
-impl_enum_codec!(PaneNodeDto, "PaneNodeDto" {
-    0 => Leaf { pane_id: PaneIdDto, session_id: SessionIdDto },
-    1 => Split { axis: SplitAxisDto, ratio: f32, first: Box<PaneNodeDto>, second: Box<PaneNodeDto> },
-});
-
-impl_enum_codec!(CommandStatusDto, "CommandStatusDto" {
+impl_enum_codec!(CommandStatus, "CommandStatus" {
     0 => Running,
     1 => Finished(Option<i32>),
 });
 
-impl_enum_codec!(ProgressStateDto, "ProgressStateDto" {
+impl_enum_codec!(ProgressState, "ProgressState" {
     0 => Hidden,
     1 => Normal(Option<u8>),
     2 => Error(Option<u8>),
@@ -611,46 +534,11 @@ impl_enum_codec!(ProgressStateDto, "ProgressStateDto" {
     4 => Paused(Option<u8>),
 });
 
-impl_enum_codec!(ProgramStatusKindDto, "ProgramStatusKindDto" {
+impl_enum_codec!(ProgramStatusKind, "ProgramStatusKind" {
     0 => Running,
     1 => WaitingInput,
     2 => Idle,
     3 => Error,
-});
-
-impl_struct_codec!(TabGroupDto {
-    id: GroupIdDto,
-    name: String,
-    default_directory: Option<String>,
-    collapsed: bool,
-    persistent: bool,
-});
-
-impl_enum_codec!(RailItemDto, "RailItemDto" {
-    0 => Tab(TabIdDto),
-    1 => Group(GroupIdDto),
-});
-
-impl_struct_codec!(TabSummaryDto {
-    id: TabIdDto,
-    group_id: Option<GroupIdDto>,
-    title: String,
-    focused_pane: PaneIdDto,
-    maximized_pane: Option<PaneIdDto>,
-    unread: bool,
-    command_status: Option<CommandStatusDto>,
-    progress: ProgressStateDto,
-    program_status: Option<ProgramStatusKindDto>,
-    needs_attention: bool,
-    broadcast_input: bool,
-    tree: PaneNodeDto,
-});
-
-impl_struct_codec!(WorkspaceTopologyDto {
-    groups: Vec<TabGroupDto>,
-    rail_order: Vec<RailItemDto>,
-    tabs: Vec<TabSummaryDto>,
-    active_tab: Option<TabIdDto>,
 });
 
 impl_enum_codec!(Color, "Color" {
@@ -731,32 +619,6 @@ impl Decode for Palette {
     }
 }
 
-impl_struct_codec!(CellDto {
-    ch: char,
-    suffix: String,
-    overflow_tail_is_zwj: Option<bool>,
-    width: u8,
-    isolated_mark: bool,
-    wide_continuation: bool,
-    fg: Color,
-    bg: Color,
-    attrs: u16,
-    underline_color: Color,
-    protected: bool,
-    hyperlink: Option<u32>,
-});
-
-impl_struct_codec!(DirtyCellRunDto {
-    row: usize,
-    start_col: usize,
-    cells: Vec<CellDto>,
-});
-
-impl_enum_codec!(ProjectionCellsDto, "ProjectionCellsDto" {
-    0 => Full(Vec<CellDto>),
-    1 => Delta(Vec<DirtyCellRunDto>),
-});
-
 impl_enum_codec!(CursorShape, "CursorShape" {
     0 => Block,
     1 => Underline,
@@ -800,18 +662,18 @@ impl_struct_codec!(Preedit {
     cursor_range: Option<(usize, usize)>,
 });
 
-impl_enum_codec!(PlacementZBandDto, "PlacementZBandDto" {
+impl_enum_codec!(PlacementZBand, "PlacementZBand" {
     0 => BelowText,
     1 => AboveText,
 });
 
-impl_struct_codec!(ImagePlacementDescriptorDto {
+impl_struct_codec!(ImagePlacementDescriptor {
     image_id: u32,
     image_revision: u64,
     placement_id: u32,
     placement_order: u64,
     z_index: i32,
-    z_band: PlacementZBandDto,
+    z_band: PlacementZBand,
     row: i32,
     col: i32,
     cols: u32,
@@ -828,40 +690,6 @@ impl_struct_codec!(ImagePlacementDescriptorDto {
     clip_row_end: u32,
     clip_col_start: u32,
     clip_col_end: u32,
-});
-
-impl_struct_codec!(TerminalProjectionDto {
-    rows: usize,
-    cols: usize,
-    cells: ProjectionCellsDto,
-    cursor_x: usize,
-    cursor_y: usize,
-    cursor_visible: bool,
-    cursor_blink: bool,
-    cursor_shape: CursorShape,
-    scroll_count: usize,
-    view_offset: usize,
-    history_start: u64,
-    wrapped: Vec<bool>,
-    is_alt: bool,
-    input_modes: InputModes,
-    dirty_ranges: Vec<DirtyRange>,
-    selection: Option<SelectionBounds>,
-    preedit: Option<Preedit>,
-    palette: Palette,
-    backdrop_available: bool,
-    redraw_now: bool,
-    deadline_after_ms: Option<u64>,
-    ordinary_present_eligible: bool,
-    blink_visible: bool,
-    image_placements: Vec<ImagePlacementDescriptorDto>,
-    image_inventory_revision: u64,
-});
-
-impl_struct_codec!(SessionSnapshotDto {
-    session_id: SessionIdDto,
-    update_id: u64,
-    projection: TerminalProjectionDto,
 });
 
 impl_struct_codec!(TerminalModifiers {
@@ -978,153 +806,6 @@ impl_enum_codec!(TerminalEvent, "TerminalEvent" {
     3 => Focus(TerminalFocusEvent),
 });
 
-impl_enum_codec!(TabActionDto, "TabActionDto" {
-    0 => New,
-    1 => Close(TabIdDto),
-    2 => CloseActive,
-    3 => Activate(TabIdDto),
-    4 => Next,
-    5 => Previous,
-    6 => Numeric(u8),
-    7 => NewInGroup(GroupIdDto),
-});
-
-impl_enum_codec!(GroupActionDto, "GroupActionDto" {
-    0 => Create { name: String, default_directory: Option<String>, persistent: bool },
-    1 => Update { group_id: GroupIdDto, name: String, default_directory: Option<String> },
-    2 => SetCollapsed { group_id: GroupIdDto, collapsed: bool },
-    3 => SetPersistent { group_id: GroupIdDto, persistent: bool },
-    4 => Delete { group_id: GroupIdDto },
-    5 => MoveTab { tab_id: TabIdDto, group_id: Option<GroupIdDto>, index: Option<usize> },
-    6 => CreateFromTabs { dragged_tab: TabIdDto, target_tab: TabIdDto },
-});
-
-impl_enum_codec!(SplitBranchDto, "SplitBranchDto" {
-    0 => First,
-    1 => Second,
-});
-
-impl_enum_codec!(PaneDirectionDto, "PaneDirectionDto" {
-    0 => Left,
-    1 => Right,
-    2 => Up,
-    3 => Down,
-});
-
-impl_enum_codec!(PaneActionDto, "PaneActionDto" {
-    0 => SplitHorizontal,
-    1 => SplitVertical,
-    2 => Close,
-    3 => Next,
-    4 => Previous,
-    5 => Maximize,
-    6 => FocusDirection(PaneDirectionDto),
-    7 => ResizeDirection(PaneDirectionDto),
-    8 => SetSplitRatio { path: Vec<SplitBranchDto>, ratio: f32 },
-    9 => ToggleBroadcastInput,
-    10 => Focus(PaneIdDto),
-});
-
-impl_enum_codec!(ScrollActionDto, "ScrollActionDto" {
-    0 => PageUp,
-    1 => PageDown,
-    2 => Top,
-    3 => Bottom,
-});
-
-impl_enum_codec!(SearchStepDto, "SearchStepDto" {
-    0 => Next,
-    1 => Previous,
-});
-
-impl_struct_codec!(SearchOptionsDto {
-    case_sensitive: bool,
-    regex: bool,
-});
-
-impl_enum_codec!(SearchScopeDto, "SearchScopeDto" {
-    0 => CurrentPane,
-    1 => CurrentTab,
-    2 => AllTabs,
-});
-
-impl_enum_codec!(SearchStatusDto, "SearchStatusDto" {
-    0 => Idle,
-    1 => Searching,
-    2 => Complete,
-    3 => Partial,
-    4 => InvalidRegex,
-    5 => RegexTooLarge,
-    6 => TooLong,
-});
-
-impl_struct_codec!(SessionSearchSpansDto {
-    session_id: SessionIdDto,
-    spans: Vec<(u64, usize, usize)>,
-});
-
-impl_struct_codec!(PaneResizeDto {
-    session_id: SessionIdDto,
-    rows: usize,
-    cols: usize,
-});
-
-impl_struct_codec!(PaneGeometryDto {
-    session_id: SessionIdDto,
-    allocation_origin: (f32, f32),
-    allocation_size: (u32, u32),
-    surface_size: (u32, u32),
-    scale_factor: f32,
-    cell_width: f32,
-    line_height: f32,
-    ascent: f32,
-    underline_position: f32,
-    underline_thickness: f32,
-    strikethrough_position: f32,
-    strikethrough_thickness: f32,
-});
-
-impl_enum_codec!(ClientMessage, "ClientMessage" {
-    0 => Detach,
-    1 => QuitServer,
-    2 => TerminalInput { session_id: SessionIdDto, event: TerminalEvent },
-    3 => PasteText { session_id: SessionIdDto, text: String },
-    4 => ResizePanes(Vec<PaneResizeDto>),
-    5 => AcknowledgeUpdate { session_id: SessionIdDto, update_id: u64 },
-    6 => RequestFullSync { session_id: SessionIdDto },
-    7 => TabAction(TabActionDto),
-    8 => PaneAction(PaneActionDto),
-    9 => LaunchProfile { profile_id: String, in_new_tab: bool, source_session: Option<SessionIdDto>, target_group: Option<GroupIdDto> },
-    10 => CopySelection { session_id: SessionIdDto },
-    11 => ScrollAction { session_id: SessionIdDto, action: ScrollActionDto },
-    12 => SearchQuery { session_id: SessionIdDto, query: Option<String>, options: SearchOptionsDto, scope: SearchScopeDto, step: Option<SearchStepDto> },
-    13 => ReloadConfiguration,
-    14 => SetBackdropAvailable(bool),
-    15 => Ping { seq: u64 },
-    16 => SetPaneGeometry(Vec<PaneGeometryDto>),
-    17 => RequestImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64 },
-    18 => PreviousPrompt { session_id: SessionIdDto },
-    19 => NextPrompt { session_id: SessionIdDto },
-    20 => CopyCommandOutput { session_id: SessionIdDto },
-    21 => CaptureQuickSave { session_id: SessionIdDto },
-    22 => RefreshQuickSaveBaseline,
-    23 => CommitQuickSave { generation: u64, profile: SessionProfile },
-    24 => CancelQuickSave,
-    25 => GroupAction(GroupActionDto),
-    26 => ClearScrollback { session_id: SessionIdDto },
-    27 => ResetTerminal { session_id: SessionIdDto },
-    28 => SetWindowFocused(bool),
-    29 => NextAttentionPane,
-});
-
-impl_enum_codec!(HostEffectDto, "HostEffectDto" {
-    0 => SetClipboard(String),
-    1 => OpenHyperlink(String),
-    2 => SetWindowTitle(String),
-    3 => Notice { is_error: bool, message: String },
-    4 => TerminalNotification { title: Option<String>, body: String },
-});
-
 impl_enum_codec!(AppearanceMode, "AppearanceMode" {
     0 => System,
     1 => Dark,
@@ -1198,22 +879,6 @@ impl_struct_codec!(SessionProfile {
     project: Option<ProjectRecipe>,
 });
 
-impl_struct_codec!(QuickSaveDraftDto {
-    session_id: SessionIdDto,
-    launch: ShellSettings,
-    project: Option<ProjectRecipe>,
-});
-
-impl_struct_codec!(ConfigUpdateDto {
-    font_family: Option<String>,
-    font_size: f32,
-    palette: Palette,
-    appearance: AppearanceSettings,
-    raw_keybindings: RawKeybindings,
-    profiles: BTreeMap<ProfileId, SessionProfile>,
-    diagnostics: Vec<(bool, String)>,
-});
-
 impl RgbaImagePayload {
     fn validated_byte_len(width: u32, height: u32) -> Result<usize, IpcError> {
         if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION
@@ -1267,23 +932,6 @@ impl Decode for RgbaImagePayload {
         })
     }
 }
-
-impl_enum_codec!(ServerMessage, "ServerMessage" {
-    0 => WorkspaceSnapshot { topology: WorkspaceTopologyDto, sessions: Vec<SessionSnapshotDto>, config: ConfigUpdateDto },
-    1 => WorkspaceTopologyChanged(WorkspaceTopologyDto),
-    2 => TerminalUpdate { session_id: SessionIdDto, update_id: u64, projection: TerminalProjectionDto },
-    3 => HostEffect(HostEffectDto),
-    4 => FocusWindow,
-    5 => LastTabClosed,
-    6 => ServerQuitting,
-    7 => ConfigReloaded(ConfigUpdateDto),
-    8 => SearchMatches { session_id: SessionIdDto, status: SearchStatusDto, active_session_id: Option<SessionIdDto>, active_index: Option<usize>, total: usize, session_spans: Vec<SessionSearchSpansDto> },
-    9 => Pong { seq: u64 },
-    10 => TerminalImageData { session_id: SessionIdDto, image_id: u32, image_revision: u64, image: RgbaImagePayload },
-    11 => TerminalImageEvict { session_id: SessionIdDto, image_ids: Vec<u32> },
-    12 => QuickSaveCaptured { result: Result<QuickSaveDraftDto, String> },
-    13 => QuickSaveFinished { generation: u64, result: Result<(), String> },
-});
 
 #[cfg(test)]
 mod tests;

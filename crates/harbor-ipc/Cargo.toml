@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 harbor-config = { workspace = true }
+harbor-ipc-macros = { workspace = true }
 harbor-terminal = { workspace = true, default-features = false }
 thiserror = { workspace = true }
 tracing = { workspace = true }

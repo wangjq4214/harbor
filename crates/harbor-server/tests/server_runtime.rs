@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::protocol::{
-    ClientMessage, CommandStatusDto, ConnectMode, HandshakeOutcome, HostEffectDto, PaneActionDto,
-    PaneNodeDto, PaneResizeDto, ServerMessage, ServerStatusDto, SessionIdDto, TabActionDto,
+    ClientMessage, ConnectMode, HandshakeOutcome, HostEffectDto, PaneActionDto, PaneNodeDto,
+    PaneResizeDto, ServerMessage, ServerStatusDto, SessionIdDto, TabActionDto,
     TerminalProjectionDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
@@ -524,7 +524,7 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
         snapshot_text(&proj)
     );
 
-    // Wait for topology change carrying CommandStatusDto::Finished(Some(2)).
+    // Wait for topology change carrying harbor_terminal::CommandStatus::Finished(Some(2)).
     let mut saw_status = false;
     let status_deadline = Instant::now() + Duration::from_secs(5);
     while let Some(rem) = status_deadline.checked_duration_since(Instant::now()) {
@@ -533,7 +533,8 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
         }
         if let Ok(msg) = rx.recv_timeout(rem)
             && let ServerMessage::WorkspaceTopologyChanged(topo) = msg
-            && topo.tabs[0].command_status == Some(CommandStatusDto::Finished(Some(2)))
+            && topo.tabs[0].command_status
+                == Some(harbor_terminal::CommandStatus::Finished(Some(2)))
         {
             saw_status = true;
             break;
@@ -692,7 +693,8 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
             break;
         }
         if let Ok(ServerMessage::WorkspaceTopologyChanged(topo)) = rx.recv_timeout(rem)
-            && topo.tabs[0].command_status == Some(CommandStatusDto::Finished(Some(2)))
+            && topo.tabs[0].command_status
+                == Some(harbor_terminal::CommandStatus::Finished(Some(2)))
         {
             saw_restored_focus_status = true;
             break;
@@ -703,7 +705,7 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
         "focusing original pane in tab 1 must expose Finished(Some(2))"
     );
 
-    // Detach and reattach: verify CommandStatusDto::Finished(Some(2)) is preserved on tab 0.
+    // Detach and reattach: verify harbor_terminal::CommandStatus::Finished(Some(2)) is preserved on tab 0.
     write_message(&mut writer, &ClientMessage::Detach).expect("send detach");
     writer.close();
     drop(writer);
@@ -724,7 +726,7 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
     };
     assert_eq!(
         topology.tabs[0].command_status,
-        Some(CommandStatusDto::Finished(Some(2)))
+        Some(harbor_terminal::CommandStatus::Finished(Some(2)))
     );
 
     write_message(&mut rwriter, &ClientMessage::QuitServer).expect("send quit");
