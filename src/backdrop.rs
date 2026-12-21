@@ -27,9 +27,13 @@ use winit::{
     window::{Theme, Window, WindowAttributes},
 };
 
+#[cfg(not(target_os = "windows"))]
 use crate::chrome::harbor_window_icon;
 #[cfg(target_os = "windows")]
-use crate::chrome::{paint_gdi_background, suppress_caption_title_and_icon, win32_hwnd};
+use crate::chrome::{
+    harbor_big_window_icon, harbor_small_window_icon, paint_gdi_background,
+    suppress_caption_title_and_icon, win32_hwnd,
+};
 
 /// Which tier of the Windows backdrop fallback chain is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,13 +191,18 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
         let mut attributes = attributes
             .with_title("Harbor")
             .with_inner_size(LogicalSize::new(1200.0, 600.0))
-            .with_window_icon(harbor_window_icon())
             .with_theme(Some(Theme::Dark))
             .with_visible(false);
+        #[cfg(not(target_os = "windows"))]
+        {
+            attributes = attributes.with_window_icon(harbor_window_icon());
+        }
         #[cfg(target_os = "windows")]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes = attributes.with_taskbar_icon(harbor_window_icon());
+            attributes = attributes
+                .with_window_icon(harbor_small_window_icon(None))
+                .with_taskbar_icon(harbor_big_window_icon(None));
         }
         let backend = self.backend.borrow();
         let backend = backend
@@ -210,8 +219,8 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
             use winit::platform::windows::WindowExtWindows;
             suppress_caption_title_and_icon(window);
             // Caption theming may reset both HWND icon slots, so restore them afterward.
-            window.set_window_icon(harbor_window_icon());
-            window.set_taskbar_icon(harbor_window_icon());
+            window.set_window_icon(harbor_small_window_icon(Some(window)));
+            window.set_taskbar_icon(harbor_big_window_icon(Some(window)));
         }
         let backend =
             self.backend.borrow_mut().take().ok_or_else(|| {
