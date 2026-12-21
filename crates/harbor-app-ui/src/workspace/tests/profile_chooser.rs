@@ -77,7 +77,7 @@ fn profile_entry_and_registered_command_open_the_same_second_level_without_chang
     tap(&mut runtime, Key::Enter);
     let request = take_one(&ui);
     assert_eq!(request.command, AppCommand::OpenProfileChooser);
-    ui.take_palette_request(request, &tabs, false).unwrap();
+    take_palette(&ui, request, &tabs, false).unwrap();
     runtime.request_focus(&ui.open_profile_chooser());
     runtime.update(Instant::now());
     assert_eq!(input(&ui).text(), "");
@@ -93,9 +93,9 @@ fn profile_entry_and_registered_command_open_the_same_second_level_without_chang
 
 #[test]
 fn profile_filter_keyboard_mouse_and_empty_results_never_submit_a_phantom() {
-    let (tabs, ui, mut runtime, bytes) = fixture();
-    // This scenario admits a launch; an EOF reader fixture is intentionally not a live source.
-    *tabs.active_terminal().unwrap().lock().unwrap() = Terminal::new_headless(4, 20);
+    let (mut tabs, ui, mut runtime, bytes) = fixture();
+    // This scenario admits a launch; verify non-live source rejection separately.
+    tabs.set_active_live(true);
     profiles(&ui, &mut runtime);
     replace(&mut runtime, "NO MATCH");
     assert!(painted(&runtime).contains("No matching profiles"));
@@ -111,8 +111,8 @@ fn profile_filter_keyboard_mouse_and_empty_results_never_submit_a_phantom() {
         ui.palette_profile_intent(request).unwrap().profile.as_str(),
         "work"
     );
-    ui.take_palette_request(request, &tabs, false).unwrap();
-    assert!(ui.take_palette_request(request, &tabs, false).is_err());
+    take_palette(&ui, request, &tabs, false).unwrap();
+    assert!(take_palette(&ui, request, &tabs, false).is_err());
     profiles(&ui, &mut runtime);
     // Click a non-keyboard-selected row; its stable identity must be used.
     let rect = keyed_rect(&runtime, &format!("palette-row-{}-work", generation(&ui)));
@@ -122,7 +122,7 @@ fn profile_filter_keyboard_mouse_and_empty_results_never_submit_a_phantom() {
         ui.palette_profile_intent(request).unwrap().profile.as_str(),
         "work"
     );
-    ui.take_palette_request(request, &tabs, false).unwrap();
+    take_palette(&ui, request, &tabs, false).unwrap();
     ui.publish_profiles(BTreeMap::new());
     runtime.request_focus(&ui.open_profile_chooser());
     runtime.update(Instant::now());
@@ -154,7 +154,7 @@ fn accepted_catalog_updates_preserve_identity_and_removed_selection_cannot_retar
         .args
         .push("edited".into());
     ui.publish_profiles(changed);
-    assert!(ui.take_palette_request(request, &tabs, false).is_err());
+    assert!(take_palette(&ui, request, &tabs, false).is_err());
     profiles(&ui, &mut runtime);
     let mut removed = catalog();
     removed.remove("alpha");
@@ -173,7 +173,7 @@ fn accepted_catalog_updates_preserve_identity_and_removed_selection_cannot_retar
         "work"
     );
     ui.publish_profiles(BTreeMap::new());
-    assert!(ui.take_palette_request(request, &tabs, false).is_err());
+    assert!(take_palette(&ui, request, &tabs, false).is_err());
     assert!(bytes.lock().unwrap().is_empty());
 }
 
@@ -273,7 +273,7 @@ fn profile_adapter_ime_and_held_opening_enter_cannot_submit_the_next_level() {
         KeyLocation::Standard,
     );
     let request = take_one(&ui);
-    ui.take_palette_request(request, &tabs, false).unwrap();
+    take_palette(&ui, request, &tabs, false).unwrap();
     runtime.request_focus(&ui.open_profile_chooser());
     runtime.update(Instant::now());
     adapter.handle_keyboard_input_with_repeat(

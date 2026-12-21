@@ -10,20 +10,20 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
         Writer(bytes.clone()),
         || true,
     )));
-    let bridge = TerminalWidgetBridge::new(1, engine, Arc::new(AtomicBool::new(false)));
+    let (bridge, _handle) = remote_bridge_with_terminal(1, engine);
     let controller =
         WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
     let focused = runtime.input().focused();
-    let allocation = controller.latest_terminal_allocation().unwrap();
+    let allocation = terminal_surface_rect(&runtime).unwrap();
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Reload,
         Some("Invalid settings; previously accepted configuration remains effective".into()),
     );
     runtime.update(Instant::now());
     assert_eq!(runtime.input().focused(), focused);
-    assert_eq!(controller.latest_terminal_allocation(), Some(allocation));
+    assert_eq!(terminal_surface_rect(&runtime), Some(allocation));
     runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
         Key::Character('a'),
         Modifiers::default(),
@@ -52,7 +52,7 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
     for (width, height, scale) in [(1000, 500, 1.0), (1200, 800, 2.0)] {
         runtime.set_viewport(Viewport::new(width, height, scale));
         runtime.update(Instant::now());
-        let before = controller.latest_terminal_allocation();
+        let before = terminal_surface_rect(&runtime);
         let focused = runtime.input().focused();
         let delta = runtime.pending_delta().unwrap();
         let close = delta
@@ -92,7 +92,7 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
         runtime.update(Instant::now());
         assert!(controller.store.state().read().notices.message().is_none());
         assert_eq!(runtime.input().focused(), focused);
-        assert_eq!(controller.latest_terminal_allocation(), before);
+        assert_eq!(terminal_surface_rect(&runtime), before);
         controller.publish_configuration_notice(
             ConfigurationNoticeSource::Reload,
             Some(format!("A different error after {scale}")),
@@ -106,7 +106,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let mut runtime = mount(controller.clone(), 1000, 500);
     runtime.request_focus(&controller.terminal_focus());
-    let allocation = controller.latest_terminal_allocation();
+    let allocation = terminal_surface_rect(&runtime);
     let focused = runtime.input().focused();
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Resource,
@@ -151,7 +151,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
                 }
             ))
     );
-    assert_eq!(controller.latest_terminal_allocation(), allocation);
+    assert_eq!(terminal_surface_rect(&runtime), allocation);
     assert_eq!(runtime.input().focused(), focused);
     assert!(controller.drain_actions().is_empty());
     assert_eq!(controller.advance_notifications(deadline), (false, None));
@@ -223,11 +223,7 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
             || true,
         ),
     ));
-    let test_bridge = harbor_app::terminal_view::TerminalWidgetBridge::new(
-        1,
-        engine,
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    );
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, engine);
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let mut runtime = mount(controller.clone(), 1000, 320);
     controller.tabs().sync(

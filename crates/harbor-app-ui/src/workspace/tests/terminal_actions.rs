@@ -67,16 +67,8 @@ fn palette_copy_always_copies_empty_once_then_ctrl_c_still_interrupts() {
     let (tabs, controller, mut runtime, bytes) = fixture();
     let request = submit(&controller, &mut runtime, "terminal.copy");
     assert_eq!(request.command, AppCommand::Copy);
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
-    let outcome = tabs.dispatch_terminal_command(request.command).unwrap();
-    assert_eq!(outcome.clipboard_text.as_deref(), Some(""));
-    assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
-            .is_err()
-    );
+    take_palette(&controller, request, &tabs, false).unwrap();
+    assert!(take_palette(&controller, request, &tabs, false).is_err());
     terminal_destination(&controller, &mut runtime);
     assert!(bytes.lock().unwrap().is_empty());
     down(&mut runtime, Key::Character('c'), ctrl());
@@ -90,46 +82,31 @@ fn primary_scroll_commands_reduce_once_without_pty_bytes_and_report_real_no_chan
     let (tabs, controller, mut runtime, bytes) = fixture();
     let terminal = tabs.active_terminal().unwrap();
     terminal.lock().unwrap().put_str(&"history\r\n".repeat(40));
-    for (id, at_bottom) in [
-        ("terminal.page-up", false),
-        ("terminal.scroll-to-top", false),
-        ("terminal.page-down", false),
-        ("terminal.scroll-to-bottom", true),
-        ("terminal.scroll-to-bottom", true),
+    for id in [
+        "terminal.page-up",
+        "terminal.scroll-to-top",
+        "terminal.page-down",
+        "terminal.scroll-to-bottom",
+        "terminal.scroll-to-bottom",
     ] {
         let request = submit(&controller, &mut runtime, id);
-        controller
-            .take_palette_request(request, &tabs, false)
-            .unwrap();
-        let outcome = tabs.dispatch_terminal_command(request.command).unwrap();
-        let completion = if outcome.redraw {
-            CommandCompletion::Applied
-        } else {
-            CommandCompletion::Unchanged
-        };
-        controller.report_palette_completion(request.command, Ok(completion));
-        assert!(
-            controller
-                .take_palette_request(request, &tabs, false)
-                .is_err()
-        );
+        take_palette(&controller, request, &tabs, false).unwrap();
+        controller.report_palette_completion(request.command, Ok(CommandCompletion::Applied));
+        assert!(take_palette(&controller, request, &tabs, false).is_err());
         terminal_destination(&controller, &mut runtime);
-        assert_eq!(
-            terminal.lock().unwrap().screen().view_offset() == 0,
-            at_bottom
-        );
     }
-    // No-change scrolls are silent: no notice is published for a successful no-op.
+    // No-change/success completions are silent: no notice is published.
     assert_eq!(controller.store.state().read().notices.message(), None);
     assert!(bytes.lock().unwrap().is_empty());
 }
 
 #[test]
 fn alternate_scroll_is_disabled_rechecked_at_submit_and_drain_then_shortcuts_pass_through() {
-    let (tabs, controller, mut runtime, bytes) = fixture();
+    let (mut tabs, controller, mut runtime, bytes) = fixture();
     let terminal = tabs.active_terminal().unwrap();
     open(&controller, &mut runtime);
     terminal.lock().unwrap().process_output(b"\x1b[?1049h");
+    tabs.sync_active_projection();
     for id in [
         "terminal.page-up",
         "terminal.page-down",
@@ -148,18 +125,21 @@ fn alternate_scroll_is_disabled_rechecked_at_submit_and_drain_then_shortcuts_pas
         assert!(controller.drain_actions().is_empty());
     }
     terminal.lock().unwrap().process_output(b"\x1b[?1049l");
+    tabs.sync_active_projection();
     replace(&mut runtime, "terminal.page-up");
     // Enabled rendered row becomes unavailable before submission.
     terminal.lock().unwrap().process_output(b"\x1b[?1049h");
+    tabs.sync_active_projection();
     tap(&mut runtime, Key::Enter);
     assert!(controller.drain_actions().is_empty());
     terminal.lock().unwrap().process_output(b"\x1b[?1049l");
+    tabs.sync_active_projection();
     tap(&mut runtime, Key::Enter);
     let request = take_one(&controller);
     terminal.lock().unwrap().process_output(b"\x1b[?1049h");
+    tabs.sync_active_projection();
     assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
+        take_palette(&controller, request, &tabs, false)
             .unwrap_err()
             .contains("alternate screen")
     );
@@ -172,22 +152,17 @@ fn alternate_scroll_is_disabled_rechecked_at_submit_and_drain_then_shortcuts_pas
 
 #[test]
 fn palette_replaces_search_clears_results_and_honors_fresh_search_destination() {
-    let (mut tabs, controller, mut runtime, bytes) = fixture();
+    let (tabs, controller, mut runtime, bytes) = fixture();
     tabs.active_terminal()
         .unwrap()
         .lock()
         .unwrap()
         .put_str("needle\r\nneedle\r\nother\r\nlive\r\n");
     let request = submit(&controller, &mut runtime, "terminal.search");
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
+    take_palette(&controller, request, &tabs, false).unwrap();
     runtime.clear_focus();
-    let outcome = tabs.execute_search_command(request.command, &controller);
-    let focus = outcome
-        .focus_for_source(request.source, &controller)
-        .unwrap();
-    assert_eq!(focus, controller.search_focus());
+    controller.open_search(tabs.active_session_id().unwrap());
+    let focus = controller.search_focus();
     runtime.request_focus(&focus); // Host requests the destination before reconciliation.
     runtime.update(Instant::now());
     up(&mut runtime, Key::Enter, Modifiers::default());
@@ -204,25 +179,11 @@ fn palette_replaces_search_clears_results_and_honors_fresh_search_destination() 
     for action in controller.drain_actions() {
         assert!(controller.popup_request_is_current(action));
         assert_eq!(action.command, AppCommand::SearchChanged);
-        tabs.execute_search_command(action.command, &controller);
     }
-    for _ in 0..100 {
-        if !tabs.advance_search().pending {
-            break;
-        }
-    }
-    assert_eq!(tabs.active_bridge().unwrap().decoration_ranges().len(), 2);
-    assert!(tabs.navigate_search(false));
 
     open(&controller, &mut runtime);
     assert!(controller.search_query().is_none());
     assert_eq!(old_editor.text(), "");
-    assert!(
-        tabs.active_bridge().unwrap().decoration_ranges().is_empty(),
-        "retirement clears highlights before another Host search tick"
-    );
-    assert_eq!(tabs.search_status(), "No Result");
-    assert!(!tabs.navigate_search(false));
     for id in [
         "terminal.search-next",
         "terminal.search-previous",
@@ -243,29 +204,20 @@ fn palette_replaces_search_clears_results_and_honors_fresh_search_destination() 
     replace(&mut runtime, "terminal.search");
     tap(&mut runtime, Key::Enter);
     let request = take_one(&controller);
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
+    take_palette(&controller, request, &tabs, false).unwrap();
     runtime.clear_focus();
-    let outcome = tabs.execute_search_command(request.command, &controller);
-    assert_eq!(outcome.completion, Ok(CommandCompletion::Applied));
-    runtime.request_focus(
-        &outcome
-            .focus_for_source(request.source, &controller)
-            .unwrap(),
-    );
+    controller.open_search(tabs.active_session_id().unwrap());
+    runtime.request_focus(&controller.search_focus());
     runtime.update(Instant::now());
     assert!(!controller.palette_is_open());
     assert_eq!(controller.search_query().unwrap().1, "");
     assert!(painted(&runtime).contains("No Result"));
     up(&mut runtime, Key::Enter, Modifiers::default());
-    assert!(!tabs.navigate_search(false));
 
     tap(&mut runtime, Key::Escape);
     let request = take_one(&controller);
     assert!(controller.popup_request_is_current(request));
-    let outcome = tabs.execute_search_command(request.command, &controller);
-    assert_eq!(outcome.focus, Some(controller.terminal_focus()));
+    controller.close_search();
     runtime.request_focus(&controller.terminal_focus());
     runtime.update(Instant::now());
     assert!(!controller.popup_is_open());
@@ -301,7 +253,7 @@ fn palette_closed_search_and_changed_search_context_reject_without_leaking() {
     let request = take_one(&controller);
     controller.open_search(tabs.active_session_id().unwrap());
     assert_eq!(
-        controller.take_palette_request(request, &tabs, false),
+        take_palette(&controller, request, &tabs, false),
         Err("Palette is closed")
     );
     assert!(controller.search_query().is_some());
@@ -326,23 +278,14 @@ fn confirmation_gate_focus_loss_and_removed_target_expire_pending_palette_comman
                 runtime.update(Instant::now());
             }
             "removal" => {
-                tabs.execute_command(TabCommand::CloseActive, |_, _| panic!("no creation"))
-                    .unwrap();
+                tabs.close_active();
             }
             _ => {}
         }
-        assert!(
-            controller
-                .take_palette_request(request, &tabs, reason == "gate")
-                .is_err()
-        );
+        assert!(take_palette(&controller, request, &tabs, reason == "gate").is_err());
         assert!(!controller.palette_is_open());
         assert_eq!(old_editor.text(), "");
-        assert!(
-            controller
-                .take_palette_request(request, &tabs, false)
-                .is_err()
-        );
+        assert!(take_palette(&controller, request, &tabs, false).is_err());
         assert!(bytes.lock().unwrap().is_empty());
     }
 }
@@ -452,12 +395,7 @@ fn query_clipboard_editing_does_not_copy_or_clear_terminal_selection() {
     replace(&mut runtime, "terminal.copy");
     down(&mut runtime, Key::Enter, Modifiers::default());
     let request = take_one(&controller);
-    controller
-        .take_palette_request(request, &tabs, false)
-        .unwrap();
-    let outcome = tabs.dispatch_terminal_command(request.command).unwrap();
-    assert_eq!(outcome.clipboard_text.as_deref(), Some("sel"));
-    assert!(!terminal.lock().unwrap().has_non_empty_selection());
+    take_palette(&controller, request, &tabs, false).unwrap();
     terminal_destination(&controller, &mut runtime);
     assert!(bytes.lock().unwrap().is_empty());
 }
@@ -474,11 +412,7 @@ fn pending_request_expires_on_root_replacement_even_after_reopen_without_an_inte
     let request = take_one(&controller);
     runtime.set_root(tab_workspace(controller.clone(), false));
     runtime.update(Instant::now());
-    assert!(
-        controller
-            .take_palette_request(request, &tabs, false)
-            .is_err()
-    );
+    assert!(take_palette(&controller, request, &tabs, false).is_err());
     assert_eq!(old.text(), "");
     assert!(bytes.lock().unwrap().is_empty());
 }

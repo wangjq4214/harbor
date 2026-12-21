@@ -4,7 +4,7 @@ use crate::command::{
     CommandCompletion, CommandContext, CommandDescriptor, CommandSource, command_availability,
     command_registry_slice, palette_command_supported,
 };
-use crate::tab_manager::{SessionId, TabManager, TabSnapshot};
+use crate::tab_manager::{SessionId, TabSnapshot};
 use harbor_config::{ProfileId, SessionProfile};
 use harbor_widget::ScrollController;
 use std::collections::BTreeMap;
@@ -284,21 +284,7 @@ impl WorkspaceUiController {
         self.update_state(|state| state.popups.close_if::<PaletteState>(generation))
     }
 
-    /// Host rechecks against its authoritative snapshots, not a rendered row.
-    pub fn validate_palette_request(
-        &self,
-        request: AppCommandRequest,
-        tabs: &TabManager,
-    ) -> Result<(), &'static str> {
-        self.validate_palette_request_with(
-            request,
-            &tabs.snapshots(),
-            tabs.active_bridge().as_ref(),
-            |id| tabs.active_live(id),
-        )
-    }
-
-    /// Host-agnostic palette validation shared between local `TabManager` and remote sessions.
+    /// Host-agnostic palette validation for remote sessions.
     pub fn validate_palette_request_with(
         &self,
         request: AppCommandRequest,
@@ -350,24 +336,7 @@ impl WorkspaceUiController {
         )
     }
 
-    /// One-shot admission used by the Host and window-independent integration checks.
-    /// A consumed request disposes only its own editor lifetime, even when rejected.
-    pub fn take_palette_request(
-        &self,
-        request: AppCommandRequest,
-        tabs: &TabManager,
-        input_blocked: bool,
-    ) -> Result<(), &'static str> {
-        self.take_palette_request_with(
-            request,
-            &tabs.snapshots(),
-            tabs.active_bridge().as_ref(),
-            |id| tabs.active_live(id),
-            input_blocked,
-        )
-    }
-
-    /// Host-agnostic one-shot palette admission shared between local and remote sessions.
+    /// Host-agnostic one-shot palette admission for remote sessions.
     pub fn take_palette_request_with(
         &self,
         request: AppCommandRequest,

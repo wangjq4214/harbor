@@ -861,7 +861,6 @@ dependencies = [
 name = "harbor-app"
 version = "0.1.1"
 dependencies = [
- "anyhow",
  "harbor-config",
  "harbor-terminal",
  "harbor-widget",

@@ -1,63 +1,11 @@
 //! Application split-tree projection and identity-qualified allocation exchange.
-use crate::{
-    tab_manager::{PaneBinding, PaneId},
-    terminal_view::TerminalWidgetBridge,
-};
+use crate::{tab_manager::PaneBinding, terminal_view::TerminalWidgetBridge};
 use harbor_widget::{
     LayoutObserver, SplitAxis, SplitController, layout::Rect, scene::primitive::ExternalDrawId,
 };
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone)]
-pub(crate) enum PaneTree {
-    Leaf(PaneId),
-    Split {
-        axis: SplitAxis,
-        ratio: SplitController,
-        first: Box<Self>,
-        second: Box<Self>,
-    },
-}
-impl PaneTree {
-    pub(crate) fn split(&mut self, source: PaneId, target: PaneId, axis: SplitAxis) -> bool {
-        match self {
-            Self::Leaf(id) if *id == source => {
-                *self = Self::Split {
-                    axis,
-                    ratio: SplitController::new(0.5),
-                    first: Box::new(Self::Leaf(source)),
-                    second: Box::new(Self::Leaf(target)),
-                };
-                true
-            }
-            Self::Leaf(_) => false,
-            Self::Split { first, second, .. } => {
-                first.split(source, target, axis) || second.split(source, target, axis)
-            }
-        }
-    }
-    pub(crate) fn remove(self, pane: PaneId) -> Option<Self> {
-        match self {
-            Self::Leaf(id) => (id != pane).then_some(Self::Leaf(id)),
-            Self::Split {
-                axis,
-                ratio,
-                first,
-                second,
-            } => match (first.remove(pane), second.remove(pane)) {
-                (Some(first), Some(second)) => Some(Self::Split {
-                    axis,
-                    ratio,
-                    first: Box::new(first),
-                    second: Box::new(second),
-                }),
-                (first, second) => first.or(second),
-            },
-        }
-    }
-}
-
-/// Read-only application projection. Engines are owned by TabManager, never this tree.
+/// Read-only application projection. Sessions are owned by `harbor-server`, never this tree.
 #[derive(Clone)]
 pub enum PaneLayout {
     Leaf {

@@ -7,10 +7,7 @@ use crate::{
     tab_view::{TabFocusPolicy, TabUiController},
     terminal_view::TerminalWidgetBridge,
 };
-use harbor_widget::{
-    FocusHandle, LayoutObserver, Store, TextEditingController, layout::Rect, view::BuildCx,
-    widgets::layout_observer::LayoutChangedCallback,
-};
+use harbor_widget::{FocusHandle, Store, TextEditingController, view::BuildCx};
 mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
@@ -23,7 +20,7 @@ pub use quick_save::{
     ProjectReview, QuickSaveDraft, QuickSaveLifetime, QuickSaveState, QuickSaveSubmission,
 };
 pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 pub use tab_groups::{
     GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,
 };
@@ -190,7 +187,6 @@ pub struct WorkspaceUiController {
     search_focus: FocusHandle,
     palette_focus: FocusHandle,
     disconnect_focus: FocusHandle,
-    allocation: TerminalAllocationMailbox,
     #[doc(hidden)]
     pub pane_allocations: crate::pane_layout::PaneAllocations,
     pending_split_ratios: SplitRatioQueue,
@@ -210,7 +206,6 @@ impl WorkspaceUiController {
             search_focus: FocusHandle::new(),
             palette_focus: FocusHandle::new(),
             disconnect_focus: FocusHandle::new(),
-            allocation: TerminalAllocationMailbox::new(),
             pane_allocations: Default::default(),
             pending_split_ratios: Default::default(),
         }
@@ -230,153 +225,6 @@ impl WorkspaceUiController {
 
     pub fn drain_split_ratios(&self) -> Vec<(Vec<bool>, f32)> {
         std::mem::take(&mut *self.pending_split_ratios.borrow_mut())
-    }
-
-    pub fn open_search(&self, source: crate::tab_manager::SessionId) {
-        self.update_state(|state| {
-            if state
-                .popups
-                .get::<SearchUiState>()
-                .is_some_and(|search| search.source == source)
-            {
-                return false;
-            }
-            state.popups.open(|_| SearchUiState {
-                source,
-                input: TextEditingController::with_acceptance("", |text| {
-                    text.len() <= harbor_terminal::literal_search::MAX_QUERY_BYTES
-                }),
-                status: "No Result".into(),
-                case_sensitive: true,
-                regex: false,
-                scope: SearchScope::CurrentPane,
-                focus: self.search_focus,
-                cancellation: Default::default(),
-            });
-            true
-        });
-    }
-
-    pub fn close_search(&self) {
-        self.update_state(|state| state.popups.close_active_if::<SearchUiState>());
-    }
-
-    pub fn search_focus(&self) -> FocusHandle {
-        self.search_focus
-    }
-
-    pub fn search_query(&self) -> Option<(crate::tab_manager::SessionId, String)> {
-        let state = self.store.state().read();
-        let search = state.popups.get::<SearchUiState>()?;
-        Some((search.source, search.input.text()))
-    }
-
-    pub(crate) fn bind_search_cancellation(&self, cancellation: crate::search::SearchCancellation) {
-        if let Some(search) = self.store.state().read().popups.get::<SearchUiState>() {
-            *search.cancellation.borrow_mut() = Some(cancellation);
-        }
-    }
-
-    pub fn sync_search_source(&self, active: Option<crate::tab_manager::SessionId>) {
-        if self
-            .search_query()
-            .is_some_and(|(source, _)| Some(source) != active)
-        {
-            self.close_search();
-        }
-    }
-
-    /// Retargets the open search popup to a new active session without closing
-    /// it or clearing the query, options, scope, or popup generation.
-    pub fn retarget_search_source(&self, active: crate::tab_manager::SessionId) {
-        self.update_state(|state| {
-            if state
-                .popups
-                .get::<SearchUiState>()
-                .is_none_or(|search| search.source == active)
-            {
-                return false;
-            }
-            state
-                .popups
-                .update::<SearchUiState>(|search| search.source = active);
-            true
-        });
-    }
-
-    pub fn search_options(
-        &self,
-    ) -> Option<(harbor_terminal::literal_search::SearchOptions, SearchScope)> {
-        let state = self.store.state().read();
-        let search = state.popups.get::<SearchUiState>()?;
-        Some((
-            harbor_terminal::literal_search::SearchOptions {
-                case_sensitive: search.case_sensitive,
-                regex: search.regex,
-            },
-            search.scope,
-        ))
-    }
-
-    pub fn toggle_search_case_sensitive(&self) -> Option<bool> {
-        let mut next = None;
-        self.update_state(|state| {
-            if state.popups.get::<SearchUiState>().is_none() {
-                return false;
-            }
-            state.popups.update::<SearchUiState>(|search| {
-                search.case_sensitive = !search.case_sensitive;
-                next = Some(search.case_sensitive);
-            });
-            true
-        });
-        next
-    }
-
-    pub fn toggle_search_regex(&self) -> Option<bool> {
-        let mut next = None;
-        self.update_state(|state| {
-            if state.popups.get::<SearchUiState>().is_none() {
-                return false;
-            }
-            state.popups.update::<SearchUiState>(|search| {
-                search.regex = !search.regex;
-                next = Some(search.regex);
-            });
-            true
-        });
-        next
-    }
-
-    pub fn cycle_search_scope(&self) -> Option<SearchScope> {
-        let mut next = None;
-        self.update_state(|state| {
-            if state.popups.get::<SearchUiState>().is_none() {
-                return false;
-            }
-            state.popups.update::<SearchUiState>(|search| {
-                search.scope = search.scope.cycle();
-                next = Some(search.scope);
-            });
-            true
-        });
-        next
-    }
-
-    pub fn publish_search_status(&self, status: &str) {
-        self.update_state(|state| {
-            if state
-                .popups
-                .get::<SearchUiState>()
-                .is_none_or(|search| search.status == status)
-            {
-                return false;
-            }
-            state
-                .popups
-                .update::<SearchUiState>(|search| search.status = status.into());
-            true
-        });
     }
 
     /// Scoped editor/button intents may only act on the still-live popup lifetime.
@@ -411,10 +259,6 @@ impl WorkspaceUiController {
 
     pub fn disconnect_focus(&self) -> FocusHandle {
         self.disconnect_focus
-    }
-
-    pub fn allocation_observer(&self) -> LayoutObserver {
-        self.allocation.observer()
     }
 
     pub fn open_confirmation(
@@ -519,22 +363,7 @@ impl WorkspaceUiController {
                 )));
         }
     }
-    /// Publish model visibility and registration identity before mounting its projection.
-    pub fn sync_panes(&self, tabs: &crate::tab_manager::TabManager, logical_width: f64) {
-        self.pane_focus
-            .borrow_mut()
-            .retain(|session, _| tabs.binding_for_session(*session).is_some());
-        let layout = tabs.active_layout();
-        self.pane_allocations.publish(layout.as_ref());
-        self.tabs.sync_with_layout(
-            tabs.snapshots(),
-            tabs.active_bridge(),
-            layout,
-            logical_width,
-        );
-    }
-
-    /// Publishes remote server-driven tab snapshots and pane layout without a local `TabManager`.
+    /// Publishes remote server-driven tab snapshots and pane layout.
     #[allow(clippy::too_many_arguments)]
     pub fn sync_remote_panes(
         &self,
@@ -562,25 +391,18 @@ impl WorkspaceUiController {
 
     /// Shows or clears the actionable server-disconnect modal overlay.
     pub fn set_disconnected(&self, reason: Option<String>) {
-        self.update_state(|state| {
-            if state.disconnect_reason == reason {
-                return false;
-            }
-            state.disconnect_reason = reason;
-            true
-        });
+        self.update_state_with(
+            reason,
+            |state, next| state.disconnect_reason != *next,
+            |state, next| {
+                state.disconnect_reason = next;
+                true
+            },
+        );
     }
 
     pub fn is_disconnected(&self) -> bool {
         self.store.state().read().disconnect_reason.is_some()
-    }
-    pub fn publish_panes(&self, tabs: &crate::tab_manager::TabManager) {
-        self.pane_focus
-            .borrow_mut()
-            .retain(|session, _| tabs.binding_for_session(*session).is_some());
-        let layout = tabs.active_layout();
-        self.pane_allocations.publish(layout.as_ref());
-        self.tabs.publish_layout(layout);
     }
     pub fn publish_pane_input_metrics(
         &self,
@@ -594,30 +416,29 @@ impl WorkspaceUiController {
     pub fn pane_allocations(&self) -> Vec<crate::pane_layout::PaneAllocation> {
         self.pane_allocations.latest()
     }
-    pub fn latest_terminal_allocation(&self) -> Option<Rect> {
-        self.allocation.latest()
-    }
     pub fn publish_keybindings(&self, keybindings: crate::command::ResolvedKeybindings) {
-        self.update_state(|state| {
-            if state.keybindings.as_deref() == Some(&keybindings) {
-                return false;
-            }
-            state.keybindings = Some(Arc::new(keybindings));
-            true
-        });
+        self.update_state_with(
+            keybindings,
+            |state, next| state.keybindings.as_deref() != Some(next),
+            |state, next| {
+                state.keybindings = Some(Arc::new(next));
+                true
+            },
+        );
     }
 
     pub fn publish_appearance_config(&self, appearance: harbor_config::AppearanceSettings) {
-        self.update_state(|state| {
-            let cleared_override =
-                state.appearance_override != AppearanceSessionOverride::default();
-            if state.appearance_config == appearance && !cleared_override {
-                return false;
-            }
-            state.appearance_config = appearance;
-            state.appearance_override = AppearanceSessionOverride::default();
-            true
-        });
+        self.update_state_if(
+            |state| {
+                state.appearance_config != appearance
+                    || state.appearance_override != AppearanceSessionOverride::default()
+            },
+            |state| {
+                state.appearance_config = appearance;
+                state.appearance_override = AppearanceSessionOverride::default();
+                true
+            },
+        );
     }
 
     pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
@@ -629,13 +450,13 @@ impl WorkspaceUiController {
     }
 
     pub fn publish_system_appearance(&self, signals: SystemAppearanceSignals) -> bool {
-        self.update_state(|state| {
-            if state.system_appearance == signals {
-                return false;
-            }
-            state.system_appearance = signals;
-            true
-        })
+        self.update_state_if(
+            |state| state.system_appearance != signals,
+            |state| {
+                state.system_appearance = signals;
+                true
+            },
+        )
     }
 
     pub fn system_appearance(&self) -> SystemAppearanceSignals {
@@ -733,16 +554,41 @@ impl WorkspaceUiController {
         self.update_notices(|notices| notices.dismiss(revision));
     }
 
-    /// Keep unrelated workspace state and subscribers untouched for no-op updates.
-    fn update_state(&self, update: impl FnOnce(&mut WorkspaceUiState) -> bool) -> bool {
+    /// Avoid cloning `WorkspaceUiState` when a read-only predicate reports a no-op.
+    fn update_state_with<T>(
+        &self,
+        value: T,
+        should_update: impl FnOnce(&WorkspaceUiState, &T) -> bool,
+        update: impl FnOnce(&mut WorkspaceUiState, T) -> bool,
+    ) -> bool {
         let current = self.store.state().read();
+        if !should_update(&current, &value) {
+            return false;
+        }
         let mut state = current.clone();
         drop(current);
-        if !update(&mut state) {
+        if !update(&mut state, value) {
             return false;
         }
         self.store.set_state(state);
         true
+    }
+
+    fn update_state_if(
+        &self,
+        should_update: impl FnOnce(&WorkspaceUiState) -> bool,
+        update: impl FnOnce(&mut WorkspaceUiState) -> bool,
+    ) -> bool {
+        self.update_state_with(
+            (),
+            |state, ()| should_update(state),
+            |state, ()| update(state),
+        )
+    }
+
+    /// Keep unrelated workspace state and subscribers untouched for no-op updates.
+    fn update_state(&self, update: impl FnOnce(&mut WorkspaceUiState) -> bool) -> bool {
+        self.update_state_if(|_| true, update)
     }
 
     fn update_notices(&self, update: impl FnOnce(&mut ConfigurationNotices) -> bool) -> bool {
@@ -772,33 +618,6 @@ impl MainWindowRootInputs {
             backdrop_fallback,
             keybindings,
         }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct TerminalAllocationMailbox {
-    latest: Arc<Mutex<Option<Rect>>>,
-    callback: LayoutChangedCallback,
-}
-
-impl TerminalAllocationMailbox {
-    fn new() -> Self {
-        let latest = Arc::new(Mutex::new(None));
-        let published = Arc::clone(&latest);
-        let callback: LayoutChangedCallback = Arc::new(move |rect| {
-            if let Ok(mut latest) = published.lock() {
-                *latest = Some(rect);
-            }
-        });
-        Self { latest, callback }
-    }
-
-    pub(crate) fn latest(&self) -> Option<Rect> {
-        *self.latest.lock().ok()?
-    }
-
-    fn observer(&self) -> LayoutObserver {
-        LayoutObserver::from_shared_callback(Arc::clone(&self.callback))
     }
 }
 

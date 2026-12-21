@@ -1,4 +1,4 @@
-//! Server-owned headless workspace (`TabManager` equivalent), sessions, and PTY lifecycle.
+//! Server-owned headless workspace, sessions, and PTY lifecycle.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

@@ -249,11 +249,7 @@ fn escape_and_outside_click_dismiss_context_menu_and_editor_without_leaking_to_t
         Writer(sink.clone()),
         || true,
     )));
-    let bridge1 = TerminalWidgetBridge::new(
-        ExternalDrawId::new(1),
-        term,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (bridge1, _handle) = remote_bridge_with_terminal(ExternalDrawId::new(1), term);
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge1.clone()), 1200.0);
     let g1 = TabGroupId(1);
     ui.sync_remote_panes(
@@ -712,11 +708,7 @@ fn context_menu_clamps_near_bottom_right_edge_and_supports_keyboard_navigation()
         Writer(sink),
         || true,
     )));
-    let bridge1 = TerminalWidgetBridge::new(
-        ExternalDrawId::new(1),
-        term,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (bridge1, _handle) = remote_bridge_with_terminal(ExternalDrawId::new(1), term);
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge1.clone()), 800.0);
     let g1 = TabGroupId(1);
     ui.sync_remote_panes(

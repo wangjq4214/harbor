@@ -128,10 +128,10 @@ fn workspace_publishes_the_final_terminal_panel_allocation() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(controller.latest_terminal_allocation(), Some(external_rect));
+    assert_eq!(terminal_surface_rect(&runtime), Some(external_rect));
 
     runtime.update(Instant::now());
-    assert_eq!(controller.latest_terminal_allocation(), Some(external_rect));
+    assert_eq!(terminal_surface_rect(&runtime), Some(external_rect));
 }
 
 #[test]
@@ -663,14 +663,7 @@ fn rail_actions_remain_reachable_across_resizing_breakpoints_and_dpi() {
                 } else {
                     assert!(rects.windows(2).all(|pair| pair[0].max.x < pair[1].min.x));
                 }
-                assert!(
-                    controller
-                        .latest_terminal_allocation()
-                        .unwrap()
-                        .size()
-                        .width
-                        > 0.0
-                );
+                assert!(terminal_surface_rect(&runtime).unwrap().size().width > 0.0);
             }
         }
     }
@@ -901,8 +894,7 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
         || true,
     )));
     let weak = Arc::downgrade(&terminal);
-    let bridge =
-        TerminalWidgetBridge::new(1, Arc::clone(&terminal), Arc::new(AtomicBool::new(false)));
+    let (bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&terminal));
     let controller =
         WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(bridge.clone()), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
@@ -985,15 +977,9 @@ fn clearing_workspace_releases_the_last_terminal_bridge() {
     #[allow(clippy::arc_with_non_send_sync)]
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
     let weak = Arc::downgrade(&terminal);
-    let controller = WorkspaceUiController::new(
-        vec![snapshot(1, true, false)],
-        Some(TerminalWidgetBridge::new(
-            1,
-            Arc::clone(&terminal),
-            Arc::new(AtomicBool::new(false)),
-        )),
-        1000.0,
-    );
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, Arc::clone(&terminal));
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
     let mut runtime = mount(controller.clone(), 1000, 320);
     drop(terminal);
 
@@ -1025,8 +1011,7 @@ fn native_escape_reaches_terminal_writer_in_primary_and_alternate_modes() {
         if alternate {
             engine.lock().unwrap().put_bytes(b"\x1b[?1049h");
         }
-        let test_bridge =
-            TerminalWidgetBridge::new(1, engine.clone(), Arc::new(AtomicBool::new(false)));
+        let (test_bridge, _handle) = remote_bridge_with_terminal(1, engine.clone());
         let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
         let mut runtime = mount(controller.clone(), 1000, 320);
         controller
@@ -1103,7 +1088,7 @@ fn unchanged_global_publications_do_not_rebuild_the_workspace() {
     runtime.request_focus(&controller.search_focus());
     runtime.update(Instant::now());
     let focused = runtime.input().focused();
-    let allocation = controller.latest_terminal_allocation();
+    let allocation = terminal_surface_rect(&runtime);
     let version = controller.store.state().version();
     let built = builds.get();
     let revision = controller.store.state().read().notices.revision;
@@ -1130,7 +1115,7 @@ fn unchanged_global_publications_do_not_rebuild_the_workspace() {
         "no-op publications must not dirty the root"
     );
     assert_eq!(runtime.input().focused(), focused);
-    assert_eq!(controller.latest_terminal_allocation(), allocation);
+    assert_eq!(terminal_surface_rect(&runtime), allocation);
     assert!(controller.drain_actions().is_empty());
 
     controller.publish_search_status("1 / 2");
@@ -1303,11 +1288,8 @@ fn shell_workflow_shortcuts_gate_on_alt_screen_and_confirmation_overlay() {
     alt_snap.active = true;
     let alt_terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
     alt_terminal.lock().unwrap().put_bytes(b"\x1b[?1049h");
-    let alt_bridge = TerminalWidgetBridge::new(
-        ExternalDrawId::new(1),
-        alt_terminal,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (alt_bridge, _alt_handle) =
+        remote_bridge_with_terminal(ExternalDrawId::new(1), alt_terminal);
     let alt_ui = WorkspaceUiController::new(vec![alt_snap], Some(alt_bridge), 1000.0);
     let mut alt_rt = mount(alt_ui.clone(), 1000, 320);
     for key in [Key::ArrowUp, Key::ArrowDown, Key::Character('O')] {

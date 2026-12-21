@@ -7,35 +7,53 @@ use super::*;
 #[allow(clippy::arc_with_non_send_sync)]
 fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
     use harbor_app::{
-        tab_manager::{TabManager, TerminalTabResources},
+        tab_manager::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
         terminal_view::TerminalWidgetBridge,
         workspace::WorkspaceUiController,
     };
-    use harbor_terminal::Terminal;
+    use harbor_terminal::{TerminalEvent, TerminalKey, TerminalKeyboardEvent};
     use harbor_widget::{
         input::event::{Key, KeyboardEvent, UiEvent},
         renderer::Viewport,
         runtime::Runtime,
+        scene::primitive::ExternalDrawId,
     };
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-    let pty = tempfile::NamedTempFile::new().unwrap();
-    let mut tabs = TabManager::new();
-    tabs.create_tab(|_, draw| {
-        let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
-            8,
-            40,
-            std::io::empty(),
-            pty.reopen().unwrap(),
-            || true,
-        )));
-        let bridge =
-            TerminalWidgetBridge::new(draw, terminal.clone(), Arc::new(AtomicBool::new(false)));
-        Ok(TerminalTabResources::new(terminal, bridge, "startup"))
-    })
-    .unwrap();
-    let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1000.0);
-    ui.publish_panes(&tabs);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let draw_id = ExternalDrawId::new(1);
+    let (bridge, _handle) = TerminalWidgetBridge::new_remote(
+        draw_id,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |ev| captured.lock().unwrap().push(ev)),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    let snapshot = TabSnapshot {
+        id: TabId(1),
+        group_id: None,
+        binding: PaneBinding {
+            workspace: TabId(1),
+            pane: PaneId(1),
+            session: SessionId(1),
+        },
+        title: "startup".into(),
+        working_directory: None,
+        shell_integration: None,
+        command_status: None,
+        progress: ProgressState::Hidden,
+        program_status: None,
+        needs_attention: false,
+        unread: false,
+        draw_id,
+        active: true,
+        pane_count: 1,
+        maximized: false,
+        broadcast_input: false,
+    };
+    let ui = WorkspaceUiController::new(vec![snapshot], Some(bridge), 1000.0);
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(1000, 500, 1.0));
     runtime.set_root(harbor_app_ui::workspace::tab_workspace(ui.clone(), false));
@@ -48,7 +66,23 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         Key::Character('x'),
         Default::default(),
     )));
-    assert_eq!(std::fs::read(pty.path()).unwrap(), b"x");
+    let captured = events.lock().unwrap();
+    assert!(
+        matches!(
+            captured.as_slice(),
+            [
+                TerminalEvent::Focus(harbor_terminal::TerminalFocusEvent::Gained),
+                TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                    key: TerminalKey::Character('x'),
+                    ..
+                })
+            ] | [TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                key: TerminalKey::Character('x'),
+                ..
+            })]
+        ),
+        "unexpected events: {captured:?}"
+    );
 }
 
 #[test]

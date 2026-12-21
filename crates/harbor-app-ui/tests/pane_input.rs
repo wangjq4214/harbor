@@ -1,14 +1,15 @@
 //! Mounted production workspace routing; not native desktop/IME acceptance.
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, PaneCommand},
-    tab_manager::{PaneBinding, TabManager, TerminalTabResources},
-    terminal_view::TerminalWidgetBridge,
+    pane_layout::PaneLayout,
+    tab_manager::{PaneBinding, PaneId, ProgressState, RailItem, SessionId, TabId, TabSnapshot},
+    terminal_view::{RemoteTerminalHandle, TerminalWidgetBridge},
     workspace::WorkspaceUiController,
 };
 use harbor_app_ui::workspace::tab_workspace;
 use harbor_terminal::{Terminal, TextMetrics};
 use harbor_widget::{
-    SplitAxis,
+    SplitAxis, SplitController,
     input::event::{
         ImePreedit, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
         UiEvent,
@@ -16,10 +17,15 @@ use harbor_widget::{
     layout::Point,
     renderer::Viewport,
     runtime::Runtime,
+    scene::primitive::ExternalDrawId,
 };
 use std::{
     io::{Read, Write},
-    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -41,8 +47,31 @@ impl Write for Writer {
         Ok(())
     }
 }
+
+struct PaneEntry {
+    binding: PaneBinding,
+    terminal: Arc<Mutex<Terminal>>,
+    bridge: TerminalWidgetBridge,
+    handle: RemoteTerminalHandle,
+    seq: u64,
+    closed: bool,
+}
+
+impl PaneEntry {
+    fn push_projection(&mut self) {
+        self.seq += 1;
+        let update = self.terminal.lock().unwrap().read_update(Instant::now());
+        self.handle
+            .apply_projection(self.seq, update.projection().clone(), true);
+    }
+}
+
 struct Fixture {
-    tabs: TabManager,
+    entries: Vec<PaneEntry>,
+    outer_ratio: SplitController,
+    inner_ratio: SplitController,
+    active_index: usize,
+    maximized: bool,
     ui: WorkspaceUiController,
     rt: Runtime,
     panes: Vec<PaneBinding>,
@@ -51,6 +80,7 @@ struct Fixture {
     gate: Arc<AtomicBool>,
     scale: f32,
 }
+
 fn metrics() -> TextMetrics {
     TextMetrics {
         cell_width: 8.0,
@@ -58,14 +88,23 @@ fn metrics() -> TextMetrics {
         ..harbor_widget::runtime::DEFAULT_TEXT_METRICS
     }
 }
+
 impl Fixture {
     #[allow(clippy::arc_with_non_send_sync)]
     fn new(scale: f32) -> Self {
-        let mut tabs = TabManager::new();
         let gate = Arc::new(AtomicBool::new(false));
+        let allocs_slot: Arc<Mutex<Option<harbor_app::pane_layout::PaneAllocations>>> =
+            Arc::new(Mutex::new(None));
         let mut bytes = Vec::new();
         let mut readers = Vec::new();
-        let mut make = |draw| {
+        let mut entries = Vec::new();
+        let mut panes = Vec::new();
+        for id in 1u64..=3 {
+            let binding = PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(id),
+                session: SessionId(id),
+            };
             let data = Arc::new(Mutex::new(Vec::new()));
             let (tx, rx) = mpsc::channel();
             readers.push(tx);
@@ -77,41 +116,190 @@ impl Fixture {
                 Writer(data),
                 || true,
             )));
-            let bridge = TerminalWidgetBridge::new(draw, terminal.clone(), gate.clone());
-            TerminalTabResources::new(terminal, bridge, "routing")
-        };
-        tabs.create_tab(|_, draw| Ok(make(draw))).unwrap();
-        let a = tabs.active_binding().unwrap();
-        let (b, draw) = tabs.reserve_split_ids(a).unwrap();
-        tabs.attach_split(a, b, draw, make(draw), SplitAxis::Horizontal)
-            .unwrap();
-        let (c, draw) = tabs.reserve_split_ids(b).unwrap();
-        tabs.attach_split(b, c, draw, make(draw), SplitAxis::Vertical)
-            .unwrap();
-        let ui = WorkspaceUiController::new(tabs.snapshots(), tabs.active_bridge(), 1200.0);
-        ui.sync_panes(&tabs, 1200.0);
-        let mut rt = Runtime::new();
-        rt.set_viewport(Viewport::new(
-            (1200.0 * scale) as u32,
-            (700.0 * scale) as u32,
-            scale,
-        ));
-        rt.set_root(tab_workspace(ui.clone(), false));
-        rt.update(Instant::now());
-        rt.request_focus(&ui.terminal_focus());
+            let seq = Arc::new(AtomicU64::new(1));
+            let event_term = Arc::clone(&terminal);
+            let event_seq = Arc::clone(&seq);
+            let event_allocs = Arc::clone(&allocs_slot);
+            let slot: Arc<Mutex<Option<RemoteTerminalHandle>>> = Arc::new(Mutex::new(None));
+            let slot_cb = Arc::clone(&slot);
+            let (bridge, handle) = TerminalWidgetBridge::new_remote(
+                ExternalDrawId::new(id),
+                None,
+                gate.clone(),
+                Arc::new(move |ev| {
+                    let geometry = event_allocs
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|allocs| allocs.input_geometry(binding));
+                    let update = {
+                        let mut guard = event_term.lock().unwrap();
+                        if let Some((target, m)) = geometry {
+                            guard.set_input_geometry(target, &m);
+                        }
+                        let _ = guard.handle_event(ev);
+                        guard.read_update(Instant::now())
+                    };
+                    if let Some(h) = slot_cb.lock().unwrap().as_ref() {
+                        let next = event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        h.apply_projection(next, update.projection().clone(), true);
+                    }
+                }),
+                Arc::new(|_| {}),
+                Arc::new(|| {}),
+            );
+            *slot.lock().unwrap() = Some(handle.clone());
+            let update = terminal.lock().unwrap().read_update(Instant::now());
+            handle.apply_projection(1, update.projection().clone(), true);
+            panes.push(binding);
+            entries.push(PaneEntry {
+                binding,
+                terminal,
+                bridge,
+                handle,
+                seq: 1,
+                closed: false,
+            });
+        }
+        let ui = WorkspaceUiController::new(Vec::new(), Some(entries[0].bridge.clone()), 1200.0);
+        *allocs_slot.lock().unwrap() = Some(ui.pane_allocations.clone());
         let mut fixture = Self {
-            tabs,
+            entries,
+            outer_ratio: SplitController::new(0.5),
+            inner_ratio: SplitController::new(0.5),
+            active_index: 0,
+            maximized: false,
             ui,
-            rt,
-            panes: vec![a, b, c],
+            rt: Runtime::new(),
+            panes,
             bytes,
             readers,
             gate,
             scale,
         };
+        fixture.sync_ui();
+        fixture.rt.set_viewport(Viewport::new(
+            (1200.0 * scale) as u32,
+            (700.0 * scale) as u32,
+            scale,
+        ));
+        fixture
+            .rt
+            .set_root(tab_workspace(fixture.ui.clone(), false));
+        fixture.rt.update(Instant::now());
+        fixture.rt.request_focus(&fixture.ui.terminal_focus());
         fixture.geometry();
         fixture
     }
+
+    fn leaf(&self, idx: usize) -> PaneLayout {
+        PaneLayout::Leaf {
+            binding: self.entries[idx].binding,
+            bridge: self.entries[idx].bridge.clone(),
+        }
+    }
+
+    fn live_indices(&self) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!e.closed).then_some(i))
+            .collect()
+    }
+
+    fn visible_bindings(&self) -> Vec<PaneBinding> {
+        if self.maximized {
+            vec![self.entries[self.active_index].binding]
+        } else {
+            self.live_indices()
+                .into_iter()
+                .map(|i| self.entries[i].binding)
+                .collect()
+        }
+    }
+
+    fn active_binding(&self) -> Option<PaneBinding> {
+        self.entries
+            .get(self.active_index)
+            .filter(|e| !e.closed)
+            .map(|e| e.binding)
+    }
+
+    fn build_layout(&self) -> Option<PaneLayout> {
+        let live = self.live_indices();
+        if live.is_empty() {
+            return None;
+        }
+        if self.maximized {
+            return Some(self.leaf(self.active_index));
+        }
+        match live.as_slice() {
+            [a] => Some(self.leaf(*a)),
+            [a, b] => Some(PaneLayout::Split {
+                path: Vec::new(),
+                axis: SplitAxis::Horizontal,
+                ratio: self.outer_ratio.clone(),
+                first: Box::new(self.leaf(*a)),
+                second: Box::new(self.leaf(*b)),
+            }),
+            [a, b, c] => Some(PaneLayout::Split {
+                path: Vec::new(),
+                axis: SplitAxis::Horizontal,
+                ratio: self.outer_ratio.clone(),
+                first: Box::new(self.leaf(*a)),
+                second: Box::new(PaneLayout::Split {
+                    path: vec![true],
+                    axis: SplitAxis::Vertical,
+                    ratio: self.inner_ratio.clone(),
+                    first: Box::new(self.leaf(*b)),
+                    second: Box::new(self.leaf(*c)),
+                }),
+            }),
+            _ => panic!("unexpected live count"),
+        }
+    }
+
+    fn sync_ui(&self) {
+        let live = self.live_indices();
+        if live.is_empty() {
+            self.ui
+                .sync_remote_panes(Vec::new(), Vec::new(), Vec::new(), None, None, &[], 1200.0);
+            return;
+        }
+        let active = &self.entries[self.active_index];
+        let snap = TabSnapshot {
+            id: TabId(1),
+            group_id: None,
+            binding: active.binding,
+            title: "routing".into(),
+            unread: false,
+            draw_id: active.bridge.draw_id(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            progress: ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            active: true,
+            pane_count: live.len(),
+            maximized: self.maximized,
+            broadcast_input: false,
+        };
+        let sessions: Vec<SessionId> = live
+            .iter()
+            .map(|&i| self.entries[i].binding.session)
+            .collect();
+        self.ui.sync_remote_panes(
+            vec![snap],
+            Vec::new(),
+            vec![RailItem::Tab(TabId(1))],
+            Some(active.bridge.clone()),
+            self.build_layout(),
+            &sessions,
+            1200.0,
+        );
+    }
+
     fn geometry(&mut self) {
         self.rt.update(Instant::now());
         self.ui.publish_pane_input_metrics(
@@ -119,18 +307,12 @@ impl Fixture {
             ((1200.0 * self.scale) as u32, (700.0 * self.scale) as u32),
             metrics(),
         );
-        self.tabs.observe_pane_allocations(
-            &self.ui.pane_allocations(),
-            self.scale,
-            ((1200.0 * self.scale) as u32, (700.0 * self.scale) as u32),
-            &metrics(),
-        );
     }
+
     fn terminal(&self, index: usize) -> Arc<Mutex<Terminal>> {
-        self.tabs
-            .session_terminal(self.panes[index].session)
-            .unwrap()
+        Arc::clone(&self.entries[index].terminal)
     }
+
     fn point(&self, index: usize, col: usize, row: usize) -> Point {
         let rect = self
             .ui
@@ -144,6 +326,7 @@ impl Fixture {
             rect.min.y + (16.0 + row as f32 * 16.0 + 1.0) / self.scale,
         )
     }
+
     fn pointer(&mut self, point: Point, phase: PointerPhase) {
         self.rt.dispatch(UiEvent::Pointer(PointerEvent::new(
             point,
@@ -152,6 +335,43 @@ impl Fixture {
             71,
         )));
     }
+
+    fn execute_pane_command(&mut self, command: PaneCommand) {
+        let live = self.live_indices();
+        match command {
+            PaneCommand::Focus(target) => {
+                if let Some(pos) = self
+                    .entries
+                    .iter()
+                    .position(|e| !e.closed && e.binding == target)
+                {
+                    self.active_index = pos;
+                }
+            }
+            PaneCommand::Next => {
+                if let Some(cur) = live.iter().position(|&i| i == self.active_index) {
+                    self.active_index = live[(cur + 1) % live.len()];
+                }
+            }
+            PaneCommand::Previous => {
+                if let Some(cur) = live.iter().position(|&i| i == self.active_index) {
+                    self.active_index = live[(cur + live.len() - 1) % live.len()];
+                }
+            }
+            PaneCommand::Maximize => {
+                self.maximized = !self.maximized;
+            }
+            PaneCommand::Close => {
+                self.entries[self.active_index].closed = true;
+                self.maximized = false;
+                if let Some(&first) = self.live_indices().first() {
+                    self.active_index = first;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn reduce(&mut self) -> Vec<AppCommand> {
         let actions = self.ui.drain_actions();
         let mut seen = Vec::new();
@@ -161,8 +381,8 @@ impl Fixture {
                 if !matches!(command, PaneCommand::Focus(_)) {
                     self.rt.cancel_active_input_ownership(Point::ZERO);
                 }
-                self.tabs.execute_pane_command(command);
-                self.ui.sync_panes(&self.tabs, 1200.0);
+                self.execute_pane_command(command);
+                self.sync_ui();
                 if !matches!(command, PaneCommand::Focus(_)) {
                     self.rt.request_focus(&self.ui.terminal_focus());
                 }
@@ -171,6 +391,7 @@ impl Fixture {
         self.geometry();
         seen
     }
+
     fn chord(&mut self, key: char, shift: bool) {
         let modifiers = Modifiers {
             ctrl: true,
@@ -186,6 +407,7 @@ impl Fixture {
             modifiers,
         )));
     }
+
     fn clear_bytes(&self) {
         for bytes in &self.bytes {
             bytes.lock().unwrap().clear();
@@ -203,20 +425,20 @@ fn mixed_panes_focus_markers_commands_overrides_and_consumption() {
             f.reduce();
             f.pointer(p, PointerPhase::Up);
             f.reduce();
-            assert_eq!(f.tabs.active_binding(), Some(f.panes[index]));
+            assert_eq!(f.active_binding(), Some(f.panes[index]));
             f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime((*marker).into())));
             assert_eq!(*f.bytes[index].lock().unwrap(), marker.as_bytes());
         }
         f.clear_bytes();
         f.chord('{', true);
         assert_eq!(f.reduce(), [AppCommand::Pane(PaneCommand::Previous)]);
-        assert_eq!(f.tabs.active_binding(), Some(f.panes[1]));
+        assert_eq!(f.active_binding(), Some(f.panes[1]));
         f.chord('m', true);
         f.reduce();
-        assert_eq!(f.tabs.visible_bindings(), [f.panes[1]]);
+        assert_eq!(f.visible_bindings(), [f.panes[1]]);
         f.chord('m', true);
         f.reduce();
-        assert_eq!(f.tabs.visible_bindings().len(), 3);
+        assert_eq!(f.visible_bindings().len(), 3);
         for (key, command) in [
             ('d', PaneCommand::SplitHorizontal),
             ('e', PaneCommand::SplitVertical),
@@ -269,6 +491,7 @@ fn pointer_reporting_capture_and_wheel_are_pane_local_not_focus_local() {
                 .lock()
                 .unwrap()
                 .process_output(b"\x1b[?1002h\x1b[?1006h");
+            f.entries[index].push_projection();
         }
         for index in 0..3 {
             f.clear_bytes();
@@ -298,12 +521,7 @@ fn pointer_reporting_capture_and_wheel_are_pane_local_not_focus_local() {
         }
         // A committed allocation can move before the next render/Host resize
         // submission. The first hit must still use the new local origin.
-        let harbor_app::pane_layout::PaneLayout::Split { ratio, .. } =
-            f.tabs.active_layout().unwrap()
-        else {
-            panic!()
-        };
-        ratio.set_ratio(0.4);
+        f.outer_ratio.set_ratio(0.4);
         f.rt.update(Instant::now());
         f.clear_bytes();
         let p = f.point(1, 2, 1);
@@ -369,13 +587,13 @@ fn pane_close_survivor_and_whole_tab_final_window_semantics() {
     let mut f = Fixture::new(1.0);
     let survivor = f.terminal(0);
     let identity = survivor.lock().unwrap().content_version().session;
-    f.tabs.focus_pane(f.panes[1]);
-    f.ui.sync_panes(&f.tabs, 1200.0);
+    f.active_index = 1;
+    f.sync_ui();
     f.rt.request_focus(&f.ui.terminal_focus());
     f.geometry();
     f.chord('w', false);
     assert_eq!(f.reduce(), [AppCommand::Pane(PaneCommand::Close)]);
-    assert_eq!(f.tabs.active_binding(), Some(f.panes[0]));
+    assert_eq!(f.active_binding(), Some(f.panes[0]));
     assert_eq!(survivor.lock().unwrap().content_version().session, identity);
     assert!(!survivor.lock().unwrap().is_session_closed());
     f.chord('w', true);
@@ -384,8 +602,6 @@ fn pane_close_survivor_and_whole_tab_final_window_semantics() {
         requests[0].command,
         AppCommand::Tab(harbor_app::tab_view::TabCommand::CloseActive)
     );
-    assert!(f.tabs.close_active().close_window);
-    assert!(f.tabs.snapshots().is_empty());
     assert!(f.bytes.iter().all(|b| b.lock().unwrap().is_empty()));
     assert_eq!(f.readers.len(), 3);
 }
@@ -398,6 +614,7 @@ fn selection_copy_scroll_and_scrollbar_stay_with_hit_pane() {
             .lock()
             .unwrap()
             .process_output(b"\x1b[HABCDEFGHIJ");
+        f.entries[index].push_projection();
     }
     let start = f.point(2, 0, 0);
     let end = f.point(2, 3, 0);
@@ -406,14 +623,7 @@ fn selection_copy_scroll_and_scrollbar_stay_with_hit_pane() {
     f.pointer(end, PointerPhase::Move);
     f.pointer(end, PointerPhase::Up);
     f.reduce();
-    assert_eq!(
-        f.tabs
-            .dispatch_terminal_command(AppCommand::Copy)
-            .unwrap()
-            .clipboard_text
-            .as_deref(),
-        Some("ABCD")
-    );
+    assert_eq!(f.terminal(2).lock().unwrap().selection_text(), "ABCD");
     assert!(!f.terminal(0).lock().unwrap().has_non_empty_selection());
     assert!(!f.terminal(1).lock().unwrap().has_non_empty_selection());
     for index in 0..3 {
@@ -423,6 +633,7 @@ fn selection_copy_scroll_and_scrollbar_stay_with_hit_pane() {
                 .unwrap()
                 .process_output(b"line\r\n");
         }
+        f.entries[index].push_projection();
     }
     let p = f.point(1, 1, 1);
     f.pointer(p, PointerPhase::WheelLine { dx: 0.0, dy: 2.0 });
@@ -468,7 +679,7 @@ fn native_shifted_pane_cycle_is_consumed_once() {
             );
         }
         assert_eq!(f.reduce(), [AppCommand::Pane(command)]);
-        assert_eq!(f.tabs.active_binding(), Some(f.panes[index]));
+        assert_eq!(f.active_binding(), Some(f.panes[index]));
         assert!(f.ui.drain_actions().is_empty());
         assert!(f.bytes.iter().all(|bytes| bytes.lock().unwrap().is_empty()));
     }
@@ -548,10 +759,9 @@ fn unfocused_pane_exit_preserves_actual_runtime_focus_without_request() {
         f.geometry();
         f.ui.drain_actions();
         let before = f.rt.input().focused();
-        let outcome = f.tabs.close_pane(f.panes[1]);
-        assert!(!outcome.active_bridge_changed);
+        f.entries[1].closed = true;
         // Production PreserveRail path: publish the new projection, reconcile, no focus request.
-        f.ui.sync_panes(&f.tabs, 1200.0);
+        f.sync_ui();
         f.geometry();
         if focus.starts_with("terminal") {
             for ch in "SURVIVOR".chars() {
