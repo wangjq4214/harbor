@@ -401,3 +401,79 @@ fn kitty_keyboard_stack_is_bounded_and_ignores_malformed_csi_params() {
     assert_eq!(screen.kitty_keyboard_stack_len(), cap);
     assert_eq!(screen.kitty_keyboard_raw_flags(), expected_top as u8);
 }
+
+#[test]
+fn win32_input_mode_is_session_owned_queryable_and_reset_only_on_ris() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    assert!(!screen.input_modes().win32_input_mode);
+    parser.put_bytes(&mut screen, b"\x1b[?9001$p");
+    assert_eq!(screen.drain_replies(), b"\x1b[?9001;2$y");
+
+    parser.put_bytes(&mut screen, b"\x1b[?9001h\x1b[?9001$p");
+    assert!(screen.input_modes().win32_input_mode);
+    assert_eq!(screen.drain_replies(), b"\x1b[?9001;1$y");
+
+    // Preserved across alternate-screen enter/exit and DECSTR (soft reset).
+    screen.enter_alt(true);
+    assert!(screen.is_alt());
+    assert!(screen.input_modes().win32_input_mode);
+    parser.put_bytes(&mut screen, b"\x1b[!p");
+    assert!(screen.input_modes().win32_input_mode);
+    screen.exit_alt();
+    assert!(!screen.is_alt());
+    assert!(screen.input_modes().win32_input_mode);
+
+    // Explicitly disabled via ?9001l.
+    parser.put_bytes(&mut screen, b"\x1b[?9001l");
+    assert!(!screen.input_modes().win32_input_mode);
+
+    // Reset by RIS (ESC c).
+    parser.put_bytes(&mut screen, b"\x1b[?9001h\x1bc");
+    assert!(!screen.input_modes().win32_input_mode);
+}
+
+#[test]
+fn modify_other_keys_is_buffer_local_queryable_and_resets_on_decstr_and_ris() {
+    let mut screen = Screen::new(4, 16);
+    let mut parser = TerminalParser::default();
+
+    assert_eq!(screen.modify_other_keys(), 0);
+    parser.put_bytes(&mut screen, b"\x1b[?4m");
+    assert_eq!(screen.drain_replies(), b"\x1b[>4;0m");
+
+    parser.put_bytes(&mut screen, b"\x1b[>4;2m\x1b[?4m");
+    assert_eq!(screen.modify_other_keys(), 2);
+    assert_eq!(screen.input_modes().modify_other_keys, 2);
+    assert_eq!(screen.drain_replies(), b"\x1b[>4;2m");
+
+    // Out-of-range levels and unrelated resources are ignored.
+    parser.put_bytes(&mut screen, b"\x1b[>4;3m\x1b[>4;99m\x1b[>1;2m\x1b[>4:2m");
+    assert_eq!(screen.modify_other_keys(), 2);
+
+    // Buffer-local isolation across alt-screen swap.
+    screen.enter_alt(true);
+    assert!(screen.is_alt());
+    assert_eq!(screen.modify_other_keys(), 0);
+    parser.put_bytes(&mut screen, b"\x1b[>4;1m\x1b[?4m");
+    assert_eq!(screen.modify_other_keys(), 1);
+    assert_eq!(screen.drain_replies(), b"\x1b[>4;1m");
+
+    // DECSTR resets active buffer's modifyOtherKeys.
+    parser.put_bytes(&mut screen, b"\x1b[!p");
+    assert_eq!(screen.modify_other_keys(), 0);
+
+    // Exiting alt-screen restores primary's level.
+    screen.exit_alt();
+    assert!(!screen.is_alt());
+    assert_eq!(screen.modify_other_keys(), 2);
+
+    // Omitted level (`CSI > 4 m`) resets to 0.
+    parser.put_bytes(&mut screen, b"\x1b[>4m");
+    assert_eq!(screen.modify_other_keys(), 0);
+
+    // RIS clears modifyOtherKeys.
+    parser.put_bytes(&mut screen, b"\x1b[>4;2m\x1bc");
+    assert_eq!(screen.modify_other_keys(), 0);
+}

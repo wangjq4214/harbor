@@ -46,8 +46,12 @@ SGR supports basic/bright/256/RGB colors, intensity, italic, inverse, conceal, s
 | Private `?1004` | Edge-triggered focus reports `CSI I/O`; enabling alone or repeated focus observations emit nothing. |
 | Private `?2004` | Bracketed paste framing around actual paste input. |
 | Private `?2026` | Nested synchronized-output suppression of ordinary presentation, not suppression of parsing. Recovery presentation is host-owned. |
+| Private `?9001` | Session-owned ConPTY `win32-input-mode` (`CSI Vk ; Sc ; Uc ; Kd ; Cs ; 1 _`, including key-up events and `ENHANCED_KEY` / lock bits). Preserved across alternate-screen swaps and `DECSTR`; cleared on `RIS`. Applies only when neither Kitty keyboard flags nor `modifyOtherKeys` are active. |
 | `CSI Ps SP q` | Cursor shape/blink selection (DECSCUSR). |
+| `CSI > 4 ; Ps m`, `CSI > 4 m`, `CSI ? 4 m` | Buffer-local xterm `modifyOtherKeys` (`0` off, `1` special keys, `2` all modified keys excluding plain shifted text; `CSI > 4 m` resets to `0`). `CSI ? 4 m` replies `CSI > 4 ; <n> m`. Cleared on `DECSTR` / `RIS`. |
 | `CSI > Ps u`, `CSI < Ps u`, `CSI = Ps;mode u`, `CSI ? u` | Kitty keyboard protocol Flags `1 \| 2 \| 4 \| 8 \| 16` (disambiguate, report event types, report alternate keys, report all keys, report associated text). Buffer-local bounded stack (capacity 64 per primary/alternate buffer; reset on `RIS` / `DECSTR`). Transport-gated: verified on Native Windows VT Input (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and direct WSL only; Classic Console Input, `tmux`, and unverified SSH paths are not supported. |
+
+Keyboard input encoding precedence is `Kitty keyboard > modifyOtherKeys > win32-input-mode (?9001) > legacy`.
 
 Modes are set/reset by `h/l`; unsupported mode queries report unknown. `?9` press-only X10 tracking is not implemented; legacy `CSI M` **encoding** under supported tracking is a different capability. Legacy coordinates above 223 and UTF-8 coordinates above 2015 are suppressed, not wrapped.
 
@@ -63,6 +67,7 @@ Modes are set/reset by `h/l`; unsupported mode queries report unknown. `?9` pres
 | `DCS $ q Pt ST` | DECRQSS for implemented SGR, scroll/margin, cursor-style and protection status strings; not arbitrary terminal state. |
 | `DCS + q hex-names ST` | XTGETTCAP registry: `TN=xterm-256color`, `RGB=8/8/8`, numeric `Co/colors=256`, numeric `U8=1`, and lowercase `u8` and `Su` name-only booleans. Unknown/malformed names are skipped; no match/overflow produces the defined failure frame. |
 | `CSI ? u` | Kitty keyboard active flags query for the current buffer: `CSI ? <flags> u` (`flags` in `0..=31`). |
+| `CSI ? 4 m` | xterm `modifyOtherKeys` query (`XTQMODKEYS`) for the current buffer: `CSI > 4 ; <level> m` (`level` in `0..=2`). |
 
 Tertiary DA (`CSI = c`) and XTVERSION (`CSI > q` / `CSI > 0 q`) intentionally produce no reply; no Kitty/Ghostty terminal identity or version is claimed despite Kitty keyboard protocol support. Numeric XTGETTCAP values are decimal text before hex encoding (`Co=256` → `436F=323536`, `U8=1` → `5538=31`), not name-only booleans. Uppercase `U8` controls Unicode-versus-ACS line drawing in UTF-8 locales; legacy lowercase `u8` remains distinct and has a known ncurses naming collision. Multiple-name handling differs from xterm's stop-at-first-unknown behavior. This is not a complete terminfo database.
 
@@ -121,4 +126,4 @@ receive: ESC P 1 + r 544E=787465726D2D323536636F6C6F72 ESC \
 
 ## Unsupported features
 
-Kitty graphics non-direct transfers (`t=f`, `t=t`, `t=s`), animation frames, relative/Unicode placeholders, Sixel rendering, iTerm-style OSC 1337 file/image transfer, OSC 52 reads, tmux DCS passthrough wrappers, modifyOtherKeys and broad window-manipulation controls are not supported contracts here. Both Kitty keyboard and static Kitty graphics support are transport-gated to Native Windows VT Input (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and direct WSL; Classic Console Input (`!ENABLE_VIRTUAL_TERMINAL_INPUT`), `tmux`, and unverified SSH paths are excluded. Well-framed payload discard is not a positive capability reply. Complex script shaping and font ligatures remain outside the current text contract. Do not advertise a Kitty/Ghostty identity because Kitty keyboard/graphics or another modern extension works.
+Kitty graphics non-direct transfers (`t=f`, `t=t`, `t=s`), animation frames, relative/Unicode placeholders, Sixel rendering, iTerm-style OSC 1337 file/image transfer, OSC 52 reads, tmux DCS passthrough wrappers, and broad window-manipulation controls are not supported contracts here. Both Kitty keyboard and static Kitty graphics support are transport-gated to Native Windows VT Input (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and direct WSL; Classic Console Input (`!ENABLE_VIRTUAL_TERMINAL_INPUT`), `tmux`, and unverified SSH paths are excluded. Well-framed payload discard is not a positive capability reply. Complex script shaping and font ligatures remain outside the current text contract. Do not advertise a Kitty/Ghostty identity because Kitty keyboard/graphics or another modern extension works.

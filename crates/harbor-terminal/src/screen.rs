@@ -115,6 +115,8 @@ pub struct Screen {
     pub(crate) replies: Vec<u8>,
     /// Session-owned `?1004` mode and latest observed native-window focus.
     pub(in crate::screen) focus_reporting: FocusReporting,
+    /// Session-owned `?9001` ConPTY `win32-input-mode`; preserved across alt-screen swap.
+    pub(in crate::screen) win32_input_mode: bool,
     /// Session-owned `?2026` nesting; preserved across alt-screen swap.
     pub(in crate::screen) synchronized_output: Revisioned<SynchronizedOutput>,
     /// Startup and active OSC default and indexed colors, owned by the terminal session.
@@ -157,6 +159,7 @@ impl Screen {
             parked_alt: None,
             replies: Vec::new(),
             focus_reporting: FocusReporting::default(),
+            win32_input_mode: false,
             synchronized_output: SynchronizedOutput::default().into(),
             default_colors: DefaultColors::new(palette).into(),
             image_store: ImageStore::default().into(),
@@ -370,7 +373,9 @@ impl Screen {
     }
 
     pub fn input_modes(&self) -> InputModes {
-        self.active.cursor.input_modes()
+        let mut modes = self.active.cursor.input_modes();
+        modes.win32_input_mode = self.win32_input_mode;
+        modes
     }
 
     pub fn margin_mode(&self) -> bool {
@@ -1298,6 +1303,7 @@ impl Screen {
             .push(AnchorMutation::InvalidateAll);
         self.active.review_anchor = None;
         self.focus_reporting.reset_for_ris();
+        self.win32_input_mode = false;
         self.alt_request = None;
         self.saved_primary = None;
         self.deferred_primary_resize.clear();
