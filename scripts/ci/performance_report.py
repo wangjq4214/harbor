@@ -15,7 +15,7 @@ import sys
 
 
 PREFIX = "HARBOR_PERF "
-SCHEMA = 2
+SCHEMA = 3
 ROUNDS = 4
 # IDs, descriptions and units are trusted presentation data, not benchmark stdout.
 CORE = {
@@ -29,6 +29,10 @@ CORE = {
     **{f"resize_{kind}_{cols}": f"Primary resize {kind} / 160 → {cols} cols"
        for kind in ("ascii", "unicode") for cols in (80, 200)},
     "resize_alternate": "Alternate resize / 24×160 → 40×80",
+    "resize_ascii_16000_80": "Primary resize ascii / 16000 history / 160 → 80 cols",
+    "search_literal_hit_4000": "Literal search (hit) / 4000 history",
+    "search_literal_miss_4000": "Literal search (miss) / 4000 history",
+    "multipane_ingest_4": "4-pane interleaved ingest + update / 250 rounds",
 }
 PREPARE = {
     **{f"prepare_{fixture}_{mode}": f"WARP text prepare / {fixture} / {mode}"
@@ -44,6 +48,7 @@ MEMORY = {
     "cell_size_bytes": "`size_of::<Cell>()`",
     "grid_4024x80_bytes": "4024×80 cell array",
     "grid_16024x160_bytes": "16024×160 cell array",
+    "grid_4pane_4024x80_bytes": "4× 4024×80 pane cell arrays",
 }
 ERRORS = {"build failed", "measurement failed", "invalid measurement", "not measured"}
 
@@ -244,7 +249,7 @@ def render_report(report):
         "Core update samples are batch averages, **not input/frame tail latency**.",
         "Hosted-runner noise is not calibrated: small changes are observations, not confirmed regressions.",
         "",
-        "Grid: 24×80 (plus 50×200 wide-grid ingest and scroll workloads); resize source 24×160 with up to 4000 history rows / 4 MiB. "
+        "Grid: 24×80 (plus 50×200 wide-grid ingest and scroll workloads); resize source 24×160 with up to 4000 history rows / 4 MiB (plus 16000-row ADR 0075 ceiling resize); literal search and 4-pane interleaved ingest over 4000 history rows. "
         "Text prepare: DX12 WARP, Consolas 16px, scale 1; GPU completion excluded from timer.",
         "**Not measured:** native input/output-to-present, ConPTY resize latency, physical GPU "
         "performance, process/GPU residency, idle power or native window lifecycle.",

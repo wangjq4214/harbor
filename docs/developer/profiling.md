@@ -4,6 +4,11 @@ Use comparable captures to identify a bottleneck, change one ownership path, the
 
 For bounded history calibration (#166), see [ADR 0075](../../.grimoire/adr/0075-calibrated-history-and-text-unit-limits.md). Capacity/per-unit values and microbenchmark bounds were adopted; protection and configurable history are implemented. Standard gates and limited Windows smoke passed, but full native thresholds/matrix were not established and were waived by the owner. Raw issue-specific evidence was removed rather than merged. The [history calibration protocol](history-calibration.md) remains available for optional future measurement.
 
+## Current-tree baselines and local GPU gates
+
+- **#249 baseline (`SCHEMA = 3`, 2026-12-21, commit `64c63ad`, Windows 11 `26300`, i5-13600KF, RX 7900 XT / WARP):** `pr_performance` added `resize_ascii_16000_80` (median `219.034 ms`), bounded literal search hit/miss over 4,000 rows (`27.624 ms` / `23.622 ms`), `multipane_ingest_4` (`4.932 ms` for 250 interleaved rounds), and `grid_4pane_4024x80_bytes` (`39.30 MiB`). Live 4-pane `harbor-server` (80,000 colored rows) moved `PrivateBytes` from `7.84 MiB` idle to `37.31 MiB` (`+29.47 MiB`, `0.00 MiB` post-burst drift). Full local record: `docs/verification/0249-performance-and-memory-baseline.md` (gitignored).
+- **#248 liquid-glass GPU gate:** Run `pwsh -NoProfile -File scripts/profiling/bench_liquid_glass.ps1 -Adapter both` to compare opaque/Acrylic-equivalent chrome, floating overlays, and simulated persistent whole-chrome `BackdropFilter` passes on local DX12 hardware and WARP. See [ADR 0129](../../.grimoire/adr/0129-whole-chrome-liquid-glass-gate-and-degradation-policy.md) (No-Go on whole-chrome `BackdropFilter`); full local record: `docs/verification/0248-whole-chrome-liquid-glass-gate.md` (gitignored). This benchmark is intentionally local-only and excluded from CI PR auto-comments.
+
 ## Prepare a comparison
 
 Record the commit and dirty-tree changes, build profile/features, machine/OS, GPU/backend, fonts, DPI, viewport/grid, session/window counts, configuration, exact workload and dwell time. Use identical settings before and after. Separate cold startup from warmed-cache runs and repeat runs to expose variability.
