@@ -9,7 +9,8 @@ use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::GroupEditorSubmission;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    ScrollActionDto, SearchStepDto, SessionIdDto, SplitBranchDto, TabActionDto, TabIdDto,
+    ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionIdDto, SplitBranchDto,
+    TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -306,6 +307,8 @@ impl RemoteSessionCoordinator {
                     self.ipc.send(&ClientMessage::SearchQuery {
                         session_id: sid,
                         query: None,
+                        options: SearchOptionsDto::default(),
+                        scope: SearchScopeDto::default(),
                         step: None,
                     });
                 }
@@ -319,6 +322,8 @@ impl RemoteSessionCoordinator {
                     self.ipc.send(&ClientMessage::SearchQuery {
                         session_id: sid,
                         query: Some(query),
+                        options: SearchOptionsDto::default(),
+                        scope: SearchScopeDto::default(),
                         step: None,
                     });
                 }
@@ -336,6 +341,8 @@ impl RemoteSessionCoordinator {
                     self.ipc.send(&ClientMessage::SearchQuery {
                         session_id: sid,
                         query: Some(query),
+                        options: SearchOptionsDto::default(),
+                        scope: SearchScopeDto::default(),
                         step: Some(step),
                     });
                 }

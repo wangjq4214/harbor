@@ -1041,10 +1041,34 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
         session.unread = true;
         session.terminal.put_bytes(b"\x1b[?1049hALT");
     }
-    let search = ws.search_query(sid, Some("ALT"), None);
+    let outcome = ws.search_query(
+        sid,
+        Some("ALT"),
+        harbor_ipc::protocol::SearchOptionsDto::default(),
+        harbor_ipc::protocol::SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    assert!(matches!(
+        outcome.messages.as_slice(),
+        [ServerMessage::SearchMatches {
+            status: harbor_ipc::protocol::SearchStatusDto::Searching,
+            ..
+        }]
+    ));
+    let mut search = outcome.messages.into_iter().last().unwrap();
+    while ws.has_pending_search() {
+        if let Some(msg) = ws.advance_search().into_iter().last() {
+            search = msg;
+        }
+    }
     assert!(matches!(
         search,
-        ServerMessage::SearchMatches { total: 1, .. }
+        ServerMessage::SearchMatches {
+            status: harbor_ipc::protocol::SearchStatusDto::Complete,
+            total: 1,
+            ..
+        }
     ));
 
     let (update, _images, topology_changed, effects) = ws.reset_terminal(sid, now);
@@ -1918,4 +1942,343 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
 
     // No remaining attention panes -> no-op.
     assert!(!ws.next_attention_pane());
+}
+
+fn test_workspace() -> ServerWorkspace {
+    ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    )
+}
+
+fn drain_search(ws: &mut ServerWorkspace) -> ServerMessage {
+    let mut last = None;
+    for _ in 0..5000 {
+        if !ws.has_pending_search() {
+            break;
+        }
+        if let Some(msg) = ws.advance_search().into_iter().last() {
+            last = Some(msg);
+        }
+    }
+    assert!(
+        !ws.has_pending_search(),
+        "cooperative search did not finish"
+    );
+    last.expect("expected search completion message")
+}
+
+#[test]
+fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_groups() {
+    use harbor_ipc::protocol::{SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto};
+    let now = Instant::now();
+    let mut ws = test_workspace();
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let s1b = ws.alloc_session_id();
+    let p1b = ws.alloc_pane_id();
+    ws.sessions.insert(
+        s1b,
+        ServerSession {
+            id: s1b,
+            terminal: Terminal::new_headless(4, 24),
+            title: "s1b".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_ipc::protocol::ProgressStateDto::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 4, cols: 24 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    ws.tabs
+        .iter_mut()
+        .find(|t| t.id == tab1)
+        .unwrap()
+        .split_focused(p1b, s1b, SplitAxisDto::Vertical);
+
+    let gid = ws.alloc_group_id();
+    ws.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Collapsed".to_owned(),
+        default_directory: None,
+        collapsed: true,
+        persistent: false,
+    });
+    ws.rail_order.push(RailItemDto::Group(gid));
+    let (tab2, s2) = add_headless_tab(&mut ws, Some(gid));
+    ws.normalize_tab_order();
+    ws.active_tab = Some(tab1);
+    ws.tabs
+        .iter_mut()
+        .find(|t| t.id == tab1)
+        .unwrap()
+        .focused_pane = ws.tabs.iter().find(|t| t.id == tab1).unwrap().panes[0].id;
+
+    // Seed matches in all three panes; s2 has scrollback so navigation must scroll up.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_str("alpha one\r\n");
+    ws.sessions
+        .get_mut(&s1b)
+        .unwrap()
+        .terminal
+        .put_str("ALPHA two\r\n");
+    {
+        let term = &mut ws.sessions.get_mut(&s2).unwrap().terminal;
+        term.put_str("Alpha three\r\n");
+        for i in 0..12 {
+            term.put_str(&format!("filler {i}\r\n"));
+        }
+    }
+
+    let ci = SearchOptionsDto {
+        case_sensitive: false,
+        regex: false,
+    };
+
+    // CurrentPane sees only s1 (1 match).
+    let start = ws.search_query(
+        s1,
+        Some("alpha"),
+        ci,
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    assert!(matches!(
+        start.messages.as_slice(),
+        [ServerMessage::SearchMatches {
+            status: SearchStatusDto::Searching,
+            ..
+        }]
+    ));
+    let done = drain_search(&mut ws);
+    assert!(matches!(
+        done,
+        ServerMessage::SearchMatches {
+            status: SearchStatusDto::Complete,
+            total: 1,
+            active_session_id: Some(sid),
+            active_index: Some(0),
+            ..
+        } if sid == s1
+    ));
+
+    // CurrentTab sees s1 then s1b (2 matches).
+    let _ = ws.search_query(s1, Some("alpha"), ci, SearchScopeDto::CurrentTab, None, now);
+    let done = drain_search(&mut ws);
+    assert!(matches!(
+        done,
+        ServerMessage::SearchMatches {
+            status: SearchStatusDto::Complete,
+            total: 2,
+            ..
+        }
+    ));
+
+    // AllTabs sees s1 -> s1b -> s2 (3 matches), wraps, switches focus, scrolls, and expands gid.
+    let _ = ws.search_query(s1, Some("alpha"), ci, SearchScopeDto::AllTabs, None, now);
+    let done = drain_search(&mut ws);
+    let ServerMessage::SearchMatches {
+        status,
+        total,
+        session_spans,
+        ..
+    } = done
+    else {
+        panic!("expected SearchMatches");
+    };
+    assert_eq!(status, SearchStatusDto::Complete);
+    assert_eq!(total, 3);
+    // s1 and s1b are visible in the viewport; s2's match is off-screen in scrollback until stepped.
+    assert_eq!(session_spans.len(), 2);
+
+    let step1 = ws.search_query(
+        s1,
+        Some("alpha"),
+        ci,
+        SearchScopeDto::AllTabs,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    assert!(step1.topology_changed);
+    assert_eq!(ws.active_session_id(), Some(s1b));
+
+    let step2 = ws.search_query(
+        s1b,
+        Some("alpha"),
+        ci,
+        SearchScopeDto::AllTabs,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    assert!(step2.topology_changed);
+    assert_eq!(ws.active_tab, Some(tab2));
+    assert_eq!(ws.active_session_id(), Some(s2));
+    assert!(!ws.groups.iter().find(|g| g.id == gid).unwrap().collapsed);
+    assert!(ws.sessions[&s2].terminal.screen().scroll_count() > 0);
+
+    // Wrap forward back to s1.
+    let step3 = ws.search_query(
+        s2,
+        Some("alpha"),
+        ci,
+        SearchScopeDto::AllTabs,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    assert!(step3.topology_changed);
+    assert_eq!(ws.active_session_id(), Some(s1));
+
+    // Wrap backward to s2.
+    let prev = ws.search_query(
+        s1,
+        Some("alpha"),
+        ci,
+        SearchScopeDto::AllTabs,
+        Some(SearchStepDto::Previous),
+        now,
+    );
+    assert!(prev.topology_changed);
+    assert_eq!(ws.active_session_id(), Some(s2));
+}
+
+#[test]
+fn search_global_cap_errors_stale_text_and_session_close_pruning() {
+    use harbor_ipc::protocol::{SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto};
+    let now = Instant::now();
+    let mut ws = test_workspace();
+    let (_tab1, s1) = add_headless_tab(&mut ws, None);
+    let (_tab2, s2) = add_headless_tab(&mut ws, None);
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_str(&"a".repeat(700));
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_str(&"a".repeat(700));
+
+    let literal = SearchOptionsDto::default();
+    let _ = ws.search_query(s1, Some("a"), literal, SearchScopeDto::AllTabs, None, now);
+    let done = drain_search(&mut ws);
+    assert!(matches!(
+        done,
+        ServerMessage::SearchMatches {
+            status: SearchStatusDto::Partial,
+            total: 1024,
+            ..
+        }
+    ));
+
+    // Invalid and oversized regex return structured errors and clear highlights.
+    let regex_opts = SearchOptionsDto {
+        case_sensitive: true,
+        regex: true,
+    };
+    let invalid = ws.search_query(
+        s1,
+        Some("[unclosed"),
+        regex_opts,
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    assert!(matches!(
+        invalid.messages.as_slice(),
+        [ServerMessage::SearchMatches {
+            status: SearchStatusDto::InvalidRegex,
+            total: 0,
+            session_spans,
+            ..
+        }] if session_spans.is_empty()
+    ));
+    let too_large = ws.search_query(
+        s1,
+        Some("a{1000}{1000}"),
+        regex_opts,
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    assert!(matches!(
+        too_large.messages.as_slice(),
+        [ServerMessage::SearchMatches {
+            status: SearchStatusDto::RegexTooLarge,
+            total: 0,
+            session_spans,
+            ..
+        }] if session_spans.is_empty()
+    ));
+
+    // Mutating the sole matched text prevents stale navigation.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_str("\x1b[2J\x1b[Hneedle");
+    let _ = ws.search_query(
+        s1,
+        Some("needle"),
+        literal,
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    let _ = drain_search(&mut ws);
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_str("\x1b[2J\x1b[Hgone");
+    let stale_step = ws.search_query(
+        s1,
+        Some("needle"),
+        literal,
+        SearchScopeDto::CurrentPane,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    assert!(matches!(
+        stale_step.messages.as_slice(),
+        [ServerMessage::SearchMatches {
+            total: 0,
+            active_index: None,
+            ..
+        }]
+    ));
+
+    // Closing a session prunes its matches and marks search update dirty.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_str("\x1b[2J\x1b[Hkeep");
+    let _ = ws.search_query(
+        s2,
+        Some("keep"),
+        literal,
+        SearchScopeDto::AllTabs,
+        None,
+        now,
+    );
+    let _ = drain_search(&mut ws);
+    assert!(ws.prune_search_session(s2));
+    let dirty = ws.take_dirty_search_update().expect("dirty update");
+    assert!(matches!(
+        dirty,
+        ServerMessage::SearchMatches { total: 0, .. }
+    ));
 }

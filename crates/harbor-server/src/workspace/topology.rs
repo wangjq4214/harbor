@@ -200,6 +200,7 @@ impl ServerWorkspace {
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
+            self.prune_search_session(pane.session_id);
             if let Some(mut session) = self.sessions.remove(&pane.session_id) {
                 session.retire();
             }
@@ -850,6 +851,7 @@ impl ServerWorkspace {
             return (false, self.tabs.is_empty());
         };
         self.notification_limiter.remove_session(session_id);
+        self.prune_search_session(session_id);
         if let Some(mut session) = self.sessions.remove(&session_id) {
             session.retire();
         }

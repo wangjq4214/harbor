@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0069](../../spec/0069-enhanced-scrollback-search.md), GitHub Issue #251
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,13 +30,13 @@ Bump `harbor-ipc` from `PROTOCOL_VERSION = 12` to `13` and replace `harbor-serve
 
 ## Acceptance
 
-- [ ] `harbor-ipc` `PROTOCOL_VERSION` is `13`, and handshake + codec roundtrip tests cover all new search DTOs/enums.
-- [ ] `harbor-server` never runs an unbounded synchronous `while job.step(...)` scan on query input; cooperative ticks advance bounded work across `CurrentPane`, `CurrentTab`, and `AllTabs`.
-- [ ] Match ordering follows tab-rail → pane layout → row/column order, and the global 1024 match cap reports `Partial` status.
-- [ ] `Next` / `Previous` wraps across panes and tabs, scrolls the target terminal to the revalidated match, switches active pane/tab, and auto-expands collapsed tab groups.
-- [ ] Invalid/oversized regex reports structured error status and clears highlights without crashing.
-- [ ] Mutated text, session close, or explicit cancellation prevents stale navigation and clears stale highlights.
-- [ ] `cargo test -p harbor-ipc -p harbor-server` passes.
+- [x] `harbor-ipc` `PROTOCOL_VERSION` is `13`, and handshake + codec roundtrip tests cover all new search DTOs/enums.
+- [x] `harbor-server` never runs an unbounded synchronous `while job.step(...)` scan on query input; cooperative ticks advance bounded work across `CurrentPane`, `CurrentTab`, and `AllTabs`.
+- [x] Match ordering follows tab-rail → pane layout → row/column order, and the global 1024 match cap reports `Partial` status.
+- [x] `Next` / `Previous` wraps across panes and tabs, scrolls the target terminal to the revalidated match, switches active pane/tab, and auto-expands collapsed tab groups.
+- [x] Invalid/oversized regex reports structured error status and clears highlights without crashing.
+- [x] Mutated text, session close, or explicit cancellation prevents stale navigation and clears stale highlights.
+- [x] `cargo test -p harbor-ipc -p harbor-server` passes.
 
 ## Out of Scope
 

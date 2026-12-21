@@ -11,15 +11,17 @@ use harbor_ipc::protocol::{
 use harbor_pty::ShellCommand;
 use harbor_terminal::{
     ClipboardDelivery, Terminal, TerminalSize, TerminalUpdate, WorkingDirectoryMetadata,
-    literal_search::LiteralSearch,
 };
 
 use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
 mod project_launch;
+mod search;
 mod session;
 mod topology;
+
+pub use search::SearchQueryOutcome;
 
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
@@ -138,7 +140,7 @@ pub struct ServerWorkspace {
     group_state_path: Option<PathBuf>,
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
-    search_gate: LiteralSearch,
+    search: search::WorkspaceSearch,
     pending_quick_save: Option<crate::profile_save::SaveTransaction>,
     notification_limiter: NotificationRateLimiter,
 }
@@ -192,7 +194,7 @@ impl ServerWorkspace {
             group_state_path,
             config_diagnostics,
             backdrop_available: false,
-            search_gate: LiteralSearch::default(),
+            search: search::WorkspaceSearch::default(),
             pending_quick_save: None,
             notification_limiter: NotificationRateLimiter::default(),
         }

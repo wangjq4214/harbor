@@ -285,6 +285,11 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::SearchQuery {
             session_id: SessionIdDto(1),
             query: Some("needle".to_owned()),
+            options: SearchOptionsDto {
+                case_sensitive: false,
+                regex: true,
+            },
+            scope: SearchScopeDto::AllTabs,
             step: Some(SearchStepDto::Next),
         },
         ClientMessage::ReloadConfiguration,
@@ -423,9 +428,14 @@ fn client_and_server_messages_round_trip_all_variants() {
         ServerMessage::ConfigReloaded(config),
         ServerMessage::SearchMatches {
             session_id: SessionIdDto(1),
+            status: SearchStatusDto::Partial,
+            active_session_id: Some(SessionIdDto(2)),
             active_index: Some(0),
             total: 1,
-            spans: vec![(10, 2, 8)],
+            session_spans: vec![SessionSearchSpansDto {
+                session_id: SessionIdDto(2),
+                spans: vec![(10, 2, 8)],
+            }],
         },
         ServerMessage::Pong { seq: 11 },
         ServerMessage::TerminalImageData {
@@ -497,7 +507,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 12);
+    assert_eq!(crate::PROTOCOL_VERSION, 13);
 
     for progress in [
         ProgressStateDto::Hidden,

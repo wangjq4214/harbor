@@ -379,18 +379,45 @@ impl RemoteSessionCoordinator {
             }
             ServerMessage::SearchMatches {
                 session_id,
+                status,
+                active_session_id: _,
                 active_index,
                 total,
-                spans,
+                session_spans,
             } => {
+                let spans = session_spans
+                    .into_iter()
+                    .find(|entry| entry.session_id == session_id)
+                    .map(|entry| entry.spans)
+                    .unwrap_or_default();
                 self.panes.set_highlight_spans(&session_id, spans);
-                let status = if total == 0 {
-                    "No Result".to_owned()
-                } else {
-                    let idx = active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
-                    format!("{idx} / {total}")
+                let label = match status {
+                    harbor_ipc::protocol::SearchStatusDto::InvalidRegex => {
+                        "Invalid regex".to_owned()
+                    }
+                    harbor_ipc::protocol::SearchStatusDto::RegexTooLarge => {
+                        "Regex too large".to_owned()
+                    }
+                    harbor_ipc::protocol::SearchStatusDto::TooLong => {
+                        "Query exceeds 128 UTF-8 bytes".to_owned()
+                    }
+                    harbor_ipc::protocol::SearchStatusDto::Partial => {
+                        if total == 0 {
+                            "partial/limited · 0".to_owned()
+                        } else {
+                            let idx = active_index
+                                .map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
+                            format!("partial/limited · {idx} / {total}")
+                        }
+                    }
+                    _ if total == 0 => "No Result".to_owned(),
+                    _ => {
+                        let idx =
+                            active_index.map_or_else(|| "—".to_owned(), |i| (i + 1).to_string());
+                        format!("{idx} / {total}")
+                    }
                 };
-                self.workspace_ui.publish_search_status(&status);
+                self.workspace_ui.publish_search_status(&label);
                 merge_wait(&mut wait, host.request_frame().wait);
             }
             ServerMessage::Pong { .. } => {}
