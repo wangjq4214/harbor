@@ -328,13 +328,53 @@ impl ServerWorkspace {
         &self,
         source_session_id: SessionIdDto,
     ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
-        if let Some(local) = self.validated_session_local_directory(source_session_id) {
-            let mut cmd = self.default_shell_command();
+        let session = self.sessions.get(&source_session_id);
+        let provenance = session.and_then(|s| s.terminal.launch_provenance());
+        let meta = session.and_then(|s| s.working_directory.as_ref());
+        let mut cmd =
+            super::shell_inherit::base_split_command(provenance, self.default_shell_command());
+
+        if super::shell_inherit::is_wsl_program(cmd.program.as_deref()) {
+            if let Some(meta) = meta
+                && super::shell_inherit::apply_wsl_working_directory(&mut cmd.args, meta)
+            {
+                return Ok((cmd, None));
+            }
+            if let Some(local) = self.validated_session_local_directory(source_session_id) {
+                super::shell_inherit::strip_wsl_cd_args(&mut cmd.args);
+                cmd.directory = Some(local.path().to_path_buf());
+                return Ok((cmd, Some(local)));
+            }
+        } else {
+            let local = self
+                .validated_session_local_directory(source_session_id)
+                .or_else(|| {
+                    if super::shell_inherit::is_posix_windows_shell(cmd.program.as_deref())
+                        && let Some(meta) = meta
+                        && let Some(win_path) =
+                            super::shell_inherit::translate_msys_drive_path(meta.path())
+                    {
+                        harbor_pty::local_directory(meta.host(), &win_path)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(local) = local {
+                cmd.directory = Some(local.path().to_path_buf());
+                return Ok((cmd, Some(local)));
+            }
+        }
+
+        if let Some(prov) = provenance
+            && let Some(local) = harbor_pty::inspect_local_directory(prov.initial_directory.clone())
+        {
             cmd.directory = Some(local.path().to_path_buf());
             return Ok((cmd, Some(local)));
         }
+
         let group_id = self.session_group_id(source_session_id);
-        let cmd = self.shell_command_for_group_fallback(group_id)?;
+        let fallback = self.shell_command_for_group_fallback(group_id)?;
+        cmd.directory = fallback.directory;
         Ok((cmd, None))
     }
 
@@ -482,16 +522,10 @@ impl ServerWorkspace {
                     }
                 }
                 TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
-                    let next = Some(meta);
-                    if session.working_directory != next {
-                        session.working_directory = next;
-                        topology_changed = true;
-                    }
+                    session.working_directory = Some(meta);
                 }
                 TerminalOutputEvent::WorkingDirectoryReset => {
-                    if session.working_directory.take().is_some() {
-                        topology_changed = true;
-                    }
+                    session.working_directory = None;
                 }
                 TerminalOutputEvent::ClipboardWrite(write) => {
                     if osc52_policy == Osc52WritePolicy::Allow {

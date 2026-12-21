@@ -265,12 +265,15 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
         .filter(|e| !e.is_empty())
         .map(|e| String::from_utf16(e).unwrap())
         .collect();
+    let term_program_version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
     assert_eq!(
         entries,
         [
             r"=C:=C:\drive",
             "PATH=",
             "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            term_program_version.as_str(),
             "UNCHANGED=inherited",
             "ä=$VAR %VAR% $(echo synthetic)",
         ]
@@ -290,6 +293,50 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
         let error = build_environment_block_from([], &overrides).unwrap_err();
         assert!(!format!("{error:#} {error:?}").contains("SYNTHETIC_SECRET"));
     }
+}
+
+#[test]
+fn term_program_overrides_inherited_terminal_and_allows_user_override() {
+    let inherited = [
+        ("TERM_PROGRAM", "vscode"),
+        ("TERM_PROGRAM_VERSION", "1.99.0"),
+    ]
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    let block = build_environment_block_from(inherited.clone(), &Default::default()).unwrap();
+    let entries: Vec<_> = block
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            &format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION")),
+        ]
+    );
+
+    let custom = [
+        ("TERM_PROGRAM", "Custom"),
+        ("TERM_PROGRAM_VERSION", "9.9.9"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .into();
+    let block = build_environment_block_from(inherited, &custom).unwrap();
+    let entries: Vec<_> = block
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Custom",
+            "TERM_PROGRAM_VERSION=9.9.9",
+        ]
+    );
 }
 fn contains_shell_prompt(output: &[u8]) -> bool {
     let text = String::from_utf8_lossy(output);

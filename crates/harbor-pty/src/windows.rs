@@ -698,6 +698,13 @@ fn build_environment_block_from(
     let mut entries: Vec<(OsString, OsString)> = Vec::new();
     for (name, value) in inherited
         .into_iter()
+        .chain([
+            (OsString::from("TERM_PROGRAM"), OsString::from("Harbor")),
+            (
+                OsString::from("TERM_PROGRAM_VERSION"),
+                OsString::from(env!("CARGO_PKG_VERSION")),
+            ),
+        ])
         .chain(
             overrides
                 .iter()

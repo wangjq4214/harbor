@@ -98,7 +98,7 @@ HARBOR_EXAMPLE = "literal value"
 
 任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 `OSC 9;9` / `OSC 7` 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
 
-关于 `OSC 9;9` 与 `OSC 7`：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），拒绝远程主机、UNC/设备路径、网络映射驱动器及重解析点（reparse point）；`OSC 7` 不对已完成解码的路径做二次百分号解码，`OSC 9;9` 按原始 UTF-8 解析（可选成对外层双引号，不做百分号解码）。Harbor 绝不会自动改写用户的 PowerShell/bash 配置文件，也不强制要求加载 `scripts/shell/harbor-project.ps1`。
+关于 `OSC 9;9` 与 `OSC 7`：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），允许受控本地重解析点（OneDrive、Junction、符号链接，经 `GetFinalPathNameByHandleW` 规范化并确认仍位于非映射盘的本地 DOS 卷）；拒绝远程主机、非 WSL UNC/设备路径与网络映射驱动器。白名单内的 `\\wsl.localhost\<distro>[...]` / `\\wsl$\<distro>[...]` 路径仅用于 `wsl.exe --cd` 分屏继承。子进程默认注入 `TERM_PROGRAM=Harbor` 与 `TERM_PROGRAM_VERSION`（可通过 `[shell.environment]` 覆盖；`TERM=xterm-256color` 保持受保护）。`OSC 7` 不对已完成解码的路径做二次百分号解码，`OSC 9;9` 按原始 UTF-8 解析（可选成对外层双引号，不做百分号解码）。Harbor 绝不会自动改写用户的 PowerShell/bash 配置文件，也不强制要求加载 `scripts/shell/harbor-project.ps1`。
 
 ## 应用外观
 
@@ -161,7 +161,7 @@ HARBOR_EXAMPLE = "literal value"
 垂直标签组可在左侧标签栏中通过可折叠分组标题组织标签页，支持为分组设置可选默认启动目录（`default_directory`），并支持按需在 `harbor-server` 重启间保留分组定义。
 
 - **分屏与标签组内新建标签页的启动目录优先级：**
-  - **在当前标签页内分屏：** 源/活动窗格经校验的本地 `OSC 9;9` / `OSC 7` 目录（即使配置了 `[shell].directory` 仍优先继承） → 所属 `TabGroup.default_directory`（若位于组内） → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
+  - **在当前标签页内分屏：** 若源会话可用则继承其 Shell/配置（`program`、`args`、`configured_environment`），目录按以下顺序解析：源/活动窗格经校验的本地 `OSC 9;9` / `OSC 7` 目录（含 WSL `--cd` 与 Git Bash `/c/...` 转换，即使配置了 `[shell].directory` 仍优先继承） → 源会话 `initial_directory`（若仍为有效本地目录） → 所属 `TabGroup.default_directory`（若位于组内） → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
   - **在活动标签页所属标签组内新建标签页（`Ctrl+T` 或点击该组标题 `+`）：** 活动窗格经校验的本地 `OSC 9;9` / `OSC 7` 目录 → `TabGroup.default_directory` → `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
   - **在空组或非活动标签组内新建标签页（点击其他组 `+`）：** `TabGroup.default_directory` → `[shell].directory` → 用户主目录 `~`（不会继承其他组活动窗格的目录）。
   - **未分组新建标签页（活动标签未分组时按 `Ctrl+T`）：** `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。

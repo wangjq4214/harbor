@@ -22,6 +22,7 @@ mod project_launch;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
+mod shell_inherit;
 mod topology;
 
 pub use search::SearchQueryOutcome;
