@@ -56,6 +56,75 @@ pub enum CommandStatus {
     Finished(Option<i32>),
 }
 
+/// Progress indicator state reported by `OSC 9;4;<state>[;<percent>]`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProgressState {
+    #[default]
+    Hidden,
+    Normal(Option<u8>),
+    Error(Option<u8>),
+    Indeterminate,
+    Paused(Option<u8>),
+}
+
+/// Validated, bounded terminal notification emitted by `OSC 9` or `OSC 777;notify`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalNotification {
+    pub title: Option<String>,
+    pub body: String,
+}
+
+/// Strict-allowlist program status kind reported by `OSC 7501`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProgramStatusKind {
+    Running,
+    WaitingInput,
+    Idle,
+    Error,
+}
+
+impl ProgramStatusKind {
+    /// Severity rank used to roll up multi-pane tabs and tab groups:
+    /// `waiting_input` > `error` > `running` > `idle`.
+    pub const fn severity(self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Running => 1,
+            Self::Error => 2,
+            Self::WaitingInput => 3,
+        }
+    }
+
+    /// Merges two optional active statuses by highest severity, ignoring `Idle`.
+    pub const fn merge_active(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        let a = match a {
+            Some(Self::Idle) | None => None,
+            Some(kind) => Some(kind),
+        };
+        let b = match b {
+            Some(Self::Idle) | None => None,
+            Some(kind) => Some(kind),
+        };
+        match (a, b) {
+            (None, other) | (other, None) => other,
+            (Some(x), Some(y)) => {
+                if y.severity() > x.severity() {
+                    Some(y)
+                } else {
+                    Some(x)
+                }
+            }
+        }
+    }
+}
+
+/// Validated program status reported by `OSC 7501;<state>[;<message>]`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProgramStatus {
+    pub kind: ProgramStatusKind,
+    pub message: Option<String>,
+}
+
 /// Validated UTF-8 clipboard text. Construction enforces the fixed byte bound and no NUL.
 /// Debug intentionally exposes size only, never clipboard contents.
 #[derive(Clone, Eq, PartialEq)]
@@ -107,6 +176,10 @@ pub enum TerminalOutputEvent {
     WorkingDirectoryReset,
     ShellIntegration(ShellIntegrationMarker),
     ShellIntegrationReset,
+    ProgressChanged(ProgressState),
+    Notification(TerminalNotification),
+    ProgramStatusChanged(ProgramStatus),
+    ProgramStatusReset,
     Project(harbor_config::project::ProjectEvent),
 }
 

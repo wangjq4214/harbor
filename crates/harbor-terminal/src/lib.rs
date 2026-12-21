@@ -83,9 +83,10 @@ use std::io::{Read, Write};
 use std::time::Instant;
 pub use types::{ClipboardDelivery, ClipboardWrite};
 pub use types::{
-    CommandStatus, FrameDemand, Preedit, RenderTarget, ShellIntegrationMarker, TerminalAppearance,
-    TerminalEvent, TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
-    TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalOutputEvent,
+    CommandStatus, FrameDemand, Preedit, ProgramStatus, ProgramStatusKind, ProgressState,
+    RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent, TerminalEventOutcome,
+    TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalNotification, TerminalOutputEvent,
     TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
 };
 pub use update::{TerminalProjection, TerminalUpdate};
@@ -134,6 +135,7 @@ impl Terminal {
         self.cancel_resize();
         self.clear_preedit();
         self.io.retire_session(&mut self.screen);
+        self.screen.reset_agent_status();
         self.screen.clear_graphics();
     }
 
@@ -835,6 +837,16 @@ impl Terminal {
     /// Returns the latest primary-buffer command execution/exit status observed via OSC 133.
     pub fn latest_command_status(&self) -> Option<CommandStatus> {
         self.screen.latest_command_status()
+    }
+
+    /// Returns the current `OSC 9;4` progress state.
+    pub fn progress_state(&self) -> ProgressState {
+        self.screen.progress_state()
+    }
+
+    /// Returns the current `OSC 7501` program status.
+    pub fn program_status(&self) -> Option<&ProgramStatus> {
+        self.screen.program_status()
     }
 
     /// Navigates focus to the previous retained primary-buffer prompt and scrolls to reveal it.

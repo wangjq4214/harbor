@@ -125,6 +125,10 @@ pub struct Screen {
     pub(in crate::screen) graphics_placements: Revisioned<u64>,
     /// Monotonic sequence number for deterministic placement ordering.
     pub(in crate::screen) next_placement_order: u64,
+    /// Session-owned `OSC 9;4` progress state.
+    progress_state: crate::ProgressState,
+    /// Session-owned `OSC 7501` program status.
+    program_status: Option<crate::ProgramStatus>,
 }
 
 impl Screen {
@@ -158,7 +162,30 @@ impl Screen {
             image_store: ImageStore::default().into(),
             graphics_placements: 0u64.into(),
             next_placement_order: 0,
+            progress_state: crate::ProgressState::Hidden,
+            program_status: None,
         }
+    }
+
+    pub fn progress_state(&self) -> crate::ProgressState {
+        self.progress_state
+    }
+
+    pub(crate) fn set_progress_state(&mut self, state: crate::ProgressState) {
+        self.progress_state = state;
+    }
+
+    pub fn program_status(&self) -> Option<&crate::ProgramStatus> {
+        self.program_status.as_ref()
+    }
+
+    pub(crate) fn set_program_status(&mut self, status: Option<crate::ProgramStatus>) {
+        self.program_status = status;
+    }
+
+    pub(crate) fn reset_agent_status(&mut self) {
+        self.progress_state = crate::ProgressState::Hidden;
+        self.program_status = None;
     }
 
     pub fn history_limits(&self) -> harbor_config::HistoryLimits {
@@ -1348,6 +1375,7 @@ impl Screen {
         self.active.pen_state.reset(cols);
         self.active.hyperlinks.clear();
         self.active.command_tracker.reset();
+        self.reset_agent_status();
         self.clear_graphics();
         self.mark_all_dirty();
     }

@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0068](../../spec/0068-agent-status-notifications-and-attention-navigation.md), [ADR 0127](../../adr/0127-agent-progress-status-notifications-and-attention-navigation.md), GitHub Issue #264
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,11 +31,11 @@ Add GPU-independent, bounded parsing and session-state tracking for `OSC 9;4` pr
 
 ## Acceptance
 
-- [ ] `OSC 9;4` states `0..=4` and optional `0..=100` percentages parse into typed progress state/events; malformed/out-of-range inputs are consume-ignored.
-- [ ] `OSC 9;<message>` (excluding `9;4;...`) and `OSC 777;notify;<title>;<body>` emit bounded typed notification events while `OSC 777;harbor;...` continues routing to `ProjectEvent`.
-- [ ] `OSC 7501;<state>[;<message>]` accepts only `running`, `waiting_input`, `idle`, and `error`; unknown, oversized, or control-character payloads are consume-ignored.
-- [ ] `RIS` clears retained `OSC 9;4` progress and `OSC 7501` program status without erasing `OSC 133` fallback contract expectations.
-- [ ] Parser and terminal-state unit tests cover valid cases, edge cases, coexistence, malformed inputs, and `RIS` reset, and pass under `cargo test -p harbor-terminal`.
+- [x] `OSC 9;4` states `0..=4` and optional `0..=100` percentages parse into typed progress state/events; malformed/out-of-range inputs are consume-ignored.
+- [x] `OSC 9;<message>` (excluding `9;4;...`) and `OSC 777;notify;<title>;<body>` emit bounded typed notification events while `OSC 777;harbor;...` continues routing to `ProjectEvent`.
+- [x] `OSC 7501;<state>[;<message>]` accepts only `running`, `waiting_input`, `idle`, and `error`; unknown, oversized, or control-character payloads are consume-ignored.
+- [x] `RIS` clears retained `OSC 9;4` progress and `OSC 7501` program status without erasing `OSC 133` fallback contract expectations.
+- [x] Parser and terminal-state unit tests cover valid cases, edge cases, coexistence, malformed inputs, and `RIS` reset, and pass under `cargo test -p harbor-terminal`.
 
 ## Out of Scope
 
