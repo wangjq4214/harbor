@@ -19,6 +19,8 @@ pub enum LucideIcon {
     Check,
     TriangleAlert,
     Radio,
+    Bell,
+    Ellipsis,
 }
 
 impl LucideIcon {
@@ -35,6 +37,8 @@ impl LucideIcon {
             Self::Check => include_str!("../assets/lucide/check.svg"),
             Self::TriangleAlert => include_str!("../assets/lucide/triangle-alert.svg"),
             Self::Radio => include_str!("../assets/lucide/radio.svg"),
+            Self::Bell => include_str!("../assets/lucide/bell.svg"),
+            Self::Ellipsis => include_str!("../assets/lucide/ellipsis.svg"),
         }
     }
 
@@ -51,6 +55,8 @@ impl LucideIcon {
             Self::Check => 10,
             Self::TriangleAlert => 11,
             Self::Radio => 12,
+            Self::Bell => 13,
+            Self::Ellipsis => 14,
         }
     }
 }

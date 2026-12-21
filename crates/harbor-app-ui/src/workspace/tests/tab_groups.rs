@@ -1046,6 +1046,31 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     assert!(has_keyed(&rt, "tab-program-status-2"));
     assert!(!has_keyed(&rt, "tab-progress-2"));
 
+    let delta = rt.pending_delta().unwrap();
+    let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+    let badge_1_rect = find_keyed_rect(&rt, "tab-program-status-1");
+    let badge_2_rect = find_keyed_rect(&rt, "tab-program-status-2");
+    assert!(items.iter().any(|item| matches!(
+        item.primitive,
+        Primitive::Icon {
+            icon: LucideIcon::Bell,
+            rect,
+            ..
+        } if badge_1_rect.contains(rect.min)
+    )));
+    assert!(items.iter().any(|item| matches!(
+        item.primitive,
+        Primitive::Icon {
+            icon: LucideIcon::TriangleAlert,
+            rect,
+            ..
+        } if badge_2_rect.contains(rect.min)
+    )));
+    assert!(!items.iter().any(|item| matches!(
+        &item.primitive,
+        Primitive::Text { text, .. } if matches!(text.as_ref(), "?" | "!")
+    )));
+
     // Collapsed group rolls up waiting_input > error and surfaces attention indicator.
     let collapsed_groups = vec![TabGroupSnapshot {
         id: TabGroupId(1),

@@ -213,6 +213,32 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
             min(horizontal_arc_distance(q, 6.0), horizontal_arc_distance(q, 10.0)),
         );
     }
+    if mode == 13u {
+        let q = vec2<f32>(abs(p.x - 12.0), p.y);
+        let d_dome = select(
+            length(q - vec2<f32>(6.0, 8.0)),
+            abs(length(q - vec2<f32>(0.0, 8.0)) - 6.0),
+            q.y <= 8.0,
+        ) - 1.0;
+        let d_side = min(
+            segment_distance(q, vec2<f32>(6.0, 8.0), vec2<f32>(6.0, 11.5)),
+            segment_distance(q, vec2<f32>(6.0, 11.5), vec2<f32>(8.0, 17.0)),
+        );
+        let d_rim = segment_distance(q, vec2<f32>(0.0, 17.0), vec2<f32>(8.0, 17.0));
+        let c = q - vec2<f32>(0.0, 20.0);
+        let d_clapper = select(
+            length(c - vec2<f32>(1.7320508, 1.0)),
+            abs(length(c) - 2.0),
+            c.y > 0.0 && c.y * 1.7320508 >= c.x,
+        ) - 1.0;
+        return min(min(d_dome, d_side), min(d_rim, d_clapper));
+    }
+    if mode == 14u {
+        let d_left = length(p - vec2<f32>(5.0, 12.0)) - 2.0;
+        let d_mid = length(p - vec2<f32>(12.0, 12.0)) - 2.0;
+        let d_right = length(p - vec2<f32>(19.0, 12.0)) - 2.0;
+        return min(d_mid, min(d_left, d_right));
+    }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
 }

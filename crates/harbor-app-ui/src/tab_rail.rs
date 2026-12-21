@@ -249,7 +249,13 @@ fn tab_row(
                 }
             }
         });
-    Tooltip::new(snapshot.title.clone())
+    let tooltip = match (program_status, command_status) {
+        (None, Some(CommandStatus::Finished(Some(code)))) if code != 0 => {
+            format!("{} (exit {code})", snapshot.title)
+        }
+        _ => snapshot.title.clone(),
+    };
+    Tooltip::new(tooltip)
         .child(LayoutObserver::new(move |rect| drag_for_obs.set_tab_rect(id, rect)).child(region))
         .keyed(format!("terminal-tab-{id}"))
 }
@@ -743,6 +749,14 @@ fn command_status_color(
     }
 }
 
+// Square 20x20dp badge box around a 12dp icon.
+const RAIL_ICON_BADGE_PADDING: Insets = Insets {
+    top: 4.0,
+    right: 4.0,
+    bottom: 4.0,
+    left: 4.0,
+};
+
 fn command_status_badge(
     status: CommandStatus,
     base_foreground: Color,
@@ -751,13 +765,17 @@ fn command_status_badge(
     let fg = command_status_color(status, base_foreground, tokens);
     let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
     let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid status badge style");
-    let badge = match status {
-        CommandStatus::Running => Badge::text("…"),
-        CommandStatus::Finished(Some(0)) => Badge::icon(LucideIcon::Check),
-        CommandStatus::Finished(Some(code)) => Badge::text(code.to_string()),
-        CommandStatus::Finished(None) => Badge::text("•"),
+    let icon = match status {
+        CommandStatus::Running => LucideIcon::Ellipsis,
+        CommandStatus::Finished(Some(0)) => LucideIcon::Check,
+        CommandStatus::Finished(Some(_)) => LucideIcon::X,
+        CommandStatus::Finished(None) => LucideIcon::Dot,
     };
-    badge
+    Badge::icon(icon)
+        .icon_size(12.0)
+        .expect("valid status badge icon size")
+        .padding(RAIL_ICON_BADGE_PADDING)
+        .expect("valid status badge padding")
         .decoration(decoration)
         .foreground(fg)
         .expect("valid status badge color")
@@ -771,6 +789,8 @@ fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
     Badge::icon(LucideIcon::Radio)
         .icon_size(12.0)
         .expect("valid broadcast badge icon size")
+        .padding(RAIL_ICON_BADGE_PADDING)
+        .expect("valid broadcast badge padding")
         .decoration(decoration)
         .foreground(tokens.warning)
         .expect("valid broadcast badge color")
@@ -790,13 +810,17 @@ fn program_status_badge(kind: ProgramStatusKind, tokens: &ProductTokens) -> Badg
     let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
     let decoration =
         Badge::tinted_decoration(fg, border, 4.0).expect("valid program status badge style");
-    let badge = match kind {
-        ProgramStatusKind::WaitingInput => Badge::text("?"),
-        ProgramStatusKind::Error => Badge::text("!"),
-        ProgramStatusKind::Running => Badge::text("…"),
-        ProgramStatusKind::Idle => Badge::text("•"),
+    let icon = match kind {
+        ProgramStatusKind::WaitingInput => LucideIcon::Bell,
+        ProgramStatusKind::Error => LucideIcon::TriangleAlert,
+        ProgramStatusKind::Running => LucideIcon::Ellipsis,
+        ProgramStatusKind::Idle => LucideIcon::Dot,
     };
-    badge
+    Badge::icon(icon)
+        .icon_size(12.0)
+        .expect("valid program status badge icon size")
+        .padding(RAIL_ICON_BADGE_PADDING)
+        .expect("valid program status badge padding")
         .decoration(decoration)
         .foreground(fg)
         .expect("valid program status badge color")

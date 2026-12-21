@@ -157,3 +157,57 @@ fn radio_icon_exposes_bundled_svg_and_renders_leaf() {
         } if rect.size() == Size::new(20.0, 20.0)
     ));
 }
+
+#[test]
+fn bell_icon_exposes_bundled_svg_and_renders_leaf() {
+    let svg = LucideIcon::Bell.svg_source();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("viewBox=\"0 0 24 24\""));
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(Viewport::new(40, 40, 1.0));
+    runtime.set_root(|_cx: &mut harbor_widget::view::BuildCx| {
+        harbor_widget::view! {
+            Icon::new(LucideIcon::Bell)
+                .size(20.0)
+                .expect("valid icon size")
+                .foreground(Color::RED)
+                .expect("valid color");
+        }
+    });
+    runtime.update(Instant::now());
+    assert!(matches!(
+        runtime.pending_delta().unwrap().added[0].primitive,
+        Primitive::Icon {
+            icon: LucideIcon::Bell,
+            rect,
+            color: Color::RED,
+        } if rect.size() == Size::new(20.0, 20.0)
+    ));
+}
+
+#[test]
+fn ellipsis_icon_exposes_bundled_svg_and_renders_leaf() {
+    let svg = LucideIcon::Ellipsis.svg_source();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("viewBox=\"0 0 24 24\""));
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(Viewport::new(40, 40, 1.0));
+    runtime.set_root(|_cx: &mut harbor_widget::view::BuildCx| {
+        harbor_widget::view! {
+            Icon::new(LucideIcon::Ellipsis)
+                .size(20.0)
+                .expect("valid icon size")
+                .foreground(Color::RED)
+                .expect("valid color");
+        }
+    });
+    runtime.update(Instant::now());
+    assert!(matches!(
+        runtime.pending_delta().unwrap().added[0].primitive,
+        Primitive::Icon {
+            icon: LucideIcon::Ellipsis,
+            rect,
+            color: Color::RED,
+        } if rect.size() == Size::new(20.0, 20.0)
+    ));
+}

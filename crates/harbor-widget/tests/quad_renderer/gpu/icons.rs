@@ -18,6 +18,8 @@ fn lucide_icons_render_at_multiple_dpi_with_tint_and_single_coverage() {
             (LucideIcon::ArrowLeft, (16.0, 12.0)),
             (LucideIcon::Check, (9.0, 17.0)),
             (LucideIcon::TriangleAlert, (12.0, 11.0)),
+            (LucideIcon::Bell, (12.0, 17.0)),
+            (LucideIcon::Ellipsis, (12.0, 12.0)),
         ] {
             let item = make_rounded_item(
                 1,
@@ -64,6 +66,40 @@ fn lucide_icons_render_at_multiple_dpi_with_tint_and_single_coverage() {
                 }
                 assert_eq!(
                     bgra(&pixels, (16.0 * scale) as u32, (19.0 * scale) as u32),
+                    [0; 4]
+                );
+            }
+            if icon == LucideIcon::Bell {
+                for stroke in [(12.0, 2.0), (12.0, 22.0)] {
+                    let px = bgra(
+                        &pixels,
+                        ((stroke.0 + 4.0) * scale) as u32,
+                        ((stroke.1 + 4.0) * scale) as u32,
+                    );
+                    assert!(
+                        px[2] > 80 && (90..=130).contains(&px[3]),
+                        "Bell stroke at {stroke:?} {scale}x: {px:?}"
+                    );
+                }
+                assert_eq!(
+                    bgra(&pixels, (16.0 * scale) as u32, (14.0 * scale) as u32),
+                    [0; 4]
+                );
+            }
+            if icon == LucideIcon::Ellipsis {
+                for dot in [(5.0, 12.0), (19.0, 12.0)] {
+                    let px = bgra(
+                        &pixels,
+                        ((dot.0 + 4.0) * scale) as u32,
+                        ((dot.1 + 4.0) * scale) as u32,
+                    );
+                    assert!(
+                        px[2] > 80 && (90..=130).contains(&px[3]),
+                        "Ellipsis dot at {dot:?} {scale}x: {px:?}"
+                    );
+                }
+                assert_eq!(
+                    bgra(&pixels, (12.5 * scale) as u32, (16.0 * scale) as u32),
                     [0; 4]
                 );
             }

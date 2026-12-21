@@ -1359,33 +1359,40 @@ fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_an
             })
             .collect()
     };
-    let row_has_check_icon = |row: FiberId| -> bool {
+    let row_has_badge_icon = |row: FiberId, target: LucideIcon| -> bool {
         let rect = rt.arena().get(row).unwrap().layout_rect().unwrap();
         items.iter().any(|item| match &item.primitive {
             Primitive::Icon {
-                icon: LucideIcon::Check,
+                icon,
                 rect: icon_rect,
                 ..
-            } => rect.contains(icon_rect.min),
+            } => {
+                *icon == target
+                    && icon_rect.size() == harbor_widget::layout::Size::new(12.0, 12.0)
+                    && rect.contains(icon_rect.min)
+            }
             _ => false,
         })
     };
 
-    // Row 0 (None): no badge text ("…" / "2") and no Check icon inside the tab row.
+    // Row 0 (None): no badge text and no status badge icon inside the tab row.
+    // (The close button also uses LucideIcon::X at 16dp, so match the 12dp badge size.)
     assert_eq!(row_texts(rows[0]), vec!["T1".to_owned()]);
-    assert!(!row_has_check_icon(rows[0]));
+    assert!(!row_has_badge_icon(rows[0], LucideIcon::Ellipsis));
+    assert!(!row_has_badge_icon(rows[0], LucideIcon::Check));
+    assert!(!row_has_badge_icon(rows[0], LucideIcon::X));
 
-    // Row 1 (Running): shows "…".
-    assert_eq!(row_texts(rows[1]), vec!["T2".to_owned(), "…".to_owned()]);
-    assert!(!row_has_check_icon(rows[1]));
+    // Row 1 (Running): shows Ellipsis icon, no badge text.
+    assert_eq!(row_texts(rows[1]), vec!["T2".to_owned()]);
+    assert!(row_has_badge_icon(rows[1], LucideIcon::Ellipsis));
 
-    // Row 2 (Finished(Some(0))): shows Check icon inside the tab row.
+    // Row 2 (Finished(Some(0))): shows Check icon, no badge text.
     assert_eq!(row_texts(rows[2]), vec!["T3".to_owned()]);
-    assert!(row_has_check_icon(rows[2]));
+    assert!(row_has_badge_icon(rows[2], LucideIcon::Check));
 
-    // Row 3 (Finished(Some(2))): shows non-zero exit code "2".
-    assert_eq!(row_texts(rows[3]), vec!["T4".to_owned(), "2".to_owned()]);
-    assert!(!row_has_check_icon(rows[3]));
+    // Row 3 (Finished(Some(2))): shows X icon, no exit-code text.
+    assert_eq!(row_texts(rows[3]), vec!["T4".to_owned()]);
+    assert!(row_has_badge_icon(rows[3], LucideIcon::X));
 
     // Confirm no terminal-row wgpu render changes were introduced; only UI primitives painted.
     let _ = &mut rt;
