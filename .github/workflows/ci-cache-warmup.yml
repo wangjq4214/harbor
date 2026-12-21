@@ -86,6 +86,9 @@ jobs:
           cache-bin: false
           cache-on-failure: false
 
+      - name: Restore pinned ConPTY runtime
+        run: ./scripts/setup/fetch_conpty.ps1
+
       - name: Prebuild workspace test dependencies and PTY probe
         run: |
           cargo test --no-run --locked --workspace
@@ -119,6 +122,9 @@ jobs:
           shared-key: windows-debug-lint-docs-v1
           cache-bin: false
           cache-on-failure: false
+
+      - name: Restore pinned ConPTY runtime
+        run: ./scripts/setup/fetch_conpty.ps1
 
       - name: Prebuild Clippy and core-only terminal dependencies
         run: |
