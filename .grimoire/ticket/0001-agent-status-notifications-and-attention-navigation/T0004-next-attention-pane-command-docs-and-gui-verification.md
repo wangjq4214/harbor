@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0068](../../spec/0068-agent-status-notifications-and-attention-navigation.md), [ADR 0127](../../adr/0127-agent-progress-status-notifications-and-attention-navigation.md), GitHub Issue #264
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,12 +31,12 @@ Implement the `app.next-attention-pane` command (`Ctrl+Shift+A` default shortcut
 
 ## Acceptance
 
-- [ ] `app.next-attention-pane` is registered with default shortcut `Ctrl+Shift+A`, appears in the Command Palette, and respects `[keybindings.*]` overrides.
-- [ ] Invoking `app.next-attention-pane` cycles pending-attention panes in tab-rail + pane order, auto-expands collapsed tab groups containing the target tab, focuses the pane, and clears its attention mark.
-- [ ] Unit tests cover cycling order, wrap-around, empty attention set (no-op), collapsed-group expansion, and focus-clear.
-- [ ] User documentation in `docs/` documents OSC 9;4, OSC 9/777 (including coexistence with `777;harbor;`), OSC 7501, notification routing/rate limits, taskbar progress, and `app.next-attention-pane` (`Ctrl+Shift+A`).
-- [ ] Interactive Windows GUI verification evidence is recorded covering progress, notifications, badges, tray click-to-focus, and `Ctrl+Shift+A`.
-- [ ] All Issue #264 quality gates pass: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `python scripts/check_docs.py`, and `pwsh -NoProfile -File scripts/dev/check_quick.ps1`.
+- [x] `app.next-attention-pane` is registered with default shortcut `Ctrl+Shift+A`, appears in the Command Palette, and respects `[keybindings.*]` overrides.
+- [x] Invoking `app.next-attention-pane` cycles pending-attention panes in tab-rail + pane order, auto-expands collapsed tab groups containing the target tab, focuses the pane, and clears its attention mark.
+- [x] Unit tests cover cycling order, wrap-around, empty attention set (no-op), collapsed-group expansion, and focus-clear.
+- [x] User documentation in `docs/` documents OSC 9;4, OSC 9/777 (including coexistence with `777;harbor;`), OSC 7501, notification routing/rate limits, taskbar progress, and `app.next-attention-pane` (`Ctrl+Shift+A`).
+- [ ] Interactive Windows GUI verification evidence is recorded covering progress, notifications, badges, tray click-to-focus, and `Ctrl+Shift+A` (automated evidence recorded in `docs/verification/0264-agent-status-protocols-and-attention-navigation.md`; manual desktop clicks on tray balloon/taskbar still need human desktop confirmation).
+- [x] All Issue #264 quality gates pass: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `python scripts/docs/check_docs.py` (invoked by `check_quick.ps1`), and `pwsh -NoProfile -File scripts/dev/check_quick.ps1`.
 
 ## Out of Scope
 

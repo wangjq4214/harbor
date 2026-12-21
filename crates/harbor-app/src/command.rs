@@ -62,6 +62,7 @@ pub enum AppCommand {
     ZoomReset,
     ClearScrollback,
     ResetTerminal,
+    NextAttentionPane,
     SearchOpen,
     SearchClose,
     SearchNext,
@@ -175,6 +176,7 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::Copy
         | AppCommand::Paste
         | AppCommand::ResetTerminal
+        | AppCommand::NextAttentionPane
         | AppCommand::SearchOpen => AvailabilityPolicy::ActiveTerminal,
         AppCommand::AdvanceQuickSave
         | AppCommand::CommitQuickSave
@@ -704,6 +706,13 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             default_chords: Vec::new(),
             palette_visible: true,
         },
+        descriptor(
+            "app.next-attention-pane",
+            "Next attention pane",
+            AppCommand::NextAttentionPane,
+            chord(Key::Character('a'), true, true),
+            true,
+        ),
     ]);
     entries.extend([
         descriptor(
@@ -1143,7 +1152,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 64);
+        assert_eq!(registry.len(), 65);
         assert_eq!(
             registry
                 .iter()
@@ -1788,5 +1797,56 @@ mod tests {
                 entry.command
             );
         }
+    }
+
+    #[test]
+    fn next_attention_pane_is_registered_with_ctrl_shift_a_and_supports_override() {
+        let entry = command_registry()
+            .into_iter()
+            .find(|e| e.id == "app.next-attention-pane")
+            .expect("app.next-attention-pane must be registered");
+        assert_eq!(entry.command, AppCommand::NextAttentionPane);
+        assert!(entry.palette_visible);
+        assert_eq!(
+            entry.default_chords,
+            vec![chord(Key::Character('a'), true, true)]
+        );
+        assert_eq!(
+            availability_policy(entry.command),
+            AvailabilityPolicy::ActiveTerminal
+        );
+
+        let mut raw = harbor_config::RawKeybindings::default();
+        raw.entries.insert(
+            "app.next-attention-pane".to_owned(),
+            vec![harbor_config::RawKeybinding {
+                modifiers: vec!["ctrl".to_owned(), "alt".to_owned()],
+                key: "a".to_owned(),
+            }],
+        );
+        let resolved = resolve_keybindings(&raw);
+        let default_chord = chord(Key::Character('a'), true, true);
+        let override_chord = KeyChord::new(
+            Key::Character('a'),
+            Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::default()
+            },
+        );
+        assert!(
+            resolved
+                .keybindings
+                .bindings()
+                .all(|(c, cmd)| !(c == default_chord && cmd == AppCommand::NextAttentionPane))
+        );
+        assert_eq!(
+            resolved
+                .keybindings
+                .bindings()
+                .find(|&(c, _)| c == override_chord)
+                .map(|(_, cmd)| cmd),
+            Some(AppCommand::NextAttentionPane)
+        );
     }
 }

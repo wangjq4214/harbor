@@ -45,6 +45,7 @@ other layouts.
 | `app.maximize-pane` | Ctrl+Shift+M | Maximize/restore the focused pane |
 | `app.next-tab` | Ctrl+Tab | Next tab, wrapping |
 | `app.previous-tab` | Ctrl+Shift+Tab | Previous tab, wrapping |
+| `app.next-attention-pane` | Ctrl+Shift+A | Cycle pending-attention panes in tab-rail + pane order, auto-expanding collapsed tab groups and clearing the target pane's attention mark |
 | `app.select-tab-1` | Ctrl+1 | Select position 1 if present |
 | `app.select-tab-2` | Ctrl+2 | Select position 2 if present |
 | `app.select-tab-3` | Ctrl+3 | Select position 3 if present |
@@ -82,6 +83,10 @@ other layouts.
 | `shell.copy-command-output` | Ctrl+Shift+O | Select and copy unwrapped output of the navigated or latest OSC 133 command; alternate screen passes through |
 
 Search commands consume their shortcuts even if no search or match is available; unbind them to allow those keys through. Escape in the query field closes search (or first cancels IME composition); Enter/Shift+Enter navigate. There is **no global Escape binding**.
+
+### Attention and status notifications
+
+Non-focused panes are marked as requiring attention when they receive `OSC 7501` `waiting_input` or `error`, an `OSC 9` / `OSC 777;notify` notification, or `OSC 9;4` `error` (`2`) or `paused` (`4`). Focusing the pane (or jumping via `app.next-attention-pane` / **Ctrl+Shift+A**) clears its attention mark. Notifications are rate-limited by `harbor-server` (default `3 / 5s` per session, `10 / 5s` global): foreground focused panes show only the non-focus-stealing `NotificationCard`, while backgrounded/detached or unfocused panes emit a `Shell_NotifyIconW` (`NIF_INFO`) tray notification whose click wakes and focuses the originating pane. Active-pane `OSC 9;4` progress is mirrored to the Windows taskbar via `ITaskbarList3` and cleared on `0`, `RIS`, detach, or tab switch to a pane without progress.
 
 ## Command palette
 

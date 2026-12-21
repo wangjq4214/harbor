@@ -40,6 +40,7 @@
 | `app.maximize-pane` | Ctrl+Shift+M | 最大化或恢复当前聚焦窗格 |
 | `app.next-tab` | Ctrl+Tab | 循环切换至下一标签页 |
 | `app.previous-tab` | Ctrl+Shift+Tab | 循环切换至上一标签页 |
+| `app.next-attention-pane` | Ctrl+Shift+A | 按标签栏与窗格顺序循环跳转待处理注意窗格，自动展开已折叠标签组并清除目标注意标记 |
 | `app.select-tab-1` | Ctrl+1 | 选择第 1 个标签页（若存在） |
 | `app.select-tab-2` | Ctrl+2 | 选择第 2 个标签页（若存在） |
 | `app.select-tab-3` | Ctrl+3 | 选择第 3 个标签页（若存在） |
@@ -77,6 +78,10 @@
 | `shell.copy-command-output` | Ctrl+Shift+O | 选中并复制定位到的或最近一条 OSC 133 命令的未折行输出；备用屏幕透传 |
 
 即使当前未打开搜索或没有匹配结果，搜索快捷键仍会被消费；如需让子程序接收这些按键，请将其显式解绑。在搜索框内按 `Escape` 可关闭搜索（若正处于输入法组合则先取消组合）；在输入框内按 `Enter`/`Shift+Enter` 可跳转匹配项。Harbor **没有全局 `Escape` 绑定**。
+
+### 注意标记与状态通知
+
+非聚焦窗格在收到 `OSC 7501` 的 `waiting_input`/`error`、`OSC 9`/`OSC 777;notify` 通知，或 `OSC 9;4` 的 `error`（`2`）/`paused`（`4`）时会被标记为待处理注意状态。聚焦该窗格（或通过 `app.next-attention-pane` / **Ctrl+Shift+A** 跳转）会清除其注意标记。通知在 `harbor-server` 侧执行有界限流（默认单会话 `3 / 5s`，全局 `10 / 5s`）：前台且聚焦窗格仅显示不抢占焦点的应用内 `NotificationCard`；后台/分离或非聚焦窗格通过 `Shell_NotifyIconW`（`NIF_INFO`）发送托盘气泡通知，点击可唤醒并聚焦源窗格。活动窗格的 `OSC 9;4` 进度会通过 `ITaskbarList3` 同步到 Windows 任务栏，并在 `0`、`RIS`、窗口分离或切换至无进度窗格时清除。
 
 ## 命令面板
 

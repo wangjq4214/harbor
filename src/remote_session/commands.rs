@@ -285,6 +285,14 @@ impl RemoteSessionCoordinator {
                 }
                 CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
             }
+            AppCommand::NextAttentionPane => {
+                self.ipc.send(&ClientMessage::NextAttentionPane);
+                if from_palette {
+                    self.workspace_ui
+                        .report_palette_completion(request.command, Ok(CommandCompletion::Applied));
+                }
+                CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+            }
             AppCommand::SearchOpen => {
                 let Some(sid) = self.panes.active_session_id() else {
                     return CommandEffect::default();
