@@ -195,4 +195,36 @@ mod tests {
         )));
         assert_eq!(dismissed.get(), 2);
     }
+
+    #[test]
+    fn clicking_below_top_aligned_modal_overlay_reaches_barrier() {
+        let dismissed = Rc::new(Cell::new(0));
+        let dm = dismissed.clone();
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(400, 300, 1.0));
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            let dm = dm.clone();
+            crate::view! {
+                ModalOverlay::new()
+                    .alignment(Alignment2D::new(
+                        crate::PositionAlignment::Center,
+                        crate::PositionAlignment::Start,
+                    ))
+                    .max_width(200.0)
+                    .on_dismiss(move || dm.set(dm.get() + 1)) => {
+                    Button::text("Ok");
+                }
+            }
+        });
+        runtime.update(Instant::now());
+
+        // Horizontally centered inside the max_width column, well below the button.
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(200.0, 200.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(dismissed.get(), 1);
+    }
 }

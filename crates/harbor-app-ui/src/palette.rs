@@ -119,6 +119,7 @@ pub(crate) fn render_with_appearance(
     let navigate = controller.clone();
     let submit = controller.clone();
     let close = controller.dispatcher();
+    let dismiss = controller.dispatcher();
     let profiles_level = palette.level == PaletteLevel::Profiles;
     let tokens = ProductTokens::resolve(resolved_appearance);
     let appearance = GlassAppearance::for_appearance(resolved_appearance, true);
@@ -189,7 +190,13 @@ pub(crate) fn render_with_appearance(
             harbor_widget::PositionAlignment::Center,
             harbor_widget::PositionAlignment::Start,
         ))
-        .barrier(false)
+        .dismiss_on_escape(false)
+        .on_dismiss(move || {
+            dismiss.dispatch(AppCommandRequest::popup(
+                AppCommand::CloseCommandPalette(generation),
+                generation,
+            ))
+        })
         .max_width(620.0)
         .keyed("command-palette") => {
         harbor_widget::SizedBox::width(620.0) => {

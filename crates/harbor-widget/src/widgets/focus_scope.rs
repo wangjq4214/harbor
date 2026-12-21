@@ -58,6 +58,11 @@ impl crate::WithChildren for FocusScope {
 }
 
 impl AnyView for FocusScope {
+    // Focus scope is a logical container, not an input surface (notably inside a ModalOverlay).
+    fn hit_test(&self, _: Point, _: Rect) -> bool {
+        false
+    }
+
     fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
         // FocusScope delegates to its optional child — it's a passthrough container
         let child_size = if self.child.is_none() {

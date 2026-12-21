@@ -397,3 +397,111 @@ fn palette_native_ime_confirmation_and_close_gestures_do_not_replay_into_termina
     );
     assert_eq!(&*bytes.lock().unwrap(), b"z");
 }
+
+#[test]
+fn palette_outside_click_dismisses_and_preserves_profile_escape_navigation() {
+    // Commands level: clicking terminal area or tab rail dispatches CloseCommandPalette
+    // without leaking input to the terminal or triggering rail actions.
+    let (_tabs, controller, mut runtime, bytes) = fixture();
+    open(&controller, &mut runtime);
+    let generation = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .get::<palette::PaletteState>()
+        .unwrap()
+        .generation;
+    let (panel, _first) = palette_geometry(&runtime);
+    let terminal_rect = terminal_surface_rect(&runtime).expect("terminal surface rect");
+    let terminal_outside = Point::new(
+        (terminal_rect.min.x + terminal_rect.max.x) / 2.0,
+        (panel.max.y + 40.0).min(terminal_rect.max.y - 10.0),
+    );
+    assert!(!panel.contains(terminal_outside));
+    assert!(terminal_rect.contains(terminal_outside));
+
+    // Clicking outside on the terminal area dismisses the palette.
+    row_pointer(&mut runtime, terminal_outside, PointerPhase::Down);
+    row_pointer(&mut runtime, terminal_outside, PointerPhase::Up);
+    let request = take_one(&controller);
+    assert_eq!(request.command, AppCommand::CloseCommandPalette(generation));
+    assert_eq!(request.source, CommandSource::Popup { generation });
+    assert!(controller.popup_request_is_current(request));
+    assert!(controller.close_palette(generation));
+    runtime.request_focus(&controller.terminal_focus());
+    runtime.update(Instant::now());
+    assert!(!controller.palette_is_open());
+    assert!(bytes.lock().unwrap().is_empty());
+    tap(&mut runtime, Key::Character('x'));
+    assert_eq!(&*bytes.lock().unwrap(), b"x");
+
+    // Clicking outside on the tab rail dismisses the palette without invoking rail actions.
+    bytes.lock().unwrap().clear();
+    open(&controller, &mut runtime);
+    let generation = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .get::<palette::PaletteState>()
+        .unwrap()
+        .generation;
+    let rail_outside = Point::new(10.0, panel.min.y + 10.0);
+    assert!(!panel.contains(rail_outside));
+    assert!(!terminal_rect.contains(rail_outside));
+    row_pointer(&mut runtime, rail_outside, PointerPhase::Down);
+    row_pointer(&mut runtime, rail_outside, PointerPhase::Up);
+    let request = take_one(&controller);
+    assert_eq!(request.command, AppCommand::CloseCommandPalette(generation));
+    assert_eq!(request.source, CommandSource::Popup { generation });
+    assert!(controller.popup_request_is_current(request));
+    assert!(controller.close_palette(generation));
+    runtime.request_focus(&controller.terminal_focus());
+    runtime.update(Instant::now());
+    assert!(!controller.palette_is_open());
+    assert!(bytes.lock().unwrap().is_empty());
+
+    // Profiles level: Escape still navigates back to Commands; outside click closes the palette.
+    let focus = controller.open_profile_chooser();
+    runtime.request_focus(&focus);
+    runtime.update(Instant::now());
+    let generation = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .get::<palette::PaletteState>()
+        .unwrap()
+        .generation;
+    tap(&mut runtime, Key::Escape);
+    let request = take_one(&controller);
+    assert_eq!(request.command, AppCommand::BackToCommands(generation));
+
+    let delta = runtime.pending_delta().unwrap();
+    let panel = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .find_map(|item| match item.primitive {
+            Primitive::Backdrop {
+                rect,
+                material: Some(_),
+                ..
+            } => Some(rect),
+            _ => None,
+        })
+        .expect("profile chooser panel");
+    let terminal_outside = Point::new(
+        (terminal_rect.min.x + terminal_rect.max.x) / 2.0,
+        (panel.max.y + 40.0).min(terminal_rect.max.y - 10.0),
+    );
+    assert!(!panel.contains(terminal_outside));
+    row_pointer(&mut runtime, terminal_outside, PointerPhase::Down);
+    row_pointer(&mut runtime, terminal_outside, PointerPhase::Up);
+    let request = take_one(&controller);
+    assert_eq!(request.command, AppCommand::CloseCommandPalette(generation));
+    assert_eq!(request.source, CommandSource::Popup { generation });
+    assert!(controller.popup_request_is_current(request));
+    assert!(bytes.lock().unwrap().is_empty());
+}
