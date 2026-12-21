@@ -17,7 +17,7 @@ impl Component for StructLeaf {
     }
 }
 
-fn main() {
+pub fn main() {
     let enabled = true;
     let choice = Some(Size::new(3.0, 4.0));
 

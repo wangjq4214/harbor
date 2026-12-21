@@ -56,11 +56,13 @@ The [Windows quality workflow](../../.github/workflows/windows-quality-gates.yml
 | Job | Responsibility | Time limit |
 | --- | --- | --- |
 | Quick checks | Markdown consistency, Python tool tests, Windows sampler and development-wrapper tests, workspace formatting and package version/tag validation | 10 minutes |
-| Rust validation | Strict Clippy, default/core-only tests, serial WARP GPU/ConPTY suites, compiled guide examples and warning-free API reference | 45 minutes |
+| Rust lint and docs | Strict Clippy, renderer-free terminal core tests, compiled guide examples and warning-free API reference | 30 minutes |
+| Rust workspace tests | Default `--workspace` unit and integration tests with staged ConPTY | 30 minutes |
+| Rust GPU and ConPTY tests | Serial offscreen DX12 WARP GPU tests and real ConPTY integration tests | 30 minutes |
 | Release packages | Static-CRT x64 build, matching MSI/ZIP validation, rejection tests and checked artifact upload | 45 minutes |
-| `quality` | Aggregate all three required lanes, writing their results to the job summary | 5 minutes |
+| `quality` | Aggregate all five required lanes, writing their results to the job summary | 5 minutes |
 
-Quick checks must pass before Rust validation and release packaging start in parallel. Rust commands remain on one runner to reuse compilation; GPU and PTY tests remain serial. The two build lanes have separate dependency-cache identities: debug validation versus static-CRT release. Installed tool binaries are not cached, workspace build products are excluded by rust-cache's default dependency-only policy, and failed jobs do not save caches. Checked packages remain artifacts, not reusable cache inputs.
+Quick checks must pass before the three Rust lanes and release packaging start in parallel. GPU and PTY tests remain serial inside `Rust GPU and ConPTY tests`. Each lane uses an explicit `Swatinem/rust-cache@v2` `shared-key` aligned with the [cache warmup workflow](../../.github/workflows/ci-cache-warmup.yml) on `main`, so new PRs inherit pre-warmed dependency caches instead of cold-compiling from scratch: debug lint/docs, debug workspace tests, static-CRT release, PR performance, and PR coverage each keep their own cache identity. Installed tool binaries are not cached, workspace build products are excluded by rust-cache's default dependency-only policy, and failed jobs do not save caches. Checked packages remain artifacts, not reusable cache inputs.
 
 Keep the required status named **`quality`**. Its job runs even when a dependency fails or is skipped, and [the aggregate gate](../../scripts/ci/check_quality_gate.py) accepts only explicit success from all required lanes. A missing, failed, cancelled or skipped lane cannot pass. The main-branch ruleset requires this status; splitting jobs does not require replacing that rule.
 
@@ -134,6 +136,10 @@ coverage changes never block merging or enforce minimum thresholds.
 The report compares the exact PR base SHA against the candidate merge commit in
 the same `windows-latest` run using Harbor's default `--workspace` test suite
 with pinned ConPTY staged via [test_cargo.ps1](../../scripts/dev/test_cargo.ps1).
+When a matching `base_sha` snapshot (exact SHA, `rustc`, and `cargo-llvm-cov`
+fingerprint, produced by the trusted `main` cache warmup workflow) is present,
+the baseline checkout and measurement are skipped and reused; otherwise the
+baseline is measured live.
 Workspace totals and per-crate line, region, and function counts are collected
 through [coverage_report.py](../../scripts/ci/coverage_report.py).
 **Not measured:** `#[ignore]` `gpu::`, `pty::`, `native::`, and `perf::` suites.

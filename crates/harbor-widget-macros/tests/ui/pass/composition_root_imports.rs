@@ -21,7 +21,7 @@ impl Component for Root {
         }
     }
 }
-fn main() {
+pub fn main() {
     let _ = Root.into_child_view();
     let _ = ActionHandler::new(|_: u8| ActionOutcome::Consumed)
         .child(TextLabel::new("old"))

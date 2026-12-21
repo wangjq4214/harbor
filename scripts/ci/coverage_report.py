@@ -12,6 +12,7 @@ import threading
 
 
 SCHEMA = 1
+BASE_CACHE_SCHEMA = 1
 ERRORS = {"build failed", "measurement failed", "invalid measurement", "not measured"}
 CRATE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -413,6 +414,84 @@ def measure_revision(root, out, label):
     return parse_llvm_cov_json(cov_json, root)
 
 
+def validate_base_cache(data, expected_sha, expected_env):
+    """Validate a cached base-revision coverage snapshot before skipping live measurement."""
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != BASE_CACHE_SCHEMA:
+        raise ValueError("invalid base cache schema")
+    sha = data.get("sha")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha != expected_sha:
+        raise ValueError("base cache SHA mismatch")
+    environment = data.get("environment")
+    if not isinstance(environment, dict) or set(environment) != {"os", "cpu", "rustc", "llvm_cov"}:
+        raise ValueError("invalid base cache environment")
+    if any(not isinstance(value, str) or not 1 <= len(value) <= 300 for value in environment.values()):
+        raise ValueError("invalid base cache environment text")
+    for key in ("rustc", "llvm_cov"):
+        if environment[key] != expected_env[key]:
+            raise ValueError(f"base cache {key} mismatch")
+    total = data.get("total")
+    validate_metric(total)
+    crates = data.get("crates")
+    if not isinstance(crates, dict) or not 1 <= len(crates) <= MAX_CRATES:
+        raise ValueError("invalid base cache crates map")
+    for crate_name, crate_metric in crates.items():
+        if not isinstance(crate_name, str) or not CRATE_NAME_RE.fullmatch(crate_name):
+            raise ValueError("invalid base cache crate name")
+        validate_metric(crate_metric)
+    return total, crates
+
+
+def load_base_cache(path, expected_sha, expected_env):
+    raw = path.read_text(encoding="utf-8")
+    if len(raw.encode("utf-8")) > 256 * 1024:
+        raise ValueError("base cache too large")
+    return validate_base_cache(json.loads(raw), expected_sha, expected_env)
+
+
+def save_base_cache(path, sha, environment, total, crates):
+    payload = {
+        "schema": BASE_CACHE_SCHEMA,
+        "sha": sha,
+        "environment": dict(environment),
+        "total": total,
+        "crates": crates,
+    }
+    validate_base_cache(payload, sha, environment)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def collect_environment():
+    return {
+        "os": platform.platform(),
+        "cpu": os.environ.get("PROCESSOR_IDENTIFIER", platform.machine()),
+        "rustc": command(["rustc", "--version"]).strip(),
+        "llvm_cov": command(["cargo", "llvm-cov", "--version"]).strip(),
+    }
+
+
+def measure_single(args):
+    root = args.measure_single.resolve()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    sha = command(["git", "rev-parse", "HEAD"], cwd=root).strip()
+    if expected := os.environ.get("GITHUB_SHA"):
+        if sha != expected:
+            raise ValueError("checkout does not match GITHUB_SHA")
+    environment = collect_environment()
+    total, crates = measure_revision(root, out, "base")
+    cache_path = args.write_base_cache.resolve() if args.write_base_cache else (out / "base-cache.json")
+    save_base_cache(cache_path, sha, environment, total, crates)
+    print(
+        f"Cached base coverage for {sha}: "
+        f"lines={fmt_pct(total['lines_covered'], total['lines_count'])}, "
+        f"regions={fmt_pct(total['regions_covered'], total['regions_count'])}, "
+        f"functions={fmt_pct(total['functions_covered'], total['functions_count'])}."
+    )
+
+
 def measure(args):
     event = json.loads(args.event.read_text(encoding="utf-8"))
     pr = event["pull_request"]
@@ -427,12 +506,7 @@ def measure(args):
         "base_sha": pr["base"]["sha"],
         "head_sha": pr["head"]["sha"],
         "merge_sha": os.environ["GITHUB_SHA"],
-        "environment": {
-            "os": platform.platform(),
-            "cpu": os.environ.get("PROCESSOR_IDENTIFIER", platform.machine()),
-            "rustc": command(["rustc", "--version"]).strip(),
-            "llvm_cov": command(["cargo", "llvm-cov", "--version"]).strip(),
-        },
+        "environment": collect_environment(),
         "revisions": {
             label: {"error": "not measured", "total": None, "crates": {}}
             for label in ("base", "candidate")
@@ -450,7 +524,29 @@ def measure(args):
         temporary.replace(out / "report.json")
 
     save()
-    for label, root in (("base", args.base.resolve()), ("candidate", args.candidate.resolve())):
+    base_cache_path = getattr(args, "base_cache", None)
+    write_base_cache_path = getattr(args, "write_base_cache", None)
+    base_cached = False
+    if base_cache_path and base_cache_path.is_file():
+        try:
+            total, crates = load_base_cache(base_cache_path, report["base_sha"], report["environment"])
+            report["revisions"]["base"] = {"error": None, "total": total, "crates": crates}
+            base_cached = True
+            print(f"Reusing cached base coverage for {report['base_sha']}.", file=sys.stderr)
+            save()
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+            print(f"Ignoring unusable base coverage cache: {error}", file=sys.stderr)
+
+    revisions_to_measure = [("candidate", args.candidate.resolve())]
+    if not base_cached:
+        if args.base is None:
+            print("base coverage cache missed and --base checkout was not provided", file=sys.stderr)
+            report["revisions"]["base"] = {"error": "measurement failed", "total": None, "crates": {}}
+            save()
+        else:
+            revisions_to_measure.insert(0, ("base", args.base.resolve()))
+
+    for label, root in revisions_to_measure:
         try:
             sha = command(["git", "rev-parse", "HEAD"], cwd=root).strip()
             expected_sha = report["base_sha" if label == "base" else "merge_sha"]
@@ -458,6 +554,11 @@ def measure(args):
                 raise ValueError("checkout does not match event SHA")
             total, crates = measure_revision(root, out, label)
             report["revisions"][label] = {"error": None, "total": total, "crates": crates}
+            if label == "base" and write_base_cache_path:
+                try:
+                    save_base_cache(write_base_cache_path, sha, report["environment"], total, crates)
+                except (OSError, ValueError) as error:
+                    print(f"Failed to write base coverage cache: {error}", file=sys.stderr)
         except ValueError as error:
             print(f"{label} invalid coverage measurement: {error}", file=sys.stderr)
             report["revisions"][label] = {"error": "invalid measurement", "total": None, "crates": {}}
@@ -475,11 +576,22 @@ def measure(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", type=Path, required=True)
-    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--base", type=Path)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--measure-single", type=Path)
+    parser.add_argument("--base-cache", type=Path)
+    parser.add_argument("--write-base-cache", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--event", type=Path, required=True)
-    measure(parser.parse_args())
+    parser.add_argument("--event", type=Path)
+    args = parser.parse_args()
+    if args.measure_single is not None:
+        measure_single(args)
+        return
+    if args.candidate is None or args.event is None:
+        parser.error("--candidate and --event are required unless --measure-single is used")
+    if args.base is None and args.base_cache is None:
+        parser.error("--base or --base-cache is required")
+    measure(args)
 
 
 if __name__ == "__main__":

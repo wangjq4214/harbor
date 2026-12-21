@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 
-REQUIRED_JOBS = ("quick", "rust", "package")
+REQUIRED_JOBS = ("quick", "rust-lint-docs", "rust-tests", "rust-gpu-pty", "package")
 
 
 def evaluate(raw: str) -> tuple[bool, str]:

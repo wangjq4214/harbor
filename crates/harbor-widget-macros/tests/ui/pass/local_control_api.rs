@@ -7,7 +7,7 @@ use harbor_widget::{
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn main() {
+pub fn main() {
     let local = Signal::new(0u32);
     let _ = Button::text("Local")
         .focus_handle(FocusHandle::new())

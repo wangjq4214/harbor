@@ -54,7 +54,7 @@ jobs:
         with:
           workspaces: |
             candidate -> ../target/pr-performance/build
-          key: windows-pr-performance-v1
+          shared-key: windows-pr-performance-v1
           cache-bin: false
           cache-on-failure: false
 

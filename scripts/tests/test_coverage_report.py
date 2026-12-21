@@ -432,6 +432,225 @@ class CoverageReportTests(unittest.TestCase):
                 ["llvm-cov-clean", "cargo-clean", "show-env", "test", "report"],
             )
 
+    def test_base_cache_hit_skips_base_measurement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cand_dir = root / "candidate"
+            (cand_dir / "scripts" / "dev").mkdir(parents=True)
+            (cand_dir / "scripts" / "dev" / "test_cargo.ps1").write_text("", encoding="utf-8")
+            event = root / "event.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "number": 7,
+                        "pull_request": {
+                            "base": {"sha": "1" * 40},
+                            "head": {"sha": "2" * 40},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = root / "out"
+            cache_path = out / "base-cache.json"
+            env_info = {
+                "os": "Windows",
+                "cpu": "CPU",
+                "rustc": "rustc 1.99",
+                "llvm_cov": "cargo-llvm-cov 0.6.15",
+            }
+            base_total = metric(10, 20, 10, 20, 2, 4)
+            base_crates = {"harbor": metric(10, 20, 10, 20, 2, 4)}
+            report.save_base_cache(cache_path, "1" * 40, env_info, base_total, base_crates)
+
+            calls = []
+
+            def fake_command(arguments, **kwargs):
+                calls.append(arguments)
+                if arguments == ["rustc", "--version"]:
+                    return "rustc 1.99"
+                if arguments == ["cargo", "llvm-cov", "--version"]:
+                    return "cargo-llvm-cov 0.6.15"
+                if arguments[:2] == ["git", "rev-parse"]:
+                    self.assertEqual(kwargs["cwd"], cand_dir.resolve())
+                    return "3" * 40
+                if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
+                    return "LLVM_PROFILE_FILE=tmp\n"
+                if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                    return sample_llvm_cov_json(
+                        kwargs["cwd"], [("src/main.rs", 12, 20, 12, 20, 3, 4)]
+                    )
+                return ""
+
+            args = argparse.Namespace(
+                event=event,
+                base=None,
+                candidate=cand_dir,
+                out=out,
+                base_cache=cache_path,
+                write_base_cache=None,
+            )
+            env = {
+                "GITHUB_RUN_ID": "91",
+                "GITHUB_RUN_NUMBER": "5",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_SHA": "3" * 40,
+                "GITHUB_STEP_SUMMARY": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                report, "command", side_effect=fake_command
+            ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                report.measure(args)
+
+            written = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            self.assertIsNone(written["revisions"]["base"]["error"])
+            self.assertEqual(written["revisions"]["base"]["total"], base_total)
+            self.assertEqual(written["revisions"]["candidate"]["total"], metric(12, 20, 12, 20, 3, 4))
+            # Only candidate git rev-parse ran (no base checkout measurement).
+            self.assertEqual(sum(1 for c in calls if c[:2] == ["git", "rev-parse"]), 1)
+
+    def test_base_cache_mismatch_or_corruption_falls_back_to_live_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_dir = root / "base"
+            cand_dir = root / "candidate"
+            for d in (base_dir, cand_dir):
+                (d / "scripts" / "dev").mkdir(parents=True)
+                (d / "scripts" / "dev" / "test_cargo.ps1").write_text("", encoding="utf-8")
+            event = root / "event.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "number": 7,
+                        "pull_request": {
+                            "base": {"sha": "1" * 40},
+                            "head": {"sha": "2" * 40},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env_info = {
+                "os": "Windows",
+                "cpu": "CPU",
+                "rustc": "rustc 1.99",
+                "llvm_cov": "cargo-llvm-cov 0.6.15",
+            }
+            for kind in ("wrong_sha", "wrong_rustc", "wrong_llvm_cov", "corrupt_json"):
+                with self.subTest(kind=kind):
+                    out = root / f"out-{kind}"
+                    cache_path = out / "base-cache.json"
+                    write_path = out / "written-base-cache.json"
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    if kind == "corrupt_json":
+                        cache_path.write_text("{not-json", encoding="utf-8")
+                    else:
+                        bad_env = dict(env_info)
+                        bad_sha = "1" * 40
+                        if kind == "wrong_sha":
+                            bad_sha = "a" * 40
+                        elif kind == "wrong_rustc":
+                            bad_env["rustc"] = "rustc 1.98"
+                        elif kind == "wrong_llvm_cov":
+                            bad_env["llvm_cov"] = "cargo-llvm-cov 0.6.14"
+                        report.save_base_cache(
+                            cache_path,
+                            bad_sha,
+                            bad_env,
+                            metric(1, 2),
+                            {"harbor": metric(1, 2)},
+                        )
+
+                    def fake_command(arguments, **kwargs):
+                        if arguments == ["rustc", "--version"]:
+                            return "rustc 1.99"
+                        if arguments == ["cargo", "llvm-cov", "--version"]:
+                            return "cargo-llvm-cov 0.6.15"
+                        if arguments[:2] == ["git", "rev-parse"]:
+                            return ("1" if kwargs["cwd"].name == "base" else "3") * 40
+                        if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
+                            return "LLVM_PROFILE_FILE=tmp\n"
+                        if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                            cov = 8 if kwargs["cwd"].name == "base" else 9
+                            return sample_llvm_cov_json(
+                                kwargs["cwd"], [("src/main.rs", cov, 10, cov, 10, 2, 2)]
+                            )
+                        return ""
+
+                    args = argparse.Namespace(
+                        event=event,
+                        base=base_dir,
+                        candidate=cand_dir,
+                        out=out,
+                        base_cache=cache_path,
+                        write_base_cache=write_path,
+                    )
+                    env = {
+                        "GITHUB_RUN_ID": "91",
+                        "GITHUB_RUN_NUMBER": "5",
+                        "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_SHA": "3" * 40,
+                        "GITHUB_STEP_SUMMARY": "",
+                    }
+                    with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                        report, "command", side_effect=fake_command
+                    ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                        io.StringIO()
+                    ):
+                        report.measure(args)
+
+                    written = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                    self.assertEqual(written["revisions"]["base"]["total"], metric(8, 10, 8, 10, 2, 2))
+                    self.assertEqual(written["revisions"]["candidate"]["total"], metric(9, 10, 9, 10, 2, 2))
+                    rebuilt = json.loads(write_path.read_text(encoding="utf-8"))
+                    self.assertEqual(rebuilt["schema"], report.BASE_CACHE_SCHEMA)
+                    self.assertEqual(rebuilt["sha"], "1" * 40)
+                    self.assertEqual(rebuilt["total"], metric(8, 10, 8, 10, 2, 2))
+
+    def test_measure_single_writes_validated_base_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            (repo / "scripts" / "dev").mkdir(parents=True)
+            (repo / "scripts" / "dev" / "test_cargo.ps1").write_text("", encoding="utf-8")
+            out = root / "out"
+            cache_path = out / "base-cache.json"
+
+            def fake_command(arguments, **kwargs):
+                if arguments == ["rustc", "--version"]:
+                    return "rustc 1.99"
+                if arguments == ["cargo", "llvm-cov", "--version"]:
+                    return "cargo-llvm-cov 0.6.15"
+                if arguments[:2] == ["git", "rev-parse"]:
+                    return "a" * 40
+                if arguments[:3] == ["cargo", "llvm-cov", "show-env"]:
+                    return "LLVM_PROFILE_FILE=tmp\n"
+                if arguments[:3] == ["cargo", "llvm-cov", "report"]:
+                    return sample_llvm_cov_json(
+                        kwargs["cwd"], [("src/main.rs", 7, 10, 7, 10, 1, 2)]
+                    )
+                return ""
+
+            args = argparse.Namespace(
+                measure_single=repo,
+                out=out,
+                write_base_cache=cache_path,
+            )
+            with mock.patch.dict(os.environ, {"GITHUB_SHA": "a" * 40}, clear=False), mock.patch.object(
+                report, "command", side_effect=fake_command
+            ), contextlib.redirect_stdout(io.StringIO()):
+                report.measure_single(args)
+
+            env_info = {
+                "os": "Windows",
+                "cpu": "CPU",
+                "rustc": "rustc 1.99",
+                "llvm_cov": "cargo-llvm-cov 0.6.15",
+            }
+            total, crates = report.load_base_cache(cache_path, "a" * 40, env_info)
+            self.assertEqual(total, metric(7, 10, 7, 10, 1, 2))
+            self.assertEqual(set(crates), {"harbor"})
+
     def test_command_timeout_kills_process_tree_and_preserves_partial_log(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

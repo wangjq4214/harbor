@@ -1,0 +1,303 @@
+name: CI cache warmup
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    # Weekly refresh keeps shared dependency caches warm before GitHub's 7-day eviction window.
+    - cron: '37 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cache-warmup-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  detect:
+    name: Detect dependency changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deps_changed: ${{ steps.changes.outputs.deps_changed }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Check whether Cargo or CI inputs changed
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
+            echo "deps_changed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          BEFORE="${{ github.event.before }}"
+          if [[ -z "${BEFORE}" || "${BEFORE}" == "0000000000000000000000000000000000000000" ]]; then
+            echo "deps_changed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "deps_changed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "${BEFORE}" "${GITHUB_SHA}" -- \
+            Cargo.lock Cargo.toml 'crates/*/Cargo.toml' .cargo/config.toml \
+            '.github/workflows/*.yml' scripts/ci/performance_probe.rs \
+            scripts/packaging/package_windows.ps1)"
+          if [[ -n "${CHANGED}" ]]; then
+            echo "deps_changed=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "deps_changed=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  warm-debug-tests:
+    name: Warm debug test cache
+    needs: detect
+    if: needs.detect.outputs.deps_changed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache workspace test dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-debug-tests-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Prebuild workspace test dependencies and PTY probe
+        run: |
+          cargo test --no-run --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p harbor-pty --example launch_probe
+          exit $LASTEXITCODE
+
+  warm-debug-lint-docs:
+    name: Warm lint and docs cache
+    needs: detect
+    if: needs.detect.outputs.deps_changed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache lint and docs dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-debug-lint-docs-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Prebuild Clippy and core-only terminal dependencies
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --no-run --locked -p harbor-terminal --no-default-features
+          exit $LASTEXITCODE
+
+      - name: Set up Python for documentation tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prebuild public-guide Rust examples
+        run: python scripts/docs/check_examples.py --include-readmes
+
+  warm-release-package:
+    name: Warm static-CRT release cache
+    needs: detect
+    if: needs.detect.outputs.deps_changed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache static-CRT release dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release-static-crt-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Prebuild static-CRT release dependencies
+        run: |
+          ./scripts/setup/fetch_conpty.ps1
+          $previousRustFlags = $env:RUSTFLAGS
+          $previousEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
+          try {
+            if ($null -ne $previousEncodedFlags) {
+              $env:CARGO_ENCODED_RUSTFLAGS = $previousEncodedFlags + [char]31 + '-Ctarget-feature=+crt-static'
+            } else {
+              $env:RUSTFLAGS = ($previousRustFlags + ' -Ctarget-feature=+crt-static').Trim()
+            }
+            cargo build --locked --release --target x86_64-pc-windows-msvc --package harbor --bin harbor --package harbor-server --bin harbor-server
+            exit $LASTEXITCODE
+          } finally {
+            $env:RUSTFLAGS = $previousRustFlags
+            $env:CARGO_ENCODED_RUSTFLAGS = $previousEncodedFlags
+          }
+
+  warm-pr-performance:
+    name: Warm PR performance cache
+    needs: detect
+    if: needs.detect.outputs.deps_changed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out candidate layout
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache benchmark dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            candidate -> ../target/pr-performance/build
+          shared-key: windows-pr-performance-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Prebuild shared performance probe dependencies
+        run: |
+          $example = 'candidate/crates/harbor-terminal/examples/pr_performance.rs'
+          Copy-Item -LiteralPath 'candidate/scripts/ci/performance_probe.rs' -Destination $example
+          try {
+            ./candidate/scripts/setup/fetch_conpty.ps1
+            Push-Location candidate
+            try {
+              cargo build --locked --release -p harbor-terminal --example pr_performance --target-dir ../target/pr-performance/build
+              exit $LASTEXITCODE
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            Remove-Item -LiteralPath $example -ErrorAction SilentlyContinue
+          }
+
+  warm-pr-coverage:
+    name: Warm PR coverage cache and base snapshot
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out candidate layout
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Install stable Rust with llvm-tools
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compute coverage toolchain fingerprint
+        id: toolchain
+        run: |
+          $rustc = (& rustc --version) -join ' '
+          $cov = (& cargo llvm-cov --version) -join ' '
+          $bytes = [Text.Encoding]::UTF8.GetBytes("$rustc`n$cov")
+          $hash = ([Security.Cryptography.SHA256]::HashData($bytes) | ForEach-Object { $_.ToString('x2') }) -join ''
+          "key=$($hash.Substring(0, 16))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Restoring an existing snapshot on schedule/workflow_dispatch refreshes its
+      # last_accessed_at timestamp and avoids duplicate-key save errors.
+      - name: Restore shared base coverage snapshot if already cached
+        id: base-cov-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/pr-coverage/base-cache.json
+          key: windows-pr-coverage-base-v1-${{ github.sha }}-${{ steps.toolchain.outputs.key }}
+
+      - name: Cache instrumented coverage dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            candidate -> ../target/pr-coverage/build
+          shared-key: windows-pr-coverage-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Restore pinned ConPTY runtime
+        if: steps.base-cov-cache.outputs.cache-hit != 'true'
+        run: ./candidate/scripts/setup/fetch_conpty.ps1
+
+      - name: Measure and cache main base coverage snapshot
+        if: steps.base-cov-cache.outputs.cache-hit != 'true'
+        run: >-
+          python candidate/scripts/ci/coverage_report.py
+          --measure-single candidate
+          --out target/pr-coverage
+          --write-base-cache target/pr-coverage/base-cache.json
+
+      - name: Save shared base coverage snapshot for this main SHA
+        if: success() && steps.base-cov-cache.outputs.cache-hit != 'true' && hashFiles('target/pr-coverage/base-cache.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: target/pr-coverage/base-cache.json
+          key: windows-pr-coverage-base-v1-${{ github.sha }}-${{ steps.toolchain.outputs.key }}

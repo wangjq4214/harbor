@@ -7,7 +7,7 @@ use harbor_widget::{Children, ComponentExt, WithChildren, view};
 fn leaf() -> SizedBox {
     SizedBox::new(Size::ZERO).unwrap()
 }
-fn main() {
+pub fn main() {
     let enabled = std::env::args().len() > 1;
     let _ = view! { ExternalSingle(Padding::all(1.0).unwrap()).keyed("single") => {
         if enabled { leaf(); } else if !enabled {} else { leaf(); }

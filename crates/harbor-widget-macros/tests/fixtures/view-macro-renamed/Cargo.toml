@@ -7,4 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-widget_alias = { package = "harbor-widget", path = "../../../../harbor-widget" }
+widget_alias = { package = "harbor-widget", path = "../../../../harbor-widget", default-features = false }
+
+[profile.dev.package."*"]
+debug = 0

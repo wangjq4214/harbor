@@ -72,11 +72,11 @@ jobs:
           RELEASE_TAG: ${{ inputs.release-tag }}
         run: ./scripts/packaging/package_windows.ps1 -ValidateVersionOnly -ReleaseTag $env:RELEASE_TAG
 
-  rust:
-    name: Rust validation
+  rust-lint-docs:
+    name: Rust lint and docs
     needs: quick
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -91,35 +91,18 @@ jobs:
           components: clippy
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache debug validation dependencies
+      - name: Cache lint and docs dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-debug-validation-v1
+          shared-key: windows-debug-lint-docs-v1
           cache-bin: false
           cache-on-failure: false
-
-      - name: Restore pinned ConPTY runtime
-        run: ./scripts/setup/fetch_conpty.ps1
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
-      # Stage ConPTY beside the executables Cargo reports, not just under target/*/deps.
-      - name: Run default workspace tests
-        run: pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace
-
       - name: Test renderer-free terminal core
         run: cargo test --locked -p harbor-terminal --no-default-features
-
-      - name: Run required offscreen GPU tests
-        env:
-          HARBOR_TEST_GPU: dx12-warp
-        run: 'pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1'
-
-      - name: Run real ConPTY integration tests
-        env:
-          HARBOR_TEST_GPU: dx12-warp
-        run: ./scripts/dev/test_pty.ps1
 
       - name: Set up Python for documentation tools
         uses: actions/setup-python@v5
@@ -133,6 +116,76 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps -p harbor-widget --features harbor-widget/winit -p harbor-terminal
+
+  rust-tests:
+    name: Rust workspace tests
+    needs: quick
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache workspace test dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-debug-tests-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Restore pinned ConPTY runtime
+        run: ./scripts/setup/fetch_conpty.ps1
+
+      # Stage ConPTY beside the executables Cargo reports, not just under target/*/deps.
+      - name: Run default workspace tests
+        run: pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace
+
+  rust-gpu-pty:
+    name: Rust GPU and ConPTY tests
+    needs: quick
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache workspace test dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-debug-tests-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Restore pinned ConPTY runtime
+        run: ./scripts/setup/fetch_conpty.ps1
+
+      - name: Run required offscreen GPU tests
+        env:
+          HARBOR_TEST_GPU: dx12-warp
+        run: 'pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1'
+
+      - name: Run real ConPTY integration tests
+        env:
+          HARBOR_TEST_GPU: dx12-warp
+        run: ./scripts/dev/test_pty.ps1
 
   package:
     name: Release packages
@@ -157,7 +210,7 @@ jobs:
       - name: Cache static-CRT release dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-release-static-crt-v1
+          shared-key: windows-release-static-crt-v1
           cache-bin: false
           cache-on-failure: false
 
@@ -189,7 +242,7 @@ jobs:
   quality:
     # Required by the main-branch ruleset; keep this status name stable.
     name: quality
-    needs: [quick, rust, package]
+    needs: [quick, rust-lint-docs, rust-tests, rust-gpu-pty, package]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

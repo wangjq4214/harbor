@@ -105,6 +105,21 @@ class CheckExamplesTests(unittest.TestCase):
         self.assertEqual(set(deps), {*check_examples.EXTERNALS, "harbor-widget", "harbor-terminal"})
         self.cargo_run.assert_not_called()
 
+    def test_manifest_propagates_workspace_dev_profile_overrides(self):
+        self.put(
+            "Cargo.toml",
+            MANIFEST
+            + '\n[profile.dev]\nincremental = false\n'
+            + '[profile.dev.package."*"]\ndebug = 0\n'
+            + '[profile.dev.package.naga]\nopt-level = 2\n',
+        )
+        manifest = tomllib.loads(check_examples.cargo_manifest(self.root))
+        dev_profile = manifest["profile"]["dev"]
+        self.assertEqual(dev_profile["incremental"], False)
+        self.assertEqual(dev_profile["package"]["*"], {"debug": 0})
+        self.assertEqual(dev_profile["package"]["naga"], {"opt-level": 2})
+        self.cargo_run.assert_not_called()
+
     def test_workspace_lock_is_seeded_and_refreshed_without_changing_original(self):
         self.put("docs/widget/a.md")
         self.assertEqual(self.invoke("--prepare-only")[0], 0)
