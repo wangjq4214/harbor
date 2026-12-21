@@ -1,4 +1,4 @@
-use crate::layout::{BoxConstraints, ChildMeasurer, LayoutError, ParentLayout, Point, Size};
+use crate::layout::{BoxConstraints, ChildMeasurer, LayoutError, ParentLayout, Point, Rect, Size};
 use crate::text::TextMetrics;
 use crate::view::{AnyView, BuildCx, Component, View};
 
@@ -97,6 +97,11 @@ impl crate::WithChildren for ConstrainedBox {
 }
 
 impl AnyView for ConstrainedBox {
+    // Sizing wrapper is not an input surface (notably inside a ModalOverlay).
+    fn hit_test(&self, _: Point, _: Rect) -> bool {
+        false
+    }
+
     fn intrinsic_size(&self, constraints: BoxConstraints, metrics: &TextMetrics) -> Size {
         self.effective_bounds(metrics)
             .enforce(constraints)
