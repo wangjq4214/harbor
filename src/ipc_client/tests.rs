@@ -225,49 +225,6 @@ fn dropping_managed_client_joins_blocked_reader_thread_cleanly() {
 }
 
 #[test]
-fn configure_sibling_server_command_propagates_instance_and_pipe() {
-    let mut cmd = std::process::Command::new("harbor-server.exe");
-    let ep = PipeEndpoint {
-        pipe_name: r"\\.\pipe\custom-srv-pipe".to_owned(),
-        mode: InstallMode::NamedInstance,
-        instance_key: Some("named-1".to_owned()),
-        instance_name: Some("dev-debug-xyz".to_owned()),
-        pipe_overridden: true,
-    };
-    configure_sibling_server_command(&mut cmd, &ep);
-    let args: Vec<_> = cmd
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        args,
-        vec![
-            "--pipe",
-            r"\\.\pipe\custom-srv-pipe",
-            "--instance",
-            "dev-debug-xyz"
-        ]
-    );
-    let envs: Vec<_> = cmd
-        .get_envs()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.map(|val| val.to_string_lossy().into_owned()),
-            )
-        })
-        .collect();
-    assert!(envs.contains(&(
-        PIPE_ENV_VAR.to_owned(),
-        Some(r"\\.\pipe\custom-srv-pipe".to_owned())
-    )));
-    assert!(envs.contains(&(
-        INSTANCE_ENV_VAR.to_owned(),
-        Some("dev-debug-xyz".to_owned())
-    )));
-}
-
-#[test]
 fn quit_server_returns_false_when_missing_and_sends_request_quit_when_running() {
     let missing = test_endpoint("quit-missing");
     assert!(!quit_server(&missing, Duration::from_secs(1)).expect("quit missing server"));

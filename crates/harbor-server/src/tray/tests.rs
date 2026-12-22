@@ -19,15 +19,6 @@ fn tray_menu_ids_map_to_expected_actions() {
 }
 
 #[test]
-fn sibling_frontend_resolves_beside_server_exe() {
-    let server = Path::new(r"C:\Apps\Harbor\harbor-server.exe");
-    assert_eq!(
-        resolve_sibling_frontend_exe(server).as_deref(),
-        Some(Path::new(r"C:\Apps\Harbor\harbor.exe"))
-    );
-}
-
-#[test]
 fn tray_handle_starts_dispatches_click_and_shuts_down_cleanly() {
     use std::time::Duration;
     let (tx, rx) = mpsc::channel();

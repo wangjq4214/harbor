@@ -1,6 +1,5 @@
 //! Redacted diagnostic bundle collector shared between headless CLI and Command Palette.
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,109 +14,6 @@ use super::{
 const SERVER_LOG_FILE_NAME: &str = "harbor-server.log";
 pub(crate) const DEFAULT_BUNDLE_TAIL_BYTES: usize = 256 * 1024;
 static BUNDLE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// Optional CLI endpoint overrides passed to `harbor.exe` (`--instance` / `--pipe`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CliEndpointArgs {
-    pub(crate) instance: Option<String>,
-    pub(crate) pipe: Option<String>,
-}
-
-/// Parsed CLI intent for Harbor's main entry point.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CliAction {
-    RunApp {
-        endpoint: CliEndpointArgs,
-    },
-    ExportDiagnostics {
-        output: Option<PathBuf>,
-        endpoint: CliEndpointArgs,
-    },
-    QuitServer {
-        endpoint: CliEndpointArgs,
-    },
-}
-
-fn parse_non_empty_cli_value(flag: &str, value: Option<OsString>) -> Result<String, String> {
-    let value = value.ok_or_else(|| format!("{flag} requires a value"))?;
-    let text = value.to_string_lossy();
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{flag} requires a non-empty value"));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Parses command-line arguments prior to creating a GUI window, GPU, or PTY.
-pub(crate) fn parse_cli_args<I>(args: I) -> Result<CliAction, String>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let mut diagnostics = false;
-    let mut quit_server = false;
-    let mut output: Option<PathBuf> = None;
-    let mut endpoint = CliEndpointArgs::default();
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        let text = arg.to_string_lossy();
-        match text.as_ref() {
-            "--diagnostics" => diagnostics = true,
-            "--quit-server" => quit_server = true,
-            "--output" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "--output requires a directory path".to_owned())?;
-                if value.is_empty() {
-                    return Err("--output requires a non-empty directory path".to_owned());
-                }
-                output = Some(PathBuf::from(value));
-            }
-            "--instance" => {
-                endpoint.instance = Some(parse_non_empty_cli_value("--instance", iter.next())?);
-            }
-            "--pipe" => {
-                endpoint.pipe = Some(parse_non_empty_cli_value("--pipe", iter.next())?);
-            }
-            other if other.starts_with("--output=") => {
-                let value = &other["--output=".len()..];
-                if value.is_empty() {
-                    return Err("--output requires a non-empty directory path".to_owned());
-                }
-                output = Some(PathBuf::from(value));
-            }
-            other if other.starts_with("--instance=") => {
-                let value = &other["--instance=".len()..];
-                endpoint.instance = Some(parse_non_empty_cli_value(
-                    "--instance",
-                    Some(OsString::from(value)),
-                )?);
-            }
-            other if other.starts_with("--pipe=") => {
-                let value = &other["--pipe=".len()..];
-                endpoint.pipe = Some(parse_non_empty_cli_value(
-                    "--pipe",
-                    Some(OsString::from(value)),
-                )?);
-            }
-            other => {
-                return Err(format!("unknown argument: {other}"));
-            }
-        }
-    }
-    if output.is_some() && !diagnostics {
-        return Err("--output can only be used together with --diagnostics".to_owned());
-    }
-    if diagnostics && quit_server {
-        return Err("--diagnostics cannot be combined with --quit-server".to_owned());
-    }
-    if quit_server {
-        Ok(CliAction::QuitServer { endpoint })
-    } else if diagnostics {
-        Ok(CliAction::ExportDiagnostics { output, endpoint })
-    } else {
-        Ok(CliAction::RunApp { endpoint })
-    }
-}
 
 /// Sanitized GPU adapter/backend summary included in `summary.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,6 +123,48 @@ impl DiagnosticBundleInput {
             .iter()
             .map(DiagnosticConfigNotice::from_config)
             .collect();
+        Self::build(
+            output_parent,
+            endpoint,
+            log_dir,
+            config_path,
+            config_diagnostics,
+            DiagnosticGpuSummary::default(),
+        )
+    }
+
+    /// Builds bundle input from the running frontend's already-loaded state without re-parsing `config.toml`.
+    pub(crate) fn for_running_app(
+        endpoint: &harbor_ipc::endpoint::PipeEndpoint,
+        log_dir: Option<PathBuf>,
+        config_diagnostics: Vec<DiagnosticConfigNotice>,
+        gpu: DiagnosticGpuSummary,
+    ) -> Self {
+        let config_path = {
+            let exe = std::env::current_exe().ok();
+            match harbor_config::portable_dir_for(exe.as_deref()) {
+                Some(dir) => Some(dir.join("config.toml")),
+                None => harbor_config::default_config_path(),
+            }
+        };
+        Self::build(
+            None,
+            endpoint,
+            log_dir,
+            config_path,
+            config_diagnostics,
+            gpu,
+        )
+    }
+
+    fn build(
+        output_parent: Option<PathBuf>,
+        endpoint: &harbor_ipc::endpoint::PipeEndpoint,
+        log_dir: Option<PathBuf>,
+        config_path: Option<PathBuf>,
+        config_diagnostics: Vec<DiagnosticConfigNotice>,
+        gpu: DiagnosticGpuSummary,
+    ) -> Self {
         let conpty_dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("conpty")));
@@ -236,7 +174,7 @@ impl DiagnosticBundleInput {
             config_path,
             portable: endpoint.is_portable(),
             config_diagnostics,
-            gpu: DiagnosticGpuSummary::default(),
+            gpu,
             server: probe_server_status_at(endpoint),
             windows_build: {
                 let build = crate::backdrop::os_build();

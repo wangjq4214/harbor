@@ -9,6 +9,7 @@ mod test_gpu;
 
 mod backdrop;
 mod chrome;
+mod cli;
 mod diagnostics;
 mod effects;
 mod event;
@@ -40,12 +41,9 @@ fn main() -> Result<()> {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
 
-    let endpoint_args = match diagnostics::parse_cli_args(std::env::args_os().skip(1)) {
-        Ok(diagnostics::CliAction::ExportDiagnostics { output, endpoint }) => {
-            let resolved = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(
-                endpoint.instance.as_deref(),
-                endpoint.pipe.as_deref(),
-            );
+    let endpoint_args = match cli::parse_cli_args(std::env::args_os().skip(1)) {
+        Ok(cli::CliAction::ExportDiagnostics { output, endpoint }) => {
+            let resolved = endpoint.resolve();
             let input =
                 diagnostics::DiagnosticBundleInput::headless_for_endpoint(output, &resolved);
             match diagnostics::export_diagnostic_bundle(&input) {
@@ -59,11 +57,8 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Ok(diagnostics::CliAction::QuitServer { endpoint }) => {
-            let resolved = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(
-                endpoint.instance.as_deref(),
-                endpoint.pipe.as_deref(),
-            );
+        Ok(cli::CliAction::QuitServer { endpoint }) => {
+            let resolved = endpoint.resolve();
             match ipc_client::quit_server(&resolved, std::time::Duration::from_secs(5)) {
                 Ok(_) => return Ok(()),
                 Err(error) => {
@@ -72,7 +67,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Ok(diagnostics::CliAction::RunApp { endpoint }) => endpoint,
+        Ok(cli::CliAction::RunApp { endpoint }) => endpoint,
         Err(error) => {
             eprintln!("harbor: {error}");
             std::process::exit(2);
@@ -83,10 +78,7 @@ fn main() -> Result<()> {
     diagnostics::install_panic_hook();
     tracing::trace!("starting harbor");
 
-    let endpoint = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(
-        endpoint_args.instance.as_deref(),
-        endpoint_args.pipe.as_deref(),
-    );
+    let endpoint = endpoint_args.resolve();
     let pending = match ipc_client::connect_or_start_server(&endpoint) {
         Ok(ConnectOutcome::FocusedExisting) => {
             tracing::info!("focused existing attached harbor window");

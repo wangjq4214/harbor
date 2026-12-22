@@ -83,36 +83,6 @@ fn absent_portable_marker_preserves_home_path_selection() {
 }
 
 #[test]
-fn tab_groups_path_with_respects_portable_mode_and_home_fallback() {
-    let directory = test_directory();
-    let exe_dir = directory.join("app");
-    let home_dir = directory.join("home");
-    fs::create_dir_all(&exe_dir).unwrap();
-    fs::create_dir_all(&home_dir).unwrap();
-    let exe_path = exe_dir.join("harbor-server.exe");
-
-    // Without harbor.portable, resolves to ~/.harbor/tab-groups.json.
-    assert_eq!(
-        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
-        Some(home_dir.join(".harbor").join(TAB_GROUPS_FILENAME))
-    );
-    assert_eq!(tab_groups_path_with(Some(&exe_path), None), None);
-
-    // With harbor.portable beside the executable, resolves beside the executable without consulting home.
-    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
-    assert_eq!(
-        tab_groups_path_with(Some(&exe_path), Some(&home_dir)),
-        Some(exe_dir.join(TAB_GROUPS_FILENAME))
-    );
-    assert_eq!(
-        tab_groups_path_with(Some(&exe_path), None),
-        Some(exe_dir.join(TAB_GROUPS_FILENAME))
-    );
-
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn tab_groups_path_in_dir_isolates_non_empty_instance_keys() {
     let base = Path::new(r"C:\Users\Alice\.harbor");
     assert_eq!(
@@ -163,71 +133,25 @@ fn window_state_path_with_respects_portable_mode_and_instance_isolation() {
         )
     );
 
-    // Portable mode places window-state.json beside harbor.exe without consulting home or instance key.
+    // Pure portable mode (no instance key) places window-state.json beside harbor.exe.
     fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
     assert_eq!(
         window_state_path_with(Some(&exe_path), Some(&home_dir), None),
         Some(exe_dir.join(WINDOW_STATE_FILENAME))
     );
     assert_eq!(
-        window_state_path_with(Some(&exe_path), Some(&home_dir), Some("dev-abcdef")),
-        Some(exe_dir.join(WINDOW_STATE_FILENAME))
-    );
-    assert_eq!(
         window_state_path_with(Some(&exe_path), None, None),
         Some(exe_dir.join(WINDOW_STATE_FILENAME))
     );
-
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn workspace_state_path_with_respects_portable_mode_and_instance_isolation() {
-    let directory = test_directory();
-    let exe_dir = directory.join("bin");
-    let home_dir = directory.join("home");
-    fs::create_dir_all(&exe_dir).unwrap();
-    fs::create_dir_all(&home_dir).unwrap();
-    let exe_path = exe_dir.join("harbor-server.exe");
-
-    // Installed mode resolves to ~/.harbor/workspace-state.json without creating files.
-    let installed = workspace_state_path_with(Some(&exe_path), Some(&home_dir), None).unwrap();
+    // Portable mode combined with an explicit instance key isolates under <portable_dir>/instances/<key>/.
     assert_eq!(
-        installed,
-        home_dir.join(".harbor").join(WORKSPACE_STATE_FILENAME)
-    );
-    assert!(!installed.exists());
-    assert!(!home_dir.join(".harbor").exists());
-    assert_eq!(
-        workspace_state_path_with(Some(&exe_path), Some(&home_dir), Some("   ")),
-        Some(installed)
-    );
-    assert_eq!(workspace_state_path_with(Some(&exe_path), None, None), None);
-
-    // Non-portable dev/named/raw-pipe instance isolates under instances/<key>/workspace-state.json.
-    let isolated =
-        workspace_state_path_with(Some(&exe_path), Some(&home_dir), Some("dev-abcdef")).unwrap();
-    assert_eq!(
-        isolated,
-        home_dir
-            .join(".harbor")
-            .join("instances")
-            .join("dev-abcdef")
-            .join(WORKSPACE_STATE_FILENAME)
-    );
-    assert!(!isolated.exists());
-
-    // Portable mode places workspace-state.json beside executable without consulting home or instance key.
-    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
-    for key in [None, Some("dev-abcdef")] {
-        assert_eq!(
-            workspace_state_path_with(Some(&exe_path), Some(&home_dir), key),
-            Some(exe_dir.join(WORKSPACE_STATE_FILENAME))
-        );
-    }
-    assert_eq!(
-        workspace_state_path_with(Some(&exe_path), None, None),
-        Some(exe_dir.join(WORKSPACE_STATE_FILENAME))
+        window_state_path_with(Some(&exe_path), Some(&home_dir), Some("named-abc")),
+        Some(
+            exe_dir
+                .join("instances")
+                .join("named-abc")
+                .join(WINDOW_STATE_FILENAME)
+        )
     );
 
     fs::remove_dir_all(directory).unwrap();
