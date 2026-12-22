@@ -27,7 +27,7 @@ mod draw;
 mod input_map;
 mod remote;
 
-use draw::{draw_remote_projection, ime_anchor_for_projection};
+use draw::draw_remote_projection;
 use input_map::wakes_redraw_for_routed_input;
 pub(crate) use input_map::{gate_suppresses_event, terminal_event_from_ui_event};
 pub use remote::RemoteTerminalHandle;
@@ -471,7 +471,7 @@ impl TerminalWidgetBridge {
                 let state = ime_handle.state.lock().ok()?;
                 let (_, proj, _) = state.projection.as_ref()?;
                 let viewport = RenderViewport::from_target(target, &metrics);
-                let (x, y) = ime_anchor_for_projection(
+                let (x, y) = harbor_terminal::layout::ime_anchor_position(
                     proj.preedit.as_ref(),
                     (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
                     proj.snapshot.rows,

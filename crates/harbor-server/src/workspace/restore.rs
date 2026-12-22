@@ -290,16 +290,8 @@ fn validate_saved_local_directory(raw: &str) -> Option<harbor_pty::LocalDirector
         return Some(local);
     }
     #[cfg(windows)]
-    {
-        let bytes = raw.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            let normalized = format!("/{}", raw.replace('\\', "/"));
-            return harbor_pty::local_directory(None, &normalized);
-        }
+    if let Some(normalized) = harbor_pty::normalize_windows_drive_path(raw) {
+        return harbor_pty::local_directory(None, &normalized);
     }
     None
 }

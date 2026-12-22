@@ -410,7 +410,7 @@ impl CursorEngine {
         self.cursor.blink = blink;
     }
 
-    pub(crate) fn input_modes(&self) -> InputModes {
+    pub(crate) fn input_modes(&self, win32_input_mode: bool) -> InputModes {
         InputModes {
             application_cursor: self.modes.application_cursor,
             application_keypad: self.modes.application_keypad,
@@ -422,7 +422,7 @@ impl CursorEngine {
             mouse_sgr_pixel: self.modes.mouse_sgr_pixel,
             kitty_keyboard_flags: self.modes.kitty_keyboard.active_effective(),
             modify_other_keys: self.modes.modify_other_keys,
-            win32_input_mode: false,
+            win32_input_mode,
         }
     }
 

@@ -278,6 +278,27 @@ pub fn layout_preedit(
     }
 }
 
+/// Computes the clamped IME candidate anchor position in target coordinates,
+/// falling back to the live cursor cell when no non-empty preedit is active.
+pub fn ime_anchor_position(
+    preedit: Option<&Preedit>,
+    cursor: (usize, usize),
+    rows: usize,
+    cols: usize,
+    viewport: &RenderViewport,
+) -> (f32, f32) {
+    let (row, col) = match preedit.filter(|preedit| !preedit.is_empty()) {
+        Some(preedit) => layout_preedit(preedit, cursor, rows, cols).caret,
+        None => (cursor.1.min(rows.max(1) - 1), cursor.0.min(cols.max(1))),
+    };
+    let (mut x, mut y) = viewport.cell_pos(row, col.min(cols));
+    let max_x = viewport.allocation_origin.0 + viewport.allocation_size.0 as f32;
+    let max_y = viewport.allocation_origin.1 + viewport.allocation_size.1 as f32;
+    x = x.clamp(viewport.allocation_origin.0, max_x);
+    y = y.clamp(viewport.allocation_origin.1, max_y);
+    (x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
