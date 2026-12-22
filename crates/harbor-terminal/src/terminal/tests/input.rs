@@ -543,3 +543,46 @@ fn focus_loss_does_not_mutate_kitty_keyboard_stack_and_alt_screen_isolates_it() 
     );
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[97;5u\x01");
 }
+
+#[test]
+fn ime_candidate_position_tracks_live_cursor_before_preedit_and_advances_with_preedit() {
+    let mut terminal = Terminal::new_headless(10, 20);
+    let metrics = crate::TextMetrics {
+        cell_width: 10.0,
+        line_height: 20.0,
+        ascent: 16.0,
+        underline_position: 16.0,
+        underline_thickness: 2.0,
+        strikethrough_position: 10.0,
+        strikethrough_thickness: 2.0,
+    };
+    let target = crate::RenderTarget::new((10.0, 5.0), (240, 220), (800, 600));
+    let pad = harbor_config::TEXT_PADDING;
+
+    assert_eq!(
+        terminal.ime_candidate_position_with_metrics(target, &metrics),
+        Some((10.0 + pad, 5.0 + pad))
+    );
+
+    terminal.process_output(b"abc\r\nxy");
+    assert_eq!(
+        terminal.ime_candidate_position_with_metrics(target, &metrics),
+        Some((10.0 + pad + 2.0 * 10.0, 5.0 + pad + 20.0))
+    );
+
+    terminal
+        .handle_event(TerminalEvent::Preedit(Preedit::new("ni", Some((2, 2)))))
+        .unwrap();
+    assert_eq!(
+        terminal.ime_candidate_position_with_metrics(target, &metrics),
+        Some((10.0 + pad + 4.0 * 10.0, 5.0 + pad + 20.0))
+    );
+
+    terminal
+        .handle_event(TerminalEvent::Preedit(Preedit::default()))
+        .unwrap();
+    assert_eq!(
+        terminal.ime_candidate_position_with_metrics(target, &metrics),
+        Some((10.0 + pad + 2.0 * 10.0, 5.0 + pad + 20.0))
+    );
+}

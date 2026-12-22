@@ -764,22 +764,32 @@ impl Terminal {
     }
 
     /// Computes the IME anchor using metrics owned by a separately hosted renderer.
+    ///
+    /// When no non-empty preedit is active, falls back to the live cursor cell so
+    /// hosts can keep the platform IME candidate area synchronized before composition begins.
     pub fn ime_candidate_position_with_metrics(
         &self,
         target: RenderTarget,
         metrics: &TextMetrics,
     ) -> Option<(f32, f32)> {
-        let preedit = self.preedit.as_ref()?;
         let viewport = RenderViewport::from_target(target, metrics);
         let rows = self.screen.rows();
         let cols = self.screen.cols();
-        let layout = crate::layout::layout_preedit(
-            preedit,
-            (self.screen.cursor_x(), self.screen.cursor_y()),
-            rows,
-            cols,
-        );
-        let (row, col) = layout.caret;
+        let (row, col) = match self.preedit.as_ref().filter(|preedit| !preedit.is_empty()) {
+            Some(preedit) => {
+                crate::layout::layout_preedit(
+                    preedit,
+                    (self.screen.cursor_x(), self.screen.cursor_y()),
+                    rows,
+                    cols,
+                )
+                .caret
+            }
+            None => (
+                self.screen.cursor_y().min(rows.max(1) - 1),
+                self.screen.cursor_x().min(cols.max(1)),
+            ),
+        };
         let (mut x, mut y) = viewport.cell_pos(row, col.min(cols));
         let max_x = viewport.allocation_origin.0 + viewport.allocation_size.0 as f32;
         let max_y = viewport.allocation_origin.1 + viewport.allocation_size.1 as f32;

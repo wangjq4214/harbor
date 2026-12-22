@@ -1022,3 +1022,36 @@ fn touch_events_map_to_pointer_phases_ids_and_scaled_positions() {
     assert!(events[1].1.is_pointer_phase(PointerPhase::Move));
     assert!(events[2].1.is_pointer_phase(PointerPhase::Up));
 }
+
+#[test]
+fn ime_enabled_syncs_focused_cursor_area_before_preedit() {
+    use harbor_widget::effects::ImeEffect;
+    use harbor_widget::layout::{Point, Size};
+    use harbor_widget::scene::primitive::ExternalImeFn;
+    use std::sync::Arc;
+
+    let provider: Arc<ExternalImeFn> = Arc::new(|_, _| {
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(48.0, 24.0)),
+            size: Some(Size::new(9.0, 18.0)),
+        })
+    });
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(harbor_widget::renderer::Viewport::new(400, 200, 1.0));
+    runtime.set_root(ExternalSurface::new(55).ime_with(provider));
+    runtime.update(Instant::now());
+    assert!(runtime.focus_first_focusable());
+
+    let mut adapter = WinitAdapter::new();
+    let outcome = adapter.handle_event(&mut runtime, &WindowEvent::Ime(Ime::Enabled));
+    assert!(outcome.is_handled());
+    assert_eq!(
+        outcome.effects.ime,
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(48.0, 24.0)),
+            size: Some(Size::new(9.0, 18.0)),
+        })
+    );
+}
