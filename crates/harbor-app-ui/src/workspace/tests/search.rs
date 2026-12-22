@@ -354,14 +354,10 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
                 43,
             )));
         }
-        assert!(
-            runtime
-                .arena()
-                .get(terminal_focus.unwrap())
-                .unwrap()
-                .children()
-                .contains(&runtime.input().focused().unwrap()),
-            "click reaches the terminal under its focus wrapper"
+        assert_eq!(
+            runtime.input().focused(),
+            terminal_focus,
+            "click focuses the terminal surface"
         );
         controller.close_search();
         runtime.request_focus(&controller.terminal_focus());

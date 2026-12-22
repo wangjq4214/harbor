@@ -20,8 +20,8 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
-    CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, Focus, FocusScope, Icon, IconButton,
-    Insets, KeyChord, LucideIcon, PositionAlignment, Row, ShortcutMap, SplitPane, ThemeProvider,
+    CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, FocusScope, Icon, IconButton, Insets,
+    KeyChord, LucideIcon, PositionAlignment, Row, ShortcutMap, SplitPane, ThemeProvider,
     input::event::{Key, Modifiers},
     scene::primitive::Color,
     view::{BuildCx, Component, View},
@@ -220,8 +220,8 @@ fn build_pane_layout(
             let focus_ui = ui.clone();
             let target = *binding;
             let leaf =
-                terminal_widget_with_focus(bridge.clone(), move || focus_ui.pane_focused(target));
-            let focus = Focus::new().focus_handle(ui.pane_focus(*binding));
+                terminal_widget_with_focus(bridge.clone(), move || focus_ui.pane_focused(target))
+                    .focus_handle(ui.pane_focus(*binding));
             let container = if broadcast_active {
                 let tokens = ProductTokens::resolve(appearance);
                 let border = if appearance.opaque_surfaces() {
@@ -245,7 +245,7 @@ fn build_pane_layout(
             harbor_widget::view! {
                 observer => {
                     container => {
-                        focus => { leaf; }
+                        leaf;
                     }
                 }
             }
@@ -367,7 +367,7 @@ fn terminal_panel(
                         build_pane_layout(cx, layout, controller, appearance, active_broadcast);
                     } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container_for(appearance) => {
-                            Focus::new().focus_handle(controller.terminal_focus()) => { terminal_widget(active_bridge); }
+                            terminal_widget(active_bridge).focus_handle(controller.terminal_focus());
                         }
                     } else {
                         harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);

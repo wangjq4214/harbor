@@ -7,9 +7,11 @@ use harbor_widget::input::event::{
 use harbor_widget::input::event_ctx::EventHandled;
 use harbor_widget::layout::{Point, Size};
 use harbor_widget::runtime::Runtime;
+use harbor_widget::widgets::button::Button;
 use harbor_widget::widgets::external_surface::ExternalSurface;
-use harbor_widget::widgets::focus::Focus;
+use harbor_widget::widgets::focus::{Focus, FocusHandle};
 use harbor_widget::widgets::focus_scope::FocusScope;
+use harbor_widget::widgets::stack::Stack;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -215,6 +217,60 @@ fn should_forward_tab_and_shift_tab_from_pointer_focused_external_surface() {
     assert_eq!(drained[0].1, tab);
     assert_eq!(drained[1].0, 21);
     assert_eq!(drained[1].1, shift_tab);
+}
+
+#[test]
+fn should_forward_tab_and_shift_tab_from_handle_focused_external_surface_and_skip_traversal() {
+    let button_handle = FocusHandle::new();
+    let surface_handle = FocusHandle::new();
+    let mut rt = Runtime::new();
+    rt.set_root(
+        FocusScope::new().child(
+            Stack::new()
+                .push_child(Button::text("Chrome").focus_handle(button_handle))
+                .push_child(ExternalSurface::new(22).focus_handle(surface_handle)),
+        ),
+    );
+    rt.update(Instant::now());
+
+    // Programmatic focus via FocusHandle lands directly on ExternalSurface.
+    rt.request_focus(&surface_handle);
+    let surface_fiber = rt
+        .input()
+        .focused()
+        .expect("request_focus focuses the ExternalSurface");
+    rt.drain_external_input();
+
+    let tab = key_down(Key::Tab);
+    let shift_tab = UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    ));
+    rt.dispatch(tab.clone());
+    assert_eq!(rt.input().focused(), Some(surface_fiber));
+    rt.dispatch(shift_tab.clone());
+    assert_eq!(rt.input().focused(), Some(surface_fiber));
+
+    let drained = rt.drain_external_input();
+    assert_eq!(drained.len(), 2);
+    assert_eq!(drained[0].0, 22);
+    assert_eq!(drained[0].1, tab);
+    assert_eq!(drained[1].0, 22);
+    assert_eq!(drained[1].1, shift_tab);
+
+    // Tab traversal from chrome widgets skips ExternalSurface.
+    rt.request_focus(&button_handle);
+    rt.drain_external_input(); // discard FocusEvent::Lost queued by transition
+    let button_fiber = rt.input().focused().expect("request_focus focuses Button");
+    assert_ne!(button_fiber, surface_fiber);
+    rt.dispatch(tab);
+    assert_eq!(rt.input().focused(), Some(button_fiber));
+    rt.dispatch(shift_tab);
+    assert_eq!(rt.input().focused(), Some(button_fiber));
+    assert!(rt.drain_external_input().is_empty());
 }
 
 #[test]

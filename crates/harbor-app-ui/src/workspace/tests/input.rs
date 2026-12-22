@@ -332,3 +332,41 @@ fn ctrl_c_and_ctrl_shift_c_preserve_selection_across_real_modifier_key_down_befo
         assert!(engine.lock().unwrap().has_non_empty_selection());
     }
 }
+
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn programmatic_terminal_focus_forwards_tab_and_shift_tab_to_pty() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(Arc::clone(&bytes)),
+        || true,
+    )));
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, engine);
+    let controller =
+        WorkspaceUiController::new(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
+    let mut runtime = mount(controller.clone(), 1000, 320);
+
+    runtime.request_focus(&controller.terminal_focus());
+    let focused = runtime
+        .input()
+        .focused()
+        .expect("terminal_focus focuses the terminal surface");
+
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
+    assert_eq!(runtime.input().focused(), Some(focused));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert_eq!(runtime.input().focused(), Some(focused));
+    assert_eq!(bytes.lock().unwrap().as_slice(), b"\t\x1b[Z");
+}

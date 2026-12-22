@@ -791,3 +791,33 @@ fn unfocused_pane_exit_preserves_actual_runtime_focus_without_request() {
         }
     }
 }
+
+#[test]
+fn programmatic_pane_focus_forwards_tab_and_shift_tab_to_focused_pane_pty() {
+    let mut f = Fixture::new(1.0);
+    f.active_index = 1;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.pane_focus(f.panes[1]));
+    f.geometry();
+    let focused =
+        f.rt.input()
+            .focused()
+            .expect("pane_focus focuses the pane terminal surface");
+
+    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers::default(),
+    )));
+    assert_eq!(f.rt.input().focused(), Some(focused));
+    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Tab,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    )));
+    assert_eq!(f.rt.input().focused(), Some(focused));
+    assert_eq!(f.bytes[1].lock().unwrap().as_slice(), b"\t\x1b[Z");
+    assert!(f.bytes[0].lock().unwrap().is_empty());
+    assert!(f.bytes[2].lock().unwrap().is_empty());
+}
