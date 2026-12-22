@@ -346,6 +346,10 @@ impl ActiveSession {
         let (drag_changed, drag_deadline) = self.remote.workspace_ui.advance_tab_drag(now);
         self.arbitrate_timed_work(&mut combined_flow, drag_changed, drag_deadline);
 
+        let (rail_hover_changed, rail_hover_deadline) =
+            self.remote.workspace_ui.advance_rail_hover(now);
+        self.arbitrate_timed_work(&mut combined_flow, rail_hover_changed, rail_hover_deadline);
+
         if let Some(deadline) = self.startup_retry_deadline {
             let due = now >= deadline;
             if due {

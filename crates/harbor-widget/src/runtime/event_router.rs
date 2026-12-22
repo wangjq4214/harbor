@@ -30,8 +30,16 @@ enum ImeSession {
 /// A canceled action retains only its key ownership until release/new press.
 struct ConsumedShortcut {
     key: Key,
+    alt_key: Option<Key>,
     action: Option<(FiberId, Box<dyn Any>)>,
     editor: Option<FiberId>,
+}
+
+impl ConsumedShortcut {
+    fn matches_key(&self, key: Key) -> bool {
+        let normalized = KeyChord::new(key, Default::default()).key();
+        self.key == normalized || self.alt_key == Some(normalized)
+    }
 }
 
 /// Owns input state and routes UI events through capture → target → bubble.
@@ -268,9 +276,11 @@ impl EventRouter {
                 self.window_focused = true;
             }
             UiEvent::Keyboard(KeyboardEvent::KeyUp { key, .. }) => {
-                if let Some(index) = self.consumed_shortcuts.iter().position(|shortcut| {
-                    shortcut.key == KeyChord::new(*key, Default::default()).key()
-                }) {
+                if let Some(index) = self
+                    .consumed_shortcuts
+                    .iter()
+                    .position(|shortcut| shortcut.matches_key(*key))
+                {
                     self.consumed_shortcuts.remove(index);
                     return true;
                 }
@@ -279,7 +289,7 @@ impl EventRouter {
                 if let Some(shortcut) = self
                     .consumed_shortcuts
                     .iter()
-                    .find(|shortcut| shortcut.key == KeyChord::new(*key, Default::default()).key())
+                    .find(|shortcut| shortcut.matches_key(*key))
                 {
                     if let Some(editor) = shortcut.editor
                         && self.focused_event_target(arena) == Some(editor)
@@ -343,20 +353,47 @@ impl EventRouter {
                 }
                 suppress_focus_navigation = true;
             }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) => {
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key,
+                modifiers,
+                metadata,
+            }) => {
                 let locally_owned = self
                     .focused_event_target(arena)
                     .and_then(|target| arena.get(target))
                     .and_then(|fiber| fiber.view.as_ref())
                     .is_some_and(|view| view.owns_editing_key(*key, *modifiers));
                 if !locally_owned
-                    && let Some((source, action)) =
-                        self.find_shortcut(arena, root_id, *key, *modifiers)
+                    && let Some((source, action)) = self
+                        .find_shortcut(arena, root_id, *key, *modifiers)
+                        .or_else(|| {
+                            if !modifiers.shift {
+                                return None;
+                            }
+                            let unshifted = metadata.unshifted_key?;
+                            let fallback_key = match *key {
+                                Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
+                                _ => Key::Character(unshifted),
+                            };
+                            self.find_shortcut(arena, root_id, fallback_key, *modifiers)
+                        })
                 {
                     let outcome = self.invoke_action(arena, source, action.as_ref());
                     if outcome == Some(crate::widgets::action_handler::ActionOutcome::Consumed) {
+                        let normalized_key = KeyChord::new(*key, Default::default()).key();
+                        let alt_key = metadata
+                            .unshifted_key
+                            .map(|unshifted| {
+                                let fallback_key = match *key {
+                                    Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
+                                    _ => Key::Character(unshifted),
+                                };
+                                KeyChord::new(fallback_key, Default::default()).key()
+                            })
+                            .filter(|k| *k != normalized_key);
                         self.consumed_shortcuts.push(ConsumedShortcut {
-                            key: KeyChord::new(*key, Default::default()).key(),
+                            key: normalized_key,
+                            alt_key,
                             action: Some((source, action)),
                             editor: None,
                         });
@@ -479,6 +516,7 @@ impl EventRouter {
             if !self.consumed_shortcuts.iter().any(|press| press.key == key) {
                 self.consumed_shortcuts.push(ConsumedShortcut {
                     key,
+                    alt_key: None,
                     action: None,
                     editor,
                 });

@@ -45,6 +45,8 @@ other layouts.
 | `app.maximize-pane` | Ctrl+Shift+M | Maximize/restore the focused pane |
 | `app.next-tab` | Ctrl+Tab | Next tab, wrapping |
 | `app.previous-tab` | Ctrl+Shift+Tab | Previous tab, wrapping |
+| `app.toggle-tab-rail-compact` | Ctrl+Shift+\ | Toggle the docked tab rail between Expanded (`200dp`) and Compact (`56dp`) |
+| `app.toggle-tab-rail-hidden` | Ctrl+Shift+B | Hide the docked tab rail to a top-left floating button or restore the remembered docked state |
 | `app.next-attention-pane` | Ctrl+Shift+A | Cycle pending-attention panes in tab-rail + pane order, auto-expanding collapsed tab groups and clearing the target pane's attention mark |
 | `app.select-tab-1` | Ctrl+1 | Select position 1 if present |
 | `app.select-tab-2` | Ctrl+2 | Select position 2 if present |

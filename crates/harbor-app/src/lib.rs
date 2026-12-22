@@ -11,6 +11,7 @@ pub mod popups;
 pub mod profiles;
 pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};
 pub mod pane_layout;
+pub mod rail_hover;
 pub mod tab_drag;
 pub mod tab_manager;
 pub mod tab_view;

@@ -259,3 +259,105 @@ fn nested_shortcuts_still_choose_the_nearest_map_and_action_handler() {
     press(&mut runtime, Key::Character('a'), Modifiers::default());
     assert_eq!(*actions.borrow(), [("inner", 2)]);
 }
+
+#[test]
+fn shifted_punctuation_shortcut_matches_unshifted_key_metadata_and_consumes_key_up() {
+    use harbor_widget::input::event::KeyMetadata;
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let observed = actions.clone();
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let mut runtime = Runtime::new();
+    runtime.set_root(
+        ActionHandler::new(move |action: u8| {
+            observed.borrow_mut().push(action);
+            ActionOutcome::Consumed
+        })
+        .child(
+            ShortcutMap::new()
+                .child(Focus::new().child(View::leaf(KeySink(delivered.clone()))))
+                .bind(KeyChord::new(Key::Character('\\'), ctrl_shift), 1u8),
+        ),
+    );
+    runtime.update(Instant::now());
+    assert!(runtime.focus_first_focusable());
+
+    let metadata = KeyMetadata {
+        unshifted_key: Some('\\'),
+        shifted_key: Some('|'),
+        ..KeyMetadata::default()
+    };
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('|'),
+        modifiers: ctrl_shift,
+        metadata: metadata.clone(),
+    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
+        key: Key::Character('|'),
+        modifiers: ctrl_shift,
+        metadata: metadata.clone(),
+    }));
+    assert_eq!(*actions.borrow(), [1]);
+    assert!(delivered.borrow().is_empty());
+
+    // Shift released before '\' -> KeyUp carries unshifted '\\', must still be consumed.
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('|'),
+        modifiers: ctrl_shift,
+        metadata,
+    }));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
+        key: Key::Character('\\'),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        metadata: KeyMetadata::default(),
+    }));
+    assert_eq!(*actions.borrow(), [1, 1]);
+    assert!(delivered.borrow().is_empty());
+}
+
+#[test]
+fn exact_shifted_binding_takes_precedence_over_unshifted_fallback() {
+    use harbor_widget::input::event::KeyMetadata;
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let observed = actions.clone();
+    let mut runtime = Runtime::new();
+    runtime.set_root(
+        ActionHandler::new(move |action: u8| {
+            observed.borrow_mut().push(action);
+            ActionOutcome::Consumed
+        })
+        .child(
+            ShortcutMap::new()
+                .child(Focus::new().child(View::leaf(KeySink(Default::default()))))
+                .bind(KeyChord::new(Key::Character('\\'), ctrl_shift), 1u8)
+                .bind(KeyChord::new(Key::Character('|'), ctrl_shift), 2u8),
+        ),
+    );
+    runtime.update(Instant::now());
+    assert!(runtime.focus_first_focusable());
+
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('|'),
+        modifiers: ctrl_shift,
+        metadata: KeyMetadata {
+            unshifted_key: Some('\\'),
+            shifted_key: Some('|'),
+            ..KeyMetadata::default()
+        },
+    }));
+    assert_eq!(*actions.borrow(), [2]);
+}

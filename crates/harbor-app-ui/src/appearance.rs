@@ -645,6 +645,9 @@ impl Component for GlassPanel {
         if let Some(child) = &self.child {
             card = card.child(child.clone());
         }
+        if self.appearance.blur_sigma <= 0.0 && self.appearance.material.is_none() {
+            return card.build(cx);
+        }
         BackdropFilter::new(self.appearance.blur_sigma)
             .unwrap()
             .border_radius(self.appearance.radius)

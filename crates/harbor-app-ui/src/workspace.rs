@@ -116,6 +116,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let notices = state.notices.clone();
     let bindings_owned = bindings.clone();
     let drag = controller.tabs().drag().clone();
+    let hover = controller.tabs().hover().clone();
     harbor_widget::view! {
         ThemeProvider::new(root_theme).expect("valid product root theme") => {
             move |cx: &mut BuildCx| {
@@ -143,10 +144,11 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                     crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
                 });
                 let drag_for_cancel = drag.clone();
+                let hover_for_cancel = hover.clone();
                 harbor_widget::view! { Stack::new() => {
                     root.clone() => {
                         ActionHandler::new(move |_: CancelTabDragAction| {
-                            if drag_for_cancel.cancel() {
+                            if drag_for_cancel.cancel() || hover_for_cancel.dismiss_immediately() {
                                 ActionOutcome::Consumed
                             } else {
                                 ActionOutcome::PassThrough
@@ -163,7 +165,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                                                 tab_rail(
                                                     cx,
                                                     &tab_state,
-                                                    controller.tabs(),
+                                                    &controller,
                                                     dispatcher.clone(),
                                                     resolved_appearance,
                                                 );

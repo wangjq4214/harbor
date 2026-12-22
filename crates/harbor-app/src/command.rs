@@ -43,6 +43,8 @@ pub enum AppCommand {
     /// Internal close intent tied to one editor lifetime.
     CloseCommandPalette(u64),
     Tab(TabCommand),
+    ToggleTabRailCompact,
+    ToggleTabRailHidden,
     Pane(PaneCommand),
     Group(TabGroupCommand),
     Appearance(AppearanceCommand),
@@ -118,6 +120,8 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::ExportDiagnostics
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
+        | AppCommand::ToggleTabRailCompact
+        | AppCommand::ToggleTabRailHidden
         | AppCommand::Appearance(_)
         | AppCommand::ZoomIn
         | AppCommand::ZoomOut
@@ -430,6 +434,20 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             "Previous tab",
             AppCommand::Tab(TabCommand::Previous),
             Some(chord(Key::Tab, true, true)),
+            true,
+        ),
+        spec(
+            "app.toggle-tab-rail-compact",
+            "Toggle compact tab rail",
+            AppCommand::ToggleTabRailCompact,
+            cs('\\'),
+            true,
+        ),
+        spec(
+            "app.toggle-tab-rail-hidden",
+            "Toggle hide tab rail",
+            AppCommand::ToggleTabRailHidden,
+            cs('b'),
             true,
         ),
         spec(
@@ -1207,7 +1225,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 68);
+        assert_eq!(registry.len(), 70);
         assert_eq!(
             registry
                 .iter()
@@ -1910,5 +1928,83 @@ mod tests {
         assert!(AppCommand::SearchClose.requires_search_open());
         assert!(AppCommand::SearchNext.requires_search_open());
         assert!(!AppCommand::SearchOpen.requires_search_open());
+    }
+
+    #[test]
+    fn tab_rail_toggle_commands_are_registered_palette_visible_and_overridable() {
+        let registry = command_registry();
+        let compact = registry
+            .iter()
+            .find(|entry| entry.id == "app.toggle-tab-rail-compact")
+            .expect("compact toggle command registered");
+        assert_eq!(compact.command, AppCommand::ToggleTabRailCompact);
+        assert!(compact.palette_visible);
+        assert_eq!(
+            compact.default_chords,
+            vec![chord(Key::Character('\\'), true, true)]
+        );
+
+        let hidden = registry
+            .iter()
+            .find(|entry| entry.id == "app.toggle-tab-rail-hidden")
+            .expect("hidden toggle command registered");
+        assert_eq!(hidden.command, AppCommand::ToggleTabRailHidden);
+        assert!(hidden.palette_visible);
+        assert_eq!(
+            hidden.default_chords,
+            vec![chord(Key::Character('b'), true, true)]
+        );
+
+        let defaults = resolve_keybindings(&RawKeybindings::default());
+        assert!(
+            defaults.diagnostics.is_empty(),
+            "{:?}",
+            defaults.diagnostics
+        );
+        assert!(
+            defaults
+                .keybindings
+                .bindings()
+                .any(|(c, cmd)| c == chord(Key::Character('\\'), true, true)
+                    && cmd == AppCommand::ToggleTabRailCompact)
+        );
+        assert!(
+            defaults
+                .keybindings
+                .bindings()
+                .any(|(c, cmd)| c == chord(Key::Character('b'), true, true)
+                    && cmd == AppCommand::ToggleTabRailHidden)
+        );
+
+        let mut raw = RawKeybindings::default();
+        raw.entries.insert(
+            "app.toggle-tab-rail-hidden".to_owned(),
+            vec![harbor_config::RawKeybinding {
+                modifiers: vec!["ctrl".to_owned(), "alt".to_owned()],
+                key: "b".to_owned(),
+            }],
+        );
+        let resolved = resolve_keybindings(&raw);
+        assert!(
+            resolved.diagnostics.is_empty(),
+            "{:?}",
+            resolved.diagnostics
+        );
+        let override_chord = KeyChord::new(
+            Key::Character('b'),
+            Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(
+            resolved
+                .keybindings
+                .bindings()
+                .find(|&(c, _)| c == override_chord)
+                .map(|(_, cmd)| cmd),
+            Some(AppCommand::ToggleTabRailHidden)
+        );
     }
 }

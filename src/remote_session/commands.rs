@@ -172,6 +172,33 @@ impl RemoteSessionCoordinator {
     ) -> CommandEffect {
         match request.command {
             AppCommand::Tab(cmd) => self.dispatch_tab_command(cmd, request, from_palette),
+            AppCommand::ToggleTabRailCompact | AppCommand::ToggleTabRailHidden => {
+                let changed = if request.command == AppCommand::ToggleTabRailCompact {
+                    self.workspace_ui.tabs().toggle_compact()
+                } else {
+                    self.workspace_ui.tabs().toggle_hidden()
+                };
+                let focus = if from_palette {
+                    self.workspace_ui.report_palette_completion(
+                        request.command,
+                        Ok(if changed {
+                            CommandCompletion::Applied
+                        } else {
+                            CommandCompletion::Unchanged
+                        }),
+                    );
+                    Some(self.workspace_ui.terminal_focus())
+                } else if self.workspace_ui.tabs().is_hidden() {
+                    Some(self.workspace_ui.terminal_focus())
+                } else {
+                    None
+                };
+                CommandEffect {
+                    focus,
+                    invalidate_external: false,
+                    request_frame: true,
+                }
+            }
             AppCommand::Pane(cmd) => self.dispatch_pane_command(cmd, request.command, from_palette),
             AppCommand::Group(cmd) => self.dispatch_group_command(cmd, request, from_palette),
             AppCommand::OpenCommandPalette => CommandEffect {
