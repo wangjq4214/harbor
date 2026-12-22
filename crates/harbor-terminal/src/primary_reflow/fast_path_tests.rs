@@ -258,7 +258,7 @@ fn malformed_glyphs_cannot_hide_inside_simple_runs() {
                 true,
                 &mut actual_rows
             )
-            .map(|(atoms, suffix, _, _)| (atoms, suffix)),
+            .map(|packed| (packed.atoms, packed.rejoined_live)),
             expected
         );
         assert!(expected.is_err());

@@ -408,7 +408,12 @@ impl PreparedPrimaryResize {
         logical_content::visit_lines_active(normal, active_count, |line| {
             let first_row = rows.len();
             let record_line = tracking.tracks(line.line_id, &line.generations);
-            let (atoms, rejoined_live, first_live_row, atom_count) = pack_line(
+            let PackedLine {
+                atoms,
+                rejoined_live,
+                first_live_row,
+                atom_count,
+            } = pack_line(
                 line,
                 cols,
                 live_boundary,
@@ -1119,6 +1124,13 @@ pub(super) fn analyze_rejoined_live_suffix<C>(
     })
 }
 
+struct PackedLine {
+    atoms: Vec<ReflowedAtom>,
+    rejoined_live: Option<RejoinedLiveSuffix>,
+    first_live_row: Option<usize>,
+    atom_count: usize,
+}
+
 fn pack_line<'a>(
     line: &LogicalLine<&'a Cell>,
     cols: usize,
@@ -1127,15 +1139,7 @@ fn pack_line<'a>(
     retained_cursors: &[CursorRetention],
     record_atoms: bool,
     output: &mut FlatProjectedRows<'a>,
-) -> Result<
-    (
-        Vec<ReflowedAtom>,
-        Option<RejoinedLiveSuffix>,
-        Option<usize>,
-        usize,
-    ),
-    PreparationError,
-> {
+) -> Result<PackedLine, PreparationError> {
     let mut logical_start = line.cell_start;
     let mut cur_row = output.push_blank(
         line.line_id,
@@ -1338,7 +1342,12 @@ fn pack_line<'a>(
         cursor += 1;
     }
 
-    Ok((atoms, rejoined_live, first_live_row, atom_count))
+    Ok(PackedLine {
+        atoms,
+        rejoined_live,
+        first_live_row,
+        atom_count,
+    })
 }
 
 /// ASCII gives a cheap, exact width proof; style is copied without reinterpreting
