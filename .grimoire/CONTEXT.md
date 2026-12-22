@@ -6,7 +6,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 
 | Domain | File | Entry Count |
 | --- | --- | ---: |
-| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 14 |
+| Terminal Protocol | [CONTEXT-terminal-protocol.md](./CONTEXT-terminal-protocol.md) | 15 |
 
 ## Widget & Desktop Architecture
 
@@ -230,11 +230,12 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Broadcast Input
 
 ### Session Profile Save
-- **Definition:** User-confirmed preset snapshot (`Quick Save`) recognizing local `pwsh`, WSL `bash`, or direct-SSH `bash` via guided shell integration and remembering the last recognized `pi`/Codex/Claude Code/OpenCode invocation with original arguments (venv deferred). Unknown directory/context is shown for correction, suspected secrets require user action, and writes preserve unrelated settings/comments and reject conflicts ([ADR 0110](./adr/0110-last-recognized-agent-launch-with-original-arguments.md)).
+- **Definition:** User-confirmed preset snapshot (`Quick Save`) recognizing local `pwsh`, WSL `bash`, or direct-SSH `bash` via guided shell integration and remembering the last recognized `pi`/Codex/Claude Code/OpenCode invocation with original arguments (venv deferred); verified local `OSC 7577` resume records may also serve as an optional prefill source under the same review and credential rules ([ADR 0133](./adr/0133-osc7577-program-resume-protocol-and-trust-policy.md)). Unknown directory/context is shown for correction, suspected secrets require user action, and writes preserve unrelated settings/comments and reject conflicts ([ADR 0110](./adr/0110-last-recognized-agent-launch-with-original-arguments.md)).
 - **Synonyms:** Quick Save
 - **Relationships:**
   - references Named Session Profile
   - references TOML User Settings
+  - references OSC 7577 Program Resume Protocol
 
 ### Application Keybindings
 - **Definition:** Structured `[keybindings.*]` TOML tables validated atomically as a complete override set; matched available commands return `Consumed` or `PassThrough` before terminal input ([ADR 0040](./adr/0040-application-command-dispatch-and-keybinding-precedence.md)).

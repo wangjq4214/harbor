@@ -16,6 +16,7 @@
 | 隐式 `http://`/`https://` URL | 仅限可见视口检测（含可见软换行逻辑行）；Ctrl+悬停显示下划线与手型光标，Ctrl+左键请求激活；显式 OSC 8 优先 | 与 OSC 8 共享同一宿主 URI/路径校验与执行边界；绝不无界扫描全部历史回滚缓冲区。 |
 | OSC `52` | 带类型约束的有界剪贴板写入候选 | 对来源实时会话与当前前台上下文执行授权检查，随后通过显式宿主剪贴板副作用写入。 |
 | OSC `133` | 提示符/命令生命周期标记及可选退出码元数据 | 不要执行命令、注入输入，也不要把这些标记当作已认证的 Shell 身份。 |
+| OSC `7577` | 经令牌认证（`SHA-256(body_before_mac + ":" + token)`）的程序恢复候选；不受 `RIS`/`DECSTR` 影响 | 通过会话 Job Object（`IsProcessInJob`）与进程启动时间（`GetProcessTimes`）校验 `pid`，执行 `[resume]` 信任策略（默认 `confirm`、`allowlist`、`deny`、`allow_elevated = false`、`suspected_credentials` 阻断自动恢复），以仅当前用户 Windows DACL + SID 校验持久化，展示前转义易混淆 Unicode，拒绝 `.cmd`/`.bat` 批处理封装，在交互式 `pwsh` 7.3+ 内原样传参且不采信 `OSC 7`/`9;9` 作为恢复目录，失败记录不自动重试，且绝不记录或经 IPC 传输 `OSC7577_TOKEN`。 |
 | 读取模型 `ActionTarget` | 中立的导航/URI/文件定位数据 | 校验内容凭证以及会话/查询生命周期，随后独立授权任何实际操作。 |
 | 粘贴/输入 | 按当前模式执行输入编码 | 在宿主边界获取剪贴板文本与用户同意，并在送达前应用粘贴安全策略。括号粘贴只是帧边界，不是 Shell 执行沙箱。 |
 
@@ -52,7 +53,8 @@ Harbor 的应用程序策略将 allow/deny/confirm 分别映射为 `Latest`/`Dis
 | Kitty 图形 APC（`ESC _ G ... ST`） | 流式 APC 路径绕过 4096 字节字符串上限；强制限制每张图像最多 4096 字节控制头、16 MiB 编码载荷、4096x4096 最大像素尺寸与 16 MiB 解码 RGBA；单会话最多 64 MiB / 128 张图像 / 256 个活跃放置（LRU）；前端最多 128 MiB GPU 显存 LRU；拒绝不经宿主文件权限的 `t=f`/`t=t`/`t=s`。 | [图形解码器](../../../crates/harbor-terminal/src/graphics/decoder.rs), [图像层](../../../crates/harbor-terminal/src/render/image.rs) |
 | 其他 DCS/APC/PM/SOS 载荷处理 | 超过 4096 字节字符串上限即触发溢出/丢弃行为；有界回调并不意味着支持 Sixel 或任意透传。 | [解析器字符串](../../../crates/harbor-parser/src/core.rs) |
 | Kitty 键盘协议栈 | 缓冲区局部有界栈（主/备用缓冲区各上限 64 项，在 `RIS` / `DECSTR` 时重置），严格掩码至已实现标志位（`1 \| 2 \| 4 \| 8 \| 16`）。 | [光标/模式栈](../../../crates/harbor-terminal/src/screen/cursor.rs) |
-| OSC 133 命令追踪器 | 主缓冲区上的有界 256 条 `ContentAnchor` 记录追踪器（按最旧优先淘汰）；与备用屏幕活动相互隔离。 | [命令追踪器](../../../crates/harbor-terminal/src/command_tracker.rs) |
+| OSC `133` 命令追踪器 | 主缓冲区上的有界 256 条 `ContentAnchor` 记录追踪器（按最旧优先淘汰）；与备用屏幕活动相互隔离。 | [命令追踪器](../../../crates/harbor-terminal/src/command_tracker.rs) |
+| OSC `7577` 恢复记录 | `4096` 字节普通 OSC 线协议上限（高于 v0.6 最低 `2048` 字节要求），`1..=128` 个 `argv` 元素，`±60s` 时钟窗口，每 PTY 43 字符 base64url `OSC7577_TOKEN`（剥离父进程继承值，`deny` 或未经授权的提权环境不注入，绝不写入日志或经 IPC 传输）。持久化至 `resume-records.json`，写入前施加仅当前用户 Windows DACL，加载时校验 SID 并拒绝重解析点。 | [OSC 7577 解析器](../../../crates/harbor-terminal/src/parser/osc7577.rs), [恢复记录存储](../../../crates/harbor-server/src/resume_state.rs) |
 | OSC 52 线协议数据 | 仅对精确匹配 `52;c;` / `52;;` 前缀的请求开放最多 5,592,408 个 Base64 数据字节（外加前缀字节）；普通 OSC 保持上述较小上限。 | [OSC 专用解析器限制](../../../crates/harbor-parser/src/core.rs) |
 | OSC 52 解码候选 | 最多 4,194,304 UTF-8 字节且不含 NUL；超限直接整条拒绝而非截断。每个引擎按传递策略最多保留一条待处理候选。 | [解码器](../../../crates/harbor-terminal/src/parser/osc52.rs), [ClipboardWrite](../../../crates/harbor-terminal/src/types.rs) |
 | 窗口标题 | 最多 256 个 Unicode 标量值且不含控制字符的 UTF-8；非法或超长请求整条拒绝而非截断。 | [标题解析器](../../../crates/harbor-terminal/src/parser/osc_title.rs) |
