@@ -7,7 +7,7 @@
 
 `harbor-widget` currently has no general-purpose animation API; the only runtime-ticked animation in the widget crate is `EditableText`'s private caret blink via `focused_animation`. Meanwhile, `Runtime::update(now: Instant) -> RuntimeEffects` and `winit::FrameScheduler` already arbitrate `ControlFlowEffect` (`Poll` / `WaitUntil` / `Wait`), and `Theme` already carries `reduced_motion: bool`.
 
-Application overlays—starting with the `Compact` hover-expand flyout and `Hidden` hover popover defined in [Spec 0071](../spec/0071-enhanced-tab-rail-interaction.md)—need smooth non-linear open and close transitions without duplicating `about_to_wait` timer boilerplate across consumers or breaking `BackdropFilter` liquid-glass rendering.
+Application overlays—starting with the `Compact` hover-expand flyout and `Hidden` hover popover (Issue #295)—need smooth non-linear open and close transitions without duplicating `about_to_wait` timer boilerplate across consumers or breaking `BackdropFilter` liquid-glass rendering.
 
 Alternatives considered:
 

@@ -10,7 +10,7 @@ Under [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md),
 
 Harbor already persists two orthogonal slices of state in dedicated isolated JSON files:
 - `tab-groups.json` ([ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md)) stores only `persistent = true` group definitions without auto-launching shells.
-- `window-state.json` ([Spec 0075](../spec/0075-window-geometry-and-state-persistence.md)) is client-owned inside `harbor.exe` and stores single-window bounds and maximized state.
+- `window-state.json` (Issue #338) is client-owned inside `harbor.exe` and stores single-window bounds and maximized state.
 
 Issue #250 requires explicit, safe workspace layout and session restoration without replaying untrusted environment variables, secrets, or command history, and without mixing mutable session state into user-authored `config.toml`. Related issue #292 (OSC 7577 Program Resume Protocol) is still open and must integrate cleanly later without blocking #250.
 
@@ -27,7 +27,7 @@ Issue #250 requires explicit, safe workspace layout and session restoration with
     - Portable mode (`harbor.portable`, [ADR 0057](./0057-windows-installation-and-portable-isolation.md)): `<exe_dir>/workspace-state.json`
     - Non-portable dev, named instance, or raw-pipe override ([ADR 0131](./0131-dev-and-named-instance-server-isolation.md)): `~/.harbor/instances/<instance_key>/workspace-state.json`
   - Never mutate `config.toml` or trigger configuration reload when saving workspace state.
-  - Leave OS window geometry and maximized state client-owned in `window-state.json` ([Spec 0075](../spec/0075-window-geometry-and-state-persistence.md)).
+  - Leave OS window geometry and maximized state client-owned in `window-state.json` (Issue #338).
 - **Reconcile with `tab-groups.json` on cold start:**
   - Match persisted `persistent = true` groups by group ID so groups already loaded from `tab-groups.json` ([ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md)) are never duplicated.
   - Restore temporary groups that still own open tabs alongside top-level `rail_order`, active tab, focused pane, maximized pane, and binary split tree ratios.
