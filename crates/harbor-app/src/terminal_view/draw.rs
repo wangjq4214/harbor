@@ -1,11 +1,11 @@
-//! Remote terminal draw preparation and IME anchor helpers.
+//! Remote terminal draw preparation helpers.
 
 use std::sync::Arc;
 
 use harbor_terminal::graphics::DecodedImage;
 use harbor_terminal::{
-    Preedit, RenderTarget, RenderViewport, TerminalGpuAccess, TerminalProjection,
-    TerminalRenderPipeline, TerminalSize,
+    RenderTarget, RenderViewport, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
+    TerminalSize,
 };
 use harbor_widget::scene::primitive::ExternalDrawMode;
 
