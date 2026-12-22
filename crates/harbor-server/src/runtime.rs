@@ -380,6 +380,10 @@ impl ServerState {
                     self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
                         title,
                     )));
+                    let notices = self.workspace.take_pending_startup_notices();
+                    if !notices.is_empty() {
+                        self.send_effects(notices);
+                    }
                 } else {
                     client.close();
                 }
@@ -734,11 +738,12 @@ fn run_server_loop(
         None => harbor_config::load_with_path(),
     };
 
-    let workspace = ServerWorkspace::new_with_instance_key(
+    let mut workspace = ServerWorkspace::new_with_instance_key(
         config_path.clone(),
         loaded,
         endpoint.instance_key.as_deref(),
     );
+    workspace.restore_workspace_if_enabled(&control_tx);
 
     let config_tx = control_tx.clone();
     let _config_watch = ServerConfigWatch::start(config_path, move || {

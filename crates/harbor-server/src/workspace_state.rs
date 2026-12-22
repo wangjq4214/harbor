@@ -76,7 +76,6 @@ pub(crate) struct PersistedPane {
 
 /// Opaque JSON value preserved in the reserved `resume` extension slot.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ReservedJson {
     Null,
     Bool(bool),
@@ -90,7 +89,6 @@ pub(crate) enum ReservedJson {
 ///
 /// Missing files yield `None` silently; unreadable or invalid files log a warning
 /// and yield `None` without mutating disk state.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_persisted_workspace(path: &Path) -> Option<PersistedWorkspace> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,

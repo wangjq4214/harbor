@@ -20,6 +20,7 @@ use crate::notification_rate_limit::NotificationRateLimiter;
 mod commands;
 mod pane_tree;
 mod project_launch;
+mod restore;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
@@ -194,6 +195,8 @@ pub struct ServerWorkspace {
     workspace_state_path: Option<PathBuf>,
     workspace_state_dirty: bool,
     workspace_state_deadline: Option<Instant>,
+    cold_restore_attempted: bool,
+    pending_startup_notices: Vec<HostEffectDto>,
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
     search: search::WorkspaceSearch,
@@ -254,6 +257,8 @@ impl ServerWorkspace {
             workspace_state_path,
             workspace_state_dirty: false,
             workspace_state_deadline: None,
+            cold_restore_attempted: false,
+            pending_startup_notices: Vec::new(),
             config_diagnostics,
             backdrop_available: false,
             search: search::WorkspaceSearch::default(),

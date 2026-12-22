@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0076](../../spec/0076-workspace-layout-and-session-restoration.md), [ADR 0132](../../adr/0132-opt-in-workspace-layout-and-session-restoration.md), GitHub Issue #250
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -35,14 +35,14 @@ Restore saved `workspace-state.json` on `harbor-server` cold startup when `[work
 
 ## Acceptance
 
-- [ ] With `restore_session = false`, an existing `workspace-state.json` is ignored and cold startup opens a single fresh default tab.
-- [ ] Reopening `harbor.exe` against a live `harbor-server` hot-reattaches without re-spawning sessions; cold-starting `harbor-server` after `TrayQuit` restores groups, `rail_order`, tabs, split trees/ratios, active tab, focused pane, maximized pane, `profile_id`, and validated local CWDs.
-- [ ] `persistent = true` groups already in `tab-groups.json` are not duplicated; temporary groups with open tabs are restored in `rail_order`.
-- [ ] Missing/inaccessible saved CWD falls back through `group.default_directory` → `[shell].working_directory` → `~`.
-- [ ] Missing `profile_id` preserves the pane slot and split tree, launches default `[shell]`, and surfaces a non-blocking `HostEffectDto::Notice`.
-- [ ] `broadcast_input` always restores as `false`; reserved `resume` slot is safely ignored.
-- [ ] Malformed/unsupported `workspace-state.json` logs a warning and falls back cleanly to a single fresh default tab.
-- [ ] Integration/E2E tests verify hot reattach vs. cold quit/restart, Portable and Dev/NamedInstance `workspace-state.json` isolation, and empty-snapshot restart behavior.
+- [x] With `restore_session = false`, an existing `workspace-state.json` is ignored and cold startup opens a single fresh default tab.
+- [x] Reopening `harbor.exe` against a live `harbor-server` hot-reattaches without re-spawning sessions; cold-starting `harbor-server` after `TrayQuit` restores groups, `rail_order`, tabs, split trees/ratios, active tab, focused pane, maximized pane, `profile_id`, and validated local CWDs.
+- [x] `persistent = true` groups already in `tab-groups.json` are not duplicated; temporary groups with open tabs are restored in `rail_order`.
+- [x] Missing/inaccessible saved CWD falls back through `group.default_directory` → `[shell].working_directory` → `~`.
+- [x] Missing `profile_id` preserves the pane slot and split tree, launches default `[shell]`, and surfaces a non-blocking `HostEffectDto::Notice`.
+- [x] `broadcast_input` always restores as `false`; reserved `resume` slot is safely ignored.
+- [x] Malformed/unsupported `workspace-state.json` logs a warning and falls back cleanly to a single fresh default tab.
+- [x] Integration/E2E tests verify hot reattach vs. cold quit/restart, Portable and Dev/NamedInstance `workspace-state.json` isolation, and empty-snapshot restart behavior.
 
 ## Out of Scope
 
