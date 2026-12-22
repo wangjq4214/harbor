@@ -182,6 +182,109 @@ fn window_state_path_with_respects_portable_mode_and_instance_isolation() {
 }
 
 #[test]
+fn workspace_state_path_with_respects_portable_mode_and_instance_isolation() {
+    let directory = test_directory();
+    let exe_dir = directory.join("bin");
+    let home_dir = directory.join("home");
+    fs::create_dir_all(&exe_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    let exe_path = exe_dir.join("harbor-server.exe");
+
+    // Installed mode resolves to ~/.harbor/workspace-state.json without creating files.
+    let installed = workspace_state_path_with(Some(&exe_path), Some(&home_dir), None).unwrap();
+    assert_eq!(
+        installed,
+        home_dir.join(".harbor").join(WORKSPACE_STATE_FILENAME)
+    );
+    assert!(!installed.exists());
+    assert!(!home_dir.join(".harbor").exists());
+    assert_eq!(
+        workspace_state_path_with(Some(&exe_path), Some(&home_dir), Some("   ")),
+        Some(installed)
+    );
+    assert_eq!(workspace_state_path_with(Some(&exe_path), None, None), None);
+
+    // Non-portable dev/named/raw-pipe instance isolates under instances/<key>/workspace-state.json.
+    let isolated =
+        workspace_state_path_with(Some(&exe_path), Some(&home_dir), Some("dev-abcdef")).unwrap();
+    assert_eq!(
+        isolated,
+        home_dir
+            .join(".harbor")
+            .join("instances")
+            .join("dev-abcdef")
+            .join(WORKSPACE_STATE_FILENAME)
+    );
+    assert!(!isolated.exists());
+
+    // Portable mode places workspace-state.json beside executable without consulting home or instance key.
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    for key in [None, Some("dev-abcdef")] {
+        assert_eq!(
+            workspace_state_path_with(Some(&exe_path), Some(&home_dir), key),
+            Some(exe_dir.join(WORKSPACE_STATE_FILENAME))
+        );
+    }
+    assert_eq!(
+        workspace_state_path_with(Some(&exe_path), None, None),
+        Some(exe_dir.join(WORKSPACE_STATE_FILENAME))
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn workspace_state_path_in_dir_isolates_non_empty_instance_keys() {
+    let base = Path::new(r"C:\Users\Alice\.harbor");
+    assert_eq!(
+        workspace_state_path_in_dir(base, None),
+        base.join(WORKSPACE_STATE_FILENAME)
+    );
+    assert_eq!(
+        workspace_state_path_in_dir(base, Some("   ")),
+        base.join(WORKSPACE_STATE_FILENAME)
+    );
+    assert_eq!(
+        workspace_state_path_in_dir(base, Some("named-123")),
+        base.join("instances")
+            .join("named-123")
+            .join(WORKSPACE_STATE_FILENAME)
+    );
+}
+
+#[test]
+fn workspace_restore_session_defaults_off_and_validates_type() {
+    for source in ["", "[workspace]"] {
+        let loaded = parse(source);
+        assert!(!loaded.settings.workspace.restore_session);
+        assert!(loaded.diagnostics.is_empty());
+    }
+
+    for (raw, expected) in [("true", true), ("false", false)] {
+        let loaded = parse(&format!("[workspace]\nrestore_session = {raw}"));
+        assert_eq!(loaded.settings.workspace.restore_session, expected);
+        assert!(loaded.diagnostics.is_empty());
+    }
+
+    let unknown = parse("[workspace]\nrestore_session = true\nextra = 1");
+    assert!(unknown.settings.workspace.restore_session);
+    assert_eq!(unknown.diagnostics.len(), 1);
+    assert_eq!(unknown.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(unknown.diagnostics[0].message.contains("workspace.extra"));
+
+    for bad in ["workspace = true", "[workspace]\nrestore_session = \"yes\""] {
+        let loaded = parse(bad);
+        assert!(!loaded.settings.workspace.restore_session);
+        assert_eq!(loaded.diagnostics.len(), 1);
+        assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Error);
+
+        let err = candidate_from_source(Path::new("config.toml"), bad).unwrap_err();
+        assert_eq!(err.diagnostics.len(), 1);
+        assert!(!err.diagnostics[0].message.contains("; using"));
+    }
+}
+
+#[test]
 fn clipboard_policy_defaults_and_supported_values() {
     for source in ["", "[clipboard]"] {
         let loaded = parse(source);

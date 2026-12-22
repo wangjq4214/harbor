@@ -11,6 +11,8 @@ pub(crate) const PORTABLE_CONFIG: &str = "config.toml";
 pub const TAB_GROUPS_FILENAME: &str = "tab-groups.json";
 /// Dedicated local state filename for persisted client window geometry and state.
 pub const WINDOW_STATE_FILENAME: &str = "window-state.json";
+/// Dedicated local state filename for persisted server workspace layout and session metadata.
+pub const WORKSPACE_STATE_FILENAME: &str = "workspace-state.json";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -84,6 +86,33 @@ pub fn window_state_path_with(
 /// under `<config_dir>/instances/<instance_key>/window-state.json`.
 pub fn window_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
     state_file_path_in_dir(config_dir, instance_key, WINDOW_STATE_FILENAME)
+}
+
+/// Resolves Harbor's workspace-state path (`<exe_dir>/workspace-state.json` in Portable Mode,
+/// `~/.harbor/instances/<instance_key>/workspace-state.json` for non-portable dev/named instances,
+/// or `~/.harbor/workspace-state.json` in Installed mode) without creating files.
+pub fn default_workspace_state_path(instance_key: Option<&str>) -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    workspace_state_path_with(executable.as_deref(), home.as_deref(), instance_key)
+}
+
+/// Resolves Harbor's workspace-state path from explicit executable, home, and optional instance key.
+pub fn workspace_state_path_with(
+    executable: Option<&Path>,
+    home_dir: Option<&Path>,
+    instance_key: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(directory) = portable_dir_for(executable) {
+        return Some(directory.join(WORKSPACE_STATE_FILENAME));
+    }
+    home_dir.map(|home| workspace_state_path_in_dir(&home.join(".harbor"), instance_key))
+}
+
+/// Resolves `workspace-state.json` inside `config_dir`, isolating non-portable dev/named instances
+/// under `<config_dir>/instances/<instance_key>/workspace-state.json`.
+pub fn workspace_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
+    state_file_path_in_dir(config_dir, instance_key, WORKSPACE_STATE_FILENAME)
 }
 
 fn state_file_path_in_dir(

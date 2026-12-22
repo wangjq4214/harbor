@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0076](../../spec/0076-workspace-layout-and-session-restoration.md), [ADR 0132](../../adr/0132-opt-in-workspace-layout-and-session-restoration.md), GitHub Issue #250
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,11 +29,11 @@ Add the default-off `[workspace].restore_session` configuration toggle, isolated
 
 ## Acceptance
 
-- [ ] `[workspace].restore_session` defaults to `false` when omitted, parses `true`/`false`, and handles invalid values with diagnostics consistent with `harbor-config`.
-- [ ] `workspace_state_path_in_dir` and `workspace_state_path_with` resolve `<home>/.harbor/workspace-state.json` (Installed), `<exe_dir>/workspace-state.json` (Portable), and `<home>/.harbor/instances/<instance_key>/workspace-state.json` (Dev/NamedInstance) without creating files.
-- [ ] `workspace_state.rs` round-trips populated snapshots (groups, `rail_order`, nested split trees/ratios, active tab, focused/maximized pane, `profile_id`, CWD, and optional reserved `resume` field) and empty snapshots atomically.
-- [ ] Missing file returns `None` silently; corrupted JSON, unsupported version, non-finite/out-of-range ratios, duplicate IDs, or dangling references log a warning and return `None`.
-- [ ] Schema intentionally omits environment variables, secrets, command history, and `broadcast_input`.
+- [x] `[workspace].restore_session` defaults to `false` when omitted, parses `true`/`false`, and handles invalid values with diagnostics consistent with `harbor-config`.
+- [x] `workspace_state_path_in_dir` and `workspace_state_path_with` resolve `<home>/.harbor/workspace-state.json` (Installed), `<exe_dir>/workspace-state.json` (Portable), and `<home>/.harbor/instances/<instance_key>/workspace-state.json` (Dev/NamedInstance) without creating files.
+- [x] `workspace_state.rs` round-trips populated snapshots (groups, `rail_order`, nested split trees/ratios, active tab, focused/maximized pane, `profile_id`, CWD, and optional reserved `resume` field) and empty snapshots atomically.
+- [x] Missing file returns `None` silently; corrupted JSON, unsupported version, non-finite/out-of-range ratios, duplicate IDs, or dangling references log a warning and return `None`.
+- [x] Schema intentionally omits environment variables, secrets, command history, and `broadcast_input`.
 
 ## Out of Scope
 
