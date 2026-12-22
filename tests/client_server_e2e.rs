@@ -1494,3 +1494,163 @@ fn e3_e4_broadcast_routing_isolation_and_safety_shutoffs() {
 
     client.detach();
 }
+
+#[test]
+fn portable_mode_outranks_debug_auto_isolation() {
+    let portable = IsolatedAppDir::new(true);
+    let non_portable = IsolatedAppDir::new(false);
+
+    let portable_ep = harbor_ipc::endpoint::resolve_endpoint_for(
+        Some(&portable.client_exe),
+        "e2e-user",
+        true,
+        None,
+        None,
+    );
+    assert_eq!(portable_ep.mode, InstallMode::Portable);
+    assert!(portable_ep.is_portable());
+    assert_eq!(portable_ep.instance_key, None);
+
+    let dev_ep = harbor_ipc::endpoint::resolve_endpoint_for(
+        Some(&non_portable.client_exe),
+        "e2e-user",
+        true,
+        None,
+        None,
+    );
+    let installed_ep = harbor_ipc::endpoint::resolve_endpoint_for(
+        Some(&non_portable.client_exe),
+        "e2e-user",
+        false,
+        None,
+        None,
+    );
+    assert_eq!(dev_ep.mode, InstallMode::Dev);
+    assert_ne!(dev_ep.pipe_name, installed_ep.pipe_name);
+    assert!(dev_ep.instance_key.is_some());
+}
+
+#[test]
+fn named_instances_run_concurrently_and_quit_server_targets_only_matching_instance() {
+    let app = IsolatedAppDir::new(false);
+    let temp_cfg_dir = app._temp.path().join("cfg");
+    fs::create_dir_all(&temp_cfg_dir).unwrap();
+    let cfg_path = temp_cfg_dir.join("config.toml");
+    fs::write(&cfg_path, "[shell]\nprogram = \"cmd.exe\"\nargs = []\n").unwrap();
+
+    let inst_a = format!("e2e-named-a-{}", std::process::id());
+    let inst_b = format!("e2e-named-b-{}", std::process::id());
+    let ep_a = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&inst_a), None);
+    let ep_b = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&inst_b), None);
+    assert_ne!(ep_a.pipe_name, ep_b.pipe_name);
+
+    let spawn_named = |inst: &str, pipe_name: &str| -> ServerGuard {
+        let child = Command::new(&app.server_exe)
+            .args(["--instance", inst, "--no-tray"])
+            .current_dir(&app.app_dir)
+            .env_remove(PIPE_ENV_VAR)
+            .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
+            .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn named harbor-server.exe");
+        wait_for_server_ready(pipe_name, Duration::from_secs(5));
+        ServerGuard {
+            child: Some(child),
+            pipe_name: pipe_name.to_owned(),
+        }
+    };
+
+    let mut srv_a = spawn_named(&inst_a, &ep_a.pipe_name);
+    let mut srv_b = spawn_named(&inst_b, &ep_b.pipe_name);
+
+    let st_a = probe_status(&ep_a.pipe_name);
+    let st_b = probe_status(&ep_b.pipe_name);
+    assert_ne!(st_a.server_pid, st_b.server_pid);
+    assert!(!st_a.portable);
+    assert!(!st_b.portable);
+
+    // Targeted --quit-server shuts down only inst_a while leaving inst_b alive.
+    let status = Command::new(&app.client_exe)
+        .args(["--quit-server", "--instance", &inst_a])
+        .current_dir(&app.app_dir)
+        .env_remove(PIPE_ENV_VAR)
+        .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
+        .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+        .status()
+        .expect("run harbor --quit-server");
+    assert!(status.success(), "--quit-server failed: {status:?}");
+    let exit_a = srv_a.wait_exit(Duration::from_secs(5));
+    assert!(exit_a.success(), "expected clean exit for inst_a");
+    assert!(
+        srv_b.try_wait().is_none(),
+        "inst_b must remain alive after quitting inst_a"
+    );
+
+    // Cleanly quit inst_b as well.
+    let status_b = Command::new(&app.client_exe)
+        .args(["--quit-server", "--instance", &inst_b])
+        .current_dir(&app.app_dir)
+        .env_remove(PIPE_ENV_VAR)
+        .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
+        .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+        .status()
+        .expect("run harbor --quit-server for inst_b");
+    assert!(status_b.success());
+    let exit_b = srv_b.wait_exit(Duration::from_secs(5));
+    assert!(exit_b.success());
+}
+
+#[test]
+fn named_instance_isolates_tab_groups_without_polluting_default_state() {
+    // Portable directory keeps config.toml isolated from the developer's real ~/.harbor/,
+    // while --instance exercises NamedInstance tab-groups isolation in the real binary.
+    let app = IsolatedAppDir::new(true);
+    let default_groups = app.app_dir.join(harbor_config::TAB_GROUPS_FILENAME);
+    let seeded = br#"{"version":1,"groups":[{"id":7,"name":"DailyKeep","default_directory":null,"collapsed":false}]}"#;
+    fs::write(&default_groups, seeded).unwrap();
+
+    let inst = format!("e2e-groups-{}", std::process::id());
+    let ep = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&inst), None);
+    let instance_key = ep.instance_key.clone().expect("named instance key");
+    let child = Command::new(&app.server_exe)
+        .args(["--instance", &inst, "--no-tray"])
+        .current_dir(&app.app_dir)
+        .env_remove(PIPE_ENV_VAR)
+        .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
+        .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn named harbor-server.exe");
+    wait_for_server_ready(&ep.pipe_name, Duration::from_secs(5));
+    let mut server = ServerGuard {
+        child: Some(child),
+        pipe_name: ep.pipe_name.clone(),
+    };
+
+    let (mut client, _) = TestClient::attach(&ep.pipe_name);
+    client.send(&ClientMessage::GroupAction(GroupActionDto::Create {
+        name: "NamedOnly".to_owned(),
+        default_directory: None,
+        persistent: true,
+    }));
+    let topo = recv_topology(&mut client, Duration::from_secs(5), |t| {
+        t.groups.iter().any(|g| g.name == "NamedOnly")
+    });
+    assert!(topo.groups.iter().all(|g| g.name != "DailyKeep"));
+    client.detach();
+
+    let mut quit_stream = PipeStream::connect(&ep.pipe_name, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    let exit_status = server.wait_exit(Duration::from_secs(5));
+    assert!(exit_status.success());
+
+    assert_eq!(fs::read(&default_groups).unwrap(), seeded);
+    let isolated_file = harbor_config::tab_groups_path_in_dir(&app.app_dir, Some(&instance_key));
+    let isolated_text = fs::read_to_string(&isolated_file).expect("read isolated tab-groups.json");
+    assert!(isolated_text.contains("NamedOnly"));
+}

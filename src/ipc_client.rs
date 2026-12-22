@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow};
 use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
-use harbor_ipc::endpoint::{PIPE_ENV_VAR, PipeEndpoint};
+use harbor_ipc::endpoint::{INSTANCE_ENV_VAR, PIPE_ENV_VAR, PipeEndpoint};
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, ServerMessage,
     SessionSnapshotDto, WorkspaceTopologyDto,
@@ -192,6 +192,70 @@ fn try_connect_once(pipe_name: &str, wait_timeout: Duration) -> Result<Option<Co
     }
 }
 
+/// Sends `ConnectMode::RequestQuit` only to `endpoint`, returning `Ok(false)` if no server is listening.
+pub(crate) fn quit_server(endpoint: &PipeEndpoint, timeout: Duration) -> Result<bool> {
+    let mut stream = match PipeStream::connect(&endpoint.pipe_name, Duration::from_millis(200)) {
+        Ok(stream) => stream,
+        Err(IpcError::ServerUnavailable(_)) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+
+    let hello =
+        client_handshake(&mut stream, ConnectMode::RequestQuit).context("IPC quit handshake")?;
+    let server_pid = hello.server_pid;
+    drop(stream);
+
+    let deadline = Instant::now() + timeout;
+    #[cfg(windows)]
+    if server_pid != std::process::id() {
+        wait_for_process_exit(server_pid, timeout);
+    }
+
+    loop {
+        match PipeStream::connect(&endpoint.pipe_name, Duration::ZERO) {
+            Err(IpcError::ServerUnavailable(_)) => return Ok(true),
+            Ok(other) => drop(other),
+            Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "timed out waiting for harbor-server (pid={server_pid}) on {} to exit",
+                endpoint.pipe_name
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_process_exit(pid: u32, timeout: Duration) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // SAFETY: `OpenProcess` returns a valid handle on success, immediately wrapped in `OwnedHandle`.
+    if let Ok(raw) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+        let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        unsafe {
+            let _ = WaitForSingleObject(HANDLE(handle.as_raw_handle()), ms);
+        }
+    }
+}
+
+fn configure_sibling_server_command(cmd: &mut std::process::Command, endpoint: &PipeEndpoint) {
+    if endpoint.pipe_overridden {
+        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
+        cmd.args(["--pipe", &endpoint.pipe_name]);
+    }
+    if let Some(instance) = &endpoint.instance_name {
+        cmd.env(INSTANCE_ENV_VAR, instance);
+        cmd.args(["--instance", instance]);
+    }
+}
+
 fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     let current_exe = std::env::current_exe().context("resolve current harbor.exe path")?;
     let server_exe = resolve_sibling_server_exe(&current_exe)
@@ -204,9 +268,7 @@ fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     }
 
     let mut cmd = std::process::Command::new(&server_exe);
-    if std::env::var_os(PIPE_ENV_VAR).is_some() {
-        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
-    }
+    configure_sibling_server_command(&mut cmd, endpoint);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

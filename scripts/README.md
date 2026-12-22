@@ -22,10 +22,12 @@ from the repository root unless noted otherwise. Automated script tests live in
 # Restore the bundled ConPTY runtime before building on Windows.
 ./scripts/setup/fetch_conpty.ps1
 
-# Local launch (PowerShell 7); detects Cargo and restores runtime files on cache hits.
+# Local launch (PowerShell 7); auto-isolates per repo/profile, stops stale matching dev server before rebuild, and restores runtime files on cache hits.
 ./scripts/dev/run_harbor.ps1
 ./scripts/dev/run_harbor.ps1 -BuildOnly
-# Optional release build; -CargoPath can explicitly select a Cargo executable.
+# Keep an existing dev server running to test detach/reattach or focus-existing behavior.
+./scripts/dev/run_harbor.ps1 -KeepServer
+# Optional release build (uses its own isolated dev-release instance); -CargoPath can explicitly select a Cargo executable.
 ./scripts/dev/run_harbor.ps1 -Release
 
 # Restore WASDK metadata only when regenerating Windows bindings.
@@ -89,7 +91,7 @@ A fixture completing does not establish visual or end-to-end acceptance.
 | OSC palette | `terminal/verify_osc_palette_windows.ps1` |
 | OSC 52 clipboard | `terminal/test_osc52_manual.ps1` (manual-assisted), `terminal/verify_osc52_windows.ps1` (GUI automation); both require clipboard-replacement consent for runtime checks |
 | Terminal search | `terminal/verify_terminal_search_windows.ps1` |
-| Pane workspace | `terminal/observe_panes_windows.ps1 -Executable <staged-harbor.exe> -OutputDirectory <new-directory>`; isolated native-window/local-pwsh probe with HWND-targeted messages and custom bindings, no global keys/clipboard/remote access; [limits](../docs/developer/testing.md#pane-acceptance-probes) |
+| Pane workspace | `terminal/observe_panes_windows.ps1 -Executable <staged-harbor.exe> -OutputDirectory <new-directory>`; isolated portable native-window/local-pwsh probe (copies sibling `harbor-server.exe`, sets `HARBOR_SERVER_NO_TRAY=1`, and quits the portable server on exit) with HWND-targeted messages and custom bindings, no global keys/clipboard/remote access; [limits](../docs/developer/testing.md#pane-acceptance-probes) |
 
 ## Capability Negotiation Across ConPTY, WSL and SSH
 

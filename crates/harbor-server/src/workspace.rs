@@ -197,11 +197,19 @@ pub struct ServerWorkspace {
 
 impl ServerWorkspace {
     pub fn new(config_path: Option<PathBuf>, loaded: SettingsLoad) -> Self {
+        Self::new_with_instance_key(config_path, loaded, None)
+    }
+
+    pub fn new_with_instance_key(
+        config_path: Option<PathBuf>,
+        loaded: SettingsLoad,
+        instance_key: Option<&str>,
+    ) -> Self {
         let config_diagnostics = map_config_diagnostics(&loaded.diagnostics);
         let group_state_path = config_path
             .as_deref()
             .and_then(std::path::Path::parent)
-            .map(|dir| dir.join(harbor_config::TAB_GROUPS_FILENAME));
+            .map(|dir| harbor_config::tab_groups_path_in_dir(dir, instance_key));
         let restored = group_state_path
             .as_deref()
             .map(crate::group_state::load_persisted_groups)

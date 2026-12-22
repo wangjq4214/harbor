@@ -25,6 +25,8 @@ $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw 'OutputDirectory must not exist; no artifacts are overwritten.' }
 $bundle = Join-Path (Split-Path -Parent $exe) 'conpty'
 if (-not (Test-Path -LiteralPath $bundle)) { throw 'Build/stage the executable with scripts/dev/run_harbor.ps1 -BuildOnly first.' }
+$serverExe = Join-Path (Split-Path -Parent $exe) 'harbor-server.exe'
+if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw 'Missing sibling harbor-server.exe beside executable; build with scripts/dev/run_harbor.ps1 -BuildOnly first.' }
 Add-Type -Namespace PaneObservation -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
@@ -37,6 +39,7 @@ $current = Join-Path $out 'current'
 $initial = Join-Path $out 'initial'
 foreach ($dir in @($portable, $current, $initial)) { [void](New-Item -ItemType Directory -Path $dir) }
 Copy-Item -LiteralPath $exe -Destination (Join-Path $portable 'harbor.exe')
+Copy-Item -LiteralPath $serverExe -Destination (Join-Path $portable 'harbor-server.exe')
 Copy-Item -LiteralPath $bundle -Destination (Join-Path $portable 'conpty') -Recurse
 Set-Content -LiteralPath (Join-Path $portable 'harbor.portable') -Value ''
 # Only explicit synthetic values are recorded. No runtime environment dump.
@@ -125,6 +128,7 @@ try {
     $psi.WorkingDirectory = $out
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    $psi.Environment['HARBOR_SERVER_NO_TRAY'] = '1'
     $app = [Diagnostics.Process]::Start($psi)
     Wait-Until { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero -and @(Reports).Count -eq 1 } 'source window/report'
     Check-OwnedWindow
@@ -200,5 +204,11 @@ try {
         if (-not $app.WaitForExit(5000)) { $app.Kill($true); $app.WaitForExit() }
         Record 'cleanup' @{ app_exited = $app.HasExited }
     }
+    try {
+        $portableHarbor = Join-Path $portable 'harbor.exe'
+        if (Test-Path -LiteralPath $portableHarbor -PathType Leaf) {
+            & $portableHarbor --quit-server | Out-Null
+        }
+    } catch {}
     ConvertTo-Json -InputObject @($events.ToArray()) -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'observation.json')
 }

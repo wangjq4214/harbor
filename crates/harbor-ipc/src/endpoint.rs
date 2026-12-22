@@ -1,4 +1,4 @@
-//! Deterministic Windows Named Pipe endpoint resolution with Installed vs. Portable isolation.
+//! Deterministic Windows Named Pipe endpoint resolution with Installed, Portable, Dev, and Named-Instance isolation.
 
 use std::path::{Path, PathBuf};
 
@@ -7,11 +7,16 @@ use crate::PROTOCOL_VERSION;
 /// Environment variable overriding the resolved Named Pipe path (primarily for isolated tests).
 pub const PIPE_ENV_VAR: &str = "HARBOR_IPC_PIPE";
 
-/// Installation isolation mode derived from the presence of `harbor.portable`.
+/// Environment variable selecting an explicit named Harbor instance.
+pub const INSTANCE_ENV_VAR: &str = "HARBOR_INSTANCE";
+
+/// Installation isolation mode for a resolved Harbor IPC endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallMode {
     Installed,
     Portable,
+    Dev,
+    NamedInstance,
 }
 
 /// Resolved local Named Pipe endpoint for this Harbor instance.
@@ -19,40 +24,147 @@ pub enum InstallMode {
 pub struct PipeEndpoint {
     pub pipe_name: String,
     pub mode: InstallMode,
+    /// Filesystem-safe key isolating persisted `tab-groups.json` for non-portable dev/named/raw-pipe runs.
+    pub instance_key: Option<String>,
+    /// Trimmed explicit instance name from `--instance` or `HARBOR_INSTANCE`.
+    pub instance_name: Option<String>,
+    /// True when `--pipe` or `HARBOR_IPC_PIPE` overrode the resolved pipe name.
+    pub pipe_overridden: bool,
 }
 
-/// Resolves the Named Pipe endpoint for the current process, honoring `HARBOR_IPC_PIPE` if set.
-pub fn resolve_pipe_name() -> PipeEndpoint {
-    let exe = std::env::current_exe().ok();
-    let user = current_user_identity();
-    let mut endpoint = resolve_pipe_name_for(exe.as_deref(), &user);
-    if let Ok(override_pipe) = std::env::var(PIPE_ENV_VAR) {
-        let trimmed = override_pipe.trim();
-        if !trimmed.is_empty() {
-            endpoint.pipe_name = normalize_pipe_name(trimmed);
+impl PipeEndpoint {
+    /// Returns whether this endpoint represents Portable Distribution Mode (`harbor.portable`).
+    pub fn is_portable(&self) -> bool {
+        self.mode == InstallMode::Portable
+    }
+
+    /// Returns the system tray tooltip distinguishing Installed, Portable, Dev, and named instances.
+    pub fn tray_tooltip(&self) -> String {
+        match self.mode {
+            InstallMode::Portable => "Harbor (Portable)".to_owned(),
+            InstallMode::NamedInstance => match self.instance_name.as_deref() {
+                Some(name) => format!("Harbor ({name})"),
+                None => "Harbor (Dev)".to_owned(),
+            },
+            InstallMode::Dev => "Harbor (Dev)".to_owned(),
+            InstallMode::Installed => {
+                if self.pipe_overridden {
+                    "Harbor (Dev)".to_owned()
+                } else {
+                    "Harbor".to_owned()
+                }
+            }
         }
     }
-    endpoint
 }
 
-/// Pure, testable endpoint resolver given an executable path and user identity string.
+/// Resolves the Named Pipe endpoint for the current process, honoring `HARBOR_INSTANCE` and `HARBOR_IPC_PIPE`.
+pub fn resolve_pipe_name() -> PipeEndpoint {
+    resolve_pipe_name_with_overrides(None, None)
+}
+
+/// Resolves the Named Pipe endpoint for the current process, where CLI overrides outrank environment variables.
+pub fn resolve_pipe_name_with_overrides(
+    instance_override: Option<&str>,
+    pipe_override: Option<&str>,
+) -> PipeEndpoint {
+    let exe = std::env::current_exe().ok();
+    let user = current_user_identity();
+    let env_instance = std::env::var(INSTANCE_ENV_VAR).ok();
+    let env_pipe = std::env::var(PIPE_ENV_VAR).ok();
+    let effective_instance = instance_override
+        .and_then(non_empty_trimmed)
+        .or_else(|| env_instance.as_deref().and_then(non_empty_trimmed));
+    let effective_pipe = pipe_override
+        .and_then(non_empty_trimmed)
+        .or_else(|| env_pipe.as_deref().and_then(non_empty_trimmed));
+    resolve_endpoint_for(
+        exe.as_deref(),
+        &user,
+        cfg!(debug_assertions),
+        effective_instance,
+        effective_pipe,
+    )
+}
+
+/// Pure, testable Installed/Portable endpoint resolver (release defaults, no overrides).
 pub fn resolve_pipe_name_for(executable: Option<&Path>, user_identity: &str) -> PipeEndpoint {
+    resolve_endpoint_for(executable, user_identity, false, None, None)
+}
+
+/// Pure, testable endpoint resolver enforcing `pipe > instance > portable > debug-dev > installed`.
+pub fn resolve_endpoint_for(
+    executable: Option<&Path>,
+    user_identity: &str,
+    is_debug: bool,
+    instance_override: Option<&str>,
+    pipe_override: Option<&str>,
+) -> PipeEndpoint {
     let user_hash = fnv1a64(user_identity.trim().to_ascii_lowercase().as_bytes());
-    if let Some(directory) = harbor_config::portable_dir_for(executable) {
+    let mut endpoint = if let Some(instance) = instance_override.and_then(non_empty_trimmed) {
+        let inst_hash = fnv1a64(instance.to_ascii_lowercase().as_bytes());
+        PipeEndpoint {
+            pipe_name: format!(
+                r"\\.\pipe\harbor-server-v{PROTOCOL_VERSION}-{user_hash:016x}-i{inst_hash:016x}"
+            ),
+            mode: InstallMode::NamedInstance,
+            instance_key: Some(format!("named-{inst_hash:016x}")),
+            instance_name: Some(instance.to_owned()),
+            pipe_overridden: false,
+        }
+    } else if let Some(directory) = harbor_config::portable_dir_for(executable) {
         let canonical = canonical_directory_key(directory);
         let dir_hash = fnv1a64(canonical.as_bytes());
-        return PipeEndpoint {
+        PipeEndpoint {
             pipe_name: format!(
                 r"\\.\pipe\harbor-server-v{PROTOCOL_VERSION}-{user_hash:016x}-p{dir_hash:016x}"
             ),
             mode: InstallMode::Portable,
-        };
+            instance_key: None,
+            instance_name: None,
+            pipe_overridden: false,
+        }
+    } else if is_debug {
+        let dir_key = executable
+            .and_then(Path::parent)
+            .map(canonical_directory_key)
+            .unwrap_or_else(|| "unknown".to_owned());
+        let dir_hash = fnv1a64(dir_key.as_bytes());
+        PipeEndpoint {
+            pipe_name: format!(
+                r"\\.\pipe\harbor-server-v{PROTOCOL_VERSION}-{user_hash:016x}-d{dir_hash:016x}"
+            ),
+            mode: InstallMode::Dev,
+            instance_key: Some(format!("dev-{dir_hash:016x}")),
+            instance_name: None,
+            pipe_overridden: false,
+        }
+    } else {
+        PipeEndpoint {
+            pipe_name: format!(r"\\.\pipe\harbor-server-v{PROTOCOL_VERSION}-{user_hash:016x}"),
+            mode: InstallMode::Installed,
+            instance_key: None,
+            instance_name: None,
+            pipe_overridden: false,
+        }
+    };
+
+    if let Some(raw_pipe) = pipe_override.and_then(non_empty_trimmed) {
+        let normalized = normalize_pipe_name(raw_pipe);
+        endpoint.pipe_name = normalized;
+        endpoint.pipe_overridden = true;
+        if endpoint.mode == InstallMode::Installed {
+            let pipe_hash = fnv1a64(endpoint.pipe_name.to_ascii_lowercase().as_bytes());
+            endpoint.instance_key = Some(format!("pipe-{pipe_hash:016x}"));
+        }
     }
 
-    PipeEndpoint {
-        pipe_name: format!(r"\\.\pipe\harbor-server-v{PROTOCOL_VERSION}-{user_hash:016x}"),
-        mode: InstallMode::Installed,
-    }
+    endpoint
+}
+
+fn non_empty_trimmed(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 pub fn normalize_pipe_name(raw: &str) -> String {

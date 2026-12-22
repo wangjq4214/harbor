@@ -846,10 +846,13 @@ impl RemoteSessionCoordinator {
             device_type: Some(format!("{:?}", adapter.device_type)),
         };
         let proxy = self.ipc.event_proxy().clone();
+        let endpoint = self.ipc.endpoint().clone();
         let _ = std::thread::Builder::new()
             .name("harbor-diagnostics-export".into())
             .spawn(move || {
-                let mut input = crate::diagnostics::DiagnosticBundleInput::headless(None);
+                let mut input = crate::diagnostics::DiagnosticBundleInput::headless_for_endpoint(
+                    None, &endpoint,
+                );
                 input.log_dir = log_dir;
                 input.config_diagnostics = config_diagnostics;
                 input.gpu = gpu;

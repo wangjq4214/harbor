@@ -1113,6 +1113,47 @@ fn group_move_tab_and_create_from_tabs_infer_osc7_and_basename() {
 }
 
 #[test]
+fn per_group_persistence_isolates_instance_key_from_default_tab_groups_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    let config_bytes = b"[font]\nsize = 15\n";
+    std::fs::write(&config_path, config_bytes).unwrap();
+    let default_state_path = temp.path().join(harbor_config::TAB_GROUPS_FILENAME);
+    let seeded_default = br#"{"version":1,"groups":[{"id":9,"name":"Daily","default_directory":null,"collapsed":false}]}"#;
+    std::fs::write(&default_state_path, seeded_default).unwrap();
+
+    let mut ws = ServerWorkspace::new_with_instance_key(
+        Some(config_path.clone()),
+        harbor_config::load_from_path(&config_path),
+        Some("dev-0123456789abcdef"),
+    );
+    // Shares config.toml while ignoring the default tab-groups.json file.
+    assert_eq!(ws.settings.font.size, 15.0);
+    assert!(ws.topology().groups.is_empty());
+
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "DevOnly".to_owned(),
+        default_directory: None,
+        persistent: true,
+    })
+    .unwrap();
+
+    // Default state file stays byte-for-byte untouched.
+    assert_eq!(std::fs::read(&default_state_path).unwrap(), seeded_default);
+    let isolated_path =
+        harbor_config::tab_groups_path_in_dir(temp.path(), Some("dev-0123456789abcdef"));
+    assert!(isolated_path.is_file());
+    let loaded = harbor_config::load_from_path(&config_path);
+    let ws_reloaded = ServerWorkspace::new_with_instance_key(
+        Some(config_path),
+        loaded,
+        Some("dev-0123456789abcdef"),
+    );
+    assert_eq!(ws_reloaded.topology().groups.len(), 1);
+    assert_eq!(ws_reloaded.topology().groups[0].name, "DevOnly");
+}
+
+#[test]
 fn per_group_persistence_survives_restart_without_mutating_config_or_spawning_tabs() {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");

@@ -76,6 +76,10 @@ impl IpcSessionSlot {
         &self.event_proxy
     }
 
+    pub(super) fn endpoint(&self) -> &PipeEndpoint {
+        &self.endpoint
+    }
+
     pub(super) fn send(&self, msg: &ClientMessage) {
         send_via_slot(&self.writer, msg);
     }

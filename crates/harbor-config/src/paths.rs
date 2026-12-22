@@ -51,6 +51,18 @@ pub fn tab_groups_path_with(executable: Option<&Path>, home_dir: Option<&Path>) 
     home_dir.map(|home| home.join(".harbor").join(TAB_GROUPS_FILENAME))
 }
 
+/// Resolves `tab-groups.json` inside `config_dir`, isolating non-portable dev/named instances
+/// under `<config_dir>/instances/<instance_key>/tab-groups.json`.
+pub fn tab_groups_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
+    if let Some(key) = instance_key.map(str::trim).filter(|k| !k.is_empty()) {
+        return config_dir
+            .join("instances")
+            .join(key)
+            .join(TAB_GROUPS_FILENAME);
+    }
+    config_dir.join(TAB_GROUPS_FILENAME)
+}
+
 /// Returns whether Harbor is running in portable configuration mode
 /// (`harbor.portable` marker beside the executable).
 pub fn is_portable_mode() -> bool {
