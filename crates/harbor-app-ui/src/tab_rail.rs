@@ -55,6 +55,11 @@ pub(crate) fn tab_rail(
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
 ) -> View {
+    if state.presentation == RailPresentation::Hidden {
+        return SizedBox::width(0.0)
+            .expect("valid zero rail width")
+            .build(cx);
+    }
     cx.track(controller.drag().visual());
     let drag_visual = *controller.drag().visual().read();
     let tokens = ProductTokens::resolve(appearance);
@@ -77,6 +82,26 @@ pub(crate) fn tab_rail(
             "Save preset",
             AppCommandRequest::shortcut(AppCommand::SaveCurrentSession),
             "save-profile",
+        ),
+        (
+            LucideIcon::Columns2,
+            "Toggle compact rail",
+            AppCommandRequest {
+                command: AppCommand::ToggleTabRailCompact,
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            },
+            "toggle-rail-compact",
+        ),
+        (
+            LucideIcon::ArrowLeft,
+            "Hide tab rail",
+            AppCommandRequest {
+                command: AppCommand::ToggleTabRailHidden,
+                focus: TabFocusPolicy::Terminal,
+                source: CommandSource::Direct,
+            },
+            "toggle-rail-hidden",
         ),
     ]
     .map(|(icon, label, request, key)| {

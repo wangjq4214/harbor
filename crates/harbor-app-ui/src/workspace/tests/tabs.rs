@@ -136,11 +136,20 @@ fn workspace_publishes_the_final_terminal_panel_allocation() {
 
 #[test]
 fn presentation_changes_only_when_crossing_the_breakpoint() {
-    let controller = controller(899.0, vec![snapshot(1, true, false)], 1);
+    let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    assert!(!controller.tabs().update_presentation(1200.0));
+    assert!(controller.tabs().update_presentation(899.0));
     assert!(!controller.tabs().update_presentation(100.0));
     assert!(controller.tabs().update_presentation(900.0));
-    assert!(!controller.tabs().update_presentation(1200.0));
     assert!(controller.tabs().update_presentation(f64::NAN));
+    // Manual wide preference resists resizing back to Expanded.
+    assert!(controller.tabs().update_presentation(1000.0));
+    assert!(controller.tabs().toggle_compact());
+    assert!(!controller.tabs().update_presentation(1200.0));
+    assert_eq!(
+        controller.tabs().state().read().presentation,
+        RailPresentation::Compact
+    );
 }
 
 #[test]
@@ -425,22 +434,30 @@ fn nested_close_click_never_activates_the_tab_and_survives_pressed_rebuilds() {
     }
 }
 
-fn rail_action_rects(runtime: &Runtime) -> Vec<Rect> {
-    ["new-terminal", "new-profile", "save-profile"]
+fn keyed_rect(runtime: &Runtime, key: &str) -> Rect {
+    fiber_ids(runtime)
         .into_iter()
-        .map(|key| {
-            fiber_ids(runtime)
-                .into_iter()
-                .find_map(|id| {
-                    let fiber = runtime.arena().get(id).unwrap();
-                    fiber
-                        .key()
-                        .is_some_and(|candidate| candidate.text() == key)
-                        .then(|| fiber.layout_rect().unwrap())
-                })
-                .expect("mounted rail action")
+        .find_map(|id| {
+            let fiber = runtime.arena().get(id).unwrap();
+            fiber
+                .key()
+                .is_some_and(|candidate| candidate.text() == key)
+                .then(|| fiber.layout_rect().unwrap())
         })
-        .collect()
+        .unwrap_or_else(|| panic!("mounted keyed widget `{key}`"))
+}
+
+fn rail_action_rects(runtime: &Runtime) -> Vec<Rect> {
+    [
+        "new-terminal",
+        "new-profile",
+        "save-profile",
+        "toggle-rail-compact",
+        "toggle-rail-hidden",
+    ]
+    .into_iter()
+    .map(|key| keyed_rect(runtime, key))
+    .collect()
 }
 
 #[test]
@@ -497,7 +514,7 @@ fn bottom_actions_stay_fixed_outside_the_scrolling_tab_list() {
         );
         let mut runtime = mount(controller.clone(), width, 320);
         let before = rail_action_rects(&runtime);
-        assert_eq!(before.len(), 3);
+        assert_eq!(before.len(), 5);
         assert!(controller.tabs.scroll.metrics().max_scroll_extent() > 0.0);
         controller
             .tabs
@@ -1378,4 +1395,107 @@ fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_an
 
     // Confirm no terminal-row wgpu render changes were introduced; only UI primitives painted.
     let _ = &mut rt;
+}
+
+#[test]
+fn rail_toggle_shortcuts_and_controls_switch_three_state_widths() {
+    let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut runtime = mount(controller.clone(), 1000, 480);
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // Default keyboard shortcuts dispatch the two distinct rail toggle commands.
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('\\'),
+        ctrl_shift,
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Character('\\'),
+        ctrl_shift,
+    )));
+    assert_eq!(
+        controller.drain_actions(),
+        [AppCommandRequest::shortcut(
+            AppCommand::ToggleTabRailCompact
+        )]
+    );
+
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('b'),
+        ctrl_shift,
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Character('b'),
+        ctrl_shift,
+    )));
+    assert_eq!(
+        controller.drain_actions(),
+        [AppCommandRequest::shortcut(AppCommand::ToggleTabRailHidden)]
+    );
+
+    // Distinct rail UI toggle buttons exist and dispatch the expected commands.
+    for (key, expected_cmd, expected_focus) in [
+        (
+            "toggle-rail-compact",
+            AppCommand::ToggleTabRailCompact,
+            TabFocusPolicy::PreserveRail,
+        ),
+        (
+            "toggle-rail-hidden",
+            AppCommand::ToggleTabRailHidden,
+            TabFocusPolicy::Terminal,
+        ),
+    ] {
+        let rect = keyed_rect(&runtime, key);
+        let center = Point::new(
+            (rect.min.x + rect.max.x) / 2.0,
+            (rect.min.y + rect.max.y) / 2.0,
+        );
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+                center,
+                phase,
+                PointerButton::Left,
+                11,
+            )));
+            runtime.update(Instant::now());
+        }
+        assert_eq!(
+            controller.drain_actions(),
+            [AppCommandRequest {
+                command: expected_cmd,
+                focus: expected_focus,
+                source: CommandSource::Direct,
+            }]
+        );
+    }
+
+    // Docked width transitions: 200dp -> 56dp -> 0dp (terminal claims full width).
+    let expanded_term = terminal_surface_rect(&runtime).expect("expanded terminal rect");
+    assert_eq!(expanded_term.size().width, 1000.0 - 8.0 - 200.0);
+
+    assert!(controller.tabs().toggle_compact());
+    runtime.update(Instant::now());
+    let compact_term = terminal_surface_rect(&runtime).expect("compact terminal rect");
+    assert_eq!(compact_term.size().width, 1000.0 - 8.0 - 56.0);
+
+    assert!(controller.tabs().toggle_hidden());
+    runtime.update(Instant::now());
+    let hidden_term = terminal_surface_rect(&runtime).expect("hidden terminal rect");
+    assert_eq!(hidden_term.size().width, 1000.0 - 8.0);
+}
+
+#[test]
+fn command_palette_lists_both_tab_rail_toggle_commands() {
+    let candidates = harbor_app::workspace::palette_candidates("tab rail");
+    assert!(candidates.iter().any(|entry| {
+        entry.id == "app.toggle-tab-rail-compact"
+            && entry.command == AppCommand::ToggleTabRailCompact
+    }));
+    assert!(candidates.iter().any(|entry| {
+        entry.id == "app.toggle-tab-rail-hidden" && entry.command == AppCommand::ToggleTabRailHidden
+    }));
 }
