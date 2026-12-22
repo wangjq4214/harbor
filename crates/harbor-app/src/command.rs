@@ -37,6 +37,12 @@ pub enum AppCommand {
     CancelQuickSave,
     ConfirmConfirmation,
     CancelConfirmation,
+    ResumeSessions,
+    ResumePendingRecord(u64),
+    ResumeAllPendingRecords,
+    DiscardPendingRecord(u64),
+    DiscardAllPendingRecords,
+    CloseResumeOverlay,
     /// Internal selection data lives in the generation-scoped palette, not a list index.
     LaunchProfile,
     BackToCommands(u64),
@@ -120,6 +126,7 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::ExportDiagnostics
         | AppCommand::OpenCommandPalette
         | AppCommand::OpenProfileChooser
+        | AppCommand::ResumeSessions
         | AppCommand::ToggleTabRailCompact
         | AppCommand::ToggleTabRailHidden
         | AppCommand::Appearance(_)
@@ -199,6 +206,11 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::CancelQuickSave
         | AppCommand::ConfirmConfirmation
         | AppCommand::CancelConfirmation
+        | AppCommand::ResumePendingRecord(_)
+        | AppCommand::ResumeAllPendingRecords
+        | AppCommand::DiscardPendingRecord(_)
+        | AppCommand::DiscardAllPendingRecords
+        | AppCommand::CloseResumeOverlay
         | AppCommand::LaunchProfile
         | AppCommand::BackToCommands(_)
         | AppCommand::CloseCommandPalette(_)
@@ -781,6 +793,13 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             true,
         ),
         spec(
+            "app.resume-sessions",
+            "Resume interrupted sessions…",
+            AppCommand::ResumeSessions,
+            None,
+            true,
+        ),
+        spec(
             "terminal.search",
             "Search current session",
             AppCommand::SearchOpen,
@@ -1225,7 +1244,13 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 70);
+        assert_eq!(registry.len(), 71);
+        let resume_entry = registry
+            .iter()
+            .find(|entry| entry.id == "app.resume-sessions")
+            .expect("app.resume-sessions registered");
+        assert!(resume_entry.palette_visible);
+        assert!(resume_entry.default_chords.is_empty());
         assert_eq!(
             registry
                 .iter()

@@ -397,6 +397,18 @@ impl TerminalIo {
         self.parser.reset();
     }
 
+    pub(crate) fn set_osc7577_token(&mut self, token: Option<harbor_pty::Osc7577Token>) {
+        self.parser.set_osc7577_token(token);
+    }
+
+    pub(crate) fn inspect_job_process(&self, pid: u32) -> Option<harbor_pty::ProcessSnapshot> {
+        self.session
+            .pty
+            .as_ref()
+            .and_then(|pty| pty.control.as_ref())
+            .and_then(|control| control.inspect_job_process(pid))
+    }
+
     pub(crate) fn drain_output_events(&mut self) -> Vec<crate::TerminalOutputEvent> {
         self.parser.drain_output_events()
     }

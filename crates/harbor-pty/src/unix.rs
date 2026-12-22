@@ -29,6 +29,12 @@ impl Pty {
     pub(crate) fn launch_provenance(&self) -> &crate::LaunchProvenance {
         unreachable!("Unix PTY creation is not implemented")
     }
+    pub(crate) fn osc7577_token(&self) -> Option<&crate::Osc7577Token> {
+        None
+    }
+    pub(crate) fn inspect_job_process(&self, _pid: u32) -> Option<crate::ProcessSnapshot> {
+        None
+    }
     pub fn spawn_shell(
         _size: PtySize,
         _command: &ShellCommand,

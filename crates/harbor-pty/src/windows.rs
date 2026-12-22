@@ -46,6 +46,7 @@ use crate::{PtySize, ReaderShutdown, ShellCommand};
 /// Windows ConPTY session and the handles that must outlive the shell process.
 pub struct Pty {
     launch_provenance: crate::LaunchProvenance,
+    osc7577_token: Option<crate::Osc7577Token>,
     /// Input write end retained so ConPTY keeps stdin open for the child.
     _input_write: Option<OwnedHandle>,
     /// ConPTY handle; must outlive the process attached through the attribute list.
@@ -128,6 +129,13 @@ impl Pty {
     pub(crate) fn launch_provenance(&self) -> &crate::LaunchProvenance {
         &self.launch_provenance
     }
+    pub(crate) fn osc7577_token(&self) -> Option<&crate::Osc7577Token> {
+        self.osc7577_token.as_ref()
+    }
+    pub(crate) fn inspect_job_process(&self, pid: u32) -> Option<crate::ProcessSnapshot> {
+        let job = self._job.as_ref()?;
+        inspect_job_process_in(job.handle(), pid)
+    }
     pub fn spawn_shell(
         size: PtySize,
         command: &ShellCommand,
@@ -167,7 +175,7 @@ impl Pty {
             PseudoConsole::create(size, input_read.handle(), output_write.handle())?;
         tracing::info!("created pseudo console");
         let attribute_list = AttributeList::with_pseudo_console(pseudo_console.handle())?;
-        let (process_info, shell_name, launch_provenance) =
+        let (process_info, shell_name, launch_provenance, osc7577_token) =
             create_shell_process(&attribute_list, command)?;
         tracing::info!("created shell process");
 
@@ -197,6 +205,7 @@ impl Pty {
         Ok((
             Self {
                 launch_provenance,
+                osc7577_token,
                 _input_write: Some(input_write),
                 _pseudo_console: Some(pseudo_console),
                 _process: Some(OwnedHandle::new(process_info.hProcess)),
@@ -435,13 +444,23 @@ impl Drop for Pty {
 fn create_shell_process(
     attribute_list: &AttributeList,
     command: &ShellCommand,
-) -> anyhow::Result<(PROCESS_INFORMATION, String, crate::LaunchProvenance)> {
+) -> anyhow::Result<(
+    PROCESS_INFORMATION,
+    String,
+    crate::LaunchProvenance,
+    Option<crate::Osc7577Token>,
+)> {
     let mut startup_info = STARTUPINFOEXW::default();
     startup_info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup_info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup_info.lpAttributeList = attribute_list.as_ptr();
 
-    let environment_block = build_environment_block(&command.environment)?;
+    let osc7577_token = if command.inject_osc7577_token {
+        Some(crate::Osc7577Token::generate()?)
+    } else {
+        None
+    };
+    let environment_block = build_environment_block(&command.environment, osc7577_token.as_ref())?;
     let initial_directory = command
         .directory
         .clone()
@@ -495,6 +514,7 @@ fn create_shell_process(
             initial_directory,
             configured_environment: command.environment.clone(),
         },
+        osc7577_token,
     ))
 }
 
@@ -666,13 +686,15 @@ fn compare_environment_names(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
 /// Validate even callers which bypass TOML, before attempting any shell fallback.
 fn build_environment_block(
     overrides: &std::collections::BTreeMap<String, String>,
+    osc7577_token: Option<&crate::Osc7577Token>,
 ) -> anyhow::Result<Vec<u16>> {
-    build_environment_block_from(std::env::vars_os(), overrides)
+    build_environment_block_from(std::env::vars_os(), overrides, osc7577_token)
 }
 
 fn build_environment_block_from(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
     overrides: &std::collections::BTreeMap<String, String>,
+    osc7577_token: Option<&crate::Osc7577Token>,
 ) -> anyhow::Result<Vec<u16>> {
     use std::cmp::Ordering::Equal;
     let mut configured: Vec<&OsStr> = Vec::new();
@@ -693,11 +715,16 @@ fn build_environment_block_from(
                 || value == "xterm-256color",
             "shell.environment: TERM must remain xterm-256color"
         );
+        ensure!(
+            compare_environment_names(key, OsStr::new("OSC7577_TOKEN")) != Equal,
+            "shell.environment: OSC7577_TOKEN is reserved and cannot be configured"
+        );
         configured.push(key);
     }
     let mut entries: Vec<(OsString, OsString)> = Vec::new();
     for (name, value) in inherited
         .into_iter()
+        .filter(|(name, _)| compare_environment_names(name, OsStr::new("OSC7577_TOKEN")) != Equal)
         .chain(
             overrides
                 .iter()
@@ -707,6 +734,12 @@ fn build_environment_block_from(
             OsString::from("TERM"),
             OsString::from("xterm-256color"),
         )))
+        .chain(osc7577_token.map(|token| {
+            (
+                OsString::from("OSC7577_TOKEN"),
+                OsString::from(token.as_str()),
+            )
+        }))
     {
         // Do not split at '=': Windows also inherits special '=C:' drive entries.
         ensure!(
@@ -953,3 +986,492 @@ impl Drop for AttributeList {
 
 #[cfg(test)]
 mod tests;
+
+// ── Windows process ownership & inspection helpers ───────────────────────────
+
+const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const PROCESS_VM_READ: u32 = 0x0010;
+const TOKEN_QUERY: u32 = 0x0008;
+const TOKEN_USER_CLASS: u32 = 1;
+const TOKEN_ELEVATION_CLASS: u32 = 20;
+const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low_date_time: u32,
+    high_date_time: u32,
+}
+
+impl FileTime {
+    fn as_u64(&self) -> u64 {
+        ((self.high_date_time as u64) << 32) | (self.low_date_time as u64)
+    }
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct ProcessBasicInformation {
+    exit_status: i32,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+#[repr(C)]
+struct TokenElevation {
+    token_is_elevated: u32,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct SidAndAttributes {
+    sid: *mut core::ffi::c_void,
+    attributes: u32,
+}
+
+#[repr(C)]
+struct TokenUser {
+    user: SidAndAttributes,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    fn OpenProcess(
+        desired_access: u32,
+        inherit_handle: i32,
+        process_id: u32,
+    ) -> *mut core::ffi::c_void;
+    fn IsProcessInJob(
+        process_handle: *mut core::ffi::c_void,
+        job_handle: *mut core::ffi::c_void,
+        result: *mut i32,
+    ) -> i32;
+    fn GetProcessTimes(
+        process_handle: *mut core::ffi::c_void,
+        creation_time: *mut FileTime,
+        exit_time: *mut FileTime,
+        kernel_time: *mut FileTime,
+        user_time: *mut FileTime,
+    ) -> i32;
+    fn ReadProcessMemory(
+        process_handle: *mut core::ffi::c_void,
+        base_address: *const core::ffi::c_void,
+        buffer: *mut core::ffi::c_void,
+        size: usize,
+        bytes_read: *mut usize,
+    ) -> i32;
+    fn IsWow64Process(process_handle: *mut core::ffi::c_void, wow64_process: *mut i32) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(
+        process_handle: *mut core::ffi::c_void,
+        desired_access: u32,
+        token_handle: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: *mut core::ffi::c_void,
+        token_information_class: u32,
+        token_information: *mut core::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process_handle: *mut core::ffi::c_void,
+        process_information_class: u32,
+        process_information: *mut core::ffi::c_void,
+        process_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+fn open_process_for_inspection(pid: u32) -> Option<(OwnedHandle, bool)> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` takes plain integer arguments and returns null on failure.
+    let full = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+    if !full.is_null() {
+        return Some((OwnedHandle::new(HANDLE(full)), true));
+    }
+    open_process_limited(pid).map(|handle| (handle, false))
+}
+
+fn open_process_limited(pid: u32) -> Option<OwnedHandle> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` takes plain integer arguments and returns null on failure.
+    let limited = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!limited.is_null()).then(|| OwnedHandle::new(HANDLE(limited)))
+}
+
+const MAX_JOB_ANCESTOR_HOPS: usize = 32;
+
+struct AncestorProbe {
+    in_job: bool,
+    start_time_100ns: u64,
+    parent_pid: Option<u32>,
+}
+
+/// Walks a bounded parent chain with monotonic creation-time checks to guard against PID reuse.
+fn is_verified_descendant_of_job_with(
+    start_pid: u32,
+    first_parent_pid: Option<u32>,
+    start_time_100ns: u64,
+    mut probe: impl FnMut(u32) -> Option<AncestorProbe>,
+) -> bool {
+    let mut visited = Vec::with_capacity(8);
+    visited.push(start_pid);
+    let mut child_start = start_time_100ns;
+    let mut current = first_parent_pid;
+
+    for _ in 0..MAX_JOB_ANCESTOR_HOPS {
+        let Some(ancestor_pid) = current else {
+            return false;
+        };
+        if ancestor_pid == 0 || visited.contains(&ancestor_pid) {
+            return false;
+        }
+        visited.push(ancestor_pid);
+
+        let Some(info) = probe(ancestor_pid) else {
+            return false;
+        };
+        // Reject reused PIDs: an ancestor cannot have been created after its child.
+        if info.start_time_100ns > child_start {
+            return false;
+        }
+        if info.in_job {
+            return true;
+        }
+        child_start = info.start_time_100ns;
+        current = info.parent_pid;
+    }
+    false
+}
+
+/// MSIX/Store shells (such as `WindowsApps\pwsh.exe`) break non-packaged children out of nested
+/// Job Objects via Desktop App Breakaway. Walking the parent chain with monotonic creation times
+/// verifies ownership without weakening PID-reuse or cross-session isolation.
+fn is_verified_descendant_of_job(
+    job: HANDLE,
+    start_pid: u32,
+    first_parent_pid: Option<u32>,
+    start_time_100ns: u64,
+) -> bool {
+    is_verified_descendant_of_job_with(
+        start_pid,
+        first_parent_pid,
+        start_time_100ns,
+        |ancestor_pid| {
+            let handle = open_process_limited(ancestor_pid)?;
+            let ancestor_start = process_start_time_100ns(handle.handle())?;
+            let in_job = is_process_in_job(handle.handle(), job);
+            let parent_pid = query_process_basic_info(handle.handle())
+                .and_then(|info| u32::try_from(info.inherited_from_unique_process_id).ok())
+                .filter(|&ppid| ppid != 0);
+            Some(AncestorProbe {
+                in_job,
+                start_time_100ns: ancestor_start,
+                parent_pid,
+            })
+        },
+    )
+}
+
+fn is_process_in_job(process: HANDLE, job: HANDLE) -> bool {
+    let mut in_job = 0_i32;
+    // SAFETY: Both handles are live for the duration of the call; `in_job` is valid for writes.
+    unsafe { IsProcessInJob(process.0, job.0, &mut in_job) != 0 && in_job != 0 }
+}
+
+fn process_start_time_100ns(process: HANDLE) -> Option<u64> {
+    let mut creation = FileTime::default();
+    let mut exit = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    // SAFETY: All output pointers refer to live stack `FileTime` values.
+    let ok = unsafe {
+        GetProcessTimes(process.0, &mut creation, &mut exit, &mut kernel, &mut user) != 0
+    };
+    ok.then_some(creation.as_u64())
+}
+
+fn query_process_basic_info(process: HANDLE) -> Option<ProcessBasicInformation> {
+    let mut info = ProcessBasicInformation {
+        exit_status: 0,
+        peb_base_address: 0,
+        affinity_mask: 0,
+        base_priority: 0,
+        unique_process_id: 0,
+        inherited_from_unique_process_id: 0,
+    };
+    let mut return_length = 0_u32;
+    // SAFETY: `info` has the exact Windows `PROCESS_BASIC_INFORMATION` layout for this arch.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            (&raw mut info).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            &mut return_length,
+        )
+    };
+    (status >= 0).then_some(info)
+}
+
+fn inspect_job_process_in(job: HANDLE, pid: u32) -> Option<crate::ProcessSnapshot> {
+    let (process, has_vm_read) = open_process_for_inspection(pid)?;
+    let start_time_100ns = process_start_time_100ns(process.handle())?;
+    let basic_info = query_process_basic_info(process.handle());
+    let parent_pid = basic_info
+        .as_ref()
+        .and_then(|info| u32::try_from(info.inherited_from_unique_process_id).ok())
+        .filter(|&ppid| ppid != 0);
+    if !is_process_in_job(process.handle(), job)
+        && !is_verified_descendant_of_job(job, pid, parent_pid, start_time_100ns)
+    {
+        return None;
+    }
+    let cwd = if has_vm_read {
+        basic_info
+            .as_ref()
+            .and_then(|info| read_process_cwd(process.handle(), info.peb_base_address))
+    } else {
+        None
+    };
+    Some(crate::ProcessSnapshot {
+        pid,
+        parent_pid,
+        start_time_100ns,
+        cwd,
+    })
+}
+
+fn read_remote_bytes(process: HANDLE, address: usize, buf: &mut [u8]) -> bool {
+    if address == 0 || buf.is_empty() {
+        return false;
+    }
+    let mut read = 0_usize;
+    // SAFETY: `buf` is valid for writes of `buf.len()` bytes.
+    unsafe {
+        ReadProcessMemory(
+            process.0,
+            address as *const core::ffi::c_void,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut read,
+        ) != 0
+            && read == buf.len()
+    }
+}
+
+fn read_process_cwd(process: HANDLE, peb_address: usize) -> Option<std::path::PathBuf> {
+    if peb_address == 0 || !cfg!(target_pointer_width = "64") {
+        return None;
+    }
+    let mut is_wow64 = 0_i32;
+    // SAFETY: `process` is a valid process handle and `is_wow64` is a valid stack slot.
+    if unsafe { IsWow64Process(process.0, &mut is_wow64) } == 0 || is_wow64 != 0 {
+        return None;
+    }
+
+    // 64-bit Windows PEB.ProcessParameters is at offset 0x20.
+    const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x20;
+    // 64-bit RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath (UNICODE_STRING) is at 0x38.
+    const PARAMS_CURRENT_DIR_DOS_PATH_OFFSET: usize = 0x38;
+
+    let mut params_ptr_bytes = [0_u8; 8];
+    if !read_remote_bytes(
+        process,
+        peb_address.checked_add(PEB_PROCESS_PARAMETERS_OFFSET)?,
+        &mut params_ptr_bytes,
+    ) {
+        return None;
+    }
+    let params_ptr = u64::from_ne_bytes(params_ptr_bytes) as usize;
+    if params_ptr == 0 {
+        return None;
+    }
+
+    // UNICODE_STRING (64-bit): Length (u16), MaximumLength (u16), 4-byte pad, Buffer (u64).
+    let mut unicode_str_bytes = [0_u8; 16];
+    if !read_remote_bytes(
+        process,
+        params_ptr.checked_add(PARAMS_CURRENT_DIR_DOS_PATH_OFFSET)?,
+        &mut unicode_str_bytes,
+    ) {
+        return None;
+    }
+    let byte_len = u16::from_ne_bytes([unicode_str_bytes[0], unicode_str_bytes[1]]) as usize;
+    let buffer_ptr = u64::from_ne_bytes(unicode_str_bytes[8..16].try_into().ok()?) as usize;
+    if byte_len == 0 || !byte_len.is_multiple_of(2) || buffer_ptr == 0 {
+        return None;
+    }
+
+    let mut raw_utf16 = vec![0_u8; byte_len];
+    if !read_remote_bytes(process, buffer_ptr, &mut raw_utf16) {
+        return None;
+    }
+    let units: Vec<u16> = raw_utf16
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| u16::from_ne_bytes(chunk))
+        .collect();
+    let mut text = String::from_utf16(&units).ok()?;
+    while text.ends_with('\0') {
+        text.pop();
+    }
+    if text.is_empty() {
+        return None;
+    }
+    // Strip non-root trailing backslash to match std::env::current_dir() formatting.
+    let bytes = text.as_bytes();
+    if bytes.len() > 3 && bytes[1] == b':' && bytes.ends_with(b"\\") {
+        text.pop();
+    }
+    Some(std::path::PathBuf::from(text))
+}
+
+pub(crate) fn is_process_alive_with_start_time(pid: u32, expected_start_time_100ns: u64) -> bool {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` takes plain integer arguments and returns null on failure.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+    if raw.is_null() {
+        return false;
+    }
+    let process = OwnedHandle::new(HANDLE(raw));
+    // SAFETY: Handle has `SYNCHRONIZE` and `PROCESS_QUERY_LIMITED_INFORMATION`.
+    let alive = unsafe { WaitForSingleObject(process.handle(), 0) == WAIT_TIMEOUT };
+    alive && process_start_time_100ns(process.handle()) == Some(expected_start_time_100ns)
+}
+
+fn open_current_process_token() -> anyhow::Result<OwnedHandle> {
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the calling process.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0 };
+    if !ok || token.is_null() {
+        return Err(::windows::core::Error::from_thread()).context("OpenProcessToken failed");
+    }
+    Ok(OwnedHandle::new(HANDLE(token)))
+}
+
+pub(crate) fn is_current_process_elevated() -> bool {
+    let Ok(token) = open_current_process_token() else {
+        return true;
+    };
+    let mut elevation = TokenElevation {
+        token_is_elevated: 0,
+    };
+    let mut return_length = 0_u32;
+    // SAFETY: `elevation` is a valid stack buffer matching `TOKEN_ELEVATION`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.handle().0,
+            TOKEN_ELEVATION_CLASS,
+            (&raw mut elevation).cast(),
+            size_of::<TokenElevation>() as u32,
+            &mut return_length,
+        ) != 0
+    };
+    if !ok {
+        return true;
+    }
+    elevation.token_is_elevated != 0
+}
+
+pub(crate) fn current_user_sid_string() -> anyhow::Result<String> {
+    let token = open_current_process_token()?;
+    let mut required = 0_u32;
+    // First call queries the required buffer size.
+    unsafe {
+        GetTokenInformation(
+            token.handle().0,
+            TOKEN_USER_CLASS,
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        );
+    }
+    ensure!(
+        required as usize >= size_of::<TokenUser>(),
+        "GetTokenInformation(TokenUser) returned invalid size {required}"
+    );
+    let words = (required as usize).div_ceil(size_of::<usize>());
+    let mut buffer = vec![0_usize; words];
+    let ok = unsafe {
+        GetTokenInformation(
+            token.handle().0,
+            TOKEN_USER_CLASS,
+            buffer.as_mut_ptr().cast(),
+            required,
+            &mut required,
+        ) != 0
+    };
+    if !ok {
+        return Err(::windows::core::Error::from_thread())
+            .context("GetTokenInformation(TokenUser) failed");
+    }
+    // SAFETY: `buffer` is aligned to `usize` and holds at least `size_of::<TokenUser>()` bytes.
+    let token_user = unsafe { &*(buffer.as_ptr().cast::<TokenUser>()) };
+    ensure!(
+        !token_user.user.sid.is_null(),
+        "TokenUser SID pointer was null"
+    );
+    let buf_start = buffer.as_ptr() as usize;
+    let buf_end = buf_start + words * size_of::<usize>();
+    let sid_addr = token_user.user.sid as usize;
+    ensure!(
+        sid_addr >= buf_start && sid_addr + 8 <= buf_end,
+        "TokenUser SID pointer outside buffer bounds"
+    );
+    let sid_bytes_len = buf_end - sid_addr;
+    // SAFETY: Bounded within the owned `buffer` allocation returned by `GetTokenInformation`.
+    let sid_bytes =
+        unsafe { std::slice::from_raw_parts(token_user.user.sid.cast::<u8>(), sid_bytes_len) };
+    format_windows_sid(sid_bytes)
+}
+
+fn format_windows_sid(sid: &[u8]) -> anyhow::Result<String> {
+    ensure!(sid.len() >= 8, "SID shorter than 8-byte header");
+    let revision = sid[0];
+    let sub_count = sid[1] as usize;
+    ensure!(
+        sub_count <= 15,
+        "SID sub-authority count {sub_count} out of range"
+    );
+    let expected_len = 8 + sub_count * 4;
+    ensure!(sid.len() >= expected_len, "SID buffer truncated");
+
+    let mut auth = 0_u64;
+    for &byte in &sid[2..8] {
+        auth = (auth << 8) | u64::from(byte);
+    }
+    let mut out = if auth <= u64::from(u32::MAX) {
+        format!("S-{revision}-{auth}")
+    } else {
+        format!("S-{revision}-0x{auth:012x}")
+    };
+    for i in 0..sub_count {
+        let start = 8 + i * 4;
+        let sub = u32::from_le_bytes(sid[start..start + 4].try_into().unwrap());
+        out.push('-');
+        out.push_str(&sub.to_string());
+    }
+    Ok(out)
+}

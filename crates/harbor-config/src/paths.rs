@@ -13,6 +13,8 @@ pub const TAB_GROUPS_FILENAME: &str = "tab-groups.json";
 pub const WINDOW_STATE_FILENAME: &str = "window-state.json";
 /// Dedicated local state filename for persisted server workspace layout and session metadata.
 pub const WORKSPACE_STATE_FILENAME: &str = "workspace-state.json";
+/// Dedicated local state filename for persisted OSC 7577 program resume records.
+pub const RESUME_RECORDS_FILENAME: &str = "resume-records.json";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -37,6 +39,19 @@ pub fn portable_dir_for(executable: Option<&Path>) -> Option<&Path> {
     executable
         .and_then(Path::parent)
         .filter(|directory| directory.join(PORTABLE_MARKER).is_file())
+}
+
+/// Resolves Harbor's tab-group state path (`<exe_dir>/tab-groups.json` in
+/// Portable Mode, otherwise `~/.harbor/tab-groups.json`) without creating files.
+pub fn default_tab_groups_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    tab_groups_path_with(executable.as_deref(), home.as_deref())
+}
+
+/// Resolves Harbor's tab-group state path from explicit executable and home paths.
+pub fn tab_groups_path_with(executable: Option<&Path>, home_dir: Option<&Path>) -> Option<PathBuf> {
+    state_file_path_with(executable, home_dir, None, TAB_GROUPS_FILENAME)
 }
 
 /// Resolves `tab-groups.json` inside `config_dir`, isolating dev/named instances
@@ -73,6 +88,35 @@ pub fn window_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -
 /// under `<config_dir>/instances/<instance_key>/workspace-state.json`.
 pub fn workspace_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
     state_file_path_in_dir(config_dir, instance_key, WORKSPACE_STATE_FILENAME)
+}
+
+/// Resolves Harbor's program resume records path (`<exe_dir>/resume-records.json` in
+/// Portable Mode, otherwise `~/.harbor/resume-records.json`) without creating files.
+pub fn default_resume_records_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    resume_records_path_with(executable.as_deref(), home.as_deref())
+}
+
+/// Resolves Harbor's program resume records path from explicit executable and home paths.
+pub fn resume_records_path_with(
+    executable: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    state_file_path_with(executable, home_dir, None, RESUME_RECORDS_FILENAME)
+}
+
+/// Resolves `resume-records.json` inside `config_dir`, isolating non-portable dev/named instances
+/// under `<config_dir>/instances/<instance_key>/resume-records.json`.
+pub fn resume_records_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
+    state_file_path_in_dir(config_dir, instance_key, RESUME_RECORDS_FILENAME)
+}
+
+/// Returns whether Harbor is running in portable configuration mode
+/// (`harbor.portable` marker beside the executable).
+pub fn is_portable_mode() -> bool {
+    let executable = std::env::current_exe().ok();
+    portable_dir_for(executable.as_deref()).is_some()
 }
 
 fn state_file_path_with(

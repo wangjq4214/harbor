@@ -697,6 +697,38 @@ impl RemoteSessionCoordinator {
                     effects = HostEffects::focus_and_frame(focus);
                 }
             }
+            ServerMessage::PendingResumes {
+                records,
+                open_overlay,
+            } => {
+                if self.paste_confirmation.is_blocked() || self.workspace_ui.confirmation_is_open()
+                {
+                    // Never stomp an active paste/OSC 52 confirmation overlay.
+                } else {
+                    let was_open = self.workspace_ui.resume_overlay_is_open();
+                    let views = records
+                        .into_iter()
+                        .map(|r| harbor_app::resume_overlay::ResumeRecordView {
+                            id: r.id,
+                            escaped_command: r.escaped_command,
+                            program: r.program,
+                            arg_count: r.arg_count,
+                            cwd: r.cwd,
+                            report_time: r.report_time,
+                            suspected_credentials: r.suspected_credentials,
+                            warning: r.warning,
+                        })
+                        .collect();
+                    if let Some((_gen, focus)) = self
+                        .workspace_ui
+                        .open_or_update_resume_overlay(views, open_overlay)
+                    {
+                        effects = HostEffects::focus_and_frame(focus);
+                    } else if was_open && !self.workspace_ui.resume_overlay_is_open() {
+                        effects = HostEffects::focus_and_frame(self.workspace_ui.terminal_focus());
+                    }
+                }
+            }
         }
         effects.apply(host, &mut wait);
         wait

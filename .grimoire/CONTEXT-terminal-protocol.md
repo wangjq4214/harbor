@@ -77,3 +77,12 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
   - references Local IPC Transport
   - references System Tray Host
   - references Notification Presentation
+
+### OSC 7577 Program Resume Protocol
+- **Definition:** Authenticated escape-sequence protocol (`OSC 7577 ; body ST`, v0.6) letting local Windows TUI programs and agents (e.g., `pi`, Neovim) register resumable `argv` and optional `cwd` verified by plain `SHA-256(body_before_mac + ":" + token)` against a fresh per-PTY CSPRNG `OSC7577_TOKEN` (never logged, serialized in `Debug`/diagnostics, or sent over IPC). Enforces `±60s` clock windows, monotonic per-`pid` timestamps, strict Ignore-vs-Reject semantics, immunity to unauthenticated resets (`RIS`/`DECSTR`/alt-screen/erase/`OSC 133`), Job-Object PID tracking with start-time verification and ~2s exit grace window, explicit `[resume]` trust policy (`confirm` default, `allowlist`, `deny`, `allow_elevated = false`, `suspected_credentials` guard), crash-safe current-user-DACL `resume-records.json` persistence isolated alongside `tab-groups.json`, interactive `pwsh` 7.3+ verbatim-`argv` execution (refusing `.cmd`/`.bat` shims and non-local SSH/WSL sessions in v1), and Unicode-escaped confirmation review over `harbor-ipc` (`PROTOCOL_VERSION` 15) ([ADR 0133](./adr/0133-osc7577-program-resume-protocol-and-trust-policy.md)).
+- **Relationships:**
+  - references Local IPC Transport
+  - references In-Window Confirmation Overlay
+  - references Session Profile Save
+  - references TOML User Settings
+  - references Portable Distribution Mode

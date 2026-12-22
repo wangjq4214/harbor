@@ -161,6 +161,24 @@ Reload updates the session palette's reset colors. Colors changed by a terminal 
 
 This controls terminal-program-requested OSC 52 **system clipboard writes/clears**, not terminal paste or search-field editing. Requests require an active, live, foreground session. `confirm` authorizes one request, not future writes. Clipboard reads are denied; decoded UTF-8 payload is limited to 4 MiB. Restart Harbor after changing this policy.
 
+## Program resume policy (`OSC 7577`)
+
+| Option | Type / values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `resume.policy` | String: `"confirm"`, `"allowlist"`, `"deny"` | `"confirm"` | `"confirm"` |
+| `resume.allow_elevated` | Boolean (`true` / `false`) | `false` | `false` |
+| `resume.trusted_programs` | Array of strings or `{ program = "...", allowed_args = [...] }` tables | `[]` | `[]` |
+
+`[resume]` governs Harbor's **OSC 7577 Program Resume Protocol (v0.6)** support for local Windows sessions (excluding SSH and WSL):
+
+- `"confirm"` (default) injects a fresh per-PTY `OSC7577_TOKEN`, persists verified records crash-safely to `resume-records.json`, and presents them for explicit confirmation on restart/attach (or via `app.resume-sessions` in the Command Palette).
+- `"allowlist"` automatically resumes persisted records matching an explicit `trusted_programs` entry when they contain no suspected credential arguments, pass elevation/SID checks, and have a valid working directory. Unmatched or credential-bearing records still require confirmation.
+- `"deny"` disables token injection and automatic resumption.
+- When Harbor runs elevated (Administrator) and `allow_elevated = false`, token injection and automatic resumption are disabled.
+- `resume-records.json` is written atomically on every change with a current-user-only Windows DACL (reparse points rejected, owner SID verified on load) and isolated alongside `tab-groups.json` (`~/.harbor/resume-records.json`, `<exe-dir>/resume-records.json` in Portable mode, or `~/.harbor/instances/<instance-key>/resume-records.json` for dev/named instances).
+- Resumed commands execute verbatim inside an interactive `pwsh` 7.3+ shell (`$PSNativeCommandArgumentPassing = 'Standard'`), refuse `.cmd`/`.bat` shims, stay open in the shell after exit, and abort without fallback if an explicit reported `cwd` is missing. Failed launches are removed and never retried automatically.
+- Invalid recognized `[resume]` fields recover independently at startup and reject live reloads atomically. Unknown keys warn and are ignored. Harbor never modifies `config.toml` automatically.
+
 ## Keybinding options
 
 `[keybindings.<namespace>.<command>]` takes `bindings`, an array of records containing `modifiers` (array of strings) and `key` (string). Omitted command tables keep built-in defaults; `bindings = []` unbinds; records replace rather than append to a command's defaults. Accepted changes are live. See the complete [command inventory, grammar, and context rules](commands.md).

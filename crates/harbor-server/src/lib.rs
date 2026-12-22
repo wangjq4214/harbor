@@ -5,6 +5,8 @@ pub mod diagnostics;
 mod group_state;
 pub mod notification_rate_limit;
 mod profile_save;
+pub mod resume_executor;
+pub mod resume_state;
 pub mod runtime;
 #[cfg(windows)]
 pub mod tray;

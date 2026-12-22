@@ -2073,6 +2073,7 @@ fn dcs_shared_rehook_cancellation_and_string_start_replace_prior_state() {
         dcs: &mut parser.dcs,
         graphics_decoder: &mut parser.graphics_decoder,
         output_events: &mut parser.output_events,
+        osc7577: &mut parser.osc7577,
         clipboard_delivery: parser.clipboard_delivery,
     };
     let params = Params::from(&[None][..]);

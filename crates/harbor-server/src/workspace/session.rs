@@ -146,12 +146,14 @@ impl ServerWorkspace {
     ) -> Result<SessionIdDto> {
         let session_id = self.alloc_session_id();
         let size = size.normalized();
+        let mut command = command.clone();
+        command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
         let endpoints = PtyEndpoints::spawn_shell(
             harbor_pty::TerminalSize {
                 rows: size.rows,
                 cols: size.cols,
             },
-            command,
+            &command,
         )?;
         let shell_name = endpoints.shell_name().to_owned();
         let exit_tx = wake_tx.clone();
@@ -264,6 +266,7 @@ impl ServerWorkspace {
             args: profile.launch.args.clone(),
             environment: profile.launch.environment.clone(),
             directory: None,
+            inject_osc7577_token: false,
         };
         let mut pinned = None;
         let directory =
@@ -600,6 +603,40 @@ impl ServerWorkspace {
                         topology_changed = true;
                     }
                 }
+                TerminalOutputEvent::ProgramResume(resume_event) => match resume_event {
+                    harbor_terminal::Osc7577Event::Report {
+                        pid,
+                        time,
+                        argv,
+                        cwd,
+                    } => {
+                        if let Some(snapshot) = session.terminal.inspect_job_process(pid) {
+                            let os_cwd = snapshot
+                                .cwd
+                                .and_then(|path| path.to_str().map(str::to_owned));
+                            self.resume_store.record_report(
+                                session_id.0,
+                                pid,
+                                snapshot.parent_pid,
+                                snapshot.start_time_100ns,
+                                time,
+                                argv,
+                                cwd,
+                                os_cwd,
+                            );
+                        } else {
+                            tracing::debug!(
+                                session_id = session_id.0,
+                                pid,
+                                "ignoring OSC 7577 report for PID outside session job"
+                            );
+                        }
+                    }
+                    harbor_terminal::Osc7577Event::Clear { pid, .. }
+                    | harbor_terminal::Osc7577Event::Rejected { pid, .. } => {
+                        self.resume_store.remove_pid(session_id.0, pid);
+                    }
+                },
                 TerminalOutputEvent::ShellIntegration(_)
                 | TerminalOutputEvent::ShellIntegrationReset
                 | TerminalOutputEvent::Project(_) => {}

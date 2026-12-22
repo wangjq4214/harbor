@@ -1661,3 +1661,326 @@ fn named_instance_isolates_tab_groups_without_polluting_default_state() {
     let isolated_text = fs::read_to_string(&isolated_file).expect("read isolated tab-groups.json");
     assert!(isolated_text.contains("NamedOnly"));
 }
+
+#[test]
+fn osc7577_restart_confirm_flow_and_portable_isolation() {
+    let app = IsolatedAppDir::new(true);
+    let work_dir = app._temp.path().join("osc7577_work");
+    fs::create_dir_all(&work_dir).unwrap();
+    let echo_script = work_dir.join("echo_resume.ps1");
+    fs::write(
+        &echo_script,
+        "param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)\n\
+         Write-Output (\"RESUMED_ARG0=\" + $Rest[0])\n",
+    )
+    .unwrap();
+    let emitter_script = work_dir.join("emit_7577.ps1");
+    fs::write(
+        &emitter_script,
+        format!(
+            "$tok = $env:OSC7577_TOKEN\n\
+             if ([string]::IsNullOrEmpty($tok)) {{ Write-Output 'NO_TOKEN'; exit 1 }}\n\
+             $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n\
+             $b0 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $b1 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('$(Write-Host pwn); ok'))\n\
+             $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $body = \"pid=${{PID}}:time=${{ts}}:argv=${{b0}},${{b1}}:cwd=${{cwd}}\"\n\
+             $sha = [System.Security.Cryptography.SHA256]::Create()\n\
+             $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(\"${{body}}:${{tok}}\"))\n\
+             $mac = ([BitConverter]::ToString($hashBytes)).Replace('-','').ToLowerInvariant()\n\
+             [Console]::Write([char]27 + \"]7577;${{body}}:mac=${{mac}}\" + [char]27 + \"\\\")\n\
+             Write-Output 'OSC7577_EMITTED'\n",
+            echo_script.display().to_string().replace('\'', "''"),
+            work_dir.display().to_string().replace('\'', "''"),
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        app.app_dir.join("config.toml"),
+        "[resume]\npolicy = \"confirm\"\nallow_elevated = true\n",
+    )
+    .unwrap();
+    let pipe1 = next_unique_pipe("osc7577-confirm-1");
+    let mut server1 = app.spawn_server(&pipe1, &[]);
+    let (mut client1, snap1) = TestClient::attach(&pipe1);
+    let sid1 = first_session_id(&snap1);
+    client1.send_command_line(sid1, &format!("& '{}'", emitter_script.display()));
+    client1.wait_for_text(sid1, "OSC7577_EMITTED", Duration::from_secs(10));
+
+    let records_path = app.app_dir.join(harbor_config::RESUME_RECORDS_FILENAME);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !records_path.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        records_path.is_file(),
+        "expected portable resume-records.json at {}",
+        records_path.display()
+    );
+    client1.detach();
+
+    let mut quit_stream = PipeStream::connect(&pipe1, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    assert!(server1.wait_exit(Duration::from_secs(5)).success());
+
+    // Restart server against the same portable directory and verify PendingResumes arrives.
+    let pipe2 = next_unique_pipe("osc7577-confirm-2");
+    let mut server2 = app.spawn_server(&pipe2, &[]);
+    let (mut client2, _snap2) = TestClient::attach(&pipe2);
+    let (records, open_overlay) = client2.recv_until(Duration::from_secs(6), |msg| match msg {
+        ServerMessage::PendingResumes {
+            records,
+            open_overlay,
+        } => Some((records.clone(), *open_overlay)),
+        _ => None,
+    });
+    assert!(open_overlay);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].escaped_command.contains("echo_resume.ps1"));
+    assert!(!records[0].escaped_command.contains("OSC7577_TOKEN"));
+
+    // Confirm resume and verify new tab spawns with verbatim metacharacter argument.
+    let record_id = records[0].id;
+    client2.send(&ClientMessage::ResumeRecord { record_id });
+    let topo = recv_topology(&mut client2, Duration::from_secs(8), |t| t.tabs.len() >= 2);
+    let resumed_sid = first_leaf_session(&topo.tabs.last().unwrap().tree);
+    client2.wait_for_text(
+        resumed_sid,
+        "RESUMED_ARG0=$(Write-Host pwn); ok",
+        Duration::from_secs(10),
+    );
+    client2.detach();
+
+    let mut quit_stream2 = PipeStream::connect(&pipe2, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream2, ConnectMode::RequestQuit).unwrap();
+    assert!(server2.wait_exit(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn osc7577_allowlist_auto_resumes_safe_and_routes_credentials_to_confirm() {
+    let app = IsolatedAppDir::new(true);
+    let work_dir = app._temp.path().join("osc7577_allow");
+    fs::create_dir_all(&work_dir).unwrap();
+    let safe_script = work_dir.join("safe_tool.ps1");
+    fs::write(&safe_script, "Write-Output 'AUTO_RESUMED_SAFE_OK'\n").unwrap();
+
+    let safe_path_toml = safe_script.display().to_string().replace('\\', "\\\\");
+    fs::write(
+        app.app_dir.join("config.toml"),
+        format!(
+            "[resume]\npolicy = \"allowlist\"\nallow_elevated = true\ntrusted_programs = [\"{safe_path_toml}\", \"other.exe\"]\n"
+        ),
+    )
+    .unwrap();
+
+    let whoami = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("run whoami");
+    assert!(whoami.status.success());
+    let whoami_text = String::from_utf8_lossy(&whoami.stdout);
+    let sid = whoami_text
+        .trim()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+    assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
+    let safe_json = safe_script.display().to_string().replace('\\', "\\\\");
+    let work_json = work_dir.display().to_string().replace('\\', "\\\\");
+    let seeded = format!(
+        r#"{{
+  "version": 1,
+  "owner_sid": "{sid}",
+  "shutdown_at_unix_ms": null,
+  "records": [
+    {{
+      "id": 1,
+      "session_id": 1,
+      "pid": 100,
+      "parent_pid": null,
+      "process_start_time_100ns": 1,
+      "report_time": 1000,
+      "argv": ["{safe_json}"],
+      "report_cwd": "{work_json}",
+      "os_cwd": null,
+      "exited_at_unix_ms": null,
+      "status": "pending"
+    }},
+    {{
+      "id": 2,
+      "session_id": 2,
+      "pid": 200,
+      "parent_pid": null,
+      "process_start_time_100ns": 2,
+      "report_time": 1000,
+      "argv": ["other.exe", "--token=secret123"],
+      "report_cwd": "{work_json}",
+      "os_cwd": null,
+      "exited_at_unix_ms": null,
+      "status": "pending"
+    }}
+  ]
+}}"#
+    );
+    fs::write(
+        app.app_dir.join(harbor_config::RESUME_RECORDS_FILENAME),
+        seeded,
+    )
+    .unwrap();
+
+    let pipe = next_unique_pipe("osc7577-allowlist");
+    let mut server = app.spawn_server(&pipe, &[]);
+    let (mut client, snap) = TestClient::attach(&pipe);
+    let resumed_sid = first_session_id(&snap);
+    client.wait_for_text(resumed_sid, "AUTO_RESUMED_SAFE_OK", Duration::from_secs(12));
+    // `wait_for_text` discards non-terminal messages; query pending resumes explicitly (also tests RequestPendingResumes).
+    client.send(&ClientMessage::RequestPendingResumes);
+    let (records, open_overlay) = client.recv_until(Duration::from_secs(6), |msg| match msg {
+        ServerMessage::PendingResumes {
+            records,
+            open_overlay,
+        } => Some((records.clone(), *open_overlay)),
+        _ => None,
+    });
+    assert!(open_overlay);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, 2);
+    assert!(records[0].suspected_credentials);
+    assert!(records[0].warning.is_some());
+    client.detach();
+
+    let mut quit_stream = PipeStream::connect(&pipe, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    assert!(server.wait_exit(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn osc7577_deny_policy_omits_token_from_child_environment() {
+    let app = IsolatedAppDir::new(true);
+    fs::write(
+        app.app_dir.join("config.toml"),
+        "[resume]\npolicy = \"deny\"\n",
+    )
+    .unwrap();
+    let pipe = next_unique_pipe("osc7577-deny");
+    let mut server = app.spawn_server(&pipe, &[]);
+    let (mut client, snap) = TestClient::attach(&pipe);
+    let sid = first_session_id(&snap);
+    let marker = app.app_dir.join("deny_token_check.txt");
+    client.send_command_line(
+        sid,
+        &format!(
+            "Set-Content -LiteralPath '{}' -Value ([string]::IsNullOrEmpty($env:OSC7577_TOKEN)); Write-Host ('DENY_' + 'DONE')",
+            marker.display()
+        ),
+    );
+    client.wait_for_text(sid, "DENY_DONE", Duration::from_secs(10));
+    let result = fs::read_to_string(&marker).unwrap();
+    assert_eq!(result.trim(), "True", "deny policy must omit OSC7577_TOKEN");
+    client.detach();
+
+    let mut quit_stream = PipeStream::connect(&pipe, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    assert!(server.wait_exit(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn osc7577_child_process_report_persists_under_default_shell() {
+    let app = IsolatedAppDir::new(true);
+    let work_dir = app._temp.path().join("osc7577_child");
+    fs::create_dir_all(&work_dir).unwrap();
+    let echo_script = work_dir.join("child_target.ps1");
+    fs::write(&echo_script, "Write-Output 'CHILD_TARGET_OK'\n").unwrap();
+    let child_pid_file = work_dir.join("child_pid.txt");
+    let child_emitter = work_dir.join("emit_child_7577.ps1");
+    fs::write(
+        &child_emitter,
+        format!(
+            "$tok = $env:OSC7577_TOKEN\n\
+             if ([string]::IsNullOrEmpty($tok)) {{ Write-Output 'NO_CHILD_TOKEN'; exit 1 }}\n\
+             Set-Content -LiteralPath '{}' -Value $PID\n\
+             $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n\
+             $b0 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $body = \"pid=${{PID}}:time=${{ts}}:argv=${{b0}}:cwd=${{cwd}}\"\n\
+             $sha = [System.Security.Cryptography.SHA256]::Create()\n\
+             $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(\"${{body}}:${{tok}}\"))\n\
+             $mac = ([BitConverter]::ToString($hashBytes)).Replace('-','').ToLowerInvariant()\n\
+             [Console]::Write([char]27 + \"]7577;${{body}}:mac=${{mac}}\" + [char]27 + \"\\\")\n\
+             Write-Output 'CHILD_OSC7577_EMITTED'\n\
+             Start-Sleep -Seconds 20\n",
+            child_pid_file.display().to_string().replace('\'', "''"),
+            echo_script.display().to_string().replace('\'', "''"),
+            work_dir.display().to_string().replace('\'', "''"),
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        app.app_dir.join("config.toml"),
+        "[resume]\npolicy = \"confirm\"\nallow_elevated = true\n",
+    )
+    .unwrap();
+    let pipe1 = next_unique_pipe("osc7577-child-1");
+    let mut server1 = app.spawn_server(&pipe1, &[]);
+    let (mut client1, snap1) = TestClient::attach(&pipe1);
+    let sid1 = first_session_id(&snap1);
+    client1.send_command_line(
+        sid1,
+        &format!(
+            "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}'",
+            child_emitter.display()
+        ),
+    );
+    client1.wait_for_text(sid1, "CHILD_OSC7577_EMITTED", Duration::from_secs(12));
+
+    let child_pid: u32 = fs::read_to_string(&child_pid_file)
+        .expect("read child pid")
+        .trim()
+        .parse()
+        .expect("parse child pid");
+    let records_path = app.app_dir.join(harbor_config::RESUME_RECORDS_FILENAME);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut persisted_text = String::new();
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&records_path)
+            && text.contains(&format!("\"pid\": {child_pid}"))
+        {
+            persisted_text = text;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        persisted_text.contains(&format!("\"pid\": {child_pid}")),
+        "expected resume-records.json to persist child process PID {child_pid}, got: {persisted_text}"
+    );
+    assert!(persisted_text.contains("child_target.ps1"));
+    client1.detach();
+
+    let mut quit_stream = PipeStream::connect(&pipe1, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    assert!(server1.wait_exit(Duration::from_secs(5)).success());
+
+    let pipe2 = next_unique_pipe("osc7577-child-2");
+    let mut server2 = app.spawn_server(&pipe2, &[]);
+    let (mut client2, _snap2) = TestClient::attach(&pipe2);
+    let (records, open_overlay) = client2.recv_until(Duration::from_secs(6), |msg| match msg {
+        ServerMessage::PendingResumes {
+            records,
+            open_overlay,
+        } => Some((records.clone(), *open_overlay)),
+        _ => None,
+    });
+    assert!(open_overlay);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].escaped_command.contains("child_target.ps1"));
+    client2.detach();
+
+    let mut quit_stream2 = PipeStream::connect(&pipe2, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream2, ConnectMode::RequestQuit).unwrap();
+    assert!(server2.wait_exit(Duration::from_secs(5)).success());
+}

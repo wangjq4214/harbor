@@ -13,6 +13,7 @@ mod paths;
 mod profile_save;
 mod profiles;
 pub mod project;
+mod resume;
 pub mod state_json;
 mod theme_defaults;
 
@@ -22,14 +23,20 @@ pub use parse::{
     load_with_path,
 };
 pub use paths::{
-    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME, default_config_path,
-    default_launch_directory, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
-    portable_dir_for, tab_groups_path_in_dir, validate_directory_string, window_state_path_in_dir,
-    window_state_path_with, workspace_state_path_in_dir,
+    RESUME_RECORDS_FILENAME, TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
+    default_config_path, default_launch_directory, default_resume_records_path,
+    default_tab_groups_path, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
+    is_portable_mode, portable_dir_for, resume_records_path_in_dir, resume_records_path_with,
+    tab_groups_path_in_dir, tab_groups_path_with, validate_directory_string,
+    window_state_path_in_dir, window_state_path_with, workspace_state_path_in_dir,
 };
 pub use profile_save::append_profile;
 pub use profiles::{ProfileId, SessionProfile};
 pub use project::{AgentInvocation, ProjectEnvironment, ProjectRecipe};
+pub use resume::{
+    ResumePolicy, ResumeSettings, ResumeTrustDecision, TrustedProgramRule, escape_resume_display,
+    evaluate_resume_trust, format_escaped_command,
+};
 pub use theme_defaults::{
     BACKGROUND, BLINK_INTERVAL_MS, DEFAULT_UI_FONT_SIZE, FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN,
     SCROLLBAR_BORDER_RADIUS, SCROLLBAR_COLOR, SCROLLBAR_HIDE_DELAY_MS, SCROLLBAR_MARGIN,
@@ -55,6 +62,7 @@ pub struct Settings {
     pub keybindings: RawKeybindings,
     pub clipboard: ClipboardSettings,
     pub workspace: WorkspaceSettings,
+    pub resume: ResumeSettings,
 }
 
 /// Opt-in workspace layout persistence and cold-start restoration settings (`[workspace]`).

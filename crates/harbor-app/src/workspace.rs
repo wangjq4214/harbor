@@ -325,6 +325,61 @@ impl WorkspaceUiController {
         self.read_popup(crate::confirmation::ConfirmationOverlayState::scroll_controller)
     }
 
+    pub fn open_or_update_resume_overlay(
+        &self,
+        records: Vec<crate::resume_overlay::ResumeRecordView>,
+        open_if_closed: bool,
+    ) -> Option<(u64, FocusHandle)> {
+        if records.is_empty() {
+            self.update_state(|state| {
+                state
+                    .popups
+                    .close_active_if::<crate::resume_overlay::ResumeOverlayState>()
+            });
+            return None;
+        }
+        let mut opened = None;
+        self.update_state(|state| {
+            let already_open = state
+                .popups
+                .is_open::<crate::resume_overlay::ResumeOverlayState>();
+            if !open_if_closed && !already_open {
+                return false;
+            }
+            let focus = state
+                .popups
+                .open(|_| crate::resume_overlay::ResumeOverlayState::new(records));
+            let generation = state.popups.generation().expect("opened resume overlay");
+            opened = Some((generation, focus));
+            true
+        });
+        opened
+    }
+
+    pub fn resume_overlay_is_open(&self) -> bool {
+        self.store
+            .state()
+            .read()
+            .popups
+            .is_open::<crate::resume_overlay::ResumeOverlayState>()
+    }
+
+    pub fn close_resume_overlay(&self, generation: u64) -> bool {
+        self.update_state(|state| {
+            state
+                .popups
+                .close_if::<crate::resume_overlay::ResumeOverlayState>(generation)
+        })
+    }
+
+    pub fn close_active_resume_overlay(&self) -> bool {
+        self.update_state(|state| {
+            state
+                .popups
+                .close_active_if::<crate::resume_overlay::ResumeOverlayState>()
+        })
+    }
+
     fn read_popup<T: crate::popups::Popup, R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
         self.store.state().read().popups.get::<T>().map(read)
     }

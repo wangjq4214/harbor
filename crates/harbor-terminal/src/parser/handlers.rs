@@ -4,7 +4,7 @@ use super::dcs::DcsCollector;
 use super::device_attributes::{PRIMARY_REPLY, SECONDARY_REPLY, accepts_default_query};
 use super::mode_query;
 use super::osc::{self, Action};
-use super::{osc_color, osc_title, osc7, osc8, osc133};
+use super::{osc_color, osc_title, osc7, osc8, osc133, osc7577};
 use crate::model::{CharacterProtection, CursorStyleArg};
 use crate::screen::Screen;
 
@@ -22,6 +22,7 @@ pub struct ScreenHandler<'a> {
     pub dcs: &'a mut DcsCollector,
     pub graphics_decoder: &'a mut KittyGraphicsDecoder,
     pub output_events: &'a mut Vec<TerminalOutputEvent>,
+    pub osc7577: &'a mut osc7577::Osc7577State,
     pub clipboard_delivery: crate::ClipboardDelivery,
 }
 
@@ -356,6 +357,13 @@ impl VtHandler for ScreenHandler<'_> {
     }
 
     fn osc_dispatch(&mut self, command: &[u8], payload: &[u8], bell_terminated: bool) {
+        if command == b"7577" {
+            if let Some(event) = self.osc7577.process(payload) {
+                self.output_events
+                    .push(TerminalOutputEvent::ProgramResume(event));
+            }
+            return;
+        }
         // Denied delivery and an occupied First slot need not allocate decoded candidates.
         if command == b"52"
             && (self.clipboard_delivery == crate::ClipboardDelivery::Discard

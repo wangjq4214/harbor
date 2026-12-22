@@ -9,6 +9,7 @@ pub mod confirmation;
 pub mod notifications;
 pub mod popups;
 pub mod profiles;
+pub mod resume_overlay;
 pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};
 pub mod pane_layout;
 pub mod rail_hover;

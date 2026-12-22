@@ -11,10 +11,11 @@ use toml::{Table, Value};
 use crate::{
     AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings, Diagnostic,
     DiagnosticLevel, FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy,
-    Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, Rgba, Settings, SettingsLoad,
-    ShellSettings, WorkspaceSettings,
+    Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba,
+    Settings, SettingsLoad, ShellSettings, TrustedProgramRule, WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
+    resume::is_path_like_program,
 };
 
 /// Loads startup settings from the portable directory when marked, otherwise
@@ -240,6 +241,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
             "appearance",
             "keybindings",
             "clipboard",
+            "resume",
             "history",
             "workspace",
         ],
@@ -262,6 +264,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
         &mut settings.workspace,
         &mut diagnostics,
     );
+    parse_resume(root.get("resume"), &mut settings.resume, &mut diagnostics);
     parse_appearance(
         root.get("appearance"),
         &mut settings.appearance,
@@ -361,6 +364,127 @@ fn parse_clipboard(
             )),
         }
     }
+}
+
+fn parse_resume(
+    value: Option<&Value>,
+    settings: &mut ResumeSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("resume must be a table; using default resume policy"));
+        return;
+    };
+    warn_unknown(
+        table,
+        &["policy", "allow_elevated", "trusted_programs"],
+        "resume",
+        diagnostics,
+    );
+    if let Some(value) = table.get("policy") {
+        match value.as_str() {
+            Some("confirm") => settings.policy = ResumePolicy::Confirm,
+            Some("allowlist") => settings.policy = ResumePolicy::Allowlist,
+            Some("deny") => settings.policy = ResumePolicy::Deny,
+            _ => diagnostics.push(error(
+                "resume.policy must be \"confirm\", \"allowlist\", or \"deny\"; using \"confirm\"",
+            )),
+        }
+    }
+    if let Some(value) = table.get("allow_elevated") {
+        match value.as_bool() {
+            Some(enabled) => settings.allow_elevated = enabled,
+            None => diagnostics.push(error(
+                "resume.allow_elevated must be a boolean; using false",
+            )),
+        }
+    }
+    if let Some(value) = table.get("trusted_programs") {
+        match parse_trusted_programs(value) {
+            Ok(rules) => settings.trusted_programs = rules,
+            Err(message) => {
+                diagnostics.push(error(format!("{message}; using empty trusted_programs")))
+            }
+        }
+    }
+}
+
+fn parse_trusted_programs(value: &Value) -> Result<Vec<TrustedProgramRule>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "resume.trusted_programs must be an array".to_owned())?;
+    let mut rules = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let rule = parse_trusted_program_entry(item)
+            .map_err(|reason| format!("resume.trusted_programs[{index}] {reason}"))?;
+        rules.push(rule);
+    }
+    Ok(rules)
+}
+
+fn parse_trusted_program_entry(value: &Value) -> Result<TrustedProgramRule, String> {
+    if let Some(program) = value.as_str() {
+        let program = validate_trusted_program_name(program)?;
+        return Ok(TrustedProgramRule {
+            program,
+            allowed_args: None,
+        });
+    }
+    let table = value
+        .as_table()
+        .ok_or_else(|| "must be a program name string or rule table".to_owned())?;
+    if let Some(unknown) = table
+        .keys()
+        .find(|key| !matches!(key.as_str(), "program" | "allowed_args"))
+    {
+        return Err(format!("contains unknown key `{unknown}`"));
+    }
+    let program = table
+        .get("program")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "requires a string `program` field".to_owned())?;
+    let program = validate_trusted_program_name(program)?;
+    let allowed_args = match table.get("allowed_args") {
+        None => None,
+        Some(value) => {
+            let items = value
+                .as_array()
+                .ok_or_else(|| "field `allowed_args` must be an array of strings".to_owned())?;
+            let mut allowed = Vec::with_capacity(items.len());
+            for item in items {
+                let arg = item
+                    .as_str()
+                    .ok_or_else(|| "field `allowed_args` must contain only strings".to_owned())?;
+                if arg.chars().any(char::is_control) {
+                    return Err(
+                        "field `allowed_args` must not contain control characters or NUL"
+                            .to_owned(),
+                    );
+                }
+                allowed.push(arg.to_owned());
+            }
+            Some(allowed)
+        }
+    };
+    Ok(TrustedProgramRule {
+        program,
+        allowed_args,
+    })
+}
+
+fn validate_trusted_program_name(raw: &str) -> Result<String, &'static str> {
+    if raw.chars().any(char::is_control) {
+        return Err("program must not contain control characters or NUL");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("program must be a non-empty string");
+    }
+    if !is_path_like_program(trimmed) && trimmed.starts_with('-') {
+        return Err("bare program name must not start with '-'");
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn parse_appearance(

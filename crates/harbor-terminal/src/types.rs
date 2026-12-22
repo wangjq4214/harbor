@@ -166,6 +166,56 @@ pub enum ClipboardDelivery {
     Discard,
 }
 
+/// Authenticated OSC 7577 v0.6 program-resume event.
+///
+/// `Debug` intentionally redacts `argv` and `cwd` values so sensitive arguments are not logged.
+#[derive(Clone, Eq, PartialEq)]
+pub enum Osc7577Event {
+    Report {
+        pid: u32,
+        time: u64,
+        argv: Vec<String>,
+        cwd: Option<String>,
+    },
+    Clear {
+        pid: u32,
+        time: u64,
+    },
+    Rejected {
+        pid: u32,
+        time: u64,
+    },
+}
+
+impl std::fmt::Debug for Osc7577Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Report {
+                pid,
+                time,
+                argv,
+                cwd,
+            } => f
+                .debug_struct("Report")
+                .field("pid", pid)
+                .field("time", time)
+                .field("arg_count", &argv.len())
+                .field("has_cwd", &cwd.is_some())
+                .finish(),
+            Self::Clear { pid, time } => f
+                .debug_struct("Clear")
+                .field("pid", pid)
+                .field("time", time)
+                .finish(),
+            Self::Rejected { pid, time } => f
+                .debug_struct("Rejected")
+                .field("pid", pid)
+                .field("time", time)
+                .finish(),
+        }
+    }
+}
+
 /// Host-neutral side effects produced while parsing terminal output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalOutputEvent {
@@ -180,6 +230,7 @@ pub enum TerminalOutputEvent {
     Notification(TerminalNotification),
     ProgramStatusChanged(ProgramStatus),
     ProgramStatusReset,
+    ProgramResume(Osc7577Event),
     Project(harbor_config::project::ProjectEvent),
 }
 

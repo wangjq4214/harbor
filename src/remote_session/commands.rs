@@ -243,6 +243,38 @@ impl RemoteSessionCoordinator {
             AppCommand::ConfirmConfirmation | AppCommand::CancelConfirmation => {
                 self.dispatch_confirmation_command(request)
             }
+            AppCommand::ResumeSessions => {
+                self.ipc.send(&ClientMessage::RequestPendingResumes);
+                if from_palette {
+                    self.workspace_ui
+                        .report_palette_completion(request.command, Ok(CommandCompletion::Applied));
+                }
+                CommandEffect::default()
+            }
+            AppCommand::ResumePendingRecord(record_id) => {
+                self.ipc.send(&ClientMessage::ResumeRecord { record_id });
+                CommandEffect::default()
+            }
+            AppCommand::ResumeAllPendingRecords => {
+                self.ipc.send(&ClientMessage::ResumeAllRecords);
+                CommandEffect::default()
+            }
+            AppCommand::DiscardPendingRecord(record_id) => {
+                self.ipc
+                    .send(&ClientMessage::DiscardResumeRecord { record_id });
+                CommandEffect::default()
+            }
+            AppCommand::DiscardAllPendingRecords => {
+                self.ipc.send(&ClientMessage::DiscardAllResumeRecords);
+                CommandEffect::default()
+            }
+            AppCommand::CloseResumeOverlay => {
+                let CommandSource::Popup { generation } = request.source else {
+                    return CommandEffect::default();
+                };
+                self.workspace_ui.close_resume_overlay(generation);
+                CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+            }
             AppCommand::PageUp => self.dispatch_scroll_command(ScrollActionDto::PageUp),
             AppCommand::PageDown => self.dispatch_scroll_command(ScrollActionDto::PageDown),
             AppCommand::ScrollToTop => self.dispatch_scroll_command(ScrollActionDto::Top),
@@ -879,6 +911,25 @@ impl RemoteSessionCoordinator {
                 clear_palette_focus: false,
                 profile: None,
             });
+        }
+        let is_resume_popup = matches!(request.source, CommandSource::Popup { .. })
+            && matches!(
+                request.command,
+                AppCommand::ResumePendingRecord(_)
+                    | AppCommand::ResumeAllPendingRecords
+                    | AppCommand::DiscardPendingRecord(_)
+                    | AppCommand::DiscardAllPendingRecords
+                    | AppCommand::CloseResumeOverlay
+            );
+        if is_resume_popup {
+            return Some(AppActionAdmission::Execute {
+                request,
+                clear_palette_focus: false,
+                profile: None,
+            });
+        }
+        if self.workspace_ui.resume_overlay_is_open() {
+            return None;
         }
         if blocked && !palette {
             return None;

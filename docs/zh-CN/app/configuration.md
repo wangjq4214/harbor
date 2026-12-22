@@ -153,6 +153,24 @@ HARBOR_EXAMPLE = "literal value"
 
 该设置仅控制终端子程序通过 OSC 52 请求**写入或清空系统剪贴板**，不影响 `Ctrl+V` 粘贴或搜索框编辑。OSC 52 写入要求当前存在活动且处于前台的会话；`"confirm"` 每次仅授权单次请求。剪贴板读取请求始终被拒绝；解码后 UTF-8 载荷上限为 4 MiB。修改此项后需重启 Harbor 生效。
 
+## 程序恢复策略（`OSC 7577`）
+
+| 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `resume.policy` | 字符串：`"confirm"`、`"allowlist"`、`"deny"` | `"confirm"` | `"confirm"` |
+| `resume.allow_elevated` | 布尔值（`true` / `false`） | `false` | `false` |
+| `resume.trusted_programs` | 字符串数组或 `{ program = "...", allowed_args = [...] }` 表数组 | `[]` | `[]` |
+
+`[resume]` 控制 Harbor 面向本地 Windows 会话（不含 SSH 与 WSL）的 **OSC 7577 程序恢复协议（v0.6）** 策略：
+
+- `"confirm"`（默认）为每个本地 PTY 注入独立 `OSC7577_TOKEN`，将经校验的记录安全持久化至 `resume-records.json`，并在重启/重新挂载（或通过命令面板运行 `app.resume-sessions`）时弹出应用内确认浮层供用户逐项或批量审核。
+- `"allowlist"` 仅在记录命中显式 `trusted_programs` 规则、未触发疑似凭据检测、通过提权/SID 校验且工作目录有效时自动恢复；其余记录仍需用户确认。
+- `"deny"` 禁用令牌注入与自动恢复。
+- 当 Harbor 以提权（管理员）身份运行且 `allow_elevated = false` 时，禁用令牌注入与自动恢复。
+- `resume-records.json` 在每次变更时原子写入，写入前施加仅当前用户 Windows DACL（拒绝重解析点，加载时校验拥有者 SID），并与 `tab-groups.json` 同样按实例隔离（标准模式 `~/.harbor/resume-records.json`、Portable 模式 `<exe-dir>/resume-records.json`、开发/命名实例 `~/.harbor/instances/<instance-key>/resume-records.json`）。
+- 恢复命令在交互式 `pwsh` 7.3+ 内原样传参执行（`$PSNativeCommandArgumentPassing = 'Standard'`），拒绝 `.cmd`/`.bat` 批处理封装，程序退出后保留交互式 Shell，若显式上报的 `cwd` 已不存在则直接中止且不回退。启动失败的记录会被移除，绝不自动重试。
+- 非法的已识别 `[resume]` 字段在启动时独立恢复，在热重载时整份原子拒绝；未知键发出警告并忽略。Harbor 绝不会自动修改 `config.toml`。
+
 ## 快捷键绑定
 
 `[keybindings.<namespace>.<command>]` 下的 `bindings` 为包含 `modifiers`（字符串数组）与 `key`（字符串）的记录数组。省略的命令表保留内置默认值；`bindings = []` 表示解绑；显式指定数组会替换而非追加该命令的默认绑定。热重载成功后立即生效。完整命令与语法参见[命令与快捷键](commands.md)。
