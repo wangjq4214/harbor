@@ -40,6 +40,8 @@
 | `app.maximize-pane` | Ctrl+Shift+M | 最大化或恢复当前聚焦窗格 |
 | `app.next-tab` | Ctrl+Tab | 循环切换至下一标签页 |
 | `app.previous-tab` | Ctrl+Shift+Tab | 循环切换至上一标签页 |
+| `app.toggle-tab-rail-compact` | Ctrl+Shift+\ | 在展开（`200dp`）与紧凑（`56dp`）之间切换停靠标签栏 |
+| `app.toggle-tab-rail-hidden` | Ctrl+Shift+B | 将停靠标签栏隐藏为左上角浮动按钮，或恢复上次记住的停靠状态 |
 | `app.next-attention-pane` | Ctrl+Shift+A | 按标签栏与窗格顺序循环跳转待处理注意窗格，自动展开已折叠标签组并清除目标注意标记 |
 | `app.select-tab-1` | Ctrl+1 | 选择第 1 个标签页（若存在） |
 | `app.select-tab-2` | Ctrl+2 | 选择第 2 个标签页（若存在） |

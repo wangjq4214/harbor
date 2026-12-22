@@ -5,6 +5,7 @@ use std::time::Instant;
 use crate::appearance::{
     GlassAppearance,
     design_system::{self as design, InteractiveRowStyleSpec, ProductTokens},
+    popup_icon_button_style,
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
@@ -32,6 +33,7 @@ use harbor_widget::{
 enum RailSurface {
     Docked,
     CompactFlyout,
+    HiddenPopover,
 }
 
 impl RailSurface {
@@ -39,6 +41,7 @@ impl RailSurface {
         match self {
             Self::Docked => "",
             Self::CompactFlyout => "flyout-",
+            Self::HiddenPopover => "popover-",
         }
     }
 }
@@ -98,14 +101,22 @@ pub(crate) fn tab_rail(
 ) -> View {
     let controller = ui.tabs();
     cx.track(controller.hover().visible_signal());
-    if state.presentation == RailPresentation::Hidden {
-        return SizedBox::width(0.0)
-            .expect("valid zero rail width")
-            .build(cx);
-    }
     cx.track(controller.drag().visual());
     let drag_visual = *controller.drag().visual().read();
     let tokens = ProductTokens::resolve(appearance);
+    let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+    if state.presentation == RailPresentation::Hidden {
+        return hidden_rail_portal(
+            cx,
+            state,
+            ui,
+            drag_visual,
+            dispatcher,
+            appearance,
+            &tokens,
+            overlay_scroll,
+        );
+    }
     let compact = state.presentation == RailPresentation::Compact;
     let flyout_visible = compact && controller.hover().is_visible();
 
@@ -126,7 +137,6 @@ pub(crate) fn tab_rail(
 
     let ui_enter = ui.clone();
     let ui_exit = ui.clone();
-    let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
     let flyout_portal = flyout_visible.then(|| {
         let flyout_contents = rail_contents(
             cx,
@@ -209,6 +219,243 @@ pub(crate) fn tab_rail(
             }
             if let Some(portal) = flyout_portal {
                 portal;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hidden_rail_portal(
+    cx: &mut BuildCx,
+    state: &TabUiState,
+    ui: &WorkspaceUiController,
+    drag_visual: Option<TabDragVisual>,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    appearance: ResolvedAppearance,
+    tokens: &ProductTokens,
+    overlay_scroll: ScrollController,
+) -> View {
+    let controller = ui.tabs();
+    let attention_count = state.snapshots.iter().filter(|s| s.needs_attention).count();
+    let popover_visible = controller.hover().is_visible();
+
+    let mut btn_style = popup_icon_button_style(cx, appearance);
+    btn_style.min_height = 28.0;
+    btn_style.icon_size = 16.0;
+    btn_style.horizontal_padding = 6.0;
+    btn_style.radius = 8.0;
+
+    let restore_dispatcher = dispatcher.clone();
+    let hover_for_btn = controller.hover().clone();
+    let fg_style = btn_style.clone();
+    let accent = tokens.accent;
+    let button_inner = harbor_widget::view! {
+        Tooltip::new("Restore tab rail") => {
+            InteractiveRegion::new()
+                .style(btn_style)
+                .expect("valid floating rail button style")
+                .on_activate(move |_| {
+                    hover_for_btn.dismiss_immediately();
+                    restore_dispatcher.dispatch(AppCommandRequest {
+                        command: AppCommand::ToggleTabRailHidden,
+                        focus: TabFocusPolicy::PreserveRail,
+                        source: CommandSource::Direct,
+                    });
+                })
+                .child_with(move |_cx, state| {
+                    let fg = fg_style.resolve_state(&state).foreground;
+                    harbor_widget::view! {
+                        Row::with_options(FlexOptions {
+                            gap: 5.0,
+                            cross_axis_alignment: CrossAxisAlignment::Center,
+                            ..Default::default()
+                        }) => {
+                            Icon::new(LucideIcon::Layers)
+                                .size(16.0)
+                                .expect("valid floating rail icon size")
+                                .foreground(fg)
+                                .expect("valid floating rail icon color");
+                            if attention_count > 0 {
+                                DecoratedBox::new(
+                                    BoxDecoration::new()
+                                        .try_color(accent)
+                                        .expect("valid attention badge fill")
+                                        .border_radius(
+                                            harbor_widget::BorderRadius::all(999.0)
+                                                .expect("valid badge radius"),
+                                        ),
+                                )
+                                .keyed("hidden-rail-attention-badge") => {
+                                    Padding::new(Insets {
+                                        top: 1.0,
+                                        right: 5.0,
+                                        bottom: 1.0,
+                                        left: 5.0,
+                                    })
+                                    .expect("valid badge padding") => {
+                                        TextLabel::new(if attention_count > 9 {
+                                            "9+".to_owned()
+                                        } else {
+                                            attention_count.to_string()
+                                        })
+                                        .foreground(Color::WHITE)
+                                        .expect("valid badge foreground");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                .keyed("hidden-rail-button");
+        }
+    };
+
+    let floating_button = rail_overlay_surface(appearance, button_inner);
+    let ui_btn_enter = ui.clone();
+    let ui_btn_exit = ui.clone();
+    let trigger = harbor_widget::view! {
+        MouseRegion::new()
+            .on_enter(move |_| {
+                let hold = rail_hold_open(&ui_btn_enter);
+                ui_btn_enter
+                    .tabs()
+                    .hover()
+                    .set_trigger_hovered(true, Instant::now(), hold);
+            })
+            .on_exit(move |_| {
+                let hold = rail_hold_open(&ui_btn_exit);
+                ui_btn_exit
+                    .tabs()
+                    .hover()
+                    .set_trigger_hovered(false, Instant::now(), hold);
+            })
+            .keyed("hidden-rail-trigger") => {
+            floating_button;
+        }
+    };
+
+    let popover = popover_visible.then(|| {
+        let pin_dispatcher = dispatcher.clone();
+        let hover_for_pin = controller.hover().clone();
+        let mut pin_style = rail_style(cx, true, tokens);
+        pin_style.min_height = 24.0;
+        pin_style.horizontal_padding = 4.0;
+        pin_style.radius = 6.0;
+        let popover_body = rail_contents(
+            cx,
+            state,
+            RailCtx {
+                surface: RailSurface::HiddenPopover,
+                presentation: RailPresentation::Expanded,
+                drag_visual,
+                write_drag_rects: true,
+                controller,
+                dispatcher,
+                tokens,
+            },
+            overlay_scroll,
+        );
+        let popover_column = harbor_widget::view! {
+            SizedBox::width(RailPresentation::Expanded.width()) => {
+                Column::with_options(FlexOptions {
+                    cross_axis_alignment: CrossAxisAlignment::Stretch,
+                    ..Default::default()
+                }) => {
+                    Padding::new(Insets {
+                        top: 6.0,
+                        right: 6.0,
+                        bottom: 4.0,
+                        left: 10.0,
+                    })
+                    .expect("valid popover header padding") => {
+                        Row::with_options(FlexOptions {
+                            gap: 4.0,
+                            cross_axis_alignment: CrossAxisAlignment::Center,
+                            ..Default::default()
+                        }) => {
+                            Expanded::new() => {
+                                TextLabel::new("Tabs")
+                                    .foreground(tokens.secondary)
+                                    .expect("valid popover header color");
+                            }
+                            Tooltip::new("Pin tab rail") => {
+                                IconButton::new(LucideIcon::Columns2, "Pin tab rail")
+                                    .style(pin_style)
+                                    .expect("valid pin button style")
+                                    .icon_size(14.0)
+                                    .expect("valid pin icon size")
+                                    .on_click(move |_| {
+                                        hover_for_pin.dismiss_immediately();
+                                        pin_dispatcher.dispatch(AppCommandRequest {
+                                            command: AppCommand::ToggleTabRailHidden,
+                                            focus: TabFocusPolicy::PreserveRail,
+                                            source: CommandSource::Direct,
+                                        });
+                                    })
+                                    .keyed("popover-pin-rail");
+                            }
+                        }
+                    }
+                    Expanded::new() => {
+                        popover_body;
+                    }
+                }
+            }
+        };
+        let popover_panel = rail_overlay_surface(appearance, popover_column);
+        let ui_pop_enter = ui.clone();
+        let ui_pop_exit = ui.clone();
+        harbor_widget::view! {
+            MouseRegion::new()
+                .on_enter(move |_| {
+                    let hold = rail_hold_open(&ui_pop_enter);
+                    ui_pop_enter
+                        .tabs()
+                        .hover()
+                        .set_overlay_hovered(true, Instant::now(), hold);
+                })
+                .on_exit(move |_| {
+                    let hold = rail_hold_open(&ui_pop_exit);
+                    ui_pop_exit
+                        .tabs()
+                        .hover()
+                        .set_overlay_hovered(false, Instant::now(), hold);
+                })
+                .keyed("hidden-rail-popover") => {
+                popover_panel;
+            }
+        }
+    });
+
+    // Zero-width docked slot keeps terminal at full window width; button & popover mount via Portal.
+    harbor_widget::view! {
+        Stack::new() => {
+            SizedBox::width(0.0).expect("valid zero rail width");
+            Portal::new() => {
+                Align::new(Alignment2D::new(
+                    PositionAlignment::Start,
+                    PositionAlignment::Start,
+                ))
+                .loose()
+                .insets(Insets {
+                    top: 8.0,
+                    right: 8.0,
+                    bottom: 8.0,
+                    left: 8.0,
+                })
+                .expect("valid hidden rail portal insets") => {
+                    Column::with_options(FlexOptions {
+                        cross_axis_alignment: CrossAxisAlignment::Start,
+                        ..Default::default()
+                    }) => {
+                        trigger;
+                        if let Some(popover) = popover {
+                            Expanded::new() => {
+                                popover;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -366,12 +613,17 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
     let drag_for_obs = controller.drag().clone();
     let write_drag_rects = rctx.write_drag_rects;
     let key_prefix = rctx.surface.key_prefix();
+    let dismiss_on_activate = rctx.surface == RailSurface::HiddenPopover;
+    let hover_for_activate = controller.hover().clone();
     let mut region = InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")
         .selected(snapshot.active)
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
+            if dismiss_on_activate {
+                hover_for_activate.dismiss_immediately();
+            }
         });
     if rctx.surface == RailSurface::Docked {
         region = region.focus_handle(

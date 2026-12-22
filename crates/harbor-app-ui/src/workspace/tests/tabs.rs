@@ -1724,3 +1724,255 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
         );
     }
 }
+
+#[test]
+fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
+    use std::time::Duration;
+
+    let tabs = vec![
+        snapshot(1, true, false),
+        snapshot(2, false, false),
+        snapshot(3, false, false),
+    ];
+    let ctrl = controller(1000.0, tabs, 1);
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+
+    // Hide the rail -> terminal claims full window width (minus 4dp root padding on each side).
+    assert!(ctrl.tabs().toggle_hidden());
+    rt.update(Instant::now());
+    assert_eq!(
+        terminal_surface_rect(&rt)
+            .expect("full-width terminal rect")
+            .size()
+            .width,
+        1000.0 - 8.0
+    );
+    assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_some());
+    assert!(find_keyed_fiber(&rt, "hidden-rail-attention-badge").is_none());
+    let delta = rt.pending_delta().unwrap();
+    assert!(
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+        "translucent floating button uses glass backdrop"
+    );
+
+    // 1 tab needing attention -> badge displays "1".
+    let mut tab2 = snapshot(2, false, true);
+    tab2.needs_attention = true;
+    ctrl.tabs().sync(
+        vec![
+            snapshot(1, true, false),
+            tab2.clone(),
+            snapshot(3, false, false),
+        ],
+        Some(bridge(1)),
+        1000.0,
+    );
+    rt.update(Instant::now());
+    assert!(find_keyed_fiber(&rt, "hidden-rail-attention-badge").is_some());
+    let delta = rt.pending_delta().unwrap();
+    assert!(delta.added.iter().chain(&delta.modified).any(
+        |item| matches!(&item.primitive, Primitive::Text { text, .. } if text.as_ref() == "1")
+    ));
+
+    // 2 tabs needing attention -> badge displays "2".
+    let mut tab3 = snapshot(3, false, true);
+    tab3.needs_attention = true;
+    ctrl.tabs().sync(
+        vec![snapshot(1, true, false), tab2, tab3],
+        Some(bridge(1)),
+        1000.0,
+    );
+    rt.update(Instant::now());
+    let delta = rt.pending_delta().unwrap();
+    assert!(delta.added.iter().chain(&delta.modified).any(
+        |item| matches!(&item.primitive, Primitive::Text { text, .. } if text.as_ref() == "2")
+    ));
+
+    // Hover floating button for 150ms opens popover.
+    let t0 = Instant::now();
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t0 + Duration::from_millis(149)),
+        (false, Some(t0 + Duration::from_millis(150)))
+    );
+    rt.update(t0 + Duration::from_millis(149));
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+
+    assert_eq!(
+        ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t0 + Duration::from_millis(150));
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
+    assert!(find_keyed_fiber(&rt, "popover-pin-rail").is_some());
+    assert!(find_keyed_fiber(&rt, "popover-terminal-tab-2").is_some());
+
+    // Clicking a tab inside popover switches tab and immediately dismisses popover while staying Hidden.
+    let tab2_rect = keyed_rect(&rt, "popover-terminal-tab-2");
+    let tab2_center = Point::new(
+        (tab2_rect.min.x + tab2_rect.max.x) / 2.0,
+        (tab2_rect.min.y + tab2_rect.max.y) / 2.0,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            tab2_center,
+            phase,
+            PointerButton::Left,
+            21,
+        )));
+        rt.update(t0 + Duration::from_millis(160));
+    }
+    assert_eq!(
+        ctrl.drain_actions(),
+        [AppCommandRequest::rail(TabCommand::Activate(TabId(2)))]
+    );
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+    assert_eq!(
+        ctrl.tabs().state().read().presentation,
+        RailPresentation::Hidden
+    );
+
+    // Group context menu holds popover open; Escape and exclusive popup dismiss immediately.
+    let t1 = t0 + Duration::from_millis(400);
+    ctrl.tabs().hover().set_trigger_hovered(true, t1, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t1 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t1 + Duration::from_millis(150));
+    ctrl.open_group_context_menu(harbor_app::tab_manager::TabGroupId(7), (40.0, 40.0));
+    ctrl.tabs()
+        .hover()
+        .set_trigger_hovered(false, t1 + Duration::from_millis(160), true);
+    assert_eq!(
+        ctrl.advance_rail_hover(t1 + Duration::from_secs(1)),
+        (false, None)
+    );
+    rt.update(t1 + Duration::from_secs(1));
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
+    let menu_generation = ctrl
+        .store
+        .state()
+        .read()
+        .popups
+        .generation()
+        .expect("menu gen");
+    assert!(ctrl.close_group_popup(menu_generation));
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    rt.update(t1 + Duration::from_secs(1) + Duration::from_millis(10));
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+
+    // Clicking pin/restore control inside popover dispatches ToggleTabRailHidden and dismisses popover.
+    let t2 = t1 + Duration::from_secs(2);
+    ctrl.tabs().hover().set_trigger_hovered(true, t2, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t2 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t2 + Duration::from_millis(150));
+    let pin_rect = keyed_rect(&rt, "popover-pin-rail");
+    let pin_center = Point::new(
+        (pin_rect.min.x + pin_rect.max.x) / 2.0,
+        (pin_rect.min.y + pin_rect.max.y) / 2.0,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            pin_center,
+            phase,
+            PointerButton::Left,
+            22,
+        )));
+        rt.update(t2 + Duration::from_millis(160));
+    }
+    assert_eq!(
+        ctrl.drain_actions(),
+        [AppCommandRequest {
+            command: AppCommand::ToggleTabRailHidden,
+            focus: TabFocusPolicy::PreserveRail,
+            source: CommandSource::Direct,
+        }]
+    );
+    assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+
+    // Clicking the floating button itself dispatches ToggleTabRailHidden.
+    let btn_rect = keyed_rect(&rt, "hidden-rail-button");
+    let btn_center = Point::new(
+        (btn_rect.min.x + btn_rect.max.x) / 2.0,
+        (btn_rect.min.y + btn_rect.max.y) / 2.0,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            btn_center,
+            phase,
+            PointerButton::Left,
+            23,
+        )));
+        rt.update(t2 + Duration::from_millis(200));
+    }
+    assert_eq!(
+        ctrl.drain_actions(),
+        [AppCommandRequest {
+            command: AppCommand::ToggleTabRailHidden,
+            focus: TabFocusPolicy::PreserveRail,
+            source: CommandSource::Direct,
+        }]
+    );
+}
+
+#[test]
+fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use std::time::Duration;
+
+    for (mode, reduced_transparency) in [
+        (AppearanceMode::Dark, AccessibilityOverride::Enabled),
+        (AppearanceMode::HighContrast, AccessibilityOverride::System),
+    ] {
+        let mut attn = snapshot(2, false, true);
+        attn.needs_attention = true;
+        let ctrl = controller(1000.0, vec![snapshot(1, true, false), attn], 1);
+        ctrl.publish_appearance_config(AppearanceSettings {
+            mode,
+            reduced_transparency,
+            reduced_motion: AccessibilityOverride::System,
+        });
+        assert!(ctrl.tabs().toggle_hidden());
+        let mut rt = mount(ctrl.clone(), 1000, 480);
+        assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_some());
+        assert!(find_keyed_fiber(&rt, "hidden-rail-attention-badge").is_some());
+        let button_delta = rt.pending_delta().unwrap();
+        assert!(
+            !button_delta
+                .added
+                .iter()
+                .chain(&button_delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on floating button"
+        );
+
+        let t0 = Instant::now();
+        ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+        assert_eq!(
+            ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
+            (true, None)
+        );
+        rt.update(t0 + Duration::from_millis(150));
+        assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
+        let pop_delta = rt.pending_delta().unwrap();
+        assert!(
+            !pop_delta
+                .added
+                .iter()
+                .chain(&pop_delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on hidden popover"
+        );
+    }
+}
