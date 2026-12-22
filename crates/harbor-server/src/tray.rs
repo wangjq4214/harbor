@@ -89,7 +89,7 @@ fn load_tray_icon(hinstance: windows::Win32::Foundation::HINSTANCE) -> HICON {
     }
 }
 
-fn build_notify_icon_data(hwnd: HWND, icon: HICON, portable: bool) -> NOTIFYICONDATAW {
+fn build_notify_icon_data(hwnd: HWND, icon: HICON, tooltip: &str) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -99,14 +99,7 @@ fn build_notify_icon_data(hwnd: HWND, icon: HICON, portable: bool) -> NOTIFYICON
         hIcon: icon,
         ..Default::default()
     };
-    let tip = if portable {
-        "Harbor (Portable)"
-    } else {
-        "Harbor"
-    };
-    let wide_tip: Vec<u16> = tip.encode_utf16().collect();
-    let copy_len = wide_tip.len().min(nid.szTip.len().saturating_sub(1));
-    nid.szTip[..copy_len].copy_from_slice(&wide_tip[..copy_len]);
+    copy_utf16_truncated(&mut nid.szTip, tooltip);
     nid
 }
 
@@ -129,7 +122,7 @@ struct TrayWindowState {
     control_tx: mpsc::Sender<ServerControl>,
     taskbar_created_msg: u32,
     icon: HICON,
-    portable: bool,
+    tooltip: String,
     icon_registered: bool,
     notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
     last_notified_session: Option<SessionIdDto>,
@@ -137,7 +130,7 @@ struct TrayWindowState {
 
 impl TrayWindowState {
     fn ensure_icon_registered(&mut self, hwnd: HWND) {
-        let nid = build_notify_icon_data(hwnd, self.icon, self.portable);
+        let nid = build_notify_icon_data(hwnd, self.icon, &self.tooltip);
         // Delete any stale entry first so `TaskbarCreated` never duplicates the icon.
         // SAFETY: `nid` is fully initialized with valid `hwnd` and `cbSize`.
         unsafe {
@@ -159,7 +152,7 @@ impl TrayWindowState {
         }
         // Windows displays one balloon at a time; present the latest in the batch and remember its session.
         if let Some(notif) = pending.into_iter().last() {
-            let mut nid = build_notify_icon_data(hwnd, self.icon, self.portable);
+            let mut nid = build_notify_icon_data(hwnd, self.icon, &self.tooltip);
             nid.uFlags |= NIF_INFO;
             nid.dwInfoFlags = NIIF_INFO;
             copy_utf16_truncated(&mut nid.szInfoTitle, &notif.title);
@@ -174,7 +167,7 @@ impl TrayWindowState {
 
     fn remove_icon(&mut self, hwnd: HWND) {
         if self.icon_registered {
-            let nid = build_notify_icon_data(hwnd, self.icon, self.portable);
+            let nid = build_notify_icon_data(hwnd, self.icon, &self.tooltip);
             // SAFETY: `nid` matches the icon registered for `hwnd`.
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -341,7 +334,11 @@ pub struct TrayHandle {
 
 impl TrayHandle {
     /// Starts the hidden top-level tray window and registers the notification area icon.
-    pub fn start(control_tx: mpsc::Sender<ServerControl>, portable: bool) -> anyhow::Result<Self> {
+    pub fn start(
+        control_tx: mpsc::Sender<ServerControl>,
+        tooltip: impl Into<String>,
+    ) -> anyhow::Result<Self> {
+        let tooltip = tooltip.into();
         let (ready_tx, ready_rx) = mpsc::channel::<anyhow::Result<isize>>();
         let shutting_down = Arc::new(AtomicBool::new(false));
         let thread_shutting_down = Arc::clone(&shutting_down);
@@ -353,7 +350,7 @@ impl TrayHandle {
             .spawn(move || {
                 run_tray_thread(
                     control_tx,
-                    portable,
+                    tooltip,
                     thread_shutting_down,
                     thread_notifications,
                     ready_tx,
@@ -417,7 +414,7 @@ impl Drop for TrayHandle {
 
 fn run_tray_thread(
     control_tx: mpsc::Sender<ServerControl>,
-    portable: bool,
+    tooltip: String,
     shutting_down: Arc<AtomicBool>,
     notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
     ready_tx: mpsc::Sender<anyhow::Result<isize>>,
@@ -483,7 +480,7 @@ fn run_tray_thread(
         control_tx,
         taskbar_created_msg,
         icon,
-        portable,
+        tooltip,
         icon_registered: false,
         notifications,
         last_notified_session: None,

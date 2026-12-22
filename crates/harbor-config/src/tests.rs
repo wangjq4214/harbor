@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use super::*;
 use toml::Value;
@@ -109,6 +110,25 @@ fn tab_groups_path_with_respects_portable_mode_and_home_fallback() {
     );
 
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn tab_groups_path_in_dir_isolates_non_empty_instance_keys() {
+    let base = Path::new(r"C:\Users\Alice\.harbor");
+    assert_eq!(
+        tab_groups_path_in_dir(base, None),
+        base.join(TAB_GROUPS_FILENAME)
+    );
+    assert_eq!(
+        tab_groups_path_in_dir(base, Some("   ")),
+        base.join(TAB_GROUPS_FILENAME)
+    );
+    assert_eq!(
+        tab_groups_path_in_dir(base, Some("dev-0123456789abcdef")),
+        base.join("instances")
+            .join("dev-0123456789abcdef")
+            .join(TAB_GROUPS_FILENAME)
+    );
 }
 
 #[test]

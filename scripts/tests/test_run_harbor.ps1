@@ -316,6 +316,101 @@ try {
         Assert-Calls $fixture $result
     }
     Write-Output 'PASS: every required runtime source is preflighted; missing files leave no partial runtime or launch.'
+
+    # Dev-instance isolation, pre-build graceful quit, and -KeepServer regression checks.
+    function Expected-DevInstance([string]$RepoPath, [bool]$IsRelease) {
+        $canonical = [IO.Path]::GetFullPath($RepoPath).TrimEnd('\', '/').ToLowerInvariant()
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($canonical))).Substring(0, 12).ToLowerInvariant()
+        $profile = if ($IsRelease) { 'release' } else { 'debug' }
+        return "dev-$profile-$hash"
+    }
+
+    function Invoke-DevInstanceCase($Fixture, [switch]$Release, [switch]$KeepServer) {
+        Write-Json $Fixture.Config $Fixture.State
+        $expectedId = Expected-DevInstance $Fixture.Repo ([bool]$Release)
+        $otherId = Expected-DevInstance (Join-Path $Fixture.Home 'other-repo') $false
+        $installedExe = Join-Path $Fixture.Home 'installed/harbor.exe'
+        $otherExe = Join-Path $Fixture.Home 'other-worktree/harbor.exe'
+        New-PeImage $installedExe 0x8664
+        New-PeImage $otherExe 0x8664
+        $captureFile = Join-Path $Fixture.Home 'captured-launches.jsonl'
+        Remove-Item -LiteralPath $captureFile -ErrorAction SilentlyContinue
+        $runnerPath = Join-Path $Fixture.Home 'invoke-dev.ps1'
+        $invPath = Join-Path $Fixture.Home 'invoke-dev.json'
+        Write-Json $invPath @{
+            launcher = Join-Path $Fixture.Repo 'scripts/dev/run_harbor.ps1'
+            cargo = $Fixture.Cargo
+            captureFile = $captureFile
+            exe = $Fixture.Exe
+            installedExe = $installedExe
+            otherExe = $otherExe
+            release = [bool]$Release
+            keepServer = [bool]$KeepServer
+            appArgs = @('--fixture-arg', 'two words')
+            mockProcesses = @(
+                @{ ProcessId = 101; ExecutablePath = (Join-Path (Split-Path -Parent $Fixture.Exe) 'harbor-server.exe'); CommandLine = "harbor-server.exe --instance $expectedId" }
+                @{ ProcessId = 202; ExecutablePath = (Join-Path (Split-Path -Parent $installedExe) 'harbor-server.exe'); CommandLine = 'harbor-server.exe' }
+                @{ ProcessId = 303; ExecutablePath = (Join-Path (Split-Path -Parent $otherExe) 'harbor-server.exe'); CommandLine = "harbor-server.exe --instance $otherId" }
+            )
+        }
+        [IO.File]::WriteAllText($runnerPath, @'
+param([string]$Configuration)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$config = Get-Content -LiteralPath $Configuration -Raw | ConvertFrom-Json
+$global:LASTEXITCODE = 0
+function Get-CimInstance {
+    param([string]$ClassName, [string]$Filter, [string]$ErrorAction)
+    return @($config.mockProcesses)
+}
+foreach ($path in @($config.exe, $config.installedExe, $config.otherExe)) {
+    $capturedPath = $path
+    Set-Item -LiteralPath ('Function:\' + $path) -Value {
+        $entry = @{ exe = $capturedPath; args = @($args) }
+        Add-Content -LiteralPath $config.captureFile -Value (ConvertTo-Json -InputObject $entry -Compress)
+        $global:LASTEXITCODE = 0
+    }.GetNewClosure()
+}
+function Start-Process { throw 'Unexpected Start-Process' }
+function cargo { throw 'Real Cargo forbidden' }
+$parameters = @{ CargoPath = $config.cargo; Release = [bool]$config.release; KeepServer = [bool]$config.keepServer; AppArgs = [string[]]$config.appArgs }
+& $config.launcher @parameters
+exit $LASTEXITCODE
+'@)
+        Push-Location $temporary
+        try {
+            $output = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $runnerPath -Configuration $invPath 2>&1)
+            $code = $LASTEXITCODE
+        } finally { Pop-Location }
+        $calls = if (Test-Path -LiteralPath $captureFile) {
+            @(Get-Content -LiteralPath $captureFile | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        } else { @() }
+        return @{ Code = $code; Output = ($output | Out-String); Calls = @($calls); ExpectedId = $expectedId }
+    }
+
+    $devFixtureA = New-Fixture 'dev-repo-a'
+    $devFixtureB = New-Fixture 'dev-repo-b'
+    $idADebug = Expected-DevInstance $devFixtureA.Repo $false
+    $idARelease = Expected-DevInstance $devFixtureA.Repo $true
+    $idBDebug = Expected-DevInstance $devFixtureB.Repo $false
+    Assert-True ($idADebug -ne $idARelease) 'debug and release dev instances must differ.'
+    Assert-True ($idADebug -ne $idBDebug) 'distinct repo dev instances must differ.'
+
+    $resDebug = Invoke-DevInstanceCase $devFixtureA
+    Assert-True ($resDebug.Code -eq 0) "Dev debug launch failed: $($resDebug.Output)"
+    Assert-True ($resDebug.Calls.Count -eq 2) "Expected quit + launch calls, got $($resDebug.Calls.Count): $($resDebug.Output)"
+    $quitArgs = ConvertTo-Json -InputObject @($resDebug.Calls[0].args) -Compress
+    Assert-True ($quitArgs -ceq (ConvertTo-Json -InputObject @('--quit-server', '--instance', $idADebug) -Compress)) "Wrong quit args: $quitArgs"
+    $launchArgs = ConvertTo-Json -InputObject @($resDebug.Calls[1].args) -Compress
+    Assert-True ($launchArgs -ceq (ConvertTo-Json -InputObject @('--instance', $idADebug, '--fixture-arg', 'two words') -Compress)) "Wrong launch args: $launchArgs"
+
+    $resKeep = Invoke-DevInstanceCase $devFixtureA -Release -KeepServer
+    Assert-True ($resKeep.Code -eq 0) "Dev release -KeepServer launch failed: $($resKeep.Output)"
+    Assert-True ($resKeep.Calls.Count -eq 1) "Expected only launch call with -KeepServer, got $($resKeep.Calls.Count): $($resKeep.Output)"
+    $keepLaunchArgs = ConvertTo-Json -InputObject @($resKeep.Calls[0].args) -Compress
+    Assert-True ($keepLaunchArgs -ceq (ConvertTo-Json -InputObject @('--instance', $idARelease, '--fixture-arg', 'two words') -Compress)) "Wrong -KeepServer launch args: $keepLaunchArgs"
+    Write-Output 'PASS: dev instance derivation, targeted pre-build quit, -KeepServer skip, and launch arg propagation.'
+
     Write-Output 'PASS: all run_harbor regression checks (isolated fake Cargo, no real builds/GUI/network).'
 } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }

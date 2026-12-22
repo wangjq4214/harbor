@@ -16,11 +16,36 @@ const SERVER_LOG_FILE_NAME: &str = "harbor-server.log";
 pub(crate) const DEFAULT_BUNDLE_TAIL_BYTES: usize = 256 * 1024;
 static BUNDLE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Optional CLI endpoint overrides passed to `harbor.exe` (`--instance` / `--pipe`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CliEndpointArgs {
+    pub(crate) instance: Option<String>,
+    pub(crate) pipe: Option<String>,
+}
+
 /// Parsed CLI intent for Harbor's main entry point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CliAction {
-    RunApp,
-    ExportDiagnostics { output: Option<PathBuf> },
+    RunApp {
+        endpoint: CliEndpointArgs,
+    },
+    ExportDiagnostics {
+        output: Option<PathBuf>,
+        endpoint: CliEndpointArgs,
+    },
+    QuitServer {
+        endpoint: CliEndpointArgs,
+    },
+}
+
+fn parse_non_empty_cli_value(flag: &str, value: Option<OsString>) -> Result<String, String> {
+    let value = value.ok_or_else(|| format!("{flag} requires a value"))?;
+    let text = value.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{flag} requires a non-empty value"));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Parses command-line arguments prior to creating a GUI window, GPU, or PTY.
@@ -29,12 +54,15 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut diagnostics = false;
+    let mut quit_server = false;
     let mut output: Option<PathBuf> = None;
+    let mut endpoint = CliEndpointArgs::default();
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         let text = arg.to_string_lossy();
         match text.as_ref() {
             "--diagnostics" => diagnostics = true,
+            "--quit-server" => quit_server = true,
             "--output" => {
                 let value = iter
                     .next()
@@ -44,12 +72,32 @@ where
                 }
                 output = Some(PathBuf::from(value));
             }
+            "--instance" => {
+                endpoint.instance = Some(parse_non_empty_cli_value("--instance", iter.next())?);
+            }
+            "--pipe" => {
+                endpoint.pipe = Some(parse_non_empty_cli_value("--pipe", iter.next())?);
+            }
             other if other.starts_with("--output=") => {
                 let value = &other["--output=".len()..];
                 if value.is_empty() {
                     return Err("--output requires a non-empty directory path".to_owned());
                 }
                 output = Some(PathBuf::from(value));
+            }
+            other if other.starts_with("--instance=") => {
+                let value = &other["--instance=".len()..];
+                endpoint.instance = Some(parse_non_empty_cli_value(
+                    "--instance",
+                    Some(OsString::from(value)),
+                )?);
+            }
+            other if other.starts_with("--pipe=") => {
+                let value = &other["--pipe=".len()..];
+                endpoint.pipe = Some(parse_non_empty_cli_value(
+                    "--pipe",
+                    Some(OsString::from(value)),
+                )?);
             }
             other => {
                 return Err(format!("unknown argument: {other}"));
@@ -59,10 +107,15 @@ where
     if output.is_some() && !diagnostics {
         return Err("--output can only be used together with --diagnostics".to_owned());
     }
-    if diagnostics {
-        Ok(CliAction::ExportDiagnostics { output })
+    if diagnostics && quit_server {
+        return Err("--diagnostics cannot be combined with --quit-server".to_owned());
+    }
+    if quit_server {
+        Ok(CliAction::QuitServer { endpoint })
+    } else if diagnostics {
+        Ok(CliAction::ExportDiagnostics { output, endpoint })
     } else {
-        Ok(CliAction::RunApp)
+        Ok(CliAction::RunApp { endpoint })
     }
 }
 
@@ -86,15 +139,10 @@ pub(crate) struct DiagnosticServerSummary {
 }
 
 /// Non-blocking status probe of the running `harbor-server` instance (never auto-starts one).
-pub(crate) fn probe_server_status() -> DiagnosticServerSummary {
-    let endpoint = harbor_ipc::endpoint::resolve_pipe_name();
-    probe_server_status_at(&endpoint)
-}
-
 fn probe_server_status_at(
     endpoint: &harbor_ipc::endpoint::PipeEndpoint,
 ) -> DiagnosticServerSummary {
-    let is_portable = matches!(endpoint.mode, harbor_ipc::endpoint::InstallMode::Portable);
+    let is_portable = endpoint.is_portable();
     let Ok(mut stream) = harbor_ipc::transport::PipeStream::connect(
         &endpoint.pipe_name,
         std::time::Duration::from_millis(200),
@@ -167,8 +215,11 @@ pub(crate) struct DiagnosticBundleInput {
 }
 
 impl DiagnosticBundleInput {
-    /// Collects headless-safe host metadata without creating a window, GPU device, or PTY.
-    pub(crate) fn headless(output_parent: Option<PathBuf>) -> Self {
+    /// Collects headless-safe host metadata for a specific IPC endpoint without creating a window, GPU device, or PTY.
+    pub(crate) fn headless_for_endpoint(
+        output_parent: Option<PathBuf>,
+        endpoint: &harbor_ipc::endpoint::PipeEndpoint,
+    ) -> Self {
         let log_dir = resolve_log_dir().ok();
         let (config_path, loaded) = harbor_config::load_with_path();
         let config_diagnostics = loaded
@@ -183,10 +234,10 @@ impl DiagnosticBundleInput {
             log_dir,
             output_parent,
             config_path,
-            portable: harbor_config::is_portable_mode(),
+            portable: endpoint.is_portable(),
             config_diagnostics,
             gpu: DiagnosticGpuSummary::default(),
-            server: probe_server_status(),
+            server: probe_server_status_at(endpoint),
             windows_build: {
                 let build = crate::backdrop::os_build();
                 (build > 0).then_some(build)

@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-12-18
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md).
-**Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (prioritizes active-pane validated local OSC 9;9/OSC 7 CWD over `group.default_directory` when opening a new tab inside the active pane's own group, and uses `group.default_directory` as split fallback).
+**Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (prioritizes active-pane validated local OSC 9;9/OSC 7 CWD over `group.default_directory` when opening a new tab inside the active pane's own group, and uses `group.default_directory` as split fallback); [ADR 0131](./0131-dev-and-named-instance-server-isolation.md) (isolates `tab-groups.json` persistence for debug-dev and explicit named instances so they do not pollute `~/.harbor/tab-groups.json`).
 
 ## Context
 

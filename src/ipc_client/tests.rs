@@ -20,7 +20,10 @@ fn test_endpoint(label: &str) -> PipeEndpoint {
             r"\\.\pipe\harbor-client-test-{label}-{}-{seq}",
             std::process::id()
         ),
-        mode: InstallMode::Installed,
+        mode: InstallMode::Dev,
+        instance_key: Some(format!("dev-test-{seq}")),
+        instance_name: None,
+        pipe_overridden: true,
     }
 }
 
@@ -218,5 +221,72 @@ fn dropping_managed_client_joins_blocked_reader_thread_cleanly() {
         "explicit close must suppress unexpected disconnect callback"
     );
     done_tx.send(()).unwrap();
+    server_handle.join().expect("server thread");
+}
+
+#[test]
+fn configure_sibling_server_command_propagates_instance_and_pipe() {
+    let mut cmd = std::process::Command::new("harbor-server.exe");
+    let ep = PipeEndpoint {
+        pipe_name: r"\\.\pipe\custom-srv-pipe".to_owned(),
+        mode: InstallMode::NamedInstance,
+        instance_key: Some("named-1".to_owned()),
+        instance_name: Some("dev-debug-xyz".to_owned()),
+        pipe_overridden: true,
+    };
+    configure_sibling_server_command(&mut cmd, &ep);
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        vec![
+            "--pipe",
+            r"\\.\pipe\custom-srv-pipe",
+            "--instance",
+            "dev-debug-xyz"
+        ]
+    );
+    let envs: Vec<_> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(envs.contains(&(
+        PIPE_ENV_VAR.to_owned(),
+        Some(r"\\.\pipe\custom-srv-pipe".to_owned())
+    )));
+    assert!(envs.contains(&(
+        INSTANCE_ENV_VAR.to_owned(),
+        Some("dev-debug-xyz".to_owned())
+    )));
+}
+
+#[test]
+fn quit_server_returns_false_when_missing_and_sends_request_quit_when_running() {
+    let missing = test_endpoint("quit-missing");
+    assert!(!quit_server(&missing, Duration::from_secs(1)).expect("quit missing server"));
+
+    let running = test_endpoint("quit-running");
+    let pipe = running.pipe_name.clone();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let server_handle = std::thread::spawn(move || {
+        let listener = PipeListener::bind(&pipe).expect("bind test pipe");
+        ready_tx.send(()).unwrap();
+        let mut stream = listener.accept().expect("accept quit");
+        let hello = server_read_hello(&mut stream).expect("read hello");
+        assert_eq!(hello.mode, ConnectMode::RequestQuit);
+        server_send_hello(&mut stream, HandshakeOutcome::Quitting).expect("reply quitting");
+        drop(stream);
+        listener.shutdown();
+    });
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    assert!(quit_server(&running, Duration::from_secs(2)).expect("quit running server"));
     server_handle.join().expect("server thread");
 }

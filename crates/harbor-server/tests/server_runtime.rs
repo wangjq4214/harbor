@@ -211,6 +211,7 @@ fn attach_auto_creates_tab_persists_across_detach_and_handles_last_tab_and_quit(
 
     let pipe = unique_pipe("lifecycle");
     let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         config_path_override: Some(config_path.clone()),
         enable_tray: false,
@@ -398,6 +399,7 @@ fn detach_after_input_burst_drains_buffered_client_messages() {
 
     let pipe = unique_pipe("detach-drain");
     let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         config_path_override: Some(config_path),
         enable_tray: false,
@@ -495,6 +497,7 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
 
     let pipe = unique_pipe("shell_workflows_v4");
     let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         config_path_override: Some(config_path),
         enable_tray: false,
@@ -748,6 +751,7 @@ fn cmd_exe_conpty_fallback_keeps_command_status_none_and_degrades_cleanly() {
 
     let pipe = unique_pipe("cmd_fallback");
     let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         config_path_override: Some(config_path),
         enable_tray: false,
@@ -886,6 +890,7 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
 
     let pipe = unique_pipe("override_resize_nav");
     let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         config_path_override: Some(config_path),
         enable_tray: false,
@@ -1080,6 +1085,7 @@ fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
 
     let pipe = unique_pipe("quicksave-profile-osc7");
     let opts = ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         enable_tray: false,
         config_path_override: Some(config_path.clone()),
@@ -1276,6 +1282,7 @@ fn server_tab_group_new_tab_inherits_directory_and_missing_dir_emits_error_notic
 
     let pipe = unique_pipe("tab-groups");
     let opts = ServerOptions {
+        instance_override: None,
         pipe_override: Some(pipe.clone()),
         enable_tray: false,
         config_path_override: Some(config_path),
@@ -1434,8 +1441,12 @@ fn server_persists_only_persistent_groups_across_restart_without_relaunching_she
     std::fs::write(&config_path, initial_config).expect("write config");
 
     // First server run: create Temp (persistent=false) and Saved (persistent=true, collapsed=true).
+    let restart_instance = format!("persist-restart-{}", std::process::id());
+    let restart_ep =
+        harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&restart_instance), None);
     let pipe1 = unique_pipe("persist-restart-1");
     let server1 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(restart_instance.clone()),
         pipe_override: Some(pipe1.clone()),
         enable_tray: false,
         config_path_override: Some(config_path.clone()),
@@ -1501,14 +1512,14 @@ fn server_persists_only_persistent_groups_across_restart_without_relaunching_she
 
     assert_eq!(std::fs::read(&config_path).unwrap(), initial_config);
     assert!(
-        temp.path()
-            .join(harbor_config::TAB_GROUPS_FILENAME)
+        harbor_config::tab_groups_path_in_dir(temp.path(), restart_ep.instance_key.as_deref())
             .is_file()
     );
 
     // Second server run: Saved restores as empty group with collapsed=true; Temp is absent; no shells auto-relaunch.
     let pipe2 = unique_pipe("persist-restart-2");
     let server2 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(restart_instance.clone()),
         pipe_override: Some(pipe2.clone()),
         enable_tray: false,
         config_path_override: Some(config_path.clone()),
@@ -1561,6 +1572,7 @@ fn server_persists_only_persistent_groups_across_restart_without_relaunching_she
     // Third server run: Saved is gone.
     let pipe3 = unique_pipe("persist-restart-3");
     let server3 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(restart_instance),
         pipe_override: Some(pipe3.clone()),
         enable_tray: false,
         config_path_override: Some(config_path.clone()),

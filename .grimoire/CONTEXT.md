@@ -206,7 +206,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references New-Session Launch Settings
 
 ### Tab Group
-- **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (for ordinary new tabs inside the active pane's own group, precedence is validated local active-pane `OSC 9;9`/`OSC 7` CWD → `default_directory` → `[shell].directory` → `~`; empty or non-active groups use `default_directory` → `[shell].directory` → `~`; `default_directory` also serves as split fallback after source-pane CWD and when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json` or portable directory) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md)).
+- **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (for ordinary new tabs inside the active pane's own group, precedence is validated local active-pane `OSC 9;9`/`OSC 7` CWD → `default_directory` → `[shell].directory` → `~`; empty or non-active groups use `default_directory` → `[shell].directory` → `~`; `default_directory` also serves as split fallback after source-pane CWD and when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json`, portable directory, or isolated per-instance path for debug-dev and explicit named instances) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0131](./adr/0131-dev-and-named-instance-server-isolation.md)).
 - **Relationships:**
   - belongs to Harbor Server
   - references Named Session Profile
@@ -263,12 +263,12 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - depends on Runtime Host
 
 ### Local IPC Transport
-- **Definition:** Local Windows Named Pipe (`harbor-ipc`) connecting `Harbor Client` and `Harbor Server`, scoped per user and additionally isolated by install directory when `Portable Distribution Mode` (`harbor.portable`) is active ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).
+- **Definition:** Local Windows Named Pipe (`harbor-ipc`) connecting `Harbor Client` and `Harbor Server`, scoped per user and additionally isolated by install directory when `Portable Distribution Mode` (`harbor.portable`) is active, by canonical executable directory for non-portable debug builds, or by explicit named-instance (`--instance` / `HARBOR_INSTANCE`) and raw-pipe (`--pipe` / `HARBOR_IPC_PIPE`) overrides ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0131](./adr/0131-dev-and-named-instance-server-isolation.md)).
 - **Relationships:**
   - references Portable Distribution Mode
 
 ### System Tray Host
-- **Definition:** `Harbor Server`-owned Windows notification area icon and menu controller staying resident even at zero active sessions, focusing/launching `Harbor Client`, opening tabs, and triggering explicit server shutdown ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).
+- **Definition:** `Harbor Server`-owned Windows notification area icon and menu controller staying resident even at zero active sessions, focusing/launching `Harbor Client`, opening tabs, and triggering explicit server shutdown, with distinct tray identification for portable and dev/named instances ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0131](./adr/0131-dev-and-named-instance-server-isolation.md)).
 - **Relationships:**
   - belongs to Harbor Server
   - references Harbor Client

@@ -62,3 +62,158 @@ fn same_user_case_variation_resolves_deterministically() {
     let upper = resolve_pipe_name_for(None, "DOMAIN\\ALICE");
     assert_eq!(lower, upper);
 }
+
+#[test]
+fn endpoint_precedence_enforces_pipe_over_instance_over_portable_over_dev_over_installed() {
+    let temp =
+        std::env::temp_dir().join(format!("harbor-ipc-precedence-test-{}", std::process::id()));
+    let normal_dir = temp.join("normal");
+    let other_dir = temp.join("other-worktree");
+    let portable_dir = temp.join("portable");
+    std::fs::create_dir_all(&normal_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::create_dir_all(&portable_dir).unwrap();
+    std::fs::write(portable_dir.join("harbor.portable"), b"").unwrap();
+
+    let normal_exe = normal_dir.join("harbor.exe");
+    let other_exe = other_dir.join("harbor.exe");
+    let portable_exe = portable_dir.join("harbor.exe");
+
+    // 5. Release non-portable default -> Installed
+    let installed = resolve_endpoint_for(Some(&normal_exe), "DOMAIN\\Alice", false, None, None);
+    assert_eq!(installed.mode, InstallMode::Installed);
+    assert_eq!(installed.instance_key, None);
+    assert_eq!(installed.instance_name, None);
+    assert!(!installed.pipe_overridden);
+    assert_eq!(installed.tray_tooltip(), "Harbor");
+
+    // 4. Debug non-portable -> Dev, scoped by executable dir and distinct from Installed / other worktree
+    let dev_a = resolve_endpoint_for(Some(&normal_exe), "DOMAIN\\Alice", true, None, None);
+    let dev_b = resolve_endpoint_for(Some(&other_exe), "DOMAIN\\Alice", true, None, None);
+    assert_eq!(dev_a.mode, InstallMode::Dev);
+    assert!(
+        dev_a
+            .instance_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("dev-"))
+    );
+    assert_ne!(dev_a.pipe_name, installed.pipe_name);
+    assert_ne!(dev_a.pipe_name, dev_b.pipe_name);
+    assert_ne!(dev_a.instance_key, dev_b.instance_key);
+    assert_eq!(dev_a.tray_tooltip(), "Harbor (Dev)");
+
+    // 3. Portable outranks Debug auto-isolation
+    let portable_debug =
+        resolve_endpoint_for(Some(&portable_exe), "DOMAIN\\Alice", true, None, None);
+    assert_eq!(portable_debug.mode, InstallMode::Portable);
+    assert!(portable_debug.is_portable());
+    assert_eq!(portable_debug.instance_key, None);
+    assert_eq!(portable_debug.tray_tooltip(), "Harbor (Portable)");
+
+    // 2. Named instance outranks Portable and Debug
+    let named_a = resolve_endpoint_for(
+        Some(&portable_exe),
+        "DOMAIN\\Alice",
+        true,
+        Some("Dev-Debug-123"),
+        None,
+    );
+    let named_a_lower = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        false,
+        Some("  dev-debug-123  "),
+        None,
+    );
+    let named_b = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        false,
+        Some("dev-release-456"),
+        None,
+    );
+    assert_eq!(named_a.mode, InstallMode::NamedInstance);
+    assert_eq!(named_a.pipe_name, named_a_lower.pipe_name);
+    assert_eq!(named_a.instance_key, named_a_lower.instance_key);
+    assert_ne!(named_a.pipe_name, named_b.pipe_name);
+    assert_eq!(named_a.instance_name.as_deref(), Some("Dev-Debug-123"));
+    assert_eq!(named_a.tray_tooltip(), "Harbor (Dev-Debug-123)");
+
+    // 1. Raw pipe override wins pipe_name and isolates Installed/Dev tab-groups state consistently
+    let raw_on_installed = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        false,
+        None,
+        Some("custom-test-pipe"),
+    );
+    assert_eq!(raw_on_installed.pipe_name, r"\\.\pipe\custom-test-pipe");
+    assert!(raw_on_installed.pipe_overridden);
+    assert_eq!(raw_on_installed.mode, InstallMode::Installed);
+    assert!(
+        raw_on_installed
+            .instance_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("pipe-"))
+    );
+    assert_eq!(raw_on_installed.tray_tooltip(), "Harbor (Dev)");
+
+    let raw_on_dev = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        true,
+        None,
+        Some("custom-test-pipe"),
+    );
+    let raw_on_dev_other = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        true,
+        None,
+        Some("other-test-pipe"),
+    );
+    assert_eq!(raw_on_dev.mode, InstallMode::Dev);
+    assert!(raw_on_dev.pipe_overridden);
+    assert!(
+        raw_on_dev
+            .instance_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("pipe-"))
+    );
+    assert_eq!(raw_on_dev.instance_key, raw_on_installed.instance_key);
+    assert_ne!(raw_on_dev.instance_key, raw_on_dev_other.instance_key);
+
+    let raw_on_named = resolve_endpoint_for(
+        Some(&portable_exe),
+        "DOMAIN\\Alice",
+        true,
+        Some("my-inst"),
+        Some(r"\\.\pipe\explicit"),
+    );
+    assert_eq!(raw_on_named.pipe_name, r"\\.\pipe\explicit");
+    assert!(raw_on_named.pipe_overridden);
+    assert_eq!(raw_on_named.mode, InstallMode::NamedInstance);
+
+    let raw_on_portable = resolve_endpoint_for(
+        Some(&portable_exe),
+        "DOMAIN\\Alice",
+        true,
+        None,
+        Some("portable-test-pipe"),
+    );
+    assert_eq!(raw_on_portable.pipe_name, r"\\.\pipe\portable-test-pipe");
+    assert!(raw_on_portable.is_portable());
+    assert_eq!(raw_on_portable.instance_key, None);
+
+    // Blank overrides are ignored.
+    let blank = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        false,
+        Some("  "),
+        Some(""),
+    );
+    assert_eq!(blank, installed);
+
+    let _ = std::fs::remove_dir_all(&temp);
+}

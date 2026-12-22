@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-13
+**Extended by:** [ADR 0131](./0131-dev-and-named-instance-server-isolation.md) (adds debug-build directory-scoped isolation, explicit named instances, isolated `tab-groups.json` state, and distinct dev tray labeling while preserving release Installed single-instance behavior).
 
 ## Context
 
