@@ -62,8 +62,8 @@ use regex::{Regex, RegexBuilder};
 
 use crate::Terminal;
 use crate::read_model::{
-    ActionTarget, ContentRange, ContentVersion, FragmentEnd, MAX_READ_ROWS, ReadBudget,
-    ReadContinuation, ReadError, ReadScope, TargetAction, fresh_identity,
+    ActionTarget, ContentRange, ContentVersion, FragmentEnd, LogicalLineId, MAX_READ_ROWS,
+    ReadBudget, ReadContinuation, ReadError, ReadScope, RowProof, TargetAction, fresh_identity,
 };
 
 pub const MAX_QUERY_BYTES: usize = MAX_READ_ROWS;
@@ -395,9 +395,12 @@ impl Drop for LiteralSearch {
     }
 }
 
+#[derive(Clone, Copy)]
 struct RecentUnit {
     end_byte: u64,
-    range: ContentRange,
+    line: LogicalLineId,
+    atom_offset: usize,
+    proof: RowProof,
 }
 
 struct KmpState {
@@ -408,10 +411,13 @@ struct KmpState {
     recent: VecDeque<RecentUnit>,
 }
 
+#[derive(Clone, Copy)]
 struct LineUnit {
     start_byte: usize,
     end_byte: usize,
-    range: ContentRange,
+    line: LogicalLineId,
+    atom_offset: usize,
+    proof: RowProof,
 }
 
 struct RegexState {
@@ -500,21 +506,19 @@ impl SearchJob {
             // Every retained suffix proof must survive before cross-page matching.
             match &mut scan.mode {
                 ScanMode::Kmp(kmp) => {
-                    for unit in &mut kmp.recent {
+                    for unit in &kmp.recent {
                         self.work.range_refreshes += 1;
-                        let Some(range) = terminal.refresh_content_range(&unit.range) else {
+                        if !terminal.valid_row_proof(unit.proof) {
                             return self.stop(SearchStatus::Stale);
-                        };
-                        unit.range = range;
+                        }
                     }
                 }
                 ScanMode::Regex(state) => {
-                    for unit in &mut state.units {
+                    for unit in &state.units {
                         self.work.range_refreshes += 1;
-                        let Some(range) = terminal.refresh_content_range(&unit.range) else {
+                        if !terminal.valid_row_proof(unit.proof) {
                             return self.stop(SearchStatus::Stale);
-                        };
-                        unit.range = range;
+                        }
                     }
                 }
             }
@@ -528,8 +532,8 @@ impl SearchJob {
         self.results.observed = terminal.content_version();
         self.work.read_calls = 1;
         let page = match &scan.continuation {
-            Some(cursor) => terminal.continue_content_read(cursor, self.budget),
-            None => terminal.read_content(self.results.scope, self.budget),
+            Some(cursor) => terminal.continue_content_scan(cursor, self.budget),
+            None => terminal.scan_content(self.results.scope, self.budget),
         };
         let page = match page {
             Ok(page) => page,
@@ -548,27 +552,38 @@ impl SearchJob {
         let finished = page.continuation.is_none();
         match &mut scan.mode {
             ScanMode::Kmp(kmp) => {
+                let text_bytes = page.text.as_bytes();
                 for fragment in &page.fragments {
                     // Guard logical adjacency as well as version proofs. Empty fragments
                     // do not invent searchable characters or a missing retained prefix.
                     if let Some(previous) = kmp.recent.back()
-                        && (previous.range.end().line != fragment.line()
-                            || previous.range.end().offset != fragment.atom_start())
+                        && (previous.line != fragment.line
+                            || previous.atom_offset + 1 != fragment.atom_start)
                     {
                         kmp.reset_line();
                     }
-                    for (i, unit) in fragment.units().iter().enumerate() {
+                    for i in 0..fragment.unit_len {
                         if cancelled() {
                             return self.stop(SearchStatus::Cancelled);
                         }
-                        let Some(end_byte) = kmp.bytes.checked_add(unit.text.len() as u64) else {
+                        let unit_idx = fragment.unit_start + i;
+                        let byte_start = if unit_idx == 0 {
+                            0
+                        } else {
+                            page.unit_ends[unit_idx - 1] as usize
+                        };
+                        let byte_end = page.unit_ends[unit_idx] as usize;
+                        let unit_bytes = &text_bytes[byte_start..byte_end];
+                        let Some(end_byte) = kmp.bytes.checked_add(unit_bytes.len() as u64) else {
                             return self.stop(SearchStatus::Partial(PartialReason::PositionLimit));
                         };
                         kmp.recent.push_back(RecentUnit {
                             end_byte,
-                            range: fragment.range(i..i + 1).expect("complete read unit"),
+                            line: fragment.line,
+                            atom_offset: fragment.atom_start + i,
+                            proof: fragment.proof,
                         });
-                        for byte in unit.text.bytes() {
+                        for &byte in unit_bytes {
                             if self.work.scanned_bytes.is_multiple_of(CANCEL_SCAN_BYTES)
                                 && cancelled()
                             {
@@ -596,14 +611,22 @@ impl SearchJob {
                                 kmp.matched = kmp.prefix[kmp.matched - 1];
                             }
                             if kmp.matched == kmp.pattern.len() {
-                                let mut units = kmp.recent.iter();
-                                let mut range = units.next().expect("matched source").range.clone();
-                                for unit in units {
+                                let first = *kmp.recent.front().expect("matched source");
+                                let last = *kmp.recent.back().expect("matched source");
+                                let mut rows = vec![first.proof];
+                                for unit in kmp.recent.iter().skip(1) {
                                     self.work.range_joins += 1;
-                                    range = range
-                                        .join(&unit.range)
-                                        .expect("adjacent bounded unit proofs");
+                                    if rows.last() != Some(&unit.proof) {
+                                        rows.push(unit.proof);
+                                    }
                                 }
+                                let range = ContentRange::from_unit_proofs(
+                                    page.version,
+                                    first.line,
+                                    first.atom_offset,
+                                    last.atom_offset + 1,
+                                    rows,
+                                );
                                 if !self.results.ranges.last().is_some_and(|last| {
                                     last.start() == range.start() && last.end() == range.end()
                                 }) {
@@ -619,7 +642,7 @@ impl SearchJob {
                         }
                     }
                     if matches!(
-                        fragment.end(),
+                        fragment.end,
                         FragmentEnd::HardBreak | FragmentEnd::RetainedEnd
                     ) {
                         kmp.reset_line();
@@ -629,10 +652,11 @@ impl SearchJob {
             ScanMode::Regex(state) => {
                 for fragment in &page.fragments {
                     if let Some(previous) = state.units.last()
-                        && (previous.range.end().line != fragment.line()
-                            || previous.range.end().offset != fragment.atom_start())
+                        && (previous.line != fragment.line
+                            || previous.atom_offset + 1 != fragment.atom_start)
                         && let Some(stop) = flush_regex_line(
                             state,
+                            page.version,
                             &mut self.results.ranges,
                             &mut self.work,
                             &mut cancelled,
@@ -640,25 +664,35 @@ impl SearchJob {
                     {
                         return self.stop(stop);
                     }
-                    for (i, unit) in fragment.units().iter().enumerate() {
+                    for i in 0..fragment.unit_len {
                         if cancelled() {
                             return self.stop(SearchStatus::Cancelled);
                         }
-                        self.work.scanned_bytes += unit.text.len();
+                        let unit_idx = fragment.unit_start + i;
+                        let byte_start = if unit_idx == 0 {
+                            0
+                        } else {
+                            page.unit_ends[unit_idx - 1] as usize
+                        };
+                        let byte_end = page.unit_ends[unit_idx] as usize;
+                        let unit_text = &page.text[byte_start..byte_end];
+                        self.work.scanned_bytes += unit_text.len();
                         if !state.overflowed {
                             let fits = state
                                 .text
                                 .len()
-                                .checked_add(unit.text.len())
+                                .checked_add(unit_text.len())
                                 .is_some_and(|len| len <= MAX_LOGICAL_LINE_BYTES);
                             if fits {
                                 let start_byte = state.text.len();
-                                state.text.push_str(&unit.text);
+                                state.text.push_str(unit_text);
                                 let end_byte = state.text.len();
                                 state.units.push(LineUnit {
                                     start_byte,
                                     end_byte,
-                                    range: fragment.range(i..i + 1).expect("complete read unit"),
+                                    line: fragment.line,
+                                    atom_offset: fragment.atom_start + i,
+                                    proof: fragment.proof,
                                 });
                             } else {
                                 state.overflowed = true;
@@ -669,10 +703,11 @@ impl SearchJob {
                         }
                     }
                     if matches!(
-                        fragment.end(),
+                        fragment.end,
                         FragmentEnd::HardBreak | FragmentEnd::RetainedEnd
                     ) && let Some(stop) = flush_regex_line(
                         state,
+                        page.version,
                         &mut self.results.ranges,
                         &mut self.work,
                         &mut cancelled,
@@ -683,6 +718,7 @@ impl SearchJob {
                 if finished
                     && let Some(stop) = flush_regex_line(
                         state,
+                        page.version,
                         &mut self.results.ranges,
                         &mut self.work,
                         &mut cancelled,
@@ -724,6 +760,7 @@ impl KmpState {
 
 fn flush_regex_line(
     state: &mut RegexState,
+    version: ContentVersion,
     ranges: &mut Vec<ContentRange>,
     work: &mut SearchWork,
     cancelled: &mut impl FnMut() -> bool,
@@ -769,31 +806,44 @@ fn flush_regex_line(
             pos = matched.end();
             continue;
         };
-        let mut range = first.range.clone();
+        let mut rows = vec![first.proof];
+        let mut last_atom_offset = first.atom_offset;
         let mut unjoinable = false;
         for unit in &state.units[start_idx + 1..] {
             if unit.start_byte >= matched.end() {
                 break;
             }
             work.range_joins += 1;
-            let Some(joined) = range.join(&unit.range) else {
-                unjoinable = true;
-                break;
-            };
-            range = joined;
+            if rows.last() != Some(&unit.proof) {
+                if rows.len() == MAX_READ_ROWS {
+                    unjoinable = true;
+                    break;
+                }
+                rows.push(unit.proof);
+            }
+            last_atom_offset = unit.atom_offset;
         }
         if unjoinable {
             state.any_line_overflowed = true;
-        } else if !ranges
-            .last()
-            .is_some_and(|last| last.start() == range.start() && last.end() == range.end())
-        {
-            ranges.push(range);
-            if ranges.len() == MAX_SEARCH_RESULTS {
-                state.text.clear();
-                state.units.clear();
-                state.overflowed = false;
-                return Some(SearchStatus::Partial(PartialReason::ResultLimit));
+        } else {
+            let range = ContentRange::from_unit_proofs(
+                version,
+                first.line,
+                first.atom_offset,
+                last_atom_offset + 1,
+                rows,
+            );
+            if !ranges
+                .last()
+                .is_some_and(|last| last.start() == range.start() && last.end() == range.end())
+            {
+                ranges.push(range);
+                if ranges.len() == MAX_SEARCH_RESULTS {
+                    state.text.clear();
+                    state.units.clear();
+                    state.overflowed = false;
+                    return Some(SearchStatus::Partial(PartialReason::ResultLimit));
+                }
             }
         }
         pos = matched.end();
