@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -15,12 +14,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowLongPtrW, HICON, IDI_APPLICATION,
-    LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, UnregisterClassW, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON,
+    IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+    TranslateMessage, UnregisterClassW, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
@@ -54,13 +53,6 @@ impl TrayAction {
             _ => None,
         }
     }
-}
-
-/// Resolves the sibling `harbor.exe` binary path next to `server_exe`.
-pub fn resolve_sibling_frontend_exe(server_exe: &Path) -> Option<PathBuf> {
-    let dir = server_exe.parent()?;
-    let candidate = dir.join("harbor.exe");
-    Some(candidate)
 }
 
 fn to_wide_null(text: &str) -> Vec<u16> {
@@ -244,29 +236,18 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    const GWLP_USERDATA_INDEX: i32 = -21;
-
     if msg == WM_NCCREATE {
         // SAFETY: `lparam` points to `CREATESTRUCTW` during `WM_NCCREATE`.
         let createstruct = unsafe {
             &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW)
         };
         unsafe {
-            SetWindowLongPtrW(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX(GWLP_USERDATA_INDEX),
-                createstruct.lpCreateParams as isize,
-            );
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, createstruct.lpCreateParams as isize);
         }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
 
-    let ptr = unsafe {
-        GetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX(GWLP_USERDATA_INDEX),
-        )
-    } as *mut TrayWindowState;
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayWindowState;
 
     if !ptr.is_null() {
         // SAFETY: `ptr` points to boxed `TrayWindowState` valid until `WM_DESTROY`.
@@ -419,47 +400,18 @@ fn run_tray_thread(
     notifications: Arc<Mutex<VecDeque<TrayNotification>>>,
     ready_tx: mpsc::Sender<anyhow::Result<isize>>,
 ) {
-    #[repr(C)]
-    #[allow(non_snake_case)]
-    struct WndClassExW {
-        cbSize: u32,
-        style: u32,
-        lpfnWndProc: Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>,
-        cbClsExtra: i32,
-        cbWndExtra: i32,
-        hInstance: *mut c_void,
-        hIcon: *mut c_void,
-        hCursor: *mut c_void,
-        hbrBackground: *mut c_void,
-        lpszMenuName: *const u16,
-        lpszClassName: *const u16,
-        hIconSm: *mut c_void,
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
-    }
-
     let hinstance = current_hinstance();
     let class_name = to_wide_null(&format!(
         "HarborServerTrayWindow_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
-    let wnd_class = WndClassExW {
-        cbSize: std::mem::size_of::<WndClassExW>() as u32,
-        style: 0,
+    let wnd_class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(tray_wnd_proc),
-        cbClsExtra: 0,
-        cbWndExtra: 0,
-        hInstance: hinstance.0,
-        hIcon: std::ptr::null_mut(),
-        hCursor: std::ptr::null_mut(),
-        hbrBackground: std::ptr::null_mut(),
-        lpszMenuName: std::ptr::null(),
-        lpszClassName: class_name.as_ptr(),
-        hIconSm: std::ptr::null_mut(),
+        hInstance: hinstance,
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
     };
 
     // SAFETY: `wnd_class` contains valid pointers for the duration of registration.

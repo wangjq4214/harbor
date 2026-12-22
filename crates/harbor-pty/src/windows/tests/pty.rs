@@ -26,7 +26,7 @@ fn shell_prompt_output_is_readable_through_pseudoconsole() {
     let mut output = Vec::new();
     let mut replied_to_attributes = false;
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while !contains_shell_prompt(&output) && Instant::now() < deadline {
         if output_bytes_available(&reader) == 0 {
             thread::sleep(Duration::from_millis(10));

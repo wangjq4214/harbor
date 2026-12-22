@@ -10,12 +10,11 @@ use std::time::UNIX_EPOCH;
 
 mod bundle;
 
-pub(crate) use bundle::{
-    CliAction, DiagnosticBundleInput, DiagnosticConfigNotice, DiagnosticGpuSummary,
-    export_diagnostic_bundle, parse_cli_args,
-};
 #[cfg(test)]
-pub(crate) use bundle::{CliEndpointArgs, DEFAULT_BUNDLE_TAIL_BYTES, DiagnosticServerSummary};
+pub(crate) use bundle::{DEFAULT_BUNDLE_TAIL_BYTES, DiagnosticServerSummary};
+pub(crate) use bundle::{
+    DiagnosticBundleInput, DiagnosticConfigNotice, DiagnosticGpuSummary, export_diagnostic_bundle,
+};
 #[cfg(not(test))]
 use harbor_diagnostics::DEFAULT_MAX_CRASH_FILES;
 use harbor_diagnostics::DiagnosticsProfile;

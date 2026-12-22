@@ -333,12 +333,9 @@ impl Runtime {
         let anim_active = self.animations.anchor_and_check_active(now);
         let settled_edge = self.animations.update_control_flow_state(anim_active);
         if anim_active {
-            effects.control_flow = Some(match effects.control_flow {
-                Some(existing) => existing.arbitrate(ControlFlowEffect::Poll),
-                None => ControlFlowEffect::Poll,
-            });
+            effects.control_flow = Some(ControlFlowEffect::Poll);
         } else if settled_edge {
-            effects.control_flow = Some(ControlFlowEffect::Wait);
+            effects.control_flow.get_or_insert(ControlFlowEffect::Wait);
         }
         effects.merge(self.externals.collect_focused_ime(
             &self.arena,

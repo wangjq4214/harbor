@@ -924,26 +924,27 @@ fn remote_terminal_handle_caches_evicts_and_clears_images_on_retire() {
 }
 
 #[test]
-fn ime_anchor_for_projection_tracks_cursor_without_preedit_and_clamps() {
+fn ime_anchor_position_tracks_cursor_without_preedit_and_clamps() {
+    use harbor_terminal::layout::ime_anchor_position;
     let metrics = metrics();
     let target = RenderTarget::new((12.0, 8.0), (100, 60), (800, 600));
     let viewport = RenderViewport::from_target(target, &metrics);
     let pad = harbor_config::TEXT_PADDING;
 
     assert_eq!(
-        ime_anchor_for_projection(None, (0, 0), 3, 10, &viewport),
+        ime_anchor_position(None, (0, 0), 3, 10, &viewport),
         (12.0 + pad, 8.0 + pad)
     );
     assert_eq!(
-        ime_anchor_for_projection(None, (3, 1), 3, 10, &viewport),
+        ime_anchor_position(None, (3, 1), 3, 10, &viewport),
         (12.0 + pad + 3.0 * 10.0, 8.0 + pad + 20.0)
     );
     assert_eq!(
-        ime_anchor_for_projection(Some(&Preedit::default()), (2, 1), 3, 10, &viewport),
+        ime_anchor_position(Some(&Preedit::default()), (2, 1), 3, 10, &viewport),
         (12.0 + pad + 2.0 * 10.0, 8.0 + pad + 20.0)
     );
     assert_eq!(
-        ime_anchor_for_projection(
+        ime_anchor_position(
             Some(&Preedit::new("ab", Some((2, 2)))),
             (2, 1),
             3,
@@ -953,7 +954,7 @@ fn ime_anchor_for_projection_tracks_cursor_without_preedit_and_clamps() {
         (12.0 + pad + 4.0 * 10.0, 8.0 + pad + 20.0)
     );
     assert_eq!(
-        ime_anchor_for_projection(None, (99, 99), 3, 10, &viewport),
+        ime_anchor_position(None, (99, 99), 3, 10, &viewport),
         (112.0, (8.0 + pad + 2.0 * 20.0).min(68.0))
     );
 }

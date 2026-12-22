@@ -6,48 +6,58 @@
 use anyhow::Result;
 use harbor_server::{ServerOptions, run_server};
 
-fn parse_args(args: impl Iterator<Item = String>) -> ServerOptions {
-    let mut options = ServerOptions::default();
-    if std::env::var_os("HARBOR_SERVER_NO_TRAY").is_some() {
-        options.enable_tray = false;
+fn parse_non_empty_value(flag: &str, value: Option<String>) -> Result<String, String> {
+    let value = value.ok_or_else(|| format!("{flag} requires a value"))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{flag} requires a non-empty value"));
     }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<ServerOptions, String> {
+    let mut options = ServerOptions::default();
     let mut iter = args;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--pipe" => {
-                if let Some(pipe) = iter.next() {
-                    options.pipe_override = Some(pipe);
-                }
+                options.pipe_override = Some(parse_non_empty_value("--pipe", iter.next())?);
             }
             "--instance" => {
-                if let Some(instance) = iter.next() {
-                    options.instance_override = Some(instance);
-                }
+                options.instance_override = Some(parse_non_empty_value("--instance", iter.next())?);
             }
             "--no-tray" => {
                 options.enable_tray = false;
             }
             other => {
                 if let Some(pipe) = other.strip_prefix("--pipe=") {
-                    if !pipe.is_empty() {
-                        options.pipe_override = Some(pipe.to_owned());
-                    }
-                } else if let Some(instance) = other.strip_prefix("--instance=")
-                    && !instance.is_empty()
-                {
-                    options.instance_override = Some(instance.to_owned());
+                    options.pipe_override =
+                        Some(parse_non_empty_value("--pipe", Some(pipe.to_owned()))?);
+                } else if let Some(instance) = other.strip_prefix("--instance=") {
+                    options.instance_override = Some(parse_non_empty_value(
+                        "--instance",
+                        Some(instance.to_owned()),
+                    )?);
+                } else {
+                    return Err(format!("unknown argument: {other}"));
                 }
             }
         }
     }
-    options
+    Ok(options)
 }
 
 fn main() -> Result<()> {
     let _log_guard = harbor_server::diagnostics::init_tracing();
     harbor_server::diagnostics::install_panic_hook();
 
-    let options = parse_args(std::env::args().skip(1));
+    let options = match parse_args(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("harbor-server: {error}");
+            std::process::exit(2);
+        }
+    };
     run_server(options)
 }
 
@@ -65,7 +75,7 @@ mod tests {
         ]
         .into_iter()
         .map(str::to_owned);
-        let opts = parse_args(args);
+        let opts = parse_args(args).expect("parse valid args");
         assert_eq!(opts.instance_override.as_deref(), Some("dev-debug-1"));
         assert_eq!(opts.pipe_override.as_deref(), Some("custom-pipe"));
         assert!(!opts.enable_tray);
@@ -73,8 +83,14 @@ mod tests {
         let eq_args = ["--instance=worktree-a", "--pipe", r"\\.\pipe\p"]
             .into_iter()
             .map(str::to_owned);
-        let eq_opts = parse_args(eq_args);
+        let eq_opts = parse_args(eq_args).expect("parse eq args");
         assert_eq!(eq_opts.instance_override.as_deref(), Some("worktree-a"));
         assert_eq!(eq_opts.pipe_override.as_deref(), Some(r"\\.\pipe\p"));
+
+        assert!(parse_args(["--pipe"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse_args(["--pipe="].into_iter().map(str::to_owned)).is_err());
+        assert!(parse_args(["--instance"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse_args(["--instance=  "].into_iter().map(str::to_owned)).is_err());
+        assert!(parse_args(["--unknown"].into_iter().map(str::to_owned)).is_err());
     }
 }

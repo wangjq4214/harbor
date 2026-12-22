@@ -12,7 +12,7 @@ use crate::{
     AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings, Diagnostic,
     DiagnosticLevel, FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy,
     Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, Rgba, Settings, SettingsLoad,
-    ShellSettings,
+    ShellSettings, WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
 };
@@ -241,6 +241,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
             "keybindings",
             "clipboard",
             "history",
+            "workspace",
         ],
         "",
         &mut diagnostics,
@@ -254,6 +255,11 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
     parse_clipboard(
         root.get("clipboard"),
         &mut settings.clipboard,
+        &mut diagnostics,
+    );
+    parse_workspace(
+        root.get("workspace"),
+        &mut settings.workspace,
         &mut diagnostics,
     );
     parse_appearance(
@@ -276,6 +282,27 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
     SettingsLoad {
         settings,
         diagnostics,
+    }
+}
+
+fn parse_workspace(
+    value: Option<&Value>,
+    settings: &mut WorkspaceSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("workspace must be a table; using defaults"));
+        return;
+    };
+    warn_unknown(table, &["restore_session"], "workspace", diagnostics);
+    if let Some(value) = table.get("restore_session") {
+        match value.as_bool() {
+            Some(restore_session) => settings.restore_session = restore_session,
+            None => diagnostics.push(error(
+                "workspace.restore_session must be a boolean; using default (false)",
+            )),
+        }
     }
 }
 

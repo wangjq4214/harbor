@@ -1,4 +1,4 @@
-use crate::input::event::{Key, KeyboardEvent, UiEvent};
+use crate::input::event::UiEvent;
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{BoxConstraints, Point, Rect, Size};
 use crate::text::TextMetrics;
@@ -87,21 +87,8 @@ impl AnyView for FocusScope {
         (own, positions)
     }
 
-    fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
-        match event {
-            UiEvent::Keyboard(KeyboardEvent::KeyDown {
-                key: Key::Tab,
-                modifiers,
-                ..
-            }) if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
-                if ctx.navigate_focus(!modifiers.shift) {
-                    EventHandled::Handled
-                } else {
-                    EventHandled::Ignored
-                }
-            }
-            _ => EventHandled::Ignored,
-        }
+    fn handle_event(&self, _event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
+        EventHandled::Ignored
     }
 
     fn is_modal_scope(&self) -> bool {
@@ -165,16 +152,13 @@ mod tests {
     }
 
     #[test]
-    fn focus_scope_does_not_consume_tab_when_navigation_cannot_be_queued() {
+    fn focus_scope_is_declarative_and_ignores_direct_events() {
+        use crate::input::event::{Key, KeyboardEvent};
         let scope = FocusScope::new();
         let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
-        for suppressed in [false, true] {
+        for key in [Key::Tab, Key::Enter] {
+            let event = UiEvent::Keyboard(KeyboardEvent::key_down(key, Modifiers::default()));
             let mut ctx = EventCtx::new();
-            if suppressed {
-                ctx.set_current_fiber(dummy_fiber_id());
-                ctx.suppress_focus_navigation();
-            }
             assert_eq!(
                 scope.handle_event(&event, &mut ctx, rect),
                 EventHandled::Ignored
@@ -184,58 +168,49 @@ mod tests {
     }
 
     #[test]
-    fn focus_scope_ignores_other_keys() {
-        let scope = FocusScope::new();
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Enter, Default::default()));
-        let mut ctx = EventCtx::new();
-        let result = scope.handle_event(&event, &mut ctx, rect);
-        assert_eq!(result, EventHandled::Ignored);
-    }
+    fn runtime_dispatches_tab_and_shift_tab_within_focus_scope() {
+        use crate::construction::IntoChildView as _;
+        use crate::input::event::{Key, KeyboardEvent};
+        use crate::runtime::Runtime;
+        use crate::widgets::{Column, InteractiveRegion};
 
-    #[test]
-    fn focus_scope_handles_shift_tab_for_backward_navigation() {
-        let scope = FocusScope::new();
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::key_down(
+        #[derive(Clone)]
+        struct Probe;
+
+        impl Component for Probe {
+            fn build(&self, _cx: &mut BuildCx) -> View {
+                let btn1 = InteractiveRegion::new().focusable(true);
+                let btn2 = InteractiveRegion::new().focusable(true);
+                FocusScope::new()
+                    .child(Column::new().push_child(btn1).push_child(btn2))
+                    .into_child_view()
+            }
+        }
+
+        let mut runtime = Runtime::new();
+        runtime.set_root(Probe);
+        let _ = runtime.update(std::time::Instant::now());
+
+        let tab = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
+        let shift_tab = UiEvent::Keyboard(KeyboardEvent::key_down(
             Key::Tab,
             Modifiers {
                 shift: true,
                 ..Default::default()
             },
         ));
-        let mut ctx = EventCtx::new();
-        ctx.set_current_fiber(dummy_fiber_id());
-        let result = scope.handle_event(&event, &mut ctx, rect);
-        assert_eq!(result, EventHandled::Handled);
-        // Command recorded as NavigateFocus with forward=false
-        let cmds = ctx.take_commands();
-        assert_eq!(cmds.len(), 1);
-        match &cmds[0] {
-            crate::input::event_ctx::EventCommand::NavigateFocus { forward, .. } => {
-                assert!(!forward, "Shift+Tab should navigate backward");
-            }
-            _ => panic!("expected NavigateFocus command"),
-        }
-    }
 
-    #[test]
-    fn focus_scope_tab_forward_navigation() {
-        let scope = FocusScope::new();
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(100.0, 100.0));
-        let event = UiEvent::Keyboard(KeyboardEvent::key_down(Key::Tab, Modifiers::default()));
-        let mut ctx = EventCtx::new();
-        ctx.set_current_fiber(dummy_fiber_id());
-        let result = scope.handle_event(&event, &mut ctx, rect);
-        assert_eq!(result, EventHandled::Handled);
-        let cmds = ctx.take_commands();
-        assert_eq!(cmds.len(), 1);
-        match &cmds[0] {
-            crate::input::event_ctx::EventCommand::NavigateFocus { forward, .. } => {
-                assert!(*forward, "Tab should navigate forward");
-            }
-            _ => panic!("expected NavigateFocus command"),
-        }
+        assert!(runtime.dispatch(tab.clone()).request_redraw);
+        let first = runtime.input().focused;
+        assert!(first.is_some());
+
+        assert!(runtime.dispatch(tab).request_redraw);
+        let second = runtime.input().focused;
+        assert!(second.is_some());
+        assert_ne!(second, first);
+
+        assert!(runtime.dispatch(shift_tab).request_redraw);
+        assert_eq!(runtime.input().focused, first);
     }
 
     #[test]
@@ -280,11 +255,5 @@ mod tests {
             scope.layout_children(constraints, &[], &crate::runtime::DEFAULT_TEXT_METRICS);
         assert_eq!(own, Size::new(800.0, 600.0));
         assert!(positions.is_empty());
-    }
-
-    fn dummy_fiber_id() -> crate::fiber::FiberId {
-        use crate::fiber::{Fiber, FiberArena};
-        let mut arena = FiberArena::new();
-        arena.insert(Fiber::new(None, std::any::TypeId::of::<()>(), None))
     }
 }

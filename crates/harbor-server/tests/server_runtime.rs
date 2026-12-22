@@ -1588,3 +1588,348 @@ fn server_persists_only_persistent_groups_across_restart_without_relaunching_she
     drop(rx3);
     server3.join().expect("server 3 shutdown");
 }
+
+#[test]
+fn workspace_restore_opt_out_ignores_saved_state_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "[workspace]\nrestore_session = false\n").unwrap();
+    let instance = format!("ws-optout-{}", std::process::id());
+    let ep = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&instance), None);
+    let state_path =
+        harbor_config::workspace_state_path_in_dir(temp.path(), ep.instance_key.as_deref());
+    std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &state_path,
+        r#"{
+  "version": 1,
+  "groups": [],
+  "rail_order": [{ "type": "tab", "id": 1 }, { "type": "tab", "id": 2 }],
+  "tabs": [
+    { "id": 1, "group_id": null, "focused_pane": 1, "maximized_pane": null, "tree": { "type": "leaf", "pane_id": 1 }, "panes": [{ "id": 1, "profile_id": null, "cwd": null }] },
+    { "id": 2, "group_id": null, "focused_pane": 2, "maximized_pane": null, "tree": { "type": "leaf", "pane_id": 2 }, "panes": [{ "id": 2, "profile_id": null, "cwd": null }] }
+  ],
+  "active_tab": 2
+}"#,
+    )
+    .unwrap();
+
+    let pipe = unique_pipe("ws-optout");
+    let server = spawn_server_in_process(ServerOptions {
+        instance_override: Some(instance),
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+    let (rx, mut writer, topo) = attach_with_snapshot(&pipe);
+    assert_eq!(topo.tabs.len(), 1);
+    write_message(&mut writer, &ClientMessage::QuitServer).unwrap();
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().unwrap();
+}
+
+#[test]
+fn workspace_restore_hot_reattach_vs_cold_restart_and_empty_snapshot() {
+    use harbor_ipc::protocol::SplitAxisDto;
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    let work_dir = temp.path().join("proj");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(
+        &config_path,
+        format!(
+            "[workspace]\nrestore_session = true\n\n[profiles.custom]\nname = \"Custom\"\nprogram = \"cmd.exe\"\ndirectory = {:?}\n",
+            work_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let instance = format!("ws-lifecycle-{}", std::process::id());
+    let ep = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&instance), None);
+    let state_path =
+        harbor_config::workspace_state_path_in_dir(temp.path(), ep.instance_key.as_deref());
+
+    let pipe1 = unique_pipe("ws-life-1");
+    let server1 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(instance.clone()),
+        pipe_override: Some(pipe1.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .unwrap();
+    let (rx1, mut writer1, topo1) = attach_with_snapshot(&pipe1);
+    assert_eq!(topo1.tabs.len(), 1);
+    let PaneNodeDto::Leaf {
+        session_id: initial_sid,
+        ..
+    } = topo1.tabs[0].tree
+    else {
+        panic!("expected leaf");
+    };
+
+    // Detach and hot-reattach while server stays alive: same live session ID preserved.
+    write_message(&mut writer1, &ClientMessage::Detach).unwrap();
+    writer1.close();
+    drop(writer1);
+    drop(rx1);
+    let _ = wait_for_status(&pipe1, Duration::from_secs(3), |s| !s.attached);
+
+    let (rx1b, mut writer1b, topo1b) = attach_with_snapshot(&pipe1);
+    let PaneNodeDto::Leaf {
+        session_id: reattach_sid,
+        ..
+    } = topo1b.tabs[0].tree
+    else {
+        panic!("expected leaf");
+    };
+    assert_eq!(reattach_sid, initial_sid);
+
+    // Create a persistent group, a temp group with a tab, and a split with broadcast_input enabled.
+    write_message(
+        &mut writer1b,
+        &ClientMessage::GroupAction(harbor_ipc::protocol::GroupActionDto::Create {
+            name: "SavedGroup".to_owned(),
+            default_directory: None,
+            persistent: true,
+        }),
+    )
+    .unwrap();
+    let t =
+        wait_for_topology_match(&rx1b, Duration::from_secs(5), |t| t.groups.len() == 1).unwrap();
+    let saved_gid = t.groups[0].id;
+
+    write_message(
+        &mut writer1b,
+        &ClientMessage::GroupAction(harbor_ipc::protocol::GroupActionDto::Create {
+            name: "TempGroup".to_owned(),
+            default_directory: None,
+            persistent: false,
+        }),
+    )
+    .unwrap();
+    let t =
+        wait_for_topology_match(&rx1b, Duration::from_secs(5), |t| t.groups.len() == 2).unwrap();
+    let temp_gid = t.groups[1].id;
+
+    write_message(
+        &mut writer1b,
+        &ClientMessage::LaunchProfile {
+            profile_id: "custom".to_owned(),
+            in_new_tab: true,
+            source_session: None,
+            target_group: Some(temp_gid),
+        },
+    )
+    .unwrap();
+    let _ = wait_for_topology_match(&rx1b, Duration::from_secs(5), |t| t.tabs.len() == 2).unwrap();
+
+    write_message(
+        &mut writer1b,
+        &ClientMessage::PaneAction(PaneActionDto::SplitHorizontal),
+    )
+    .unwrap();
+    let _ = wait_for_topology_match(&rx1b, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .any(|tab| matches!(tab.tree, PaneNodeDto::Split { .. }))
+    })
+    .unwrap();
+    write_message(
+        &mut writer1b,
+        &ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
+            path: Vec::new(),
+            ratio: 0.35,
+        }),
+    )
+    .unwrap();
+    write_message(
+        &mut writer1b,
+        &ClientMessage::PaneAction(PaneActionDto::ToggleBroadcastInput),
+    )
+    .unwrap();
+    let t_before = wait_for_topology_match(&rx1b, Duration::from_secs(5), |t| {
+        t.tabs.iter().any(|tab| {
+            tab.broadcast_input
+                && matches!(
+                    tab.tree,
+                    PaneNodeDto::Split {
+                        axis: SplitAxisDto::Horizontal,
+                        ratio,
+                        ..
+                    } if (ratio - 0.35).abs() < 1e-3
+                )
+        })
+    })
+    .unwrap();
+    let expected_active = t_before.active_tab;
+
+    write_message(&mut writer1b, &ClientMessage::QuitServer).unwrap();
+    writer1b.close();
+    drop(writer1b);
+    drop(rx1b);
+    server1.join().unwrap();
+    assert!(state_path.is_file());
+
+    // Cold-start server2: restores groups without duplicating SavedGroup, temp group with tab,
+    // split tree + ratio, active tab, and resets broadcast_input = false.
+    let pipe2 = unique_pipe("ws-life-2");
+    let server2 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(instance.clone()),
+        pipe_override: Some(pipe2.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .unwrap();
+    let (rx2, mut writer2, topo2) = attach_with_snapshot(&pipe2);
+    assert_eq!(topo2.groups.len(), 2);
+    assert_eq!(topo2.groups.iter().filter(|g| g.id == saved_gid).count(), 1);
+    assert!(
+        topo2
+            .groups
+            .iter()
+            .any(|g| g.id == temp_gid && !g.persistent)
+    );
+    assert_eq!(topo2.tabs.len(), 2);
+    assert_eq!(topo2.active_tab, expected_active);
+    let restored_split = topo2
+        .tabs
+        .iter()
+        .find(|t| t.group_id == Some(temp_gid))
+        .unwrap();
+    assert!(!restored_split.broadcast_input);
+    assert!(matches!(
+        restored_split.tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio,
+            ..
+        } if (ratio - 0.35).abs() < 1e-3
+    ));
+
+    // Close every tab -> empty snapshot written -> next cold start opens a single fresh default tab.
+    let tab_ids: Vec<_> = topo2.tabs.iter().map(|t| t.id).collect();
+    for tid in tab_ids {
+        write_message(
+            &mut writer2,
+            &ClientMessage::TabAction(TabActionDto::Close(tid)),
+        )
+        .unwrap();
+    }
+    let _ = wait_for_status(&pipe2, Duration::from_secs(5), |s| s.tab_count == 0);
+    drop(writer2);
+    drop(rx2);
+    server2.join().unwrap();
+
+    let pipe3 = unique_pipe("ws-life-3");
+    let server3 = spawn_server_in_process(ServerOptions {
+        instance_override: Some(instance),
+        pipe_override: Some(pipe3.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+    let (rx3, mut writer3, topo3) = attach_with_snapshot(&pipe3);
+    assert_eq!(topo3.tabs.len(), 1);
+    write_message(&mut writer3, &ClientMessage::QuitServer).unwrap();
+    writer3.close();
+    drop(writer3);
+    drop(rx3);
+    server3.join().unwrap();
+}
+
+#[test]
+fn workspace_restore_missing_profile_emits_notice_and_isolates_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "[workspace]\nrestore_session = true\n").unwrap();
+
+    let inst_a = format!("ws-iso-a-{}", std::process::id());
+    let inst_b = format!("ws-iso-b-{}", std::process::id());
+    let ep_a = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&inst_a), None);
+    let ep_b = harbor_ipc::endpoint::resolve_pipe_name_with_overrides(Some(&inst_b), None);
+    let state_a =
+        harbor_config::workspace_state_path_in_dir(temp.path(), ep_a.instance_key.as_deref());
+    let state_b =
+        harbor_config::workspace_state_path_in_dir(temp.path(), ep_b.instance_key.as_deref());
+    assert_ne!(state_a, state_b);
+
+    std::fs::create_dir_all(state_a.parent().unwrap()).unwrap();
+    std::fs::write(
+        &state_a,
+        r#"{
+  "version": 1,
+  "groups": [],
+  "rail_order": [{ "type": "tab", "id": 1 }],
+  "tabs": [{
+    "id": 1,
+    "group_id": null,
+    "focused_pane": 1,
+    "maximized_pane": null,
+    "tree": { "type": "leaf", "pane_id": 1 },
+    "panes": [{
+      "id": 1,
+      "profile_id": "missing-prof",
+      "cwd": "Z:\\definitely-does-not-exist-harbor",
+      "resume": { "protocol": 7577 }
+    }]
+  }],
+  "active_tab": 1
+}"#,
+    )
+    .unwrap();
+
+    let pipe_a = unique_pipe("ws-iso-a");
+    let server_a = spawn_server_in_process(ServerOptions {
+        instance_override: Some(inst_a),
+        pipe_override: Some(pipe_a.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path.clone()),
+    })
+    .unwrap();
+    let (rx_a, mut writer_a, topo_a) = attach_with_snapshot(&pipe_a);
+    assert_eq!(topo_a.tabs.len(), 1);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_notice = false;
+    while Instant::now() < deadline {
+        match rx_a.recv_timeout(Duration::from_millis(200)) {
+            Ok(ServerMessage::HostEffect(HostEffectDto::Notice {
+                is_error: false,
+                message,
+            })) if message.contains("missing-prof") => {
+                saw_notice = true;
+                break;
+            }
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
+    }
+    assert!(saw_notice, "expected non-blocking missing-profile notice");
+
+    write_message(&mut writer_a, &ClientMessage::QuitServer).unwrap();
+    writer_a.close();
+    drop(writer_a);
+    drop(rx_a);
+    server_a.join().unwrap();
+
+    // Instance B is completely unaffected by Instance A's state file.
+    assert!(!state_b.exists());
+    let pipe_b = unique_pipe("ws-iso-b");
+    let server_b = spawn_server_in_process(ServerOptions {
+        instance_override: Some(inst_b),
+        pipe_override: Some(pipe_b.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+    let (rx_b, mut writer_b, topo_b) = attach_with_snapshot(&pipe_b);
+    assert_eq!(topo_b.tabs.len(), 1);
+    write_message(&mut writer_b, &ClientMessage::QuitServer).unwrap();
+    writer_b.close();
+    drop(writer_b);
+    drop(rx_b);
+    server_b.join().unwrap();
+    assert!(state_b.is_file());
+}

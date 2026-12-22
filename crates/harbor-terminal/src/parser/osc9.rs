@@ -60,17 +60,7 @@ fn parse_working_directory(rest: &[u8]) -> Option<super::osc7::Action> {
         return None;
     }
 
-    let bytes = raw.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
-    {
-        let mut path = String::with_capacity(raw.len() + 1);
-        path.push('/');
-        for ch in raw.chars() {
-            path.push(if ch == '\\' { '/' } else { ch });
-        }
+    if let Some(path) = harbor_pty::normalize_windows_drive_path(raw) {
         return Some(super::osc7::Action::Change(WorkingDirectoryMetadata {
             host: None,
             path,

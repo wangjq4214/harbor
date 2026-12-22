@@ -21,6 +21,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal: term,
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -581,6 +582,7 @@ fn add_headless_tab(
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal: Terminal::new_headless(8, 20),
             title: format!("tab-{}", tab_id.0),
             shell_fallback: "pwsh".to_owned(),
@@ -1379,6 +1381,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
             sid,
             ServerSession {
                 id: sid,
+                profile_id: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: format!("pane-{}", pane_id.0),
                 shell_fallback: "pwsh".to_owned(),
@@ -1707,6 +1710,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal,
             title: format!("s-{}", sid.0),
             shell_fallback: "pwsh".to_owned(),
@@ -1937,6 +1941,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             sid,
             ServerSession {
                 id: sid,
+                profile_id: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
@@ -2156,6 +2161,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         s3,
         ServerSession {
             id: s3,
+            profile_id: None,
             terminal: Terminal::new_headless(8, 20),
             title: "s3".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2246,6 +2252,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         s1b,
         ServerSession {
             id: s1b,
+            profile_id: None,
             terminal: Terminal::new_headless(4, 24),
             title: "s1b".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2608,4 +2615,445 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     );
     ws.retire_all();
     assert!(ws.pending_quick_save.is_none());
+}
+
+fn test_workspace_for_persistence(
+    restore_session: bool,
+) -> (tempfile::TempDir, ServerWorkspace, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let state_path = harbor_config::workspace_state_path_in_dir(dir.path(), None);
+    let mut settings = harbor_config::Settings::default();
+    settings.workspace.restore_session = restore_session;
+    settings.shell.environment.insert(
+        "HARBOR_SECRET_ENV".to_owned(),
+        "super-secret-value".to_owned(),
+    );
+    let ws = ServerWorkspace::new_with_instance_key(
+        Some(config_path),
+        harbor_config::SettingsLoad {
+            settings,
+            diagnostics: Vec::new(),
+        },
+        None,
+    );
+    (dir, ws, state_path)
+}
+
+#[test]
+fn workspace_persistence_opt_out_never_writes_state_file() {
+    let (_dir, mut ws, state_path) = test_workspace_for_persistence(false);
+    let (_tab1, _s1) = add_headless_tab(&mut ws, None);
+    ws.mark_workspace_state_dirty(Instant::now());
+    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.workspace_state_deadline.is_none());
+
+    ws.poll_workspace_state_save(Instant::now() + WORKSPACE_SAVE_DEBOUNCE * 2);
+    ws.flush_workspace_state_if_enabled();
+    assert!(!state_path.exists());
+}
+
+#[test]
+fn workspace_capture_records_profile_id_and_validated_local_cwd_only() {
+    let (dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let local_dir = dir.path().join("proj");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, s2) = add_headless_tab(&mut ws, None);
+    ws.active_tab = Some(tab2);
+    ws.tabs
+        .iter_mut()
+        .find(|t| t.id == tab1)
+        .unwrap()
+        .broadcast_input = true;
+    ws.sessions.get_mut(&s1).unwrap().profile_id = harbor_config::ProfileId::new("dev-pwsh");
+    let osc99_local = format!("\x1b]9;9;{}\x07", local_dir.display());
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(osc99_local.as_bytes());
+    let _ = ws.drain_session_output(s1, false, false, Instant::now());
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]7;file://remote-host.example/srv/secret-path\x07");
+    let _ = ws.drain_session_output(s2, false, false, Instant::now());
+
+    ws.flush_workspace_state_if_enabled();
+    let raw = std::fs::read_to_string(&state_path).unwrap();
+    assert!(!raw.contains("HARBOR_SECRET_ENV"));
+    assert!(!raw.contains("super-secret-value"));
+    assert!(!raw.contains("broadcast_input"));
+    assert!(!raw.contains("remote-host.example"));
+    assert!(!raw.contains("/srv/secret-path"));
+
+    let loaded = crate::workspace_state::load_persisted_workspace(&state_path).unwrap();
+    assert_eq!(loaded.tabs.len(), 2);
+    assert_eq!(loaded.active_tab, Some(tab2));
+    assert_eq!(
+        loaded.tabs[0].panes[0].profile_id.as_deref(),
+        Some("dev-pwsh")
+    );
+    assert!(loaded.tabs[0].panes[0].cwd.is_some());
+    assert_eq!(loaded.tabs[1].panes[0].profile_id, None);
+    assert_eq!(loaded.tabs[1].panes[0].cwd, None);
+}
+
+#[test]
+fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
+    let (dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let (_tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, _s2) = add_headless_tab(&mut ws, None);
+    let t0 = Instant::now();
+
+    assert!(ws.activate_tab(tab2));
+    ws.workspace_state_deadline = Some(t0 + WORKSPACE_SAVE_DEBOUNCE);
+    assert!(ws.workspace_state_deadline.is_some());
+    assert!(!state_path.exists());
+
+    // Deadline is exposed to the event loop and does not write early.
+    assert_eq!(ws.earliest_deadline(), Some(t0 + WORKSPACE_SAVE_DEBOUNCE));
+    ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE - Duration::from_millis(1));
+    assert!(!state_path.exists());
+
+    // Firing at the deadline persists once and clears dirty state.
+    ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE);
+    assert!(state_path.exists());
+    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.workspace_state_deadline.is_none());
+
+    // Plain PTY output without a CWD change does not mark dirty.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"hello world\r\n");
+    let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(2));
+    assert!(ws.workspace_state_deadline.is_none());
+
+    // Validated local CWD change via OSC 9;9 marks dirty.
+    let local_dir = dir.path().join("cwd-hit");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let osc99 = format!("\x1b]9;9;{}\x07", local_dir.display());
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(osc99.as_bytes());
+    let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(3));
+    assert!(ws.workspace_state_deadline.is_some());
+}
+
+#[test]
+fn workspace_persistence_flushes_empty_snapshot_on_last_tab_close_and_survives_bad_path() {
+    let (_dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let (tab1, _s1) = add_headless_tab(&mut ws, None);
+    ws.active_tab = Some(tab1);
+    ws.flush_workspace_state_if_enabled();
+    assert_eq!(
+        crate::workspace_state::load_persisted_workspace(&state_path)
+            .unwrap()
+            .tabs
+            .len(),
+        1
+    );
+
+    // Closing the last tab immediately persists an empty snapshot.
+    assert!(ws.close_tab(tab1));
+    let empty = crate::workspace_state::load_persisted_workspace(&state_path).unwrap();
+    assert!(empty.tabs.is_empty());
+    assert!(empty.active_tab.is_none());
+
+    // Pointing workspace_state_path at an existing directory logs a warning without panicking.
+    let bad_dir = tempfile::tempdir().unwrap();
+    ws.workspace_state_path = Some(bad_dir.path().to_path_buf());
+    ws.flush_workspace_state_if_enabled();
+}
+
+#[test]
+fn workspace_restore_cwd_fallback_chain_and_profile_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved_dir = dir.path().join("saved");
+    let group_dir = dir.path().join("group");
+    let shell_dir = dir.path().join("shell");
+    let profile_dir = dir.path().join("profile");
+    for p in [&saved_dir, &group_dir, &shell_dir, &profile_dir] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let missing_dir = dir.path().join("deleted");
+
+    let mut settings = harbor_config::Settings::default();
+    settings.workspace.restore_session = true;
+    settings.shell.directory = Some(shell_dir.clone());
+    let profile = harbor_config::SessionProfile {
+        name: "Dev".to_owned(),
+        launch: harbor_config::ShellSettings {
+            program: Some("cmd.exe".to_owned()),
+            directory: Some(profile_dir.clone()),
+            ..harbor_config::ShellSettings::default()
+        },
+        project: None,
+    };
+    settings
+        .profiles
+        .insert(harbor_config::ProfileId::new("dev").unwrap(), profile);
+
+    let mut ws = ServerWorkspace::new_with_instance_key(
+        Some(dir.path().join("config.toml")),
+        harbor_config::SettingsLoad {
+            settings,
+            diagnostics: Vec::new(),
+        },
+        None,
+    );
+
+    // 1. Valid saved local CWD wins over group/shell/profile dirs.
+    let (cmd, pid) =
+        ws.resolve_restored_pane_command(Some("dev"), saved_dir.to_str(), group_dir.to_str());
+    assert_eq!(pid.as_ref().map(|p| p.as_str()), Some("dev"));
+    assert_eq!(cmd.program.as_deref(), Some("cmd.exe"));
+    assert_eq!(
+        cmd.directory.as_deref(),
+        Some(
+            harbor_pty::inspect_local_directory(saved_dir.clone())
+                .unwrap()
+                .path()
+        )
+    );
+
+    // 2. Missing saved CWD falls back to group.default_directory.
+    let (cmd, pid) =
+        ws.resolve_restored_pane_command(None, missing_dir.to_str(), group_dir.to_str());
+    assert!(pid.is_none());
+    assert_eq!(cmd.directory.as_deref(), Some(group_dir.as_path()));
+
+    // 3. Missing saved CWD and missing group dir fall back to [shell].directory.
+    let (cmd, _) =
+        ws.resolve_restored_pane_command(None, missing_dir.to_str(), missing_dir.to_str());
+    assert_eq!(cmd.directory.as_deref(), Some(shell_dir.as_path()));
+
+    // 4. Missing saved CWD, missing group dir, and missing shell dir fall back to default (~).
+    ws.settings.shell.directory = Some(missing_dir.clone());
+    let (cmd, _) =
+        ws.resolve_restored_pane_command(None, missing_dir.to_str(), missing_dir.to_str());
+    assert_eq!(
+        cmd.directory,
+        harbor_config::default_launch_directory().ok()
+    );
+
+    // 5. Missing profile_id falls back to default shell and queues a non-blocking notice.
+    let (cmd, pid) =
+        ws.resolve_restored_pane_command(Some("removed-profile"), saved_dir.to_str(), None);
+    assert!(pid.is_none());
+    assert_eq!(cmd.program, ws.settings.shell.program);
+    let notices = ws.take_pending_startup_notices();
+    assert_eq!(notices.len(), 1);
+    assert!(matches!(
+        &notices[0],
+        HostEffectDto::Notice {
+            is_error: false,
+            message,
+        } if message.contains("removed-profile")
+    ));
+}
+
+#[test]
+fn workspace_restore_opt_out_and_malformed_state_leave_workspace_empty() {
+    let (_dir, mut ws_off, state_path) = test_workspace_for_persistence(false);
+    let snapshot = crate::workspace_state::PersistedWorkspace {
+        groups: Vec::new(),
+        rail_order: vec![RailItemDto::Tab(TabIdDto(3))],
+        tabs: vec![crate::workspace_state::PersistedTab {
+            id: TabIdDto(3),
+            group_id: None,
+            focused_pane: PaneIdDto(7),
+            maximized_pane: None,
+            tree: crate::workspace_state::PersistedPaneNode::Leaf {
+                pane_id: PaneIdDto(7),
+            },
+            panes: vec![crate::workspace_state::PersistedPane {
+                id: PaneIdDto(7),
+                profile_id: None,
+                cwd: None,
+                resume: None,
+            }],
+        }],
+        active_tab: Some(TabIdDto(3)),
+    };
+    crate::workspace_state::save_persisted_workspace(&state_path, &snapshot).unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    ws_off.restore_workspace_if_enabled(&tx);
+    assert!(ws_off.is_empty());
+
+    let (_dir2, mut ws_on, bad_path) = test_workspace_for_persistence(true);
+    std::fs::write(&bad_path, "{corrupt json").unwrap();
+    ws_on.restore_workspace_if_enabled(&tx);
+    assert!(ws_on.is_empty());
+    assert!(ws_on.cold_restore_attempted);
+}
+
+#[test]
+fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores_resume() {
+    use crate::workspace_state::{
+        PersistedPane, PersistedPaneNode, PersistedTab, PersistedWorkspace,
+        PersistedWorkspaceGroup, ReservedJson,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let group_state_path = harbor_config::tab_groups_path_in_dir(dir.path(), None);
+    let state_path = harbor_config::workspace_state_path_in_dir(dir.path(), None);
+
+    // Seed tab-groups.json with persistent group 5.
+    crate::group_state::save_persisted_groups(
+        &group_state_path,
+        &[crate::group_state::PersistedTabGroup {
+            id: GroupIdDto(5),
+            name: "Authoritative".to_owned(),
+            default_directory: None,
+            collapsed: true,
+        }],
+    )
+    .unwrap();
+
+    // Seed workspace-state.json with duplicate persistent group 5, temp group 8 (with tab 12),
+    // ungrouped tab 9 with split ratio 0.3, focused pane 22, maximized pane 21, reserved resume,
+    // and missing profile.
+    let snapshot = PersistedWorkspace {
+        groups: vec![
+            PersistedWorkspaceGroup {
+                id: GroupIdDto(5),
+                name: "StaleCopy".to_owned(),
+                default_directory: None,
+                collapsed: false,
+                persistent: true,
+            },
+            PersistedWorkspaceGroup {
+                id: GroupIdDto(8),
+                name: "TempWithTab".to_owned(),
+                default_directory: None,
+                collapsed: false,
+                persistent: false,
+            },
+        ],
+        rail_order: vec![
+            RailItemDto::Tab(TabIdDto(9)),
+            RailItemDto::Group(GroupIdDto(8)),
+            RailItemDto::Group(GroupIdDto(5)),
+        ],
+        tabs: vec![
+            PersistedTab {
+                id: TabIdDto(9),
+                group_id: None,
+                focused_pane: PaneIdDto(22),
+                maximized_pane: Some(PaneIdDto(21)),
+                tree: PersistedPaneNode::Split {
+                    axis: SplitAxisDto::Horizontal,
+                    ratio: 0.3,
+                    first: Box::new(PersistedPaneNode::Leaf {
+                        pane_id: PaneIdDto(21),
+                    }),
+                    second: Box::new(PersistedPaneNode::Leaf {
+                        pane_id: PaneIdDto(22),
+                    }),
+                },
+                panes: vec![
+                    PersistedPane {
+                        id: PaneIdDto(21),
+                        profile_id: Some("gone".to_owned()),
+                        cwd: None,
+                        resume: Some(ReservedJson::Object(vec![(
+                            "protocol".to_owned(),
+                            ReservedJson::Number("7577".to_owned()),
+                        )])),
+                    },
+                    PersistedPane {
+                        id: PaneIdDto(22),
+                        profile_id: None,
+                        cwd: None,
+                        resume: None,
+                    },
+                ],
+            },
+            PersistedTab {
+                id: TabIdDto(12),
+                group_id: Some(GroupIdDto(8)),
+                focused_pane: PaneIdDto(30),
+                maximized_pane: None,
+                tree: PersistedPaneNode::Leaf {
+                    pane_id: PaneIdDto(30),
+                },
+                panes: vec![PersistedPane {
+                    id: PaneIdDto(30),
+                    profile_id: None,
+                    cwd: None,
+                    resume: None,
+                }],
+            },
+        ],
+        active_tab: Some(TabIdDto(9)),
+    };
+    crate::workspace_state::save_persisted_workspace(&state_path, &snapshot).unwrap();
+
+    let mut settings = harbor_config::Settings::default();
+    settings.workspace.restore_session = true;
+    let mut ws = ServerWorkspace::new_with_instance_key(
+        Some(config_path),
+        harbor_config::SettingsLoad {
+            settings,
+            diagnostics: Vec::new(),
+        },
+        None,
+    );
+    let (tx, _rx) = std::sync::mpsc::channel();
+    ws.restore_workspace_if_enabled(&tx);
+
+    // Group 5 appears exactly once with authoritative tab-groups.json metadata; group 8 restored.
+    assert_eq!(ws.groups.len(), 2);
+    let g5 = ws.groups.iter().find(|g| g.id == GroupIdDto(5)).unwrap();
+    assert_eq!(g5.name, "Authoritative");
+    assert!(g5.persistent);
+    assert!(g5.collapsed);
+    let g8 = ws.groups.iter().find(|g| g.id == GroupIdDto(8)).unwrap();
+    assert_eq!(g8.name, "TempWithTab");
+    assert!(!g8.persistent);
+
+    assert_eq!(
+        ws.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(9)),
+            RailItemDto::Group(GroupIdDto(8)),
+            RailItemDto::Group(GroupIdDto(5)),
+        ]
+    );
+    assert_eq!(ws.active_tab, Some(TabIdDto(9)));
+    let tab9 = ws.tabs.iter().find(|t| t.id == TabIdDto(9)).unwrap();
+    assert_eq!(tab9.focused_pane, PaneIdDto(22));
+    assert_eq!(tab9.maximized_pane, Some(PaneIdDto(21)));
+    assert!(!tab9.broadcast_input);
+    assert!(matches!(
+        &tab9.tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio,
+            ..
+        } if (*ratio - 0.3).abs() < 1e-4
+    ));
+
+    // ID counters advance strictly past restored IDs.
+    assert!(ws.next_group_id > 8);
+    assert!(ws.next_tab_id > 12);
+    assert!(ws.next_pane_id > 30);
+
+    // Missing profile emitted a non-blocking notice.
+    let notices = ws.take_pending_startup_notices();
+    assert_eq!(notices.len(), 1);
+    assert!(matches!(
+        &notices[0],
+        HostEffectDto::Notice { is_error: false, message } if message.contains("gone")
+    ));
+
+    // Cleanly retire spawned PTY sessions.
+    ws.retire_all();
 }

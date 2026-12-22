@@ -1,6 +1,6 @@
 //! Main `harbor-server` event loop, Named Pipe listener, and single-client session coordinator.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use harbor_ipc::PROTOCOL_VERSION;
 use harbor_ipc::codec::{read_message, write_message};
-use harbor_ipc::endpoint::{
-    INSTANCE_ENV_VAR, PIPE_ENV_VAR, PipeEndpoint, resolve_pipe_name_with_overrides,
-};
+use harbor_ipc::endpoint::{PipeEndpoint, resolve_pipe_name_with_overrides};
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, HostEffectDto, ServerMessage,
     ServerStatusDto, SessionIdDto,
@@ -22,6 +20,9 @@ use harbor_ipc::transport::{
 
 use crate::config_watch::ServerConfigWatch;
 use crate::workspace::ServerWorkspace;
+
+/// Environment variable disabling the system tray icon in headless server runs.
+pub const NO_TRAY_ENV_VAR: &str = "HARBOR_SERVER_NO_TRAY";
 
 /// Configuration options for starting `harbor-server`.
 #[derive(Clone, Debug)]
@@ -380,6 +381,10 @@ impl ServerState {
                     self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
                         title,
                     )));
+                    let notices = self.workspace.take_pending_startup_notices();
+                    if !notices.is_empty() {
+                        self.send_effects(notices);
+                    }
                 } else {
                     client.close();
                 }
@@ -712,6 +717,8 @@ impl ServerState {
 
     fn begin_shutdown(&mut self) {
         self.quitting.store(true, Ordering::Release);
+        // Flush workspace layout synchronously BEFORE retire_all() clears tabs/sessions.
+        self.workspace.flush_workspace_state_if_enabled();
         if let Some(mut client) = self.attached.take() {
             let _ = client.send(&ServerMessage::ServerQuitting);
             client.close();
@@ -732,11 +739,12 @@ fn run_server_loop(
         None => harbor_config::load_with_path(),
     };
 
-    let workspace = ServerWorkspace::new_with_instance_key(
+    let mut workspace = ServerWorkspace::new_with_instance_key(
         config_path.clone(),
         loaded,
         endpoint.instance_key.as_deref(),
     );
+    workspace.restore_workspace_if_enabled(&control_tx);
 
     let config_tx = control_tx.clone();
     let _config_watch = ServerConfigWatch::start(config_path, move || {
@@ -745,8 +753,7 @@ fn run_server_loop(
     .ok();
 
     #[cfg(windows)]
-    let tray_handle = if options.enable_tray && std::env::var_os("HARBOR_SERVER_NO_TRAY").is_none()
-    {
+    let tray_handle = if options.enable_tray && std::env::var_os(NO_TRAY_ENV_VAR).is_none() {
         match crate::tray::TrayHandle::start(control_tx.clone(), endpoint.tray_tooltip()) {
             Ok(handle) => Some(handle),
             Err(err) => {
@@ -855,6 +862,7 @@ fn run_server_loop(
                 break;
             }
         }
+        state.workspace.poll_workspace_state_save(now);
         if state.workspace.has_pending_search() {
             let search_msgs = state.workspace.advance_search();
             if state.has_writable_client() {
@@ -910,16 +918,11 @@ fn run_server_loop(
     Ok(())
 }
 
+/// Resolves the sibling `harbor.exe` binary path next to `server_exe`.
 #[cfg(any(windows, test))]
-fn configure_sibling_frontend_command(cmd: &mut std::process::Command, endpoint: &PipeEndpoint) {
-    if endpoint.pipe_overridden {
-        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
-        cmd.args(["--pipe", &endpoint.pipe_name]);
-    }
-    if let Some(instance) = &endpoint.instance_name {
-        cmd.env(INSTANCE_ENV_VAR, instance);
-        cmd.args(["--instance", instance]);
-    }
+pub fn resolve_sibling_frontend_exe(server_exe: &Path) -> Option<PathBuf> {
+    let dir = server_exe.parent()?;
+    Some(dir.join("harbor.exe"))
 }
 
 fn spawn_sibling_frontend(endpoint: &PipeEndpoint) {
@@ -928,7 +931,7 @@ fn spawn_sibling_frontend(endpoint: &PipeEndpoint) {
         let Ok(current_exe) = std::env::current_exe() else {
             return;
         };
-        let Some(frontend) = crate::tray::resolve_sibling_frontend_exe(&current_exe) else {
+        let Some(frontend) = resolve_sibling_frontend_exe(&current_exe) else {
             return;
         };
         if !frontend.is_file() {
@@ -936,7 +939,7 @@ fn spawn_sibling_frontend(endpoint: &PipeEndpoint) {
             return;
         }
         let mut cmd = std::process::Command::new(&frontend);
-        configure_sibling_frontend_command(&mut cmd, endpoint);
+        endpoint.apply_to_command(&mut cmd);
         if let Err(err) = cmd.spawn() {
             tracing::warn!(%err, path = %frontend.display(), "failed to spawn sibling harbor.exe");
         }
@@ -951,46 +954,12 @@ mod tests {
     use harbor_ipc::endpoint::InstallMode;
 
     #[test]
-    fn configure_sibling_frontend_command_propagates_instance_and_pipe() {
-        let mut cmd = std::process::Command::new("harbor.exe");
-        let ep = PipeEndpoint {
-            pipe_name: r"\\.\pipe\custom-pipe".to_owned(),
-            mode: InstallMode::NamedInstance,
-            instance_key: Some("named-123".to_owned()),
-            instance_name: Some("dev-debug-abc".to_owned()),
-            pipe_overridden: true,
-        };
-        configure_sibling_frontend_command(&mut cmd, &ep);
-        let args: Vec<_> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+    fn sibling_frontend_resolves_beside_server_exe() {
+        let server = Path::new(r"C:\Apps\Harbor\harbor-server.exe");
         assert_eq!(
-            args,
-            vec![
-                "--pipe",
-                r"\\.\pipe\custom-pipe",
-                "--instance",
-                "dev-debug-abc"
-            ]
+            resolve_sibling_frontend_exe(server).as_deref(),
+            Some(Path::new(r"C:\Apps\Harbor\harbor.exe"))
         );
-        let envs: Vec<_> = cmd
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|val| val.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert!(envs.contains(&(
-            PIPE_ENV_VAR.to_owned(),
-            Some(r"\\.\pipe\custom-pipe".to_owned())
-        )));
-        assert!(envs.contains(&(
-            INSTANCE_ENV_VAR.to_owned(),
-            Some("dev-debug-abc".to_owned())
-        )));
     }
 
     #[test]

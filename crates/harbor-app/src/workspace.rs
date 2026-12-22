@@ -524,6 +524,10 @@ impl WorkspaceUiController {
             .is_open::<GroupContextMenuState>()
     }
 
+    pub fn should_hold_rail_overlay_open(&self) -> bool {
+        self.tabs.drag().is_dragging() || self.is_group_context_menu_open()
+    }
+
     /// Advances the `150ms` hover dwell timer for compact flyouts and hidden popovers.
     pub fn advance_rail_hover(
         &self,
@@ -531,24 +535,21 @@ impl WorkspaceUiController {
     ) -> (bool, Option<std::time::Instant>) {
         let presentation = self.tabs.state().read().presentation;
         if presentation == crate::tab_view::RailPresentation::Expanded {
-            let vis = self.tabs.hover().dismiss_immediately();
-            let idle = self.tabs.hover().clear_idle();
-            return (vis || idle, None);
+            return (self.tabs.hover().dismiss_and_clear_idle(), None);
         }
-        let (exclusive_popup_open, group_menu_open) = {
+        let exclusive_popup_open = {
             let state = self.store.state().read();
             let active = state.popups.active_ref();
-            let group_menu = matches!(
-                active,
-                Some(crate::popups::ActivePopupRef::GroupContextMenu(_))
-            );
-            let exclusive = active.is_some() && !group_menu;
-            (exclusive, group_menu)
+            active.is_some()
+                && !matches!(
+                    active,
+                    Some(crate::popups::ActivePopupRef::GroupContextMenu(_))
+                )
         };
         if exclusive_popup_open {
             return (self.tabs.hover().dismiss_immediately(), None);
         }
-        let hold_open = self.tabs.drag().is_dragging() || group_menu_open;
+        let hold_open = self.should_hold_rail_overlay_open();
         self.tabs.hover().advance_with_idle(
             now,
             hold_open,
@@ -817,5 +818,39 @@ mod tests {
                 window_active: true,
             }
         );
+    }
+
+    #[test]
+    fn advance_rail_hover_reports_idle_clear_when_expanding_from_hidden_ghost() {
+        let controller = WorkspaceUiController::new(vec![], None, 1200.0);
+        controller.tabs().update_presentation(1200.0);
+        assert!(controller.tabs().toggle_hidden());
+        let t0 = std::time::Instant::now();
+        controller.advance_rail_hover(t0);
+        let (changed, _) =
+            controller.advance_rail_hover(t0 + crate::rail_hover::HIDDEN_BUTTON_IDLE_DELAY);
+        assert!(changed);
+        assert!(controller.tabs().hover().is_idle());
+        assert!(!controller.tabs().hover().is_visible());
+
+        // Switching directly to Expanded already clears idle state in apply_presentation.
+        assert!(controller.tabs().toggle_hidden());
+        assert_eq!(
+            controller.tabs().state().read().presentation,
+            crate::tab_view::RailPresentation::Expanded
+        );
+        assert!(!controller.tabs().hover().is_idle());
+        assert_eq!(controller.advance_rail_hover(t0), (false, None));
+
+        // If idle becomes set while Expanded, advance_rail_hover reports clearing it.
+        controller.tabs().hover().advance_with_idle(t0, false, true);
+        controller.tabs().hover().advance_with_idle(
+            t0 + crate::rail_hover::HIDDEN_BUTTON_IDLE_DELAY,
+            false,
+            true,
+        );
+        assert!(controller.tabs().hover().is_idle());
+        assert_eq!(controller.advance_rail_hover(t0), (true, None));
+        assert!(!controller.tabs().hover().is_idle());
     }
 }

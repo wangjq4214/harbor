@@ -24,7 +24,8 @@ pub enum InstallMode {
 pub struct PipeEndpoint {
     pub pipe_name: String,
     pub mode: InstallMode,
-    /// Filesystem-safe key isolating persisted `tab-groups.json` for non-portable dev/named/raw-pipe runs.
+    /// Filesystem-safe key isolating persisted `tab-groups.json`, `window-state.json`,
+    /// and `workspace-state.json` for dev/named/raw-pipe runs.
     pub instance_key: Option<String>,
     /// Trimmed explicit instance name from `--instance` or `HARBOR_INSTANCE`.
     pub instance_name: Option<String>,
@@ -36,6 +37,18 @@ impl PipeEndpoint {
     /// Returns whether this endpoint represents Portable Distribution Mode (`harbor.portable`).
     pub fn is_portable(&self) -> bool {
         self.mode == InstallMode::Portable
+    }
+
+    /// Propagates explicit `--pipe` and `--instance` overrides (env + CLI args) to a sibling process command.
+    pub fn apply_to_command(&self, cmd: &mut std::process::Command) {
+        if self.pipe_overridden {
+            cmd.env(PIPE_ENV_VAR, &self.pipe_name);
+            cmd.args(["--pipe", &self.pipe_name]);
+        }
+        if let Some(instance) = &self.instance_name {
+            cmd.env(INSTANCE_ENV_VAR, instance);
+            cmd.args(["--instance", instance]);
+        }
     }
 
     /// Returns the system tray tooltip distinguishing Installed, Portable, Dev, and named instances.
@@ -56,11 +69,6 @@ impl PipeEndpoint {
             }
         }
     }
-}
-
-/// Resolves the Named Pipe endpoint for the current process, honoring `HARBOR_INSTANCE` and `HARBOR_IPC_PIPE`.
-pub fn resolve_pipe_name() -> PipeEndpoint {
-    resolve_pipe_name_with_overrides(None, None)
 }
 
 /// Resolves the Named Pipe endpoint for the current process, where CLI overrides outrank environment variables.

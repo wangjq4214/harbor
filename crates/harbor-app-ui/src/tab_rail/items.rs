@@ -1,0 +1,730 @@
+//! Tab rows, collapsible group sections, status rollups, badges, and progress indicators.
+
+use super::{RailCtx, RailSurface};
+use crate::appearance::design_system::ProductTokens;
+use harbor_app::{
+    command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
+    tab_drag::TabDropTarget,
+    tab_manager::{
+        CommandStatus, ProgramStatusKind, ProgressState, TabGroupId, TabGroupSnapshot, TabSnapshot,
+    },
+    tab_view::{RailPresentation, TabCommand, TabFocusPolicy},
+    workspace::ResolvedAppearancePreset,
+};
+use harbor_widget::{
+    Align, Alignment2D, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
+    ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure, Dispatcher,
+    Expanded, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
+    LayoutObserver, LucideIcon, Row, SizedBox, Stack,
+    layout::Size,
+    scene::primitive::Color,
+    view::{BuildCx, Component, View},
+    widgets::{Tooltip, padding::Padding, text_label::TextLabel},
+};
+
+struct GroupRollup {
+    any_unread: bool,
+    any_attention: bool,
+    any_active: bool,
+    rolled_status: Option<CommandStatus>,
+    rolled_program_status: Option<ProgramStatusKind>,
+}
+
+fn status_dot(size: f32, color: Color) -> Icon {
+    Icon::new(LucideIcon::Dot)
+        .size(size)
+        .expect("valid icon size")
+        .foreground(color)
+        .expect("valid color")
+}
+
+pub(super) fn tab_row(
+    cx: &mut BuildCx,
+    snapshot: &TabSnapshot,
+    rctx: &RailCtx<'_>,
+) -> impl Component + use<> {
+    let presentation = rctx.presentation;
+    let drag_visual = rctx.drag_visual;
+    let controller = rctx.controller;
+    let dispatcher = rctx.dispatcher.clone();
+    let tokens = rctx.tokens;
+    let id = snapshot.id;
+    let title = snapshot.title.clone();
+    let compact = presentation == RailPresentation::Compact;
+    let unread = snapshot.unread;
+    let needs_attention = snapshot.needs_attention;
+    let broadcast_input = snapshot.broadcast_input;
+    let command_status = snapshot.command_status;
+    let program_status = snapshot
+        .program_status
+        .filter(|k| *k != ProgramStatusKind::Idle);
+    let progress = snapshot.progress;
+    let icon = if unread {
+        LucideIcon::Dot
+    } else {
+        LucideIcon::Terminal
+    };
+    let select_dispatcher = dispatcher.clone();
+    let is_merge_target =
+        drag_visual.is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id });
+    let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
+    let mut style = super::rail_style(cx, compact, tokens);
+    if is_merge_target {
+        style.border_width = 2.0;
+        style.normal.background = Color {
+            a: 0.18,
+            ..tokens.accent
+        };
+        style.normal.border = tokens.accent;
+        style.hovered = style.normal;
+        style.pressed = style.normal;
+    } else if is_dragged {
+        style.normal.foreground.a *= 0.55;
+        style.selected.foreground.a *= 0.55;
+    }
+    let tokens_copy = *tokens;
+    let drag_for_obs = controller.drag().clone();
+    let write_drag_rects = rctx.write_drag_rects;
+    let key_prefix = rctx.surface.key_prefix();
+    let dismiss_on_activate = rctx.surface == RailSurface::HiddenPopover;
+    let hover_for_activate = controller.hover().clone();
+    let mut region = InteractiveRegion::new()
+        .style(style.clone())
+        .expect("valid control style")
+        .selected(snapshot.active)
+        .on_activate(move |_| {
+            select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
+            if dismiss_on_activate {
+                hover_for_activate.dismiss_immediately();
+            }
+        });
+    if rctx.surface == RailSurface::Docked {
+        region = region.focus_handle(
+            controller
+                .tab_focus(id)
+                .expect("live tab has a focus handle"),
+        );
+    }
+    let region = region
+        .child_with(move |cx, state| {
+            let color = style.resolve_state(&state).foreground;
+            if compact {
+                return harbor_widget::view! {
+                    Align::new(Alignment2D::CENTER) => {
+                        SizedBox::new(Size::new(24.0, 24.0)) => {
+                            Stack::new() => {
+                                Icon::new(LucideIcon::Terminal).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                                if unread {
+                                    Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
+                                        status_dot(12.0, color);
+                                    }
+                                }
+                                if broadcast_input {
+                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
+                                        status_dot(12.0, tokens_copy.warning).keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
+                                    }
+                                }
+                                if needs_attention {
+                                    Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
+                                        status_dot(12.0, tokens_copy.accent).keyed(format!("{key_prefix}tab-attention-{id}"));
+                                    }
+                                }
+                                if let Some(kind) = program_status {
+                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
+                                        status_dot(10.0, program_status_color(kind, &tokens_copy)).keyed(format!("{key_prefix}tab-program-status-{id}"));
+                                    }
+                                } else if let Some(status) = command_status {
+                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
+                                        status_dot(10.0, command_status_color(status, color, &tokens_copy));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+            harbor_widget::view! {
+                Stack::new() => {
+                    Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                        SizedBox::width(24.0) => {
+                            Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                        }
+                        Expanded::new() => {
+                            Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                                Expanded::new() => {
+                                    DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
+                                        TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
+                                    }
+                                }
+                                if needs_attention {
+                                    Icon::new(LucideIcon::Dot)
+                                        .size(12.0)
+                                        .expect("valid icon size")
+                                        .foreground(tokens_copy.accent)
+                                        .expect("valid color")
+                                        .keyed(format!("{key_prefix}tab-attention-{id}"));
+                                }
+                                if broadcast_input {
+                                    broadcast_tab_badge(&tokens_copy)
+                                        .keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
+                                }
+                                if let Some(kind) = program_status {
+                                    program_status_badge(kind, &tokens_copy)
+                                        .keyed(format!("{key_prefix}tab-program-status-{id}"));
+                                } else if let Some(status) = command_status {
+                                    command_status_badge(status, color, &tokens_copy);
+                                }
+                            }
+                        }
+                        close_tab_button(cx, id, state, dispatcher.clone(), &tokens_copy);
+                    }
+                    if progress != ProgressState::Hidden {
+                        Align::new(Alignment2D::new(
+                            harbor_widget::PositionAlignment::Start,
+                            harbor_widget::PositionAlignment::End,
+                        ))
+                        .keyed(format!("{key_prefix}tab-progress-{id}")) => {
+                            progress_bar(progress, &tokens_copy);
+                        }
+                    }
+                }
+            }
+        });
+    let tooltip = match (program_status, command_status) {
+        (None, Some(CommandStatus::Finished(Some(code)))) if code != 0 => {
+            format!("{} (exit {code})", snapshot.title)
+        }
+        _ => snapshot.title.clone(),
+    };
+    Tooltip::new(tooltip)
+        .child(
+            LayoutObserver::new(move |rect| {
+                if write_drag_rects {
+                    drag_for_obs.set_tab_rect(id, rect);
+                }
+            })
+            .child(region),
+        )
+        .keyed(rctx.key(format!("terminal-tab-{id}")))
+}
+
+pub(super) fn group_section(
+    cx: &mut BuildCx,
+    group: &TabGroupSnapshot,
+    snapshots: &[TabSnapshot],
+    rctx: &RailCtx<'_>,
+) -> View {
+    let members: Vec<&TabSnapshot> = snapshots
+        .iter()
+        .filter(|s| s.group_id == Some(group.id))
+        .collect();
+    let rollup = GroupRollup {
+        any_unread: members.iter().any(|s| s.unread),
+        any_attention: members.iter().any(|s| s.needs_attention),
+        any_active: members.iter().any(|s| s.active),
+        rolled_status: roll_up_command_status(&members),
+        rolled_program_status: roll_up_program_status(&members),
+    };
+    let compact = rctx.presentation == RailPresentation::Compact;
+    let indent = if compact { 4.0 } else { 10.0 };
+
+    let header = group_header_row(cx, group, rollup, rctx);
+    harbor_widget::view! {
+        Disclosure::new("")
+            .header(header)
+            .open(!group.collapsed)
+            .gap(2.0)
+            .expect("valid group column gap")
+            .keyed(rctx.key(format!("tab-group-section-{}", group.id))) => {
+            if !members.is_empty() {
+                Column::with_options(FlexOptions {
+                    gap: 2.0,
+                    cross_axis_alignment: CrossAxisAlignment::Stretch,
+                    ..Default::default()
+                })
+                .expect("valid group members column") => {
+                    for member in members {
+                        Padding::new(Insets {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: indent,
+                        })
+                        .expect("valid indent")
+                        .keyed(rctx.key(format!("terminal-tab-group-indent-{}", member.id))) => {
+                            tab_row(cx, member, rctx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn group_header_row(
+    cx: &mut BuildCx,
+    group: &TabGroupSnapshot,
+    rollup: GroupRollup,
+    rctx: &RailCtx<'_>,
+) -> impl Component + use<> {
+    let GroupRollup {
+        any_unread,
+        any_attention,
+        any_active,
+        rolled_status,
+        rolled_program_status,
+    } = rollup;
+    let presentation = rctx.presentation;
+    let drag_visual = rctx.drag_visual;
+    let controller = rctx.controller;
+    let dispatcher = rctx.dispatcher.clone();
+    let tokens = rctx.tokens;
+    let gid = group.id;
+    let name = group.name.clone();
+    let compact = presentation == RailPresentation::Compact;
+    let collapsed = group.collapsed;
+    let persistent = group.persistent;
+    let has_dir = group.default_directory.is_some();
+
+    let mut tooltip = name.clone();
+    if let Some(dir) = &group.default_directory {
+        tooltip.push_str(&format!(" — {dir}"));
+    }
+    if persistent {
+        tooltip.push_str(" (persisted)");
+    }
+
+    let is_drop_target = drag_visual.is_some_and(|v| {
+        matches!(
+            v.target,
+            TabDropTarget::GroupInsert {
+                group_id,
+                index: None
+            } if group_id == gid
+        )
+    });
+    let mut style = group_header_style(cx, compact, tokens);
+    if is_drop_target {
+        style.border_width = 1.5;
+        style.normal.background = Color {
+            a: 0.16,
+            ..tokens.accent
+        };
+        style.normal.border = tokens.accent;
+    }
+    let tokens_copy = *tokens;
+    let drag_for_obs = controller.drag().clone();
+    let write_drag_rects = rctx.write_drag_rects;
+    let key_prefix = rctx.surface.key_prefix();
+    let toggle_dispatcher = dispatcher.clone();
+    let menu_dispatcher = dispatcher.clone();
+    let add_dispatcher = dispatcher;
+
+    let mut region = InteractiveRegion::new()
+        .style(style.clone())
+        .expect("valid group header style")
+        .selected(collapsed && any_active)
+        .on_activate(move |_| {
+            toggle_dispatcher.dispatch(AppCommandRequest {
+                command: AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            });
+        })
+        .on_secondary_click(move |_, pos| {
+            menu_dispatcher.dispatch(AppCommandRequest {
+                command: AppCommand::Group(TabGroupCommand::OpenContextMenu {
+                    group_id: gid,
+                    x: pos.x.round() as i32,
+                    y: pos.y.round() as i32,
+                }),
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            });
+        });
+    if rctx.surface == RailSurface::Docked
+        && let Some(handle) = controller.group_focus(gid)
+    {
+        region = region.focus_handle(handle);
+    }
+
+    let region = region.child_with(move |cx, _state| {
+        let chevron = if collapsed {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ChevronDown
+        };
+        let fg = tokens_copy.foreground;
+        let muted = tokens_copy.secondary;
+        if compact {
+            let initial = compact_group_initial(&name);
+            return harbor_widget::view! {
+                Align::new(Alignment2D::CENTER) => {
+                    Row::with_options(FlexOptions {
+                        gap: 2.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(chevron).size(12.0).expect("valid icon size").foreground(muted).expect("valid color");
+                        TextLabel::new(initial).foreground(fg).expect("valid color");
+                        if collapsed && (any_unread || any_attention || rolled_program_status.is_some() || rolled_status.is_some()) {
+                            Icon::new(LucideIcon::Dot)
+                                .size(10.0)
+                                .expect("valid icon size")
+                                .foreground(
+                                    rolled_program_status
+                                        .map(|k| program_status_color(k, &tokens_copy))
+                                        .or_else(|| rolled_status.map(|s| command_status_color(s, fg, &tokens_copy)))
+                                        .unwrap_or(tokens_copy.accent),
+                                )
+                                .expect("valid color");
+                        }
+                    }
+                }
+            };
+        }
+
+        harbor_widget::view! {
+            Row::with_options(FlexOptions {
+                gap: 6.0,
+                cross_axis_alignment: CrossAxisAlignment::Center,
+                ..Default::default()
+            }) => {
+                Icon::new(chevron).size(16.0).expect("valid icon size").foreground(muted).expect("valid color");
+                Expanded::new() => {
+                    Row::with_options(FlexOptions {
+                        gap: 4.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Expanded::new() => {
+                            DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
+                                TextLabel::new(name.clone()).foreground(fg).expect("valid color").ellipsis();
+                            }
+                        }
+                        if persistent || has_dir {
+                            Icon::new(LucideIcon::Dot)
+                                .size(8.0)
+                                .expect("valid icon size")
+                                .foreground(if persistent { tokens_copy.accent } else { tokens_copy.muted })
+                                .expect("valid color");
+                        }
+                        if collapsed && any_attention {
+                            Icon::new(LucideIcon::Dot)
+                                .size(12.0)
+                                .expect("valid icon size")
+                                .foreground(tokens_copy.accent)
+                                .expect("valid color")
+                                .keyed(format!("{key_prefix}tab-group-attention-{gid}"));
+                        }
+                        if collapsed && any_unread {
+                            Icon::new(LucideIcon::Dot)
+                                .size(12.0)
+                                .expect("valid icon size")
+                                .foreground(fg)
+                                .expect("valid color");
+                        }
+                        if collapsed && let Some(kind) = rolled_program_status {
+                            program_status_badge(kind, &tokens_copy)
+                                .keyed(format!("{key_prefix}tab-group-program-status-{gid}"));
+                        } else if collapsed && let Some(status) = rolled_status {
+                            command_status_badge(status, fg, &tokens_copy);
+                        }
+                    }
+                }
+                group_add_button(cx, gid, add_dispatcher.clone(), &tokens_copy)
+                    .keyed(format!("{key_prefix}tab-group-add-{gid}"));
+            }
+        }
+    });
+
+    Tooltip::new(tooltip)
+        .child(
+            LayoutObserver::new(move |rect| {
+                if write_drag_rects {
+                    drag_for_obs.set_group_header_rect(gid, rect);
+                }
+            })
+            .child(region),
+        )
+        .keyed(rctx.key(format!("tab-group-header-{gid}")))
+}
+
+fn group_add_button(
+    cx: &BuildCx,
+    gid: TabGroupId,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> impl Component + use<> {
+    let mut style = super::rail_style(cx, true, tokens);
+    style.min_height = 24.0;
+    style.horizontal_padding = 0.0;
+    style.radius = 4.0;
+    ConstrainedBox::new()
+        .min_width(20.0)
+        .max_width(20.0)
+        .max_height(24.0)
+        .child(
+            IconButton::new(LucideIcon::Plus, "New tab in group")
+                .style(style)
+                .expect("valid control style")
+                .icon_size(14.0)
+                .expect("valid size")
+                .on_click(move |_| {
+                    dispatcher.dispatch(AppCommandRequest::rail(TabCommand::NewInGroup(gid)));
+                }),
+        )
+}
+
+fn group_header_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {
+    let mut style = super::rail_style(cx, compact, tokens);
+    style.min_height = 30.0;
+    if tokens.appearance.preset != ResolvedAppearancePreset::HighContrast {
+        style.normal.background = Color {
+            a: tokens.rail_hover_alpha * 0.55,
+            ..tokens.foreground
+        };
+    } else {
+        style.normal.border = tokens.border_subtle;
+    }
+    style
+}
+
+fn compact_group_initial(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().collect())
+        .unwrap_or_else(|| "G".to_owned())
+}
+
+fn roll_up_program_status(members: &[&TabSnapshot]) -> Option<ProgramStatusKind> {
+    let mut rolled = None;
+    for member in members {
+        rolled = ProgramStatusKind::merge_active(rolled, member.program_status);
+    }
+    rolled
+}
+
+fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
+    let mut has_running = false;
+    let mut finished_ok = false;
+    let mut finished_none = false;
+    for member in members {
+        match member.command_status {
+            Some(CommandStatus::Finished(Some(0))) => finished_ok = true,
+            Some(CommandStatus::Finished(Some(code))) => {
+                return Some(CommandStatus::Finished(Some(code)));
+            }
+            Some(CommandStatus::Running) => has_running = true,
+            Some(CommandStatus::Finished(None)) => finished_none = true,
+            None => {}
+        }
+    }
+    if has_running {
+        Some(CommandStatus::Running)
+    } else if finished_ok {
+        Some(CommandStatus::Finished(Some(0)))
+    } else if finished_none {
+        Some(CommandStatus::Finished(None))
+    } else {
+        None
+    }
+}
+
+pub(super) fn rail_action(
+    cx: &BuildCx,
+    icon: LucideIcon,
+    label: &'static str,
+    request: AppCommandRequest,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> impl Component + use<> {
+    let mut style = super::rail_style(cx, true, tokens);
+    style.min_height = 32.0;
+    style.horizontal_padding = 0.0;
+    Tooltip::new(label).child(
+        SizedBox::new(Size::new(32.0, 32.0))
+            .expect("valid action size")
+            .child(
+                IconButton::new(icon, label)
+                    .style(style)
+                    .expect("valid control style")
+                    .icon_size(18.0)
+                    .expect("valid icon size")
+                    .on_click(move |_| dispatcher.dispatch(request)),
+            ),
+    )
+}
+
+fn close_tab_button(
+    cx: &mut BuildCx,
+    id: harbor_app::tab_manager::TabId,
+    row_state: InteractionState,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    tokens: &ProductTokens,
+) -> impl Component + use<> {
+    let mut style = super::rail_style(cx, true, tokens);
+    style.min_height = 24.0;
+    style.horizontal_padding = 0.0;
+    style.radius = 4.0;
+    let foreground = style.normal.foreground;
+    let visible = row_state.selected || row_state.hovered || row_state.focused;
+    // Width is fixed; height remains a cap, not a second fixed dimension.
+    ConstrainedBox::new()
+        .min_width(20.0)
+        .max_width(20.0)
+        .max_height(24.0)
+        .child(
+            IconButton::new(LucideIcon::X, "Close tab")
+                .style(style)
+                .expect("valid control style")
+                .icon_size(16.0)
+                .expect("valid size")
+                .foreground_with(move |state| {
+                    if visible || state.focused {
+                        foreground
+                    } else {
+                        Color::TRANSPARENT
+                    }
+                })
+                .on_click(move |_| dispatcher.dispatch(AppCommandRequest::close_rail(id))),
+        )
+}
+
+fn command_status_color(
+    status: CommandStatus,
+    base_foreground: Color,
+    tokens: &ProductTokens,
+) -> Color {
+    match status {
+        CommandStatus::Running => tokens.status_running,
+        CommandStatus::Finished(Some(0)) => tokens.status_success,
+        CommandStatus::Finished(Some(_)) => tokens.status_error,
+        CommandStatus::Finished(None) => Color {
+            a: 0.72,
+            ..base_foreground
+        },
+    }
+}
+
+// Square 20x20dp badge box around a 12dp icon.
+const RAIL_ICON_BADGE_PADDING: Insets = Insets {
+    top: 4.0,
+    right: 4.0,
+    bottom: 4.0,
+    left: 4.0,
+};
+
+fn rail_icon_badge(icon: LucideIcon, fg: Color, tokens: &ProductTokens) -> Badge {
+    let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
+    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid rail badge style");
+    Badge::icon(icon)
+        .icon_size(12.0)
+        .expect("valid rail badge icon size")
+        .padding(RAIL_ICON_BADGE_PADDING)
+        .expect("valid rail badge padding")
+        .decoration(decoration)
+        .foreground(fg)
+        .expect("valid rail badge color")
+}
+
+fn command_status_badge(
+    status: CommandStatus,
+    base_foreground: Color,
+    tokens: &ProductTokens,
+) -> Badge {
+    let fg = command_status_color(status, base_foreground, tokens);
+    let icon = match status {
+        CommandStatus::Running => LucideIcon::Ellipsis,
+        CommandStatus::Finished(Some(0)) => LucideIcon::Check,
+        CommandStatus::Finished(Some(_)) => LucideIcon::X,
+        CommandStatus::Finished(None) => LucideIcon::Dot,
+    };
+    rail_icon_badge(icon, fg, tokens)
+}
+
+fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
+    rail_icon_badge(LucideIcon::Radio, tokens.warning, tokens)
+}
+
+fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Color {
+    match kind {
+        ProgramStatusKind::WaitingInput => tokens.warning,
+        ProgramStatusKind::Error => tokens.status_error,
+        ProgramStatusKind::Running => tokens.status_running,
+        ProgramStatusKind::Idle => tokens.muted,
+    }
+}
+
+fn program_status_badge(kind: ProgramStatusKind, tokens: &ProductTokens) -> Badge {
+    let fg = program_status_color(kind, tokens);
+    let icon = match kind {
+        ProgramStatusKind::WaitingInput => LucideIcon::Bell,
+        ProgramStatusKind::Error => LucideIcon::TriangleAlert,
+        ProgramStatusKind::Running => LucideIcon::Ellipsis,
+        ProgramStatusKind::Idle => LucideIcon::Dot,
+    };
+    rail_icon_badge(icon, fg, tokens)
+}
+
+fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {
+    let (color, percent, indeterminate) = match progress {
+        ProgressState::Hidden => (tokens.accent, 0u8, false),
+        ProgressState::Normal(pct) => (tokens.status_running, pct.unwrap_or(100).min(100), false),
+        ProgressState::Error(pct) => (tokens.status_error, pct.unwrap_or(100).min(100), false),
+        ProgressState::Indeterminate => (tokens.accent, 45u8, true),
+        ProgressState::Paused(pct) => (tokens.warning, pct.unwrap_or(100).min(100), false),
+    };
+    let track_color = Color {
+        a: if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
+            0.35
+        } else {
+            0.18
+        },
+        ..color
+    };
+    let fill_units = std::num::NonZeroU32::new(u32::from(percent.max(2))).expect("non-zero");
+    let rem_units = std::num::NonZeroU32::new(u32::from(100u8.saturating_sub(percent.max(2))));
+    let track = BoxDecoration::new()
+        .try_color(track_color)
+        .expect("valid progress track color");
+    let fill = BoxDecoration::new()
+        .try_color(color)
+        .expect("valid progress fill color");
+    if indeterminate {
+        return harbor_widget::view! {
+            SizedBox::height(2.0).expect("valid progress height") => {
+                DecoratedBox::new(track) => {
+                    Row::new() => {
+                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                        Expanded::new().factor(std::num::NonZeroU32::new(44).unwrap()) => {
+                            DecoratedBox::new(fill);
+                        }
+                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                    }
+                }
+            }
+        };
+    }
+    harbor_widget::view! {
+        SizedBox::height(2.0).expect("valid progress height") => {
+            DecoratedBox::new(track) => {
+                Row::new() => {
+                    Expanded::new().factor(fill_units) => {
+                        DecoratedBox::new(fill);
+                    }
+                    if let Some(rem) = rem_units {
+                        Expanded::new().factor(rem) => {
+                            DecoratedBox::new(BoxDecoration::new());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

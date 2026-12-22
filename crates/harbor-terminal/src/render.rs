@@ -26,7 +26,9 @@ pub use gpu::{
     TerminalGpuAccess, UploadMode, UploadPlan, UploadPolicy, alpha_mode_supports_transparency,
 };
 pub use image::{ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES};
-pub use layout::{PreeditGlyph, PreeditLayout, RenderViewport, layout_preedit};
+pub use layout::{
+    PreeditGlyph, PreeditLayout, RenderViewport, ime_anchor_position, layout_preedit,
+};
 pub use pipeline::TerminalRenderPipeline;
 pub use scrollbar::{Scrollbar, ScrollbarHit, hit_test, offset_for_thumb};
 pub use selection::Selection;

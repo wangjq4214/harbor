@@ -217,3 +217,46 @@ fn endpoint_precedence_enforces_pipe_over_instance_over_portable_over_dev_over_i
 
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn apply_to_command_propagates_instance_and_pipe() {
+    let mut cmd = std::process::Command::new("harbor-sibling.exe");
+    let ep = PipeEndpoint {
+        pipe_name: r"\\.\pipe\custom-pipe".to_owned(),
+        mode: InstallMode::NamedInstance,
+        instance_key: Some("named-123".to_owned()),
+        instance_name: Some("dev-debug-abc".to_owned()),
+        pipe_overridden: true,
+    };
+    ep.apply_to_command(&mut cmd);
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        vec![
+            "--pipe",
+            r"\\.\pipe\custom-pipe",
+            "--instance",
+            "dev-debug-abc"
+        ]
+    );
+    let envs: Vec<_> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(envs.contains(&(
+        PIPE_ENV_VAR.to_owned(),
+        Some(r"\\.\pipe\custom-pipe".to_owned())
+    )));
+    assert!(envs.contains(&(
+        INSTANCE_ENV_VAR.to_owned(),
+        Some("dev-debug-abc".to_owned())
+    )));
+}

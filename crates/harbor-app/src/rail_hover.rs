@@ -70,21 +70,10 @@ impl RailHoverController {
         *self.idle.read()
     }
 
-    /// Clears idle ghost state and any pending idle countdown.
-    pub fn clear_idle(&self) -> bool {
-        let should_clear = if let Ok(mut inner) = self.inner.lock() {
-            let was_idle = inner.idle;
-            inner.idle = false;
-            inner.idle_deadline = None;
-            was_idle
-        } else {
-            false
-        };
-        if should_clear || *self.idle.read() {
-            self.idle.set(false);
-            return true;
-        }
-        false
+    /// Immediately dismisses any visible overlay, cancels pending transitions,
+    /// and clears idle ghost state, reporting `true` if either visibility or idle changed.
+    pub fn dismiss_and_clear_idle(&self) -> bool {
+        self.dismiss_inner(true)
     }
 
     /// Returns `true` when the most recent hide transition came from
@@ -96,36 +85,21 @@ impl RailHoverController {
             .unwrap_or(false)
     }
 
-    pub fn is_hovered(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|inner| inner.trigger_hovered || inner.overlay_hovered)
-            .unwrap_or(false)
-    }
-
-    pub fn deadline(&self) -> Option<Instant> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|inner| inner.pending.map(|p| p.deadline))
-    }
-
     pub fn set_trigger_hovered(&self, hovered: bool, now: Instant, hold_open: bool) {
-        let wake_idle = if let Ok(mut inner) = self.inner.lock() {
-            inner.trigger_hovered = hovered;
-            Self::reconcile_pending(&mut inner, now, hold_open);
-            Self::reconcile_idle_on_hover(&mut inner, hovered, now, hold_open)
-        } else {
-            false
-        };
-        if wake_idle && *self.idle.read() {
-            self.idle.set(false);
-        }
+        self.set_hover_target(true, hovered, now, hold_open);
     }
 
     pub fn set_overlay_hovered(&self, hovered: bool, now: Instant, hold_open: bool) {
+        self.set_hover_target(false, hovered, now, hold_open);
+    }
+
+    fn set_hover_target(&self, is_trigger: bool, hovered: bool, now: Instant, hold_open: bool) {
         let wake_idle = if let Ok(mut inner) = self.inner.lock() {
-            inner.overlay_hovered = hovered;
+            if is_trigger {
+                inner.trigger_hovered = hovered;
+            } else {
+                inner.overlay_hovered = hovered;
+            }
             Self::reconcile_pending(&mut inner, now, hold_open);
             Self::reconcile_idle_on_hover(&mut inner, hovered, now, hold_open)
         } else {
@@ -242,6 +216,10 @@ impl RailHoverController {
 
     /// Immediately dismisses any visible overlay and cancels pending transitions.
     pub fn dismiss_immediately(&self) -> bool {
+        self.dismiss_inner(false)
+    }
+
+    fn dismiss_inner(&self, report_idle_change: bool) -> bool {
         let (vis_changed, idle_changed) = {
             let Ok(mut inner) = self.inner.lock() else {
                 return false;
@@ -263,6 +241,9 @@ impl RailHoverController {
         }
         if idle_changed || *self.idle.read() {
             self.idle.set(false);
+            if report_idle_change {
+                changed = true;
+            }
         }
         changed
     }
@@ -522,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_idle_resets_idle_flag_and_coexists_with_dwell() {
+    fn dismiss_and_clear_idle_reports_idle_change_and_coexists_with_dwell() {
         let hover = RailHoverController::new();
         let t0 = Instant::now();
         hover.advance_with_idle(t0, false, true);
@@ -531,9 +512,16 @@ mod tests {
             (true, None)
         );
         assert!(hover.is_idle());
-        assert!(hover.clear_idle());
+        assert!(hover.dismiss_and_clear_idle());
         assert!(!hover.is_idle());
-        assert!(!hover.clear_idle());
+        assert!(!hover.dismiss_and_clear_idle());
+
+        // dismiss_immediately clears idle silently without reporting change when overlay was hidden.
+        hover.advance_with_idle(t0, false, true);
+        hover.advance_with_idle(t0 + HIDDEN_BUTTON_IDLE_DELAY, false, true);
+        assert!(hover.is_idle());
+        assert!(!hover.dismiss_immediately());
+        assert!(!hover.is_idle());
 
         // Open overlay then leave -> dwell close (150ms) runs and idle stays off while visible.
         let t1 = t0 + Duration::from_secs(3);

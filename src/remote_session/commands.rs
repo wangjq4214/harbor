@@ -850,12 +850,12 @@ impl RemoteSessionCoordinator {
         let _ = std::thread::Builder::new()
             .name("harbor-diagnostics-export".into())
             .spawn(move || {
-                let mut input = crate::diagnostics::DiagnosticBundleInput::headless_for_endpoint(
-                    None, &endpoint,
+                let input = crate::diagnostics::DiagnosticBundleInput::for_running_app(
+                    &endpoint,
+                    log_dir,
+                    config_diagnostics,
+                    gpu,
                 );
-                input.log_dir = log_dir;
-                input.config_diagnostics = config_diagnostics;
-                input.gpu = gpu;
                 let outcome = crate::diagnostics::export_diagnostic_bundle(&input);
                 let _ = proxy.send_event(AppEvent::DiagnosticsExported(outcome));
             });

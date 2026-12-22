@@ -49,6 +49,25 @@ fn is_local_host(host: &str) -> bool {
     false
 }
 
+/// Converts a native Windows drive-rooted path (`C:\...` or `C:/...`) into
+/// the canonical slash-prefixed form (`/C:/...`) expected by [`native_local_path`].
+pub fn normalize_windows_drive_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let mut path = String::with_capacity(raw.len() + 1);
+        path.push('/');
+        for ch in raw.chars() {
+            path.push(if ch == '\\' { '/' } else { ch });
+        }
+        return Some(path);
+    }
+    None
+}
+
 /// Metadata paths have already been percent-decoded by Terminal, exactly once.
 /// Reject authorities and native remote/device forms before any filesystem probe.
 pub fn native_local_path(host: Option<&str>, path: &str) -> Option<PathBuf> {

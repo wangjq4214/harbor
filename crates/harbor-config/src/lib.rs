@@ -13,6 +13,7 @@ mod paths;
 mod profile_save;
 mod profiles;
 pub mod project;
+pub mod state_json;
 mod theme_defaults;
 
 pub use color::{Color, Palette, Rgba};
@@ -21,10 +22,10 @@ pub use parse::{
     load_with_path,
 };
 pub use paths::{
-    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, default_config_path, default_launch_directory,
-    default_tab_groups_path, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
-    is_portable_mode, portable_dir_for, tab_groups_path_in_dir, tab_groups_path_with,
-    validate_directory_string, window_state_path_in_dir, window_state_path_with,
+    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME, default_config_path,
+    default_launch_directory, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
+    portable_dir_for, tab_groups_path_in_dir, validate_directory_string, window_state_path_in_dir,
+    window_state_path_with, workspace_state_path_in_dir,
 };
 pub use profile_save::append_profile;
 pub use profiles::{ProfileId, SessionProfile};
@@ -53,6 +54,15 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub keybindings: RawKeybindings,
     pub clipboard: ClipboardSettings,
+    pub workspace: WorkspaceSettings,
+}
+
+/// Opt-in workspace layout persistence and cold-start restoration settings (`[workspace]`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WorkspaceSettings {
+    /// When `true`, persist layout and launch metadata to `workspace-state.json`
+    /// and restore it on `harbor-server` cold start. Defaults to `false`.
+    pub restore_session: bool,
 }
 
 /// Independent per-session primary-history bounds; bytes measure retained UTF-8 text,

@@ -220,6 +220,15 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - belongs to Harbor Server
   - references Application UI Composition
 
+### Workspace Session Persistence
+- **Definition:** Opt-in (`[workspace].restore_session`, default `false`) cold-start restoration of single-window server-owned layout topology (groups reconciled by ID with `tab-groups.json`, `rail_order`, tabs, pane split trees/ratios, active tab, focused/maximized pane), per-pane `profile_id`, and validated local `OSC 9;9`/`OSC 7` CWD via an isolated atomic `workspace-state.json` file (Installed, `Portable Distribution Mode`, and dev/named-instance paths). Separate from hot reattach to live `Harbor Server` sessions and client-owned `window-state.json`; persists debounced runtime updates plus clean-shutdown flushes (empty snapshot when all tabs close), never stores environment variables/secrets/command history, resets `Broadcast Input` to `false`, degrades safely on missing CWD (`group.default_directory` → `[shell].working_directory` → `~`) or missing `Named Session Profile` (default `[shell]` with non-blocking notice), and reserves an optional `resume` slot for future OSC 7577 integration ([ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md)).
+- **Relationships:**
+  - belongs to Harbor Server
+  - references Tab Group
+  - references Named Session Profile
+  - references Portable Distribution Mode
+  - references Broadcast Input
+
 ### Session Profile Save
 - **Definition:** User-confirmed preset snapshot (`Quick Save`) recognizing local `pwsh`, WSL `bash`, or direct-SSH `bash` via guided shell integration and remembering the last recognized `pi`/Codex/Claude Code/OpenCode invocation with original arguments (venv deferred). Unknown directory/context is shown for correction, suspected secrets require user action, and writes preserve unrelated settings/comments and reject conflicts ([ADR 0110](./adr/0110-last-recognized-agent-launch-with-original-arguments.md)).
 - **Synonyms:** Quick Save

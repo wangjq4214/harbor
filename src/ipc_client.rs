@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow};
 use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
-use harbor_ipc::endpoint::{INSTANCE_ENV_VAR, PIPE_ENV_VAR, PipeEndpoint};
+use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, ServerMessage,
     SessionSnapshotDto, WorkspaceTopologyDto,
@@ -245,17 +245,6 @@ fn wait_for_process_exit(pid: u32, timeout: Duration) {
     }
 }
 
-fn configure_sibling_server_command(cmd: &mut std::process::Command, endpoint: &PipeEndpoint) {
-    if endpoint.pipe_overridden {
-        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
-        cmd.args(["--pipe", &endpoint.pipe_name]);
-    }
-    if let Some(instance) = &endpoint.instance_name {
-        cmd.env(INSTANCE_ENV_VAR, instance);
-        cmd.args(["--instance", instance]);
-    }
-}
-
 fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     let current_exe = std::env::current_exe().context("resolve current harbor.exe path")?;
     let server_exe = resolve_sibling_server_exe(&current_exe)
@@ -268,7 +257,7 @@ fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     }
 
     let mut cmd = std::process::Command::new(&server_exe);
-    configure_sibling_server_command(&mut cmd, endpoint);
+    endpoint.apply_to_command(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

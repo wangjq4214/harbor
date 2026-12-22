@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
-use harbor_config::Osc52WritePolicy;
+use harbor_config::{Osc52WritePolicy, ProfileId};
 use harbor_ipc::protocol::{
     GroupIdDto, HostEffectDto, RgbaImagePayload, ServerMessage, SessionIdDto, SessionSnapshotDto,
     SplitAxisDto, TerminalProjectionDto,
@@ -137,10 +137,11 @@ impl ServerSession {
 }
 
 impl ServerWorkspace {
-    pub(super) fn spawn_session(
+    pub(super) fn spawn_session_with_profile(
         &mut self,
         size: TerminalSize,
         command: &ShellCommand,
+        profile_id: Option<ProfileId>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<SessionIdDto> {
         let session_id = self.alloc_session_id();
@@ -176,6 +177,7 @@ impl ServerWorkspace {
             session_id,
             ServerSession {
                 id: session_id,
+                profile_id,
                 terminal,
                 title: shell_name.clone(),
                 shell_fallback: shell_name,
@@ -312,14 +314,28 @@ impl ServerWorkspace {
             effective_group,
             None,
         )?;
+        let profile_key = ProfileId::new(profile_id);
         if in_new_tab || self.tabs.is_empty() {
-            let _ = self.create_tab_in_group(effective_group, Some(&command), wake_tx)?;
+            let _ = self.create_tab_in_group_with_profile(
+                effective_group,
+                Some(&command),
+                profile_key,
+                wake_tx,
+            )?;
         } else if let Some(active_id) = self.active_tab {
             let size = self.active_tab_session_size().unwrap_or(TerminalSize {
                 rows: DEFAULT_ROWS,
                 cols: DEFAULT_COLS,
             });
-            self.split_active_pane(active_id, SplitAxisDto::Vertical, &command, size, wake_tx)?;
+            self.split_active_pane_with_profile(
+                active_id,
+                SplitAxisDto::Vertical,
+                &command,
+                profile_key,
+                size,
+                wake_tx,
+            )?;
+            self.mark_workspace_state_dirty(Instant::now());
         }
         Ok(())
     }
@@ -456,8 +472,14 @@ impl ServerWorkspace {
         session.size = session.committed_size();
 
         let mut topology_changed = false;
+        let mut local_cwd_changed = false;
         let mut host_effects = Vec::new();
         let mut tray_notifications = Vec::new();
+        let mut prev_local_cwd = session
+            .working_directory
+            .as_ref()
+            .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
+            .map(|local| local.path().to_path_buf());
         for event in session.terminal.drain_output_events() {
             match event {
                 TerminalOutputEvent::TitleChanged(title) => {
@@ -484,12 +506,23 @@ impl ServerWorkspace {
                 TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
                     let next = Some(meta);
                     if session.working_directory != next {
+                        let next_local_cwd = next
+                            .as_ref()
+                            .and_then(|m| harbor_pty::local_directory(m.host(), m.path()))
+                            .map(|local| local.path().to_path_buf());
+                        if next_local_cwd != prev_local_cwd {
+                            prev_local_cwd = next_local_cwd;
+                            local_cwd_changed = true;
+                        }
                         session.working_directory = next;
                         topology_changed = true;
                     }
                 }
                 TerminalOutputEvent::WorkingDirectoryReset => {
                     if session.working_directory.take().is_some() {
+                        if prev_local_cwd.take().is_some() {
+                            local_cwd_changed = true;
+                        }
                         topology_changed = true;
                     }
                 }
@@ -601,6 +634,10 @@ impl ServerWorkspace {
         } else {
             None
         };
+
+        if local_cwd_changed {
+            self.mark_workspace_state_dirty(now);
+        }
 
         DrainOutcome {
             terminal_update,

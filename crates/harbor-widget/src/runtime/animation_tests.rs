@@ -331,3 +331,59 @@ fn frame_scheduler_enters_poll_during_animation_and_returns_to_wait_on_settle() 
         Some(ControlFlowEffect::Wait)
     );
 }
+
+#[test]
+fn animation_settle_preserves_active_wait_until_schedule() {
+    use crate::ExternalSurface;
+    use crate::scene::primitive::ExternalScheduleDemand;
+
+    #[derive(Clone)]
+    struct CombinedProbe {
+        target: Signal<f32>,
+        deadline: Instant,
+    }
+
+    impl Component for CombinedProbe {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            cx.track(&self.target);
+            let target = *self.target.read();
+            let _value = cx.use_animated_f32(
+                target,
+                TransitionSpec::tween(Duration::from_millis(100), Curve::EaseOut),
+            );
+            let deadline = self.deadline;
+            ExternalSurface::new(42u64)
+                .schedule_with(std::sync::Arc::new(move |_, now| ExternalScheduleDemand {
+                    redraw_now: false,
+                    deadline: (deadline > now).then_some(deadline),
+                    ordinary_present_eligible: true,
+                }))
+                .build(cx)
+        }
+    }
+
+    let target = Signal::new(0.0_f32);
+    let t0 = Instant::now();
+    let deadline = t0 + Duration::from_millis(500);
+    let mut runtime = Runtime::new();
+    runtime.set_root(CombinedProbe {
+        target: target.clone(),
+        deadline,
+    });
+    assert_eq!(
+        runtime.update(t0).control_flow,
+        Some(ControlFlowEffect::WaitUntil(deadline))
+    );
+
+    target.set(1.0);
+    assert_eq!(
+        runtime.update(t0).control_flow,
+        Some(ControlFlowEffect::Poll)
+    );
+
+    // Settling the animation must not clobber the active WaitUntil deadline.
+    assert_eq!(
+        runtime.update(t0 + Duration::from_millis(100)).control_flow,
+        Some(ControlFlowEffect::WaitUntil(deadline))
+    );
+}

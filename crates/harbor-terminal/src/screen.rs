@@ -373,9 +373,7 @@ impl Screen {
     }
 
     pub fn input_modes(&self) -> InputModes {
-        let mut modes = self.active.cursor.input_modes();
-        modes.win32_input_mode = self.win32_input_mode;
-        modes
+        self.active.cursor.input_modes(self.win32_input_mode)
     }
 
     pub fn margin_mode(&self) -> bool {

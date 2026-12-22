@@ -280,6 +280,7 @@ impl TabUiController {
         self.apply_presentation(presentation)
     }
 
+    #[cfg(test)]
     pub fn restore_from_hidden(&self) -> bool {
         let presentation = self
             .presentation_state
@@ -296,6 +297,7 @@ impl TabUiController {
         presentation.is_some_and(|next| self.apply_presentation(next))
     }
 
+    #[cfg(test)]
     pub fn docked_preference(&self) -> DockedRailPreference {
         self.presentation_state
             .lock()
