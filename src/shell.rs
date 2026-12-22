@@ -1,5 +1,6 @@
 //! Application shell: winit lifecycle, window bootstrap, frame render, and IPC event bridge.
 
+use std::path::PathBuf;
 use std::time::Instant;
 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
 use std::{cell::RefCell, rc::Rc};
@@ -38,6 +39,11 @@ pub(crate) struct ActiveSession {
     remote: RemoteSessionCoordinator,
     show_pending: bool,
     startup_retry_deadline: Option<Instant>,
+    window_state_path: Option<PathBuf>,
+    last_normal_bounds: Option<crate::window_state::WindowRect>,
+    restore_maximized: bool,
+    pending_state_save_deadline: Option<Instant>,
+    state_saved_on_shutdown: bool,
     backdrop_controller: BackdropControllerHandle,
     last_reconciled_appearance: Option<ResolvedAppearance>,
     #[cfg(windows)]
@@ -154,6 +160,7 @@ impl ApplicationHandler<AppEvent> for Shell {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut session) = self.session.take() {
+            session.persist_window_state_once();
             session.clear_taskbar_progress();
             session.remote.detach_and_close();
         }
@@ -161,7 +168,39 @@ impl ApplicationHandler<AppEvent> for Shell {
 }
 
 impl ActiveSession {
+    fn persist_window_state(&mut self) {
+        if self.show_pending {
+            return;
+        }
+        let Some(path) = self.window_state_path.as_deref() else {
+            return;
+        };
+        let Some(state) = crate::window_state::capture_window_state(
+            self.main_host.window(),
+            self.last_normal_bounds,
+        ) else {
+            return;
+        };
+        self.last_normal_bounds = Some(state.bounds);
+        if let Err(error) = crate::window_state::save_window_state(path, state) {
+            tracing::warn!(
+                path = %path.display(),
+                error = %format_args!("{error:#}"),
+                "failed to persist window state"
+            );
+        }
+    }
+
+    fn persist_window_state_once(&mut self) {
+        if self.state_saved_on_shutdown {
+            return;
+        }
+        self.persist_window_state();
+        self.state_saved_on_shutdown = true;
+    }
+
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.persist_window_state_once();
         self.clear_taskbar_progress();
         self.remote.detach_and_close();
         event_loop.exit();
@@ -358,6 +397,15 @@ impl ActiveSession {
             self.arbitrate_timed_work(&mut combined_flow, due, (!due).then_some(deadline));
         }
 
+        if let Some(deadline) = self.pending_state_save_deadline {
+            if now >= deadline {
+                self.pending_state_save_deadline = None;
+                self.persist_window_state();
+            } else {
+                combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+            }
+        }
+
         apply_control_flow(event_loop, combined_flow);
     }
 
@@ -396,6 +444,15 @@ impl ActiveSession {
         }
 
         let outcome = self.main_host.handle_window_event(&event);
+        if !self.show_pending && matches!(&event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            if let Some(rect) =
+                crate::window_state::capture_normal_window_rect(self.main_host.window())
+            {
+                self.last_normal_bounds = Some(rect);
+            }
+            self.pending_state_save_deadline =
+                Some(Instant::now() + crate::window_state::WINDOW_STATE_SAVE_DEBOUNCE);
+        }
         if let Some(fault) = outcome.fatal {
             self.exit_gpu_fault(event_loop, fault);
             return;
@@ -473,8 +530,7 @@ impl ActiveSession {
         }
         if policy.show_window {
             let window = self.main_host.window();
-            window.set_visible(true);
-            window.focus_window();
+            crate::window_state::show_window_with_state(window, self.restore_maximized);
             self.show_pending = false;
             self.startup_retry_deadline = None;
         }
@@ -517,11 +573,26 @@ impl Shell {
             .ok_or(ShellError::MissingConnection)?;
 
         tracing::info!("creating thin client window");
+        let window_state_path =
+            harbor_config::default_window_state_path(self.endpoint.instance_key.as_deref());
+        let saved_state = window_state_path
+            .as_deref()
+            .and_then(crate::window_state::load_window_state);
+        let (restored_bounds, restore_maximized) = match saved_state {
+            Some(state) => {
+                let monitors = crate::window_state::enumerate_monitor_work_areas();
+                let clamped =
+                    crate::window_state::validate_and_clamp_bounds(state.bounds, &monitors);
+                (clamped, state.maximized)
+            }
+            None => (None, false),
+        };
         let backdrop_style = harbor_config::WindowBackdropStyle::default();
         let platform = MainWindowPlatformHooks::new(
             select_backend(os_build(), wasdk_available()),
             backdrop_style,
-        );
+        )
+        .with_initial_bounds(restored_bounds);
         let backdrop_controller = platform.controller();
         let event_proxy = self.event_proxy.clone();
         let hook_proxy = self.event_proxy.clone();
@@ -602,6 +673,11 @@ impl Shell {
             remote,
             show_pending: true,
             startup_retry_deadline: None,
+            window_state_path,
+            last_normal_bounds: restored_bounds,
+            restore_maximized,
+            pending_state_save_deadline: None,
+            state_saved_on_shutdown: false,
             backdrop_controller,
             last_reconciled_appearance: None,
             #[cfg(windows)]
