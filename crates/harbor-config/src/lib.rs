@@ -21,9 +21,10 @@ pub use parse::{
     load_with_path,
 };
 pub use paths::{
-    TAB_GROUPS_FILENAME, default_config_path, default_launch_directory, default_tab_groups_path,
-    expand_tilde_path, expand_tilde_path_with, is_portable_mode, portable_dir_for,
-    tab_groups_path_in_dir, tab_groups_path_with, validate_directory_string,
+    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, default_config_path, default_launch_directory,
+    default_tab_groups_path, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
+    is_portable_mode, portable_dir_for, tab_groups_path_in_dir, tab_groups_path_with,
+    validate_directory_string, window_state_path_in_dir, window_state_path_with,
 };
 pub use profile_save::append_profile;
 pub use profiles::{ProfileId, SessionProfile};

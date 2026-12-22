@@ -158,6 +158,7 @@ impl BackdropControllerHandle {
 pub(crate) struct MainWindowPlatformHooks {
     backend: RefCell<Option<Box<dyn WindowBackdropBackend>>>,
     style: WindowBackdropStyle,
+    initial_bounds: Option<crate::window_state::WindowRect>,
     controller: BackdropControllerHandle,
 }
 
@@ -166,8 +167,17 @@ impl MainWindowPlatformHooks {
         Self {
             backend: RefCell::new(Some(backend)),
             style,
+            initial_bounds: None,
             controller: BackdropControllerHandle::default(),
         }
+    }
+
+    pub(crate) fn with_initial_bounds(
+        mut self,
+        initial_bounds: Option<crate::window_state::WindowRect>,
+    ) -> Self {
+        self.initial_bounds = initial_bounds;
+        self
     }
 
     pub(crate) fn controller(&self) -> BackdropControllerHandle {
@@ -193,6 +203,10 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
             .with_inner_size(LogicalSize::new(1200.0, 600.0))
             .with_theme(Some(Theme::Dark))
             .with_visible(false);
+        if let Some(bounds) = self.initial_bounds {
+            attributes =
+                attributes.with_position(winit::dpi::PhysicalPosition::new(bounds.x, bounds.y));
+        }
         #[cfg(not(target_os = "windows"))]
         {
             attributes = attributes.with_window_icon(harbor_window_icon());
@@ -212,6 +226,9 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
     }
 
     fn window_created(&self, window: &Window) -> anyhow::Result<Self::Setup> {
+        if let Some(bounds) = self.initial_bounds {
+            crate::window_state::apply_normal_window_bounds(window, bounds);
+        }
         // Winit 0.30 emits composition commits only after IME is explicitly enabled.
         window.set_ime_allowed(true);
         #[cfg(target_os = "windows")]

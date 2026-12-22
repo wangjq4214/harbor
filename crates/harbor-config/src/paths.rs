@@ -9,6 +9,8 @@ pub(crate) const PORTABLE_MARKER: &str = "harbor.portable";
 pub(crate) const PORTABLE_CONFIG: &str = "config.toml";
 /// Dedicated local state filename for persisted vertical tab groups.
 pub const TAB_GROUPS_FILENAME: &str = "tab-groups.json";
+/// Dedicated local state filename for persisted client window geometry and state.
+pub const WINDOW_STATE_FILENAME: &str = "window-state.json";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -54,13 +56,45 @@ pub fn tab_groups_path_with(executable: Option<&Path>, home_dir: Option<&Path>) 
 /// Resolves `tab-groups.json` inside `config_dir`, isolating non-portable dev/named instances
 /// under `<config_dir>/instances/<instance_key>/tab-groups.json`.
 pub fn tab_groups_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
-    if let Some(key) = instance_key.map(str::trim).filter(|k| !k.is_empty()) {
-        return config_dir
-            .join("instances")
-            .join(key)
-            .join(TAB_GROUPS_FILENAME);
+    state_file_path_in_dir(config_dir, instance_key, TAB_GROUPS_FILENAME)
+}
+
+/// Resolves Harbor's window-state path (`<exe_dir>/window-state.json` in Portable Mode,
+/// `~/.harbor/instances/<instance_key>/window-state.json` for non-portable dev/named instances,
+/// or `~/.harbor/window-state.json` in Installed mode) without creating files.
+pub fn default_window_state_path(instance_key: Option<&str>) -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    window_state_path_with(executable.as_deref(), home.as_deref(), instance_key)
+}
+
+/// Resolves Harbor's window-state path from explicit executable, home, and optional instance key.
+pub fn window_state_path_with(
+    executable: Option<&Path>,
+    home_dir: Option<&Path>,
+    instance_key: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(directory) = portable_dir_for(executable) {
+        return Some(directory.join(WINDOW_STATE_FILENAME));
     }
-    config_dir.join(TAB_GROUPS_FILENAME)
+    home_dir.map(|home| window_state_path_in_dir(&home.join(".harbor"), instance_key))
+}
+
+/// Resolves `window-state.json` inside `config_dir`, isolating non-portable dev/named instances
+/// under `<config_dir>/instances/<instance_key>/window-state.json`.
+pub fn window_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
+    state_file_path_in_dir(config_dir, instance_key, WINDOW_STATE_FILENAME)
+}
+
+fn state_file_path_in_dir(
+    config_dir: &Path,
+    instance_key: Option<&str>,
+    filename: &str,
+) -> PathBuf {
+    if let Some(key) = instance_key.map(str::trim).filter(|k| !k.is_empty()) {
+        return config_dir.join("instances").join(key).join(filename);
+    }
+    config_dir.join(filename)
 }
 
 /// Returns whether Harbor is running in portable configuration mode

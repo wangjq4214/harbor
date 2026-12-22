@@ -132,6 +132,56 @@ fn tab_groups_path_in_dir_isolates_non_empty_instance_keys() {
 }
 
 #[test]
+fn window_state_path_with_respects_portable_mode_and_instance_isolation() {
+    let directory = test_directory();
+    let exe_dir = directory.join("bin");
+    let home_dir = directory.join("home");
+    fs::create_dir_all(&exe_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    let exe_path = exe_dir.join("harbor.exe");
+
+    // Installed mode resolves to ~/.harbor/window-state.json.
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), Some(&home_dir), None),
+        Some(home_dir.join(".harbor").join(WINDOW_STATE_FILENAME))
+    );
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), Some(&home_dir), Some("   ")),
+        Some(home_dir.join(".harbor").join(WINDOW_STATE_FILENAME))
+    );
+    assert_eq!(window_state_path_with(Some(&exe_path), None, None), None);
+
+    // Non-portable dev/named/raw-pipe instance isolates under instances/<key>/window-state.json.
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), Some(&home_dir), Some("dev-abcdef")),
+        Some(
+            home_dir
+                .join(".harbor")
+                .join("instances")
+                .join("dev-abcdef")
+                .join(WINDOW_STATE_FILENAME)
+        )
+    );
+
+    // Portable mode places window-state.json beside harbor.exe without consulting home or instance key.
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), Some(&home_dir), None),
+        Some(exe_dir.join(WINDOW_STATE_FILENAME))
+    );
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), Some(&home_dir), Some("dev-abcdef")),
+        Some(exe_dir.join(WINDOW_STATE_FILENAME))
+    );
+    assert_eq!(
+        window_state_path_with(Some(&exe_path), None, None),
+        Some(exe_dir.join(WINDOW_STATE_FILENAME))
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn clipboard_policy_defaults_and_supported_values() {
     for source in ["", "[clipboard]"] {
         let loaded = parse(source);

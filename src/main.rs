@@ -22,6 +22,7 @@ mod shell;
 mod taskbar;
 mod telemetry;
 mod window_helpers;
+mod window_state;
 
 use anyhow::{Context as _, Result};
 use event::AppEvent;
