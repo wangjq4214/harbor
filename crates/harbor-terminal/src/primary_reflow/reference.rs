@@ -201,7 +201,7 @@ pub(super) fn prepare_geometry_with_limits(
         None
     };
 
-    let dropped_rows = evict_history_overflow(&mut rows, &mut lines, target_rows, limits)?;
+    let dropped_rows = evict_history_overflow_ref(&mut rows, &mut lines, target_rows, limits)?;
 
     let generation_base = normal
         .newest_generation_exclusive()
@@ -478,4 +478,62 @@ pub(super) fn pack_line(
 
     output.push(row);
     Ok((atoms, rejoined_live))
+}
+
+fn evict_history_overflow_ref<C: crate::normal_buf::CellSource>(
+    rows: &mut Vec<ReflowedRow<C>>,
+    lines: &mut HashMap<LogicalLineId, ReflowedLine>,
+    target_rows: usize,
+    limits: harbor_config::HistoryLimits,
+) -> Result<usize, PreparationError> {
+    let budget = limits
+        .max_rows
+        .checked_add(target_rows)
+        .ok_or(PreparationError::ArithmeticOverflow)?;
+    let mut dropped_rows = rows.len().saturating_sub(budget);
+    let history_end = rows.len().saturating_sub(target_rows);
+    let mut bytes: usize = rows[dropped_rows..history_end]
+        .iter()
+        .map(|row| NormalBuf::row_source_bytes(&row.cells, row.metadata.meaningful_extent))
+        .sum();
+    while bytes > limits.max_bytes && dropped_rows < history_end {
+        let row = &rows[dropped_rows];
+        bytes -= NormalBuf::row_source_bytes(&row.cells, row.metadata.meaningful_extent);
+        dropped_rows += 1;
+    }
+
+    if dropped_rows > rows.len().saturating_sub(target_rows) {
+        return Err(PreparationError::Invariant(
+            "capacity eviction entered live viewport",
+        ));
+    }
+    let partial_head = dropped_rows > 0
+        && dropped_rows < rows.len()
+        && rows[dropped_rows - 1].metadata.logical_line_id
+            == rows[dropped_rows].metadata.logical_line_id;
+    if dropped_rows > 0 {
+        rows.drain(0..dropped_rows);
+    }
+    if partial_head {
+        let head = rows
+            .first_mut()
+            .ok_or(PreparationError::Invariant("capacity removed every row"))?;
+        head.metadata.head_truncated = true;
+    }
+
+    for line in lines.values_mut() {
+        let end = line
+            .first_row
+            .checked_add(line.row_count)
+            .ok_or(PreparationError::ArithmeticOverflow)?;
+        let retained_start = line.first_row.max(dropped_rows);
+        if retained_start < end {
+            line.first_row = retained_start - dropped_rows;
+            line.row_count = end - retained_start;
+        } else {
+            line.first_row = 0;
+            line.row_count = 0;
+        }
+    }
+    Ok(dropped_rows)
 }

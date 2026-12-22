@@ -36,7 +36,7 @@ fn count_builds(operation: impl FnOnce()) -> u64 {
 }
 
 #[test]
-fn history_retrim_reuses_the_prepared_content_projection() {
+fn history_retrim_skips_unneeded_content_projection() {
     let mut screen = Screen::new(3, 8);
     screen.write_char('界');
     let limits = harbor_config::HistoryLimits {
@@ -54,7 +54,7 @@ fn history_retrim_reuses_the_prepared_content_projection() {
             .unwrap();
         screen.commit_resize(prepared);
     });
-    assert_eq!(builds, 1);
+    assert_eq!(builds, 0);
     assert_eq!(screen.history_limits(), limits);
     assert_eq!(screen.cell(0, 0).ch, '界');
 }

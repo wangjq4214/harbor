@@ -228,6 +228,7 @@ pub(crate) fn decode_lines_active(
 }
 
 /// Reflow borrows payloads until final materialization into independent storage.
+#[cfg(test)]
 pub(crate) fn project_lines_active(
     normal: &NormalBuf,
     active_count: usize,
@@ -235,6 +236,109 @@ pub(crate) fn project_lines_active(
     decode_lines_with(normal, active_count, |cell| cell)
 }
 
+/// Streams borrowed logical lines one at a time using a single reusable scratch buffer.
+pub(crate) fn visit_lines_active<'a, E>(
+    normal: &'a NormalBuf,
+    active_count: usize,
+    mut on_line: impl FnMut(&mut LogicalLine<&'a Cell>) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<DecodeError>,
+{
+    let mut previous: Option<RetainedRow<'_>> = None;
+    let mut atom_offset = 0usize;
+    let mut line = LogicalLine {
+        line_id: LogicalLineId(0),
+        head_truncated: false,
+        atom_start: LogicalAtomOffset(0),
+        cell_start: 0,
+        generations: Vec::with_capacity(4),
+        glyphs: Vec::with_capacity(normal.cols()),
+    };
+
+    for row in normal.retained_rows_bounded(active_count) {
+        if let Some(prior) = previous {
+            if row.metadata.soft_wrapped {
+                let expected_start = prior
+                    .metadata
+                    .logical_start
+                    .checked_add(prior.metadata.meaningful_extent);
+                if row.metadata.logical_line_id != prior.metadata.logical_line_id
+                    || expected_start != Some(row.metadata.logical_start)
+                    || row.metadata.logical_atom_start != atom_offset
+                {
+                    return Err(DecodeError {
+                        generation: row.generation,
+                        column: 0,
+                        kind: DecodeErrorKind::InconsistentSoftWrap,
+                    }
+                    .into());
+                }
+                line.head_truncated |= row.metadata.head_truncated;
+                line.generations.push(row.generation);
+            } else {
+                on_line(&mut line)?;
+                line.generations.clear();
+                line.glyphs.clear();
+                line.line_id = row.metadata.logical_line_id;
+                line.head_truncated = row.metadata.head_truncated;
+                line.atom_start = LogicalAtomOffset(row.metadata.logical_atom_start);
+                line.cell_start = row.metadata.logical_start;
+                line.generations.push(row.generation);
+                atom_offset = row.metadata.logical_atom_start;
+            }
+        } else {
+            if row.metadata.soft_wrapped && !row.metadata.head_truncated {
+                return Err(DecodeError {
+                    generation: row.generation,
+                    column: 0,
+                    kind: DecodeErrorKind::InconsistentSoftWrap,
+                }
+                .into());
+            }
+            line.line_id = row.metadata.logical_line_id;
+            line.head_truncated = row.metadata.head_truncated;
+            line.atom_start = LogicalAtomOffset(row.metadata.logical_atom_start);
+            line.cell_start = row.metadata.logical_start;
+            line.generations.push(row.generation);
+            atom_offset = row.metadata.logical_atom_start;
+        }
+
+        decode_row(row, &mut atom_offset, &mut |cell| cell, &mut |atom| {
+            if let LogicalAtom::Glyph {
+                line_id,
+                atom_offset,
+                source_span,
+                glyph,
+            } = atom
+            {
+                let expected_offset = line.atom_start.0.checked_add(line.glyphs.len());
+                if line.line_id != line_id || expected_offset != Some(atom_offset.0) {
+                    return Err(DecodeError {
+                        generation: source_span.generation,
+                        column: source_span.start_col,
+                        kind: DecodeErrorKind::InconsistentLogicalLine,
+                    });
+                }
+                line.glyphs.push(LogicalLineGlyph {
+                    atom_offset,
+                    source_span,
+                    glyph,
+                });
+            }
+            Ok(())
+        })?;
+        previous = Some(row);
+    }
+
+    if previous.is_some() {
+        on_line(&mut line)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
 fn decode_lines_with<'a, C>(
     normal: &'a NormalBuf,
     active_count: usize,

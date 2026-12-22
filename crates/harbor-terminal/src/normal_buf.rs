@@ -6,7 +6,9 @@ use std::ops::Range;
 
 mod copy;
 mod preparation;
-pub(crate) use preparation::{CellSource, DetachedRow, StorageError};
+#[cfg(test)]
+pub(crate) use preparation::DetachedRow;
+pub(crate) use preparation::{CellSource, StorageError};
 
 pub(super) const PAGE_SHIFT: usize = 6;
 pub(super) const PAGE_ROWS: usize = 1 << PAGE_SHIFT;
