@@ -86,6 +86,7 @@ fn shell_command_and_launch_provenance_debug_redact_environment_values() {
         args: vec!["-NoProfile".into()],
         environment: env.clone(),
         directory: None,
+        inject_osc7577_token: false,
     };
     let prov = LaunchProvenance {
         program: "pwsh.exe".into(),
@@ -108,4 +109,30 @@ fn reader_shutdown_wait_for_completion_times_out_until_completion_drops() {
     assert!(!shutdown.wait_for_completion(std::time::Duration::from_millis(10)));
     drop(completion);
     assert!(shutdown.wait_for_completion(std::time::Duration::from_millis(100)));
+}
+
+#[test]
+fn osc7577_token_validates_alphabet_length_entropy_and_redacts_debug() {
+    let first = Osc7577Token::generate().unwrap();
+    let second = Osc7577Token::generate().unwrap();
+    assert_eq!(first.as_str().len(), 43);
+    assert_eq!(second.as_str().len(), 43);
+    assert_ne!(first, second);
+    assert!(
+        first
+            .as_str()
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    );
+    let debug = format!("{first:?}");
+    assert_eq!(debug, "<redacted>");
+    assert!(!debug.contains(first.as_str()));
+
+    assert!(Osc7577Token::new("a".repeat(21)).is_none());
+    assert!(Osc7577Token::new("a".repeat(22)).is_some());
+    assert!(Osc7577Token::new("a".repeat(64)).is_some());
+    assert!(Osc7577Token::new("a".repeat(65)).is_none());
+    assert!(Osc7577Token::new(format!("{}=", "a".repeat(21))).is_none());
+    assert!(Osc7577Token::new(format!("{}+", "a".repeat(21))).is_none());
+    assert!(Osc7577Token::new(format!("{}/", "a".repeat(21))).is_none());
 }

@@ -38,6 +38,158 @@ pub enum ExecutablePolicy {
     Strict,
 }
 
+/// Per-session CSPRNG authentication token for OSC 7577.
+///
+/// Intentionally redacts its value in [`std::fmt::Debug`] and does not implement `Display`.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Osc7577Token(String);
+
+impl Osc7577Token {
+    /// Minimum accepted token length defined by OSC 7577 v0.6.
+    pub const MIN_LEN: usize = 22;
+    /// Maximum accepted token length defined by OSC 7577 v0.6.
+    pub const MAX_LEN: usize = 64;
+
+    /// Validates an existing token against the OSC 7577 alphabet (`[A-Za-z0-9_-]{22,64}`).
+    pub fn new(token: String) -> Option<Self> {
+        let len = token.len();
+        ((Self::MIN_LEN..=Self::MAX_LEN).contains(&len)
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        .then_some(Self(token))
+    }
+
+    /// Returns the raw token string for MAC verification or child PTY environment injection.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Generates a fresh 256-bit CSPRNG token encoded as 43-character unpadded base64url.
+    pub fn generate() -> anyhow::Result<Self> {
+        let mut entropy = [0_u8; 32];
+        fill_csprng(&mut entropy)?;
+        let encoded = encode_base64url_no_pad(&entropy);
+        debug_assert_eq!(encoded.len(), 43);
+        Self::new(encoded).ok_or_else(|| anyhow::anyhow!("generated OSC 7577 token was invalid"))
+    }
+}
+
+impl std::fmt::Debug for Osc7577Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+fn fill_csprng(buf: &mut [u8]) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let len =
+            u32::try_from(buf.len()).map_err(|_| anyhow::anyhow!("CSPRNG buffer too large"))?;
+        // SAFETY: `buf` is valid for writes of `len` bytes and system-preferred RNG needs no handle.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                len,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        ensure!(
+            status >= 0,
+            "BCryptGenRandom failed with NTSTATUS 0x{status:08x}"
+        );
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let mut file = std::fs::File::open("/dev/urandom")?;
+        file.read_exact(buf)?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = buf;
+        anyhow::bail!("CSPRNG is not implemented on this platform")
+    }
+}
+
+fn encode_base64url_no_pad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) & 0x3f] as char);
+        out.push(TABLE[(n >> 12) & 0x3f] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(n >> 6) & 0x3f] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[n & 0x3f] as char);
+        }
+    }
+    out
+}
+
+/// Best-effort OS snapshot of a process verified to belong to a PTY's job.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessSnapshot {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub start_time_100ns: u64,
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// Returns true iff `pid` is currently alive and its OS creation timestamp matches.
+pub fn is_process_alive_with_start_time(pid: u32, expected_start_time_100ns: u64) -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_process_alive_with_start_time(pid, expected_start_time_100ns)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, expected_start_time_100ns);
+        false
+    }
+}
+
+/// Returns true when the current process runs elevated (fail-closed on query error).
+pub fn is_current_process_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_current_process_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Returns the current process owner SID in canonical `S-1-...` string form.
+pub fn current_user_sid_string() -> anyhow::Result<String> {
+    #[cfg(windows)]
+    {
+        windows::current_user_sid_string()
+    }
+    #[cfg(not(windows))]
+    {
+        anyhow::bail!("current_user_sid_string is only implemented on windows")
+    }
+}
+
 /// Immutable facts about the successful child launch, not an executable title.
 #[derive(Clone, Eq, PartialEq)]
 pub struct LaunchProvenance {
@@ -65,6 +217,7 @@ pub struct ShellCommand {
     pub args: Vec<String>,
     pub environment: std::collections::BTreeMap<String, String>,
     pub directory: Option<std::path::PathBuf>,
+    pub inject_osc7577_token: bool,
 }
 
 impl ShellCommand {
@@ -85,6 +238,7 @@ impl std::fmt::Debug for ShellCommand {
             .field("argument_count", &self.args.len())
             .field("environment", &"<redacted>")
             .field("directory", &self.directory)
+            .field("inject_osc7577_token", &self.inject_osc7577_token)
             .finish()
     }
 }
@@ -181,6 +335,7 @@ pub struct PtyEndpoints {
     control: Option<PtyControl>,
     shell_name: String,
     launch_provenance: LaunchProvenance,
+    osc7577_token: Option<Osc7577Token>,
 }
 
 type OutputObserver = Box<dyn FnMut(&[u8]) + Send>;
@@ -231,11 +386,13 @@ impl PtyEndpoints {
         let (pty, reader, shell_name) =
             RawPty::spawn_shell(PtySize::from_terminal(size)?, command)?;
         let launch_provenance = pty.launch_provenance().clone();
+        let osc7577_token = pty.osc7577_token().cloned();
         let (reader_shutdown, completion) = ReaderShutdown::new();
         let (reader, writer, pty) = pty.into_endpoints(reader);
         Ok(Self {
             shell_name,
             launch_provenance,
+            osc7577_token,
             reader: Some(PtyReaderEndpoint {
                 reader,
                 _completion: completion,
@@ -284,6 +441,10 @@ impl PtyEndpoints {
 
     pub fn launch_provenance(&self) -> &LaunchProvenance {
         &self.launch_provenance
+    }
+
+    pub fn osc7577_token(&self) -> Option<&Osc7577Token> {
+        self.osc7577_token.as_ref()
     }
     /// Transfers the I/O endpoints and their shutdown owner to a terminal.
     pub fn into_parts(mut self) -> (PtyReaderEndpoint, PtyWriter, PtyControl) {
@@ -343,6 +504,13 @@ impl PtyControl {
     /// Returns the exited child process exit code once the shell process has terminated.
     pub fn process_exit_code(&self) -> Option<u32> {
         self.pty.as_ref().and_then(RawPty::process_exit_code)
+    }
+
+    /// Inspects `pid` if and only if it belongs to this PTY's process job.
+    pub fn inspect_job_process(&self, pid: u32) -> Option<ProcessSnapshot> {
+        self.pty
+            .as_ref()
+            .and_then(|pty| pty.inspect_job_process(pid))
     }
     /// Interrupts the reader thread's current blocking read without terminating the PTY.
     ///

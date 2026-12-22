@@ -8,15 +8,21 @@ use harbor_config::{
 };
 use harbor_ipc::protocol::{QuickSaveDraftDto, SessionIdDto};
 
-pub(crate) fn capture_recipe(
+pub(crate) fn capture_recipe_with_resume(
     session_id: SessionIdDto,
     provenance: &harbor_pty::LaunchProvenance,
     project: Option<ProjectRecipe>,
+    resume_record: Option<&crate::resume_state::PersistedResumeRecord>,
 ) -> Result<QuickSaveDraftDto, &'static str> {
-    let project = project.filter(|recipe| {
+    let mut project = project.filter(|recipe| {
         !matches!(recipe.environment, ProjectEnvironment::LocalPwsh)
             || harbor_pty::inspect_local_directory(PathBuf::from(&recipe.directory)).is_some()
     });
+    if let Some(record) = resume_record
+        && project.as_ref().is_none_or(|p| p.agent.is_none())
+    {
+        project = prefill_project_from_osc7577(project, record);
+    }
     let program = provenance
         .program
         .to_str()
@@ -31,6 +37,48 @@ pub(crate) fn capture_recipe(
             directory: None, // Initial cwd and OSC 7 are not save-time evidence.
             environment: provenance.configured_environment.clone(),
         },
+    })
+}
+
+fn prefill_project_from_osc7577(
+    existing: Option<ProjectRecipe>,
+    record: &crate::resume_state::PersistedResumeRecord,
+) -> Option<ProjectRecipe> {
+    let raw_program = record.argv.first()?;
+    let basename = raw_program
+        .rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(raw_program);
+    let normalized = basename
+        .strip_suffix(".exe")
+        .or_else(|| basename.strip_suffix(".EXE"))
+        .unwrap_or(basename)
+        .to_ascii_lowercase();
+    if !harbor_config::AgentInvocation::supported(&normalized) {
+        return existing;
+    }
+    let directory = existing.as_ref().map(|p| p.directory.clone()).or_else(|| {
+        record
+            .report_cwd
+            .as_deref()
+            .or(record.os_cwd.as_deref())
+            .filter(|dir| harbor_pty::inspect_local_directory(PathBuf::from(dir)).is_some())
+            .map(str::to_owned)
+    })?;
+    let environment = existing
+        .map(|p| p.environment)
+        .unwrap_or(ProjectEnvironment::LocalPwsh);
+    let invocation = harbor_config::AgentInvocation {
+        program: normalized,
+        args: record.argv[1..].to_vec(),
+    };
+    if !invocation.valid() {
+        return None;
+    }
+    Some(ProjectRecipe {
+        environment,
+        directory,
+        agent: Some(invocation),
     })
 }
 
@@ -335,4 +383,51 @@ fn rename_guarded(file: &fs::File, destination: &Path) -> std::io::Result<()> {
 #[cfg(not(windows))]
 fn replace_selected(_: &Path, _: Option<&[u8]>, _: tempfile::NamedTempFile) -> Result<(), String> {
     Err("Conflict-safe quick save is currently supported only on Windows".into())
+}
+
+#[cfg(test)]
+mod resume_prefill_tests {
+    use super::*;
+    use crate::resume_state::{PersistedResumeRecord, ResumeRecordStatus};
+
+    #[test]
+    fn quick_save_prefills_supported_agent_from_verified_osc7577_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provenance = harbor_pty::LaunchProvenance {
+            program: "pwsh.exe".into(),
+            args: vec![],
+            initial_directory: dir.path().to_path_buf(),
+            configured_environment: Default::default(),
+        };
+        let record = PersistedResumeRecord {
+            id: 1,
+            session_id: 7,
+            pid: 123,
+            parent_pid: None,
+            process_start_time_100ns: 1,
+            report_time: 100,
+            argv: vec![r"C:\tools\pi.exe".into(), "--session".into(), "abc".into()],
+            report_cwd: Some(dir.path().to_string_lossy().into_owned()),
+            os_cwd: None,
+            exited_at_unix_ms: None,
+            status: ResumeRecordStatus::Active,
+        };
+        let draft = capture_recipe_with_resume(SessionIdDto(7), &provenance, None, Some(&record))
+            .expect("capture draft");
+        let project = draft.project.expect("prefilled project");
+        assert_eq!(project.environment, ProjectEnvironment::LocalPwsh);
+        let agent = project.agent.expect("prefilled agent");
+        assert_eq!(agent.program, "pi");
+        assert_eq!(agent.args, vec!["--session", "abc"]);
+
+        // Unsupported program (e.g. nvim) leaves project empty.
+        let nvim = PersistedResumeRecord {
+            argv: vec!["nvim".into()],
+            ..record
+        };
+        let draft_nvim =
+            capture_recipe_with_resume(SessionIdDto(7), &provenance, None, Some(&nvim))
+                .expect("capture nvim draft");
+        assert!(draft_nvim.project.is_none());
+    }
 }

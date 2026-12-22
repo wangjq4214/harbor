@@ -83,11 +83,12 @@ use std::io::{Read, Write};
 use std::time::Instant;
 pub use types::{ClipboardDelivery, ClipboardWrite};
 pub use types::{
-    CommandStatus, FrameDemand, Preedit, ProgramStatus, ProgramStatusKind, ProgressState,
-    RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent, TerminalEventOutcome,
-    TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
-    TerminalKeyboardEvent, TerminalModifiers, TerminalNotification, TerminalOutputEvent,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
+    CommandStatus, FrameDemand, Osc7577Event, Preedit, ProgramStatus, ProgramStatusKind,
+    ProgressState, RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent,
+    TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
+    TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalNotification,
+    TerminalOutputEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    WorkingDirectoryMetadata,
 };
 pub use update::{TerminalProjection, TerminalUpdate};
 mod resize;
@@ -163,9 +164,11 @@ impl Terminal {
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(!self.io.has_session(), "terminal session already attached");
         let provenance = endpoints.launch_provenance().clone();
+        let osc7577_token = endpoints.osc7577_token().cloned();
         let (pty_read, pty_write, pty_control) = endpoints.into_parts();
         let io = TerminalIo::try_new(pty_read, pty_write, Some(pty_control), wake)?;
         let mut terminal = self.attach_io(io);
+        terminal.io.set_osc7577_token(osc7577_token);
         terminal.launch_provenance = Some(provenance);
         Ok(terminal)
     }
@@ -484,6 +487,16 @@ impl Terminal {
     /// Set bounded pending clipboard retention; authorization remains the host's responsibility.
     pub fn set_clipboard_delivery(&mut self, delivery: ClipboardDelivery) {
         self.io.set_clipboard_delivery(delivery);
+    }
+
+    /// Installs or clears the per-session OSC 7577 authentication token.
+    pub fn set_osc7577_token(&mut self, token: Option<harbor_pty::Osc7577Token>) {
+        self.io.set_osc7577_token(token);
+    }
+
+    /// Inspects `pid` if and only if it belongs to this terminal's PTY job.
+    pub fn inspect_job_process(&self, pid: u32) -> Option<harbor_pty::ProcessSnapshot> {
+        self.io.inspect_job_process(pid)
     }
 
     /// Drains parser side effects exactly once in FIFO order.

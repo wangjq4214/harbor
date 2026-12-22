@@ -257,12 +257,15 @@ impl ServerWorkspace {
             })
             .or_else(|| self.resolve_fallback_directory(group_default_dir));
 
+        let program = profile.launch.program.clone();
+        let inject_osc7577_token = self.should_inject_osc7577_token(program.as_deref());
         let command = ShellCommand {
             executable_policy: ExecutablePolicy::Strict,
-            program: profile.launch.program.clone(),
+            program,
             args: profile.launch.args.clone(),
             environment: profile.launch.environment.clone(),
             directory,
+            inject_osc7577_token,
         };
         (command, ProfileId::new(raw_pid))
     }

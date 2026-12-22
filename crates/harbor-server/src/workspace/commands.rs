@@ -320,8 +320,14 @@ impl ServerWorkspace {
             .ok_or_else(|| "Source launch unavailable".to_owned())?
             .clone();
         let project = session.terminal.project_snapshot();
-        let draft = crate::profile_save::capture_recipe(session_id, &provenance, project)
-            .map_err(str::to_owned)?;
+        let resume_record = self.resume_store.record_for_session(session_id.0);
+        let draft = crate::profile_save::capture_recipe_with_resume(
+            session_id,
+            &provenance,
+            project,
+            resume_record,
+        )
+        .map_err(str::to_owned)?;
         let config_path = self
             .config_path
             .clone()

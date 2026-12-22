@@ -10,6 +10,7 @@ mod osc133;
 mod osc52;
 mod osc7;
 mod osc7501;
+mod osc7577;
 mod osc777;
 mod osc8;
 mod osc9;
@@ -47,6 +48,7 @@ pub struct TerminalParser {
     dcs: DcsCollector,
     graphics_decoder: KittyGraphicsDecoder,
     output_events: Vec<TerminalOutputEvent>,
+    osc7577: osc7577::Osc7577State,
     clipboard_delivery: crate::ClipboardDelivery,
     c1_enabled: bool,
 }
@@ -86,6 +88,7 @@ impl TerminalParser {
                     dcs: &mut self.dcs,
                     graphics_decoder: &mut self.graphics_decoder,
                     output_events: &mut self.output_events,
+                    osc7577: &mut self.osc7577,
                     clipboard_delivery: self.clipboard_delivery,
                 },
                 byte,
@@ -128,8 +131,14 @@ impl TerminalParser {
         }
     }
 
+    /// Installs or clears the per-session OSC 7577 authentication token.
+    pub(crate) fn set_osc7577_token(&mut self, token: Option<harbor_pty::Osc7577Token>) {
+        self.osc7577.set_token(token);
+    }
+
     pub(crate) fn close_session(&mut self) {
         self.set_clipboard_delivery(crate::ClipboardDelivery::Discard);
+        self.osc7577.clear_session();
         // A closed tab may stay visible; release partial wire data and its capacity too.
         self.inner = Parser::default();
         self.dcs.cancel();

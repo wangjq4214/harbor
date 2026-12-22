@@ -1,4 +1,6 @@
 //! Static routing of completed, bounded OSC payloads into terminal-internal actions.
+//!
+//! Note: stateful `OSC 7577` authentication is handled directly in `handlers.rs`.
 use super::{osc_color, osc_title, osc7, osc8, osc9, osc52, osc133, osc777, osc7501};
 
 pub(super) enum Action {

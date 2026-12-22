@@ -668,6 +668,28 @@ pub enum ClientMessage {
     },
     SetWindowFocused(bool),
     NextAttentionPane,
+    RequestPendingResumes,
+    ResumeRecord {
+        record_id: u64,
+    },
+    ResumeAllRecords,
+    DiscardResumeRecord {
+        record_id: u64,
+    },
+    DiscardAllResumeRecords,
+}
+
+/// Token-free, display-escaped summary of a persisted OSC 7577 resume record.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct PendingResumeRecordDto {
+    pub id: u64,
+    pub escaped_command: String,
+    pub program: String,
+    pub arg_count: usize,
+    pub cwd: Option<String>,
+    pub report_time: u64,
+    pub suspected_credentials: bool,
+    pub warning: Option<String>,
 }
 
 /// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
@@ -755,4 +777,50 @@ pub enum ServerMessage {
         generation: u64,
         result: Result<(), String>,
     },
+    PendingResumes {
+        records: Vec<PendingResumeRecordDto>,
+        open_overlay: bool,
+    },
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use crate::codec::{read_message, write_message};
+
+    #[test]
+    fn ipc_v15_resume_messages_round_trip_without_token_fields() {
+        assert_eq!(crate::PROTOCOL_VERSION, 15);
+        let client_msgs = [
+            ClientMessage::RequestPendingResumes,
+            ClientMessage::ResumeRecord { record_id: 7 },
+            ClientMessage::ResumeAllRecords,
+            ClientMessage::DiscardResumeRecord { record_id: 9 },
+            ClientMessage::DiscardAllResumeRecords,
+        ];
+        for msg in client_msgs {
+            let mut buf = Vec::new();
+            write_message(&mut buf, &msg).expect("encode client");
+            let decoded: ClientMessage = read_message(&mut buf.as_slice()).expect("decode client");
+            assert_eq!(decoded, msg);
+        }
+
+        let server_msg = ServerMessage::PendingResumes {
+            records: vec![PendingResumeRecordDto {
+                id: 42,
+                escaped_command: "pi --session abc".into(),
+                program: "pi".into(),
+                arg_count: 3,
+                cwd: Some(r"C:\work\harbor".into()),
+                report_time: 1_795_543_200,
+                suspected_credentials: true,
+                warning: Some("Suspected credential arguments detected".into()),
+            }],
+            open_overlay: true,
+        };
+        let mut buf = Vec::new();
+        write_message(&mut buf, &server_msg).expect("encode server");
+        let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode server");
+        assert_eq!(decoded, server_msg);
+    }
 }

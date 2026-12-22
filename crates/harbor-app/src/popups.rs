@@ -17,6 +17,7 @@ pub enum ActivePopupRef<'a> {
     QuickSave(&'a crate::workspace::QuickSaveState),
     GroupContextMenu(&'a crate::workspace::GroupContextMenuState),
     GroupEditor(&'a crate::workspace::GroupEditorState),
+    Resume(&'a crate::resume_overlay::ResumeOverlayState),
     Custom(&'a dyn Popup),
 }
 

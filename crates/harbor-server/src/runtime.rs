@@ -385,6 +385,15 @@ impl ServerState {
                     if !notices.is_empty() {
                         self.send_effects(notices);
                     }
+                    let pending = self.workspace.pending_resume_dtos();
+                    if !pending.is_empty()
+                        && self.workspace.resume_policy() != harbor_config::ResumePolicy::Deny
+                    {
+                        self.send(&ServerMessage::PendingResumes {
+                            records: pending,
+                            open_overlay: true,
+                        });
+                    }
                 } else {
                     client.close();
                 }
@@ -624,6 +633,88 @@ impl ServerState {
                     self.broadcast_topology_or_close(true, false);
                 }
             }
+            ClientMessage::RequestPendingResumes => {
+                let records = self.workspace.pending_resume_dtos();
+                if records.is_empty() {
+                    self.send(&ServerMessage::HostEffect(HostEffectDto::Notice {
+                        is_error: false,
+                        message: "No interrupted sessions available to resume.".to_owned(),
+                    }));
+                } else {
+                    self.send(&ServerMessage::PendingResumes {
+                        records,
+                        open_overlay: true,
+                    });
+                }
+            }
+            ClientMessage::ResumeRecord { record_id } => {
+                match self
+                    .workspace
+                    .launch_resume_record(record_id, &self.control_tx)
+                {
+                    Ok(Some(_)) => {
+                        self.broadcast_topology_or_close(true, false);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        self.send_error_notice(format!("Resume failed: {err:#}"));
+                    }
+                }
+                let records = self.workspace.pending_resume_dtos();
+                let open_overlay = !records.is_empty();
+                self.send(&ServerMessage::PendingResumes {
+                    records,
+                    open_overlay,
+                });
+            }
+            ClientMessage::ResumeAllRecords => {
+                let ids: Vec<u64> = self
+                    .workspace
+                    .pending_resume_dtos()
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect();
+                let mut any_launched = false;
+                let mut errors = Vec::new();
+                for id in ids {
+                    match self.workspace.launch_resume_record(id, &self.control_tx) {
+                        Ok(Some(_)) => any_launched = true,
+                        Ok(None) => {}
+                        Err(err) => errors.push(format!("{err:#}")),
+                    }
+                }
+                if any_launched {
+                    self.broadcast_topology_or_close(true, false);
+                }
+                if !errors.is_empty() {
+                    self.send_error_notice(format!(
+                        "Some sessions failed to resume: {}",
+                        errors.join("; ")
+                    ));
+                }
+                let records = self.workspace.pending_resume_dtos();
+                let open_overlay = !records.is_empty();
+                self.send(&ServerMessage::PendingResumes {
+                    records,
+                    open_overlay,
+                });
+            }
+            ClientMessage::DiscardResumeRecord { record_id } => {
+                self.workspace.discard_resume_record(record_id);
+                let records = self.workspace.pending_resume_dtos();
+                let open_overlay = !records.is_empty();
+                self.send(&ServerMessage::PendingResumes {
+                    records,
+                    open_overlay,
+                });
+            }
+            ClientMessage::DiscardAllResumeRecords => {
+                self.workspace.discard_all_resume_records();
+                self.send(&ServerMessage::PendingResumes {
+                    records: Vec::new(),
+                    open_overlay: false,
+                });
+            }
         }
     }
 
@@ -717,8 +808,9 @@ impl ServerState {
 
     fn begin_shutdown(&mut self) {
         self.quitting.store(true, Ordering::Release);
-        // Flush workspace layout synchronously BEFORE retire_all() clears tabs/sessions.
+        // Flush workspace layout and resume state synchronously BEFORE retire_all() clears tabs/sessions.
         self.workspace.flush_workspace_state_if_enabled();
+        self.workspace.persist_resume_for_shutdown();
         if let Some(mut client) = self.attached.take() {
             let _ = client.send(&ServerMessage::ServerQuitting);
             client.close();
@@ -745,6 +837,7 @@ fn run_server_loop(
         endpoint.instance_key.as_deref(),
     );
     workspace.restore_workspace_if_enabled(&control_tx);
+    workspace.run_startup_auto_resumes(&control_tx);
 
     let config_tx = control_tx.clone();
     let _config_watch = ServerConfigWatch::start(config_path, move || {
@@ -833,6 +926,7 @@ fn run_server_loop(
         tray_handle,
     };
 
+    let mut last_resume_reap = Instant::now();
     loop {
         let timeout = if state.workspace.has_pending_search() {
             Duration::from_millis(1)
@@ -854,6 +948,12 @@ fn run_server_loop(
         };
 
         let now = Instant::now();
+        if now.duration_since(last_resume_reap) >= Duration::from_secs(1) {
+            last_resume_reap = now;
+            state
+                .workspace
+                .reap_exited_resume_records(crate::resume_state::current_unix_ms());
+        }
         for msg in state
             .workspace
             .poll_pending_resizes(state.has_writable_client(), now)

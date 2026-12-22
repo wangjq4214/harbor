@@ -258,7 +258,7 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .into();
-    let block = build_environment_block_from(inherited, &overrides).unwrap();
+    let block = build_environment_block_from(inherited, &overrides, None).unwrap();
     assert!(block.ends_with(&[0, 0]));
     let entries: Vec<_> = block
         .split(|&c| c == 0)
@@ -279,6 +279,7 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
         [("PATH", "SYNTHETIC_SECRET"), ("Path", "other")].as_slice(),
         [("Ä", "SYNTHETIC_SECRET"), ("ä", "other")].as_slice(),
         [("term", "SYNTHETIC_SECRET")].as_slice(),
+        [("osc7577_token", "SYNTHETIC_SECRET")].as_slice(),
         [("", "SYNTHETIC_SECRET")].as_slice(),
         [("A=B", "SYNTHETIC_SECRET")].as_slice(),
         [("A", "SYNTHETIC_SECRET\0")].as_slice(),
@@ -287,9 +288,76 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let error = build_environment_block_from([], &overrides).unwrap_err();
+        let error = build_environment_block_from([], &overrides, None).unwrap_err();
         assert!(!format!("{error:#} {error:?}").contains("SYNTHETIC_SECRET"));
     }
+}
+
+#[test]
+fn environment_block_strips_inherited_osc7577_token_and_injects_fresh_token() {
+    let inherited = [
+        ("osc7577_token", "stale-inherited-token-0000"),
+        ("OTHER", "kept"),
+    ]
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    let overrides = std::collections::BTreeMap::new();
+
+    let omitted = build_environment_block_from(inherited.clone(), &overrides, None).unwrap();
+    let omitted_entries: Vec<_> = omitted
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(omitted_entries, ["OTHER=kept", "TERM=xterm-256color"]);
+
+    let fresh = crate::Osc7577Token::generate().unwrap();
+    let injected = build_environment_block_from(inherited, &overrides, Some(&fresh)).unwrap();
+    let injected_entries: Vec<_> = injected
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        injected_entries,
+        [
+            format!("OSC7577_TOKEN={}", fresh.as_str()),
+            "OTHER=kept".to_owned(),
+            "TERM=xterm-256color".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn windows_process_inspection_helpers_work_on_current_process() {
+    let pid = std::process::id();
+    let (handle, has_vm_read) = open_process_for_inspection(pid).expect("open self");
+    let start_time = process_start_time_100ns(handle.handle()).expect("self start time");
+    assert!(start_time > 0);
+    assert!(is_process_alive_with_start_time(pid, start_time));
+    assert!(!is_process_alive_with_start_time(
+        pid,
+        start_time.wrapping_add(1)
+    ));
+    assert!(!is_process_alive_with_start_time(0, start_time));
+
+    if has_vm_read && cfg!(target_pointer_width = "64") {
+        let info = query_process_basic_info(handle.handle()).expect("self basic info");
+        let cwd = read_process_cwd(handle.handle(), info.peb_base_address).expect("self cwd");
+        assert_eq!(cwd, std::env::current_dir().unwrap());
+    }
+
+    let sid = current_user_sid_string().expect("current user sid");
+    assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
+    let _ = is_current_process_elevated();
+}
+
+#[test]
+fn format_windows_sid_decodes_well_known_sids() {
+    // S-1-5-18 (Local System)
+    let system_sid = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    assert_eq!(format_windows_sid(&system_sid).unwrap(), "S-1-5-18");
+    // Truncated SID rejected
+    assert!(format_windows_sid(&[1, 1, 0, 0]).is_err());
 }
 fn contains_shell_prompt(output: &[u8]) -> bool {
     let text = String::from_utf8_lossy(output);

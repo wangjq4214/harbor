@@ -1106,3 +1106,175 @@ directory = "Z:/definitely/missing/dir/for/harbor"
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn resume_records_path_with_respects_portable_mode_and_home_fallback() {
+    let directory = test_directory();
+    let exe_dir = directory.join("app");
+    let home_dir = directory.join("home");
+    fs::create_dir_all(&exe_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    let exe_path = exe_dir.join("harbor-server.exe");
+
+    assert_eq!(
+        resume_records_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(home_dir.join(".harbor").join(RESUME_RECORDS_FILENAME))
+    );
+    assert_eq!(resume_records_path_with(Some(&exe_path), None), None);
+
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    assert_eq!(
+        resume_records_path_with(Some(&exe_path), Some(&home_dir)),
+        Some(exe_dir.join(RESUME_RECORDS_FILENAME))
+    );
+    assert_eq!(
+        resume_records_path_with(Some(&exe_path), None),
+        Some(exe_dir.join(RESUME_RECORDS_FILENAME))
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn resume_records_path_in_dir_isolates_non_empty_instance_keys() {
+    let base = Path::new(r"C:\Users\Alice\.harbor");
+    assert_eq!(
+        resume_records_path_in_dir(base, None),
+        base.join(RESUME_RECORDS_FILENAME)
+    );
+    assert_eq!(
+        resume_records_path_in_dir(base, Some("")),
+        base.join(RESUME_RECORDS_FILENAME)
+    );
+    assert_eq!(
+        resume_records_path_in_dir(base, Some("   ")),
+        base.join(RESUME_RECORDS_FILENAME)
+    );
+    assert_eq!(
+        resume_records_path_in_dir(base, Some("dev")),
+        base.join("instances")
+            .join("dev")
+            .join(RESUME_RECORDS_FILENAME)
+    );
+    assert_eq!(
+        resume_records_path_in_dir(base, Some("work")),
+        base.join("instances")
+            .join("work")
+            .join(RESUME_RECORDS_FILENAME)
+    );
+}
+
+#[test]
+fn resume_section_parses_valid_settings_and_warns_on_unknown_keys() {
+    let loaded = parse(
+        r#"
+[resume]
+policy = "allowlist"
+allow_elevated = true
+extra_option = 42
+trusted_programs = [
+    "pi",
+    { program = "C:\\Tools\\nvim.exe", allowed_args = ["--listen", "--headless", "--session="] },
+]
+"#,
+    );
+    assert_eq!(loaded.settings.resume.policy, ResumePolicy::Allowlist);
+    assert!(loaded.settings.resume.allow_elevated);
+    assert_eq!(
+        loaded.settings.resume.trusted_programs,
+        vec![
+            TrustedProgramRule {
+                program: "pi".into(),
+                allowed_args: None,
+            },
+            TrustedProgramRule {
+                program: r"C:\Tools\nvim.exe".into(),
+                allowed_args: Some(vec![
+                    "--listen".into(),
+                    "--headless".into(),
+                    "--session=".into(),
+                ]),
+            },
+        ]
+    );
+    assert_eq!(loaded.diagnostics.len(), 1);
+    assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(
+        loaded.diagnostics[0]
+            .message
+            .contains("resume.extra_option")
+    );
+}
+
+#[test]
+fn resume_section_recovers_fields_independently_on_startup_and_rejects_live_reload() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    // Non-table [resume]
+    let non_table = parse("resume = true");
+    assert_eq!(non_table.settings.resume, ResumeSettings::default());
+    assert_eq!(non_table.diagnostics.len(), 1);
+    assert_eq!(non_table.diagnostics[0].level, DiagnosticLevel::Error);
+    let err = candidate_from_source(&config_path, "resume = true").unwrap_err();
+    assert!(!err.to_string().contains("using"), "{err}");
+
+    // policy and allow_elevated remain independent when trusted_programs is invalid
+    let mixed = r#"
+[resume]
+policy = "allowlist"
+allow_elevated = true
+trusted_programs = ["pi", "-bad-flag"]
+"#;
+    let loaded = parse(mixed);
+    assert_eq!(loaded.settings.resume.policy, ResumePolicy::Allowlist);
+    assert!(loaded.settings.resume.allow_elevated);
+    assert!(loaded.settings.resume.trusted_programs.is_empty());
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.level == DiagnosticLevel::Error)
+    );
+    let err = candidate_from_source(&config_path, mixed).unwrap_err();
+    assert!(!err.to_string().contains("using"), "{err}");
+
+    // Every invalid shape is recovered at startup and rejected cleanly on live reload
+    for invalid in [
+        "[resume]\npolicy = \"auto\"",
+        "[resume]\npolicy = 1",
+        "[resume]\nallow_elevated = \"yes\"",
+        "[resume]\ntrusted_programs = \"pi\"",
+        "[resume]\ntrusted_programs = [1]",
+        "[resume]\ntrusted_programs = [\"\"]",
+        "[resume]\ntrusted_programs = [\"   \"]",
+        "[resume]\ntrusted_programs = [\"--flag\"]",
+        "[resume]\ntrusted_programs = [\"pi\\u0000\"]",
+        "[resume]\ntrusted_programs = [\"pi\\n\"]",
+        "[resume]\ntrusted_programs = [{ allowed_args = [] }]",
+        "[resume]\ntrusted_programs = [{ program = \"pi\", unknown = true }]",
+        "[resume]\ntrusted_programs = [{ program = \"pi\", allowed_args = \"--a\" }]",
+        "[resume]\ntrusted_programs = [{ program = \"pi\", allowed_args = [1] }]",
+        "[resume]\ntrusted_programs = [{ program = \"pi\", allowed_args = [\"ok\\u0000bad\"] }]",
+        "[resume]\ntrusted_programs = [{ program = \"pi\", allowed_args = [\"ok\\tbad\"] }]",
+        "[resume]\ntrusted_programs = [{ program = \"-bad\" }]",
+    ] {
+        let startup = parse(invalid);
+        assert!(
+            startup
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "expected startup error for: {invalid}"
+        );
+        assert!(startup.settings.resume.trusted_programs.is_empty());
+        assert_eq!(startup.settings.resume.policy, ResumePolicy::Confirm);
+        assert!(!startup.settings.resume.allow_elevated);
+
+        let err = candidate_from_source(&config_path, invalid)
+            .expect_err(&format!("expected live rejection for: {invalid}"));
+        assert!(!err.to_string().contains("using"), "{invalid}: {err}");
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

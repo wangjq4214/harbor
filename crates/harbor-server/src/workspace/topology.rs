@@ -233,6 +233,7 @@ impl ServerWorkspace {
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
+            self.discard_resume_session(pane.session_id);
             self.retire_session(pane.session_id);
         }
         if self.active_tab == Some(tab_id) {
@@ -767,6 +768,7 @@ impl ServerWorkspace {
                 else {
                     return Ok((false, false));
                 };
+                self.discard_resume_session(session_id);
                 let (removed, last_closed) = self.remove_session_pane(session_id);
                 Ok((removed, last_closed))
             }

@@ -418,6 +418,9 @@ fn render_popup_with_appearance(
         ActivePopupRef::GroupEditor(editor) => {
             crate::group_popup::render_group_editor(cx, controller, editor, generation, appearance)
         }
+        ActivePopupRef::Resume(overlay) => crate::resume_overlay::render_with_appearance(
+            cx, controller, overlay, generation, appearance,
+        ),
         ActivePopupRef::Custom(custom) => custom.build(cx, controller, bindings, generation),
     }
 }
