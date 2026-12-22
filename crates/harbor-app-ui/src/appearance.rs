@@ -12,6 +12,30 @@ use harbor_widget::{
     view::{BuildCx, Component, View},
 };
 
+fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
+    let s = scale.clamp(0.0, 1.0);
+    match paint {
+        Paint::Solid(mut color) => {
+            color.a *= s;
+            Paint::Solid(color)
+        }
+        Paint::LinearGradient(gradient) => {
+            let stops: Vec<GradientStop> = gradient
+                .stops()
+                .iter()
+                .map(|stop| {
+                    let mut color = stop.color();
+                    color.a *= s;
+                    GradientStop::new(stop.offset(), color)
+                })
+                .collect();
+            LinearGradient::new(gradient.start(), gradient.end(), &stops)
+                .map(Paint::LinearGradient)
+                .unwrap_or(paint)
+        }
+    }
+}
+
 /// Transparent overlay controls share the search panel's hover/press feedback.
 pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> ControlStyle {
     let mut style = cx.theme().icon_button.clone();
@@ -439,6 +463,56 @@ impl GlassAppearance {
             .expect("valid dark broadcast pill border"),
             ..base
         }
+    }
+
+    /// Floating `Hidden` rail button interpolating between active glass and idle ghost.
+    pub fn hidden_rail_button_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
+        let mut surface = Self::for_appearance(appearance, false);
+        let ghost = ghost_progress.clamp(0.0, 1.0);
+        if appearance.opaque_surfaces() {
+            if appearance.preset != ResolvedAppearancePreset::HighContrast && ghost > 0.0 {
+                surface.panel_fill = scale_paint_alpha(surface.panel_fill, 1.0 - ghost * 0.35);
+                let border_paint =
+                    scale_paint_alpha(surface.panel_border.paint(), 1.0 - ghost * 0.30);
+                if let Ok(border) = Border::with_paint(border_paint, surface.panel_border.width()) {
+                    surface.panel_border = border;
+                }
+            }
+        } else if ghost > 0.0 {
+            let frost_scale = 1.0 - ghost * 0.55;
+            surface.blur_sigma *= frost_scale;
+            surface.refraction = EdgeRefraction::new(
+                surface.refraction.width() * frost_scale,
+                surface.refraction.displacement() * frost_scale,
+            )
+            .unwrap_or_default();
+            if let Some(material) = surface.material {
+                let frost = material.frost();
+                let tone = material.tone();
+                let rim = material.rim();
+                surface.material = BackdropMaterial::new(
+                    frost[0] * frost_scale,
+                    frost[1] * frost_scale,
+                    BackdropTone {
+                        offset: tone[0] * frost_scale,
+                        slope: 1.0 + (tone[1] - 1.0) * frost_scale,
+                        quadratic: tone[2] * frost_scale,
+                        saturation: 1.0 + (tone[3] - 1.0) * frost_scale,
+                    },
+                    BackdropRim {
+                        highlight: rim[0] * frost_scale,
+                        shade: rim[1] * frost_scale,
+                    },
+                )
+                .ok();
+            }
+            surface.panel_fill = scale_paint_alpha(surface.panel_fill, 1.0 - ghost * 0.42);
+            let border_paint = scale_paint_alpha(surface.panel_border.paint(), 1.0 - ghost * 0.30);
+            if let Ok(border) = Border::with_paint(border_paint, surface.panel_border.width()) {
+                surface.panel_border = border;
+            }
+        }
+        surface
     }
 
     pub fn command_palette() -> Self {

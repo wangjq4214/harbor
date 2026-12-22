@@ -312,7 +312,6 @@ impl EventRouter {
             return false;
         };
 
-        let mut suppress_focus_navigation = false;
         let mut hover_needs_redraw = false;
         match event {
             UiEvent::Pointer(pointer) if pointer.phase == PointerPhase::Move => {
@@ -351,13 +350,16 @@ impl EventRouter {
                 if !focused_excludes_tab_traversal {
                     return self.navigate_focus(arena, root_id, !modifiers.shift);
                 }
-                suppress_focus_navigation = true;
             }
             UiEvent::Keyboard(KeyboardEvent::KeyDown {
                 key,
                 modifiers,
                 metadata,
             }) => {
+                let fallback_key = metadata.unshifted_key.map(|unshifted| match *key {
+                    Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
+                    _ => Key::Character(unshifted),
+                });
                 let locally_owned = self
                     .focused_event_target(arena)
                     .and_then(|target| arena.get(target))
@@ -370,26 +372,14 @@ impl EventRouter {
                             if !modifiers.shift {
                                 return None;
                             }
-                            let unshifted = metadata.unshifted_key?;
-                            let fallback_key = match *key {
-                                Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
-                                _ => Key::Character(unshifted),
-                            };
-                            self.find_shortcut(arena, root_id, fallback_key, *modifiers)
+                            self.find_shortcut(arena, root_id, fallback_key?, *modifiers)
                         })
                 {
                     let outcome = self.invoke_action(arena, source, action.as_ref());
                     if outcome == Some(crate::widgets::action_handler::ActionOutcome::Consumed) {
                         let normalized_key = KeyChord::new(*key, Default::default()).key();
-                        let alt_key = metadata
-                            .unshifted_key
-                            .map(|unshifted| {
-                                let fallback_key = match *key {
-                                    Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
-                                    _ => Key::Character(unshifted),
-                                };
-                                KeyChord::new(fallback_key, Default::default()).key()
-                            })
+                        let alt_key = fallback_key
+                            .map(|fk| KeyChord::new(fk, Default::default()).key())
                             .filter(|k| *k != normalized_key);
                         self.consumed_shortcuts.push(ConsumedShortcut {
                             key: normalized_key,
@@ -450,9 +440,6 @@ impl EventRouter {
         };
         let ancestors = &path[..path.len().saturating_sub(1)];
         let mut ctx = EventCtx::new();
-        if suppress_focus_navigation {
-            ctx.suppress_focus_navigation();
-        }
 
         'walk: {
             ctx.set_phase(EventPhase::Capture);
@@ -537,7 +524,6 @@ impl EventRouter {
         }
         let mut target_focus = self.input.focused;
         let mut target_visible = self.input.focus_visible;
-        let mut navigated_scopes = Vec::new();
         let mut pointer_commands = Vec::new();
 
         for cmd in ctx.take_commands() {
@@ -551,14 +537,6 @@ impl EventRouter {
                 EventCommand::RequestFocusWithVisibility { id, focus_visible } => {
                     target_focus = Some(id);
                     target_visible = focus_visible;
-                }
-                EventCommand::NavigateFocus { scope, forward } => {
-                    if !navigated_scopes.contains(&(scope, forward)) {
-                        navigated_scopes.push((scope, forward));
-                        target_focus =
-                            Self::find_next_focusable(arena, scope, target_focus, forward);
-                        target_visible = true;
-                    }
                 }
                 command @ (EventCommand::CapturePointer { .. }
                 | EventCommand::ReleasePointer(_)) => {
@@ -603,9 +581,8 @@ impl EventRouter {
                 EventCommand::ReleasePointer(pointer_id) => {
                     self.input.release_pointer(pointer_id);
                 }
-                EventCommand::RequestFocus(_)
-                | EventCommand::RequestFocusWithVisibility { .. }
-                | EventCommand::NavigateFocus { .. } => {}
+                EventCommand::RequestFocus(_) | EventCommand::RequestFocusWithVisibility { .. } => {
+                }
             }
         }
         ctx.needs_paint() || focus_needs_paint || cancel_needs_paint

@@ -33,7 +33,6 @@ pub(crate) enum EventCommand {
     RequestFocusWithVisibility { id: FiberId, focus_visible: bool },
     CapturePointer { pointer_id: u64, captor: FiberId },
     ReleasePointer(u64),
-    NavigateFocus { scope: FiberId, forward: bool },
 }
 
 // ── EventCtx ────────────────────────────────────────────────────────────────
@@ -55,7 +54,6 @@ pub struct EventCtx {
     clipboard_request_id: u64,
     current_fiber: Option<FiberId>,
     phase: EventPhase,
-    focus_navigation_enabled: bool,
     external_input: Vec<(ExternalDrawId, UiEvent)>,
     consumed_key: Option<(crate::input::event::Key, Option<FiberId>)>,
 }
@@ -74,7 +72,6 @@ impl EventCtx {
             clipboard_request_id,
             current_fiber: None,
             phase: EventPhase::Direct,
-            focus_navigation_enabled: true,
             external_input: Vec::new(),
             consumed_key: None,
         }
@@ -179,26 +176,6 @@ impl EventCtx {
     /// Mark the current widget as needing a repaint.
     pub fn invalidate_paint(&mut self) {
         self.needs_paint = true;
-    }
-
-    pub(crate) fn suppress_focus_navigation(&mut self) {
-        self.focus_navigation_enabled = false;
-    }
-
-    /// Request focus navigation within a FocusScope. Returns whether a command
-    /// was queued; a suppressed Tab must remain available to the terminal.
-    pub(crate) fn navigate_focus(&mut self, forward: bool) -> bool {
-        if self.focus_navigation_enabled
-            && let Some(fid) = self.current_fiber
-        {
-            self.commands.push(EventCommand::NavigateFocus {
-                scope: fid,
-                forward,
-            });
-            true
-        } else {
-            false
-        }
     }
 
     /// Drain accumulated commands for post-walk application.

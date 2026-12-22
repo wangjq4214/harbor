@@ -219,21 +219,10 @@ impl EventRouter {
         root: FiberId,
         forward: bool,
     ) -> bool {
-        let path = if self.input.focused.is_some() {
-            Self::build_ancestor_path(arena, self.input.focused)
-        } else {
-            vec![root]
-        };
-        let scope = path
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| {
-                arena
-                    .get(*id)
-                    .and_then(|fiber| fiber.view.as_ref())
-                    .is_some_and(|view| view.is_focus_scope())
-            })
+        let scope = self
+            .input
+            .focused
+            .and_then(|focused| Self::focus_scope_for(arena, focused))
             .unwrap_or(root);
         let next = Self::find_next_focusable(arena, scope, self.input.focused, forward);
         self.transition_focus_with_visibility(arena, next, true)
