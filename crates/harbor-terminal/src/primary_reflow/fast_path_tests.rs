@@ -247,16 +247,18 @@ fn malformed_glyphs_cannot_hide_inside_simple_runs() {
         }
         let mut expected_rows = Vec::new();
         let expected = reference::pack_line(&line, 7, None, None, &[], &mut expected_rows);
-        let mut actual_rows = Vec::new();
+        let mut actual_rows = FlatProjectedRows::with_capacity_rows(7, 4).unwrap();
         assert_eq!(
             pack_line(
-                &mut borrow_line(&line),
+                &borrow_line(&line),
                 7,
                 None,
                 None,
                 &[],
+                true,
                 &mut actual_rows
-            ),
+            )
+            .map(|(atoms, suffix, _, _)| (atoms, suffix)),
             expected
         );
         assert!(expected.is_err());
@@ -293,11 +295,11 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
 
     let normal = mixed_source(&[3, 5, 2, 9, 1, 0, 6, 7], 16, 3);
     SOURCE_COPIES.set(0);
-    let mut lines =
+    let lines =
         logical_content::project_lines_active(&normal, normal.scroll_count() + normal.rows())
             .unwrap();
-    let mut rows = Vec::new();
-    for line in &mut lines {
+    let mut rows = FlatProjectedRows::with_capacity_rows(3, 16).unwrap();
+    for line in &lines {
         for logical in &line.glyphs {
             let source = normal.retained_row(logical.source_span.generation).unwrap();
             assert!(std::ptr::eq(
@@ -305,17 +307,19 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
                 &source.cells[logical.source_span.start_col]
             ));
         }
-        pack_line(line, 3, None, None, &[], &mut rows).unwrap();
+        pack_line(line, 3, None, None, &[], true, &mut rows).unwrap();
     }
     assert_eq!(SOURCE_COPIES.get(), 0);
     let source_count = rows
+        .cells
         .iter()
-        .flat_map(|row| &row.cells)
         .filter(|cell| matches!(cell, ProjectedCell::Source(_)))
         .count();
     assert!(source_count > 0);
-    let detached = NormalBuf::from_prepared_rows(
-        &rows,
+    let detached = NormalBuf::from_prepared_flat(
+        &rows.cells,
+        &rows.cell_state,
+        &rows.metadata,
         rows.len(),
         3,
         harbor_config::HistoryLimits {
@@ -325,18 +329,23 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
         normal.next_logical_line_id(),
         normal.newest_generation_exclusive().unwrap(),
         0,
+        None,
     )
     .unwrap();
     assert_eq!(SOURCE_COPIES.get(), source_count);
     let mut suffixes = 0;
-    for (projected, retained) in rows.iter().zip(detached.retained_rows()) {
-        assert_eq!(projected.metadata, retained.metadata);
-        assert_eq!(projected.cell_state, retained.cell_state);
+    for (row_idx, retained) in detached.retained_rows().enumerate() {
+        let start = row_idx * rows.cols;
+        let projected_cells = &rows.cells[start..start + rows.cols];
+        let projected_state = &rows.cell_state[start..start + rows.cols];
+        let projected_meta = rows.metadata[row_idx];
+        assert_eq!(projected_meta, retained.metadata);
+        assert_eq!(projected_state, retained.cell_state);
         assert_eq!(
-            NormalBuf::row_source_bytes(&projected.cells, projected.metadata.meaningful_extent),
+            NormalBuf::row_source_bytes(projected_cells, projected_meta.meaningful_extent),
             NormalBuf::row_source_bytes(retained.cells, retained.metadata.meaningful_extent)
         );
-        for (location, cell) in projected.cells.iter().zip(retained.cells) {
+        for (location, cell) in projected_cells.iter().zip(retained.cells) {
             match location {
                 ProjectedCell::Source(source) => {
                     assert_eq!(cell, *source);
@@ -461,6 +470,75 @@ fn final_copy_excludes_trimmed_clipped_and_evicted_payloads() {
             .sum();
         assert_eq!(SOURCE_COPIES.get(), retained_count);
         assert!(retained_count < source_count);
+    }
+}
+
+#[test]
+fn anchor_tracking_only_matches_full_tracking() {
+    let normal = mixed_source(&[1, 2, 3, 4, 5, 6, 7, 8, 9], 16, 4);
+    let source_projection = ContentProjection::build(&normal).unwrap();
+    let live_top = normal.history_start() + normal.scroll_count() as u64;
+    let live_pos = GenPos::new(live_top + 3, 3);
+    let saved_pos = GenPos::new(live_top + 2, 5);
+    let review_pos = GenPos::new(normal.history_start() + 1, 0);
+    let saved_anchor = source_projection.cursor_anchor(saved_pos, false).unwrap();
+    let review_anchor = source_projection
+        .to_anchor(review_pos, Affinity::Before)
+        .unwrap();
+    let cursors = [
+        CursorRetention::Position(live_pos),
+        CursorRetention::Anchor(saved_anchor),
+    ];
+    let tracked_gens = [live_pos.generation];
+    let tracked_lines = [saved_anchor.line_id, review_anchor.line_id];
+
+    for viewport in [ReflowViewport::PullHistory, ReflowViewport::PreserveLiveTop] {
+        for cols in [8, 24] {
+            let full = PreparedPrimaryResize::prepare_geometry_with_tracking(
+                &normal,
+                8,
+                cols,
+                None,
+                viewport,
+                &cursors,
+                normal.history_limits(),
+                AnchorTracking::All,
+            )
+            .unwrap();
+            let full_live = full.source_cursor_anchor(live_pos, false).unwrap();
+            let full = full
+                .attach_screen_anchors(
+                    full_live,
+                    PreparedProjection::Projected(saved_anchor),
+                    PreparedProjection::Projected(review_anchor),
+                )
+                .unwrap();
+
+            let only = PreparedPrimaryResize::prepare_geometry_with_tracking(
+                &normal,
+                8,
+                cols,
+                None,
+                viewport,
+                &cursors,
+                normal.history_limits(),
+                AnchorTracking::Only {
+                    generations: &tracked_gens,
+                    line_ids: &tracked_lines,
+                },
+            )
+            .unwrap();
+            let only_live = only.source_cursor_anchor(live_pos, false).unwrap();
+            let only = only
+                .attach_screen_anchors(
+                    only_live,
+                    PreparedProjection::Projected(saved_anchor),
+                    PreparedProjection::Projected(review_anchor),
+                )
+                .unwrap();
+
+            assert_eq!(only.into_screen_parts(), full.into_screen_parts());
+        }
     }
 }
 

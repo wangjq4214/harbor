@@ -1,12 +1,14 @@
 //! Transactional multi-buffer screen resize and selection projection.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use crate::NormalBuf;
 use crate::command_tracker::CommandTracker;
 use crate::content_anchor::{Affinity, ContentAnchor, ContentProjection};
 use crate::primary_reflow::{
-    CursorRetention, PreparationError, PreparedPrimaryResize, PreparedProjection, ReflowViewport,
+    AnchorTracking, CursorRetention, PreparationError, PreparedPrimaryResize, PreparedProjection,
+    ReflowViewport,
 };
 use crate::selection_model::GenPos;
 
@@ -35,7 +37,7 @@ struct RectangularSelectionProjection {
 #[derive(Debug)]
 struct RoleBuffers {
     normal: NormalBuf,
-    projection: ContentProjection,
+    projection: Option<ContentProjection>,
     cursor: CursorEngine,
     review_anchor: Option<ContentAnchor>,
     command_tracker: Option<CommandTracker>,
@@ -50,7 +52,7 @@ pub(super) struct PreparedBufferResize {
     pub(super) cursor: CursorEngine,
     pub(super) pen_state: PenState,
     pub(super) hyperlinks: HyperlinkRegistry,
-    projection: ContentProjection,
+    projection: OnceLock<Option<ContentProjection>>,
     rectangular_selection: Option<RectangularSelectionProjection>,
 }
 
@@ -82,6 +84,12 @@ impl PreparedBufferResize {
         snapshot
     }
 
+    fn projection(&self) -> Option<&ContentProjection> {
+        self.projection
+            .get_or_init(|| ContentProjection::build(&self.normal).ok())
+            .as_ref()
+    }
+
     fn project_selection(&self, anchor: ContentAnchor) -> Option<(GenPos, ContentAnchor)> {
         let position = if let Some(rectangular) = &self.rectangular_selection {
             let source = rectangular.source.resolve_selection(anchor)?;
@@ -106,9 +114,9 @@ impl PreparedBufferResize {
                 source.col,
             )
         } else {
-            self.projection.resolve_selection(anchor)?
+            self.projection()?.resolve_selection(anchor)?
         };
-        let refreshed = self.projection.to_anchor(position, anchor.affinity)?;
+        let refreshed = self.projection()?.to_anchor(position, anchor.affinity)?;
         Some((position, refreshed))
     }
 }
@@ -327,21 +335,74 @@ impl BufferState {
                 .y
                 .max(self.cursor.cursor.saved.as_ref().map_or(0, |s| s.cursor_y)),
         );
-        let mut retention = vec![CursorRetention::Position(self.live_cursor_position())];
-        if let Some(saved) = self.cursor.cursor.saved.as_ref() {
-            if let Some(anchor) = saved.anchor {
-                if let Some(anchor) = self.anchor_mutations.apply(anchor) {
-                    retention.push(CursorRetention::Anchor(anchor));
+        let live_cursor_pos = self.live_cursor_position();
+        let source_live_top = checked_live_top(&self.normal)?;
+        let mut tracked_gens = Vec::with_capacity(4);
+        let mut tracked_lines = Vec::with_capacity(2);
+        tracked_gens.push(live_cursor_pos.generation);
+        let fallback_generation = if self
+            .normal
+            .live_row_metadata(self.cursor.cursor.y)
+            .meaningful_extent
+            == 0
+        {
+            let active_visible = self
+                .normal
+                .active_retained_row_count(cursor_floor)
+                .saturating_sub(self.normal.scroll_count());
+            let fallback_row = active_visible.min(self.normal.rows()).saturating_sub(1);
+            let generation = source_live_top
+                .checked_add(
+                    u64::try_from(fallback_row)
+                        .map_err(|_| PreparationError::ArithmeticOverflow)?,
+                )
+                .ok_or(PreparationError::ArithmeticOverflow)?;
+            tracked_gens.push(generation);
+            Some(generation)
+        } else {
+            None
+        };
+        let mut retention = vec![CursorRetention::Position(live_cursor_pos)];
+        let live_top = self.normal.live_top_generation();
+        let saved_anchor_resolved = match self.cursor.cursor.saved.as_ref() {
+            None => None,
+            Some(saved) => {
+                if let Some(anchor) = saved.anchor {
+                    let applied = self.anchor_mutations.apply(anchor);
+                    if let Some(applied_anchor) = applied {
+                        retention.push(CursorRetention::Anchor(applied_anchor));
+                        tracked_lines.push(applied_anchor.line_id);
+                    }
+                    Some(Some(applied))
+                } else {
+                    let saved_gen = live_top.saturating_add(saved.cursor_y as u64);
+                    retention.push(CursorRetention::Position(GenPos::new(
+                        saved_gen,
+                        saved.cursor_x,
+                    )));
+                    tracked_gens.push(saved_gen);
+                    Some(None)
                 }
-            } else {
-                let live_top = self.normal.history_start() + self.normal.scroll_count() as u64;
-                retention.push(CursorRetention::Position(GenPos::new(
-                    live_top.saturating_add(saved.cursor_y as u64),
-                    saved.cursor_x,
-                )));
             }
-        }
-        let prepared = PreparedPrimaryResize::prepare_geometry_with_limits(
+        };
+        let review_anchor_resolved = if self.normal.view_offset() == 0 {
+            None
+        } else if let Some(anchor) = self.review_anchor {
+            let applied = self.anchor_mutations.apply(anchor);
+            if let Some(applied_anchor) = applied {
+                tracked_lines.push(applied_anchor.line_id);
+            }
+            Some(Some(applied))
+        } else {
+            let generation = self.normal.history_start()
+                + self
+                    .normal
+                    .scroll_count()
+                    .saturating_sub(self.normal.view_offset()) as u64;
+            tracked_gens.push(generation);
+            Some(None)
+        };
+        let prepared = PreparedPrimaryResize::prepare_geometry_with_tracking(
             normal_source,
             requested_rows,
             requested_cols,
@@ -349,9 +410,13 @@ impl BufferState {
             viewport,
             &retention,
             limits,
+            AnchorTracking::Only {
+                generations: &tracked_gens,
+                line_ids: &tracked_lines,
+            },
         )?;
         let live_cursor = prepared
-            .source_cursor_anchor(self.live_cursor_position(), self.cursor.modes.pending_wrap)
+            .source_cursor_anchor(live_cursor_pos, self.cursor.modes.pending_wrap)
             .ok_or(PreparationError::UnresolvedLiveCursor)?;
         let target_live_top = checked_live_top(prepared.normal())?;
         let target_live_end = target_live_top
@@ -366,73 +431,53 @@ impl BufferState {
                 projection.position.generation >= target_live_top
                     && projection.position.generation < target_live_end
             });
-        let live_cursor = if !live_is_retained
-            && self
-                .normal
-                .live_row_metadata(self.cursor.cursor.y)
-                .meaningful_extent
-                == 0
-        {
-            let source_live_top = checked_live_top(&self.normal)?;
-            let active_visible = self
-                .normal
-                .active_retained_row_count(cursor_floor)
-                .saturating_sub(self.normal.scroll_count());
-            let fallback_row = active_visible.min(self.normal.rows()).saturating_sub(1);
-            let fallback_generation = source_live_top
-                .checked_add(
-                    u64::try_from(fallback_row)
-                        .map_err(|_| PreparationError::ArithmeticOverflow)?,
-                )
-                .ok_or(PreparationError::ArithmeticOverflow)?;
-            prepared
-                .source_cursor_anchor(
-                    GenPos::new(
-                        fallback_generation,
-                        self.cursor
-                            .cursor
-                            .x
-                            .min(self.normal.cols().saturating_sub(1)),
-                    ),
-                    false,
-                )
-                .ok_or(PreparationError::UnresolvedLiveCursor)?
-        } else {
-            live_cursor
-        };
-        let live_top = self.normal.live_top_generation();
-        let saved_cursor = match self.cursor.cursor.saved.as_ref() {
-            None => PreparedProjection::Absent,
-            Some(saved) => {
-                let anchor = if let Some(anchor) = saved.anchor {
-                    self.anchor_mutations.apply(anchor)
-                } else {
-                    prepared.source_cursor_anchor(
+        let live_cursor =
+            if !live_is_retained && let Some(fallback_generation) = fallback_generation {
+                prepared
+                    .source_cursor_anchor(
                         GenPos::new(
-                            live_top.saturating_add(saved.cursor_y as u64),
-                            saved.cursor_x,
+                            fallback_generation,
+                            self.cursor
+                                .cursor
+                                .x
+                                .min(self.normal.cols().saturating_sub(1)),
                         ),
-                        saved.pending_wrap,
+                        false,
                     )
-                };
+                    .ok_or(PreparationError::UnresolvedLiveCursor)?
+            } else {
+                live_cursor
+            };
+        let saved_cursor = match (self.cursor.cursor.saved.as_ref(), saved_anchor_resolved) {
+            (None, _) | (_, None) => PreparedProjection::Absent,
+            (Some(_), Some(Some(anchor))) => {
                 anchor.map_or(PreparedProjection::Invalid, PreparedProjection::Projected)
             }
+            (Some(saved), Some(None)) => prepared
+                .source_cursor_anchor(
+                    GenPos::new(
+                        live_top.saturating_add(saved.cursor_y as u64),
+                        saved.cursor_x,
+                    ),
+                    saved.pending_wrap,
+                )
+                .map_or(PreparedProjection::Invalid, PreparedProjection::Projected),
         };
-        let review = if self.normal.view_offset() == 0 {
-            PreparedProjection::Absent
-        } else if let Some(anchor) = self.review_anchor {
-            self.anchor_mutations
-                .apply(anchor)
-                .map_or(PreparedProjection::Invalid, PreparedProjection::Projected)
-        } else {
-            let generation = self.normal.history_start()
-                + self
-                    .normal
-                    .scroll_count()
-                    .saturating_sub(self.normal.view_offset()) as u64;
-            prepared
-                .source_anchor(GenPos::new(generation, 0), Affinity::Before)
-                .map_or(PreparedProjection::Invalid, PreparedProjection::Projected)
+        let review = match review_anchor_resolved {
+            None => PreparedProjection::Absent,
+            Some(Some(anchor)) => {
+                anchor.map_or(PreparedProjection::Invalid, PreparedProjection::Projected)
+            }
+            Some(None) => {
+                let generation = self.normal.history_start()
+                    + self
+                        .normal
+                        .scroll_count()
+                        .saturating_sub(self.normal.view_offset()) as u64;
+                prepared
+                    .source_anchor(GenPos::new(generation, 0), Affinity::Before)
+                    .map_or(PreparedProjection::Invalid, PreparedProjection::Projected)
+            }
         };
 
         prepared.attach_screen_anchors(live_cursor, saved_cursor, review)
@@ -458,27 +503,36 @@ impl BufferState {
         } = self.prepare_role_buffers(role, rows, cols, viewport, limits, normal_source)?;
         normal.mark_all_dirty();
         let pen_state = self.pen_state.prepare_resize(cols)?;
-        let mut reachable = HashSet::new();
-        let reachable_cells = normal
-            .retained_rows()
-            .flat_map(|row| row.cells.iter())
-            .filter(|cell| cell.hyperlink().is_some())
-            .count();
-        reachable
-            .try_reserve(
-                reachable_cells
-                    .checked_add(2)
-                    .ok_or(PreparationError::ArithmeticOverflow)?,
-            )
-            .map_err(|_| PreparationError::AllocationFailed)?;
-        reachable.extend(
-            normal
+        let hyperlinks = if self.hyperlinks.is_empty() {
+            self.hyperlinks.prepare_retained(&HashSet::new())?
+        } else {
+            let mut reachable = HashSet::new();
+            let reachable_cells = normal
                 .retained_rows()
                 .flat_map(|row| row.cells.iter())
-                .filter_map(|cell| cell.hyperlink()),
-        );
-        reachable.extend(pen_state.hyperlink_ids());
-        let hyperlinks = self.hyperlinks.prepare_retained(&reachable)?;
+                .filter(|cell| cell.hyperlink().is_some())
+                .count();
+            reachable
+                .try_reserve(
+                    reachable_cells
+                        .checked_add(2)
+                        .ok_or(PreparationError::ArithmeticOverflow)?,
+                )
+                .map_err(|_| PreparationError::AllocationFailed)?;
+            reachable.extend(
+                normal
+                    .retained_rows()
+                    .flat_map(|row| row.cells.iter())
+                    .filter_map(|cell| cell.hyperlink()),
+            );
+            reachable.extend(pen_state.hyperlink_ids());
+            self.hyperlinks.prepare_retained(&reachable)?
+        };
+
+        let projection_cell = OnceLock::new();
+        if let Some(proj) = projection {
+            let _ = projection_cell.set(Some(proj));
+        }
 
         Ok(PreparedBufferResize {
             normal,
@@ -487,7 +541,7 @@ impl BufferState {
             cursor,
             pen_state,
             hyperlinks,
-            projection,
+            projection: projection_cell,
             rectangular_selection,
         })
     }
@@ -523,19 +577,25 @@ impl BufferState {
             let normal = normal_source
                 .unwrap_or(&self.normal)
                 .prepare_history_limits(limits)?;
-            let projection = ContentProjection::build(&normal)?;
+            let needs_command_tracker = !self.is_alternate() && !self.command_tracker.is_empty();
+            let projection = (normal.view_offset() != 0 || needs_command_tracker)
+                .then(|| ContentProjection::build(&normal))
+                .transpose()?;
             let review_anchor = if normal.view_offset() == 0 {
                 None
             } else {
+                let projection = projection.as_ref().expect("projection built for review");
                 self.review_anchor
                     .filter(|anchor| projection.resolve_selection(*anchor).is_some())
                     .or_else(|| projection.oldest_anchor())
             };
-            let command_tracker =
-                (!self.is_alternate() && !self.command_tracker.is_empty()).then(|| {
-                    self.command_tracker
-                        .reprojected(&self.anchor_mutations, &projection)
-                });
+            let command_tracker = needs_command_tracker.then(|| {
+                let projection = projection
+                    .as_ref()
+                    .expect("projection built for command tracker");
+                self.command_tracker
+                    .reprojected(&self.anchor_mutations, projection)
+            });
             return Ok(RoleBuffers {
                 normal,
                 projection,
@@ -553,7 +613,13 @@ impl BufferState {
             normal_source.unwrap_or(&self.normal),
         )?;
         let (normal, live_cursor, saved_cursor, review) = prepared.into_screen_parts();
-        let projection = ContentProjection::build(&normal)?;
+        let needs_command_tracker = !self.is_alternate() && !self.command_tracker.is_empty();
+        let needs_projection = matches!(saved_cursor, PreparedProjection::Projected(_))
+            || matches!(review, PreparedProjection::Projected(_))
+            || needs_command_tracker;
+        let projection = needs_projection
+            .then(|| ContentProjection::build(&normal))
+            .transpose()?;
         let live_top = checked_live_top(&normal)?;
         let mut cursor = (*self.cursor).clone();
         cursor.clamp_to_grid(rows, cols);
@@ -567,6 +633,9 @@ impl BufferState {
         match saved_cursor {
             PreparedProjection::Projected(projected) => {
                 if let Some(saved) = cursor.cursor.saved.as_mut() {
+                    let projection = projection
+                        .as_ref()
+                        .expect("projection built for saved cursor");
                     saved.cursor_y = usize::try_from(projected.position.generation - live_top)
                         .map_err(|_| PreparationError::ArithmeticOverflow)?;
                     saved.cursor_x = projected.position.col;
@@ -580,16 +649,19 @@ impl BufferState {
             }
         }
         let review_anchor = match review {
-            PreparedProjection::Projected(position) => {
-                projection.to_anchor(position, Affinity::Before)
-            }
+            PreparedProjection::Projected(position) => projection
+                .as_ref()
+                .expect("projection built for review")
+                .to_anchor(position, Affinity::Before),
             PreparedProjection::Absent | PreparedProjection::Invalid => None,
         };
-        let command_tracker =
-            (!self.is_alternate() && !self.command_tracker.is_empty()).then(|| {
-                self.command_tracker
-                    .reprojected(&self.anchor_mutations, &projection)
-            });
+        let command_tracker = needs_command_tracker.then(|| {
+            let projection = projection
+                .as_ref()
+                .expect("projection built for command tracker");
+            self.command_tracker
+                .reprojected(&self.anchor_mutations, projection)
+        });
         Ok(RoleBuffers {
             normal,
             projection,
@@ -659,7 +731,7 @@ impl BufferState {
         }
         Ok(RoleBuffers {
             normal,
-            projection,
+            projection: Some(projection),
             cursor,
             review_anchor: None,
             command_tracker: None,

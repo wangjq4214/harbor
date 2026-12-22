@@ -35,6 +35,7 @@ impl CellSource for Cell {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DetachedRow<C = Cell> {
     pub(crate) cells: Vec<C>,
@@ -43,6 +44,78 @@ pub(crate) struct DetachedRow<C = Cell> {
 }
 
 impl NormalBuf {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_prepared_flat<C: CellSource>(
+        cells: &[C],
+        cell_state: &[CellState],
+        metadata: &[RowMetadata],
+        visible_rows: usize,
+        cols: usize,
+        limits: HistoryLimits,
+        next_logical_line_id: u64,
+        history_start: u64,
+        view_offset: usize,
+        precomputed_history_bytes: Option<usize>,
+    ) -> Result<Self, StorageError> {
+        let expected_cells = metadata
+            .len()
+            .checked_mul(cols)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        if cells.len() != expected_cells || cell_state.len() != expected_cells {
+            return Err(StorageError::Invariant("detached row width mismatch"));
+        }
+        let mut detached = Self::allocate_detached(
+            metadata.len(),
+            visible_rows,
+            cols,
+            limits,
+            next_logical_line_id,
+            history_start,
+            view_offset,
+        )?;
+        for (offset, row_meta) in metadata.iter().enumerate() {
+            let (page_idx, row_in_page) = Self::page_coords(offset);
+            let page = &mut detached.pages[page_idx];
+            let src_start = offset * cols;
+            let dst_start = row_in_page * cols;
+            // `allocate_detached` initializes every page with default cells and
+            // cell states, so trailing padding beyond `meaningful_extent` stays default.
+            let extent = row_meta.meaningful_extent.min(cols);
+            for (target, source) in page.cells[dst_start..dst_start + extent]
+                .iter_mut()
+                .zip(&cells[src_start..src_start + extent])
+            {
+                *target = source.materialize();
+            }
+            page.cell_state[dst_start..dst_start + extent]
+                .copy_from_slice(&cell_state[src_start..src_start + extent]);
+            page.meta.row_metadata[row_in_page] = *row_meta;
+        }
+        detached.history_bytes = match precomputed_history_bytes {
+            Some(bytes) => {
+                #[cfg(any(debug_assertions, test))]
+                {
+                    let computed: usize = detached
+                        .retained_rows()
+                        .take(detached.scroll_count)
+                        .map(|row| {
+                            Self::row_source_bytes(row.cells, row.metadata.meaningful_extent)
+                        })
+                        .sum();
+                    debug_assert_eq!(bytes, computed);
+                }
+                bytes
+            }
+            None => detached
+                .retained_rows()
+                .take(detached.scroll_count)
+                .map(|row| Self::row_source_bytes(row.cells, row.metadata.meaningful_extent))
+                .sum(),
+        };
+        Ok(detached)
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_prepared_rows<C: CellSource>(
         retained: &[DetachedRow<C>],
         visible_rows: usize,

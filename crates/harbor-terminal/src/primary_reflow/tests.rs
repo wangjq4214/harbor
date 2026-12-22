@@ -974,17 +974,15 @@ fn cursor_floor_preserves_each_viewports_distinct_tail_policy() {
 fn eviction_checks_overflow_and_marks_empty_row_ranges_unretained() {
     let normal = NormalBuf::new_for_test(1, 2, 0);
     let mut prepared = PreparedPrimaryResize::prepare_geometry(&normal, 1, 2).unwrap();
-    let mut rows = vec![
-        ReflowedRow::blank(
-            2,
-            normal.live_row_metadata(0).logical_line_id,
-            0,
-            0,
-            false,
-            false,
-        )
-        .unwrap(),
-    ];
+    let mut rows = FlatProjectedRows::with_capacity_rows(2, 1).unwrap();
+    rows.push_blank(
+        normal.live_row_metadata(0).logical_line_id,
+        0,
+        0,
+        false,
+        false,
+    )
+    .unwrap();
     let line = prepared.lines.values_mut().next().unwrap();
     line.first_row = usize::MAX;
     line.row_count = 1;
@@ -996,7 +994,7 @@ fn eviction_checks_overflow_and_marks_empty_row_ranges_unretained() {
     prepared.lines.values_mut().next().unwrap().row_count = 0;
     assert_eq!(
         evict_history_overflow(&mut rows, &mut prepared.lines, 1, normal.history_limits()),
-        Ok(0)
+        Ok((0, 0))
     );
     let anchor = prepared
         .source_anchor(GenPos::new(0, 0), Affinity::Before)
