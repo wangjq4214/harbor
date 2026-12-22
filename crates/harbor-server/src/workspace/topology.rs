@@ -316,7 +316,7 @@ impl ServerWorkspace {
         else {
             return false;
         };
-        let (tab_id, group_id, pane_id, tab_changed) = {
+        let (tab_id, group_id, tab_changed) = {
             let tab = &mut self.tabs[tab_idx];
             let Some(pane) = tab.panes.iter().find(|p| p.session_id == session_id) else {
                 return false;
@@ -329,7 +329,7 @@ impl ServerWorkspace {
                 changed = true;
             }
             tab.focused_pane = pane.id;
-            (tab.id, tab.group_id, pane.id, changed)
+            (tab.id, tab.group_id, changed)
         };
         let mut expanded_group = false;
         let mut expanded_persistent = false;
@@ -344,7 +344,6 @@ impl ServerWorkspace {
             topology_changed = true;
         }
         self.active_tab = Some(tab_id);
-        let _ = pane_id;
         topology_changed |= self.clear_tab_unread(tab_id);
         if expanded_persistent {
             self.sync_persisted_groups();
@@ -917,11 +916,7 @@ impl ServerWorkspace {
                 persistent: group.persistent,
             })
             .collect();
-        let rail_order = if self.rail_order.is_empty() && !self.tabs.is_empty() {
-            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
-        } else {
-            self.rail_order.clone()
-        };
+        let rail_order = self.effective_rail_order();
         let tabs = self
             .tabs
             .iter()

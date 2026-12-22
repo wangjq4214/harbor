@@ -1,15 +1,17 @@
 //! Client-local atomic JSON persistence and monitor work-area validation for window geometry.
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use harbor_config::state_json::{
+    JsonValue, find_field, parse_json, read_optional_state_file, write_atomic_state_file,
+};
 use winit::window::Window;
 
 const STATE_SCHEMA_VERSION: u64 = 1;
+const MAX_JSON_DEPTH: usize = 8;
 /// Win32 places minimized windows near `-32000`; reject sentinel coordinates.
 const MINIMIZED_SENTINEL_LIMIT: i32 = -30_000;
 const MIN_CLAMPED_WIDTH: i32 = 320;
@@ -71,9 +73,9 @@ pub(crate) struct MonitorWorkArea {
 /// Missing files return `None` silently; unreadable or malformed files log a
 /// warning and fall back to default placement without modifying disk state.
 pub(crate) fn load_window_state(path: &Path) -> Option<PersistedWindowState> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+    let source = match read_optional_state_file(path) {
+        Ok(Some(source)) => source,
+        Ok(None) => return None,
         Err(err) => {
             tracing::warn!(
                 path = %path.display(),
@@ -105,31 +107,9 @@ pub(crate) fn save_window_state(path: &Path, state: PersistedWindowState) -> Res
             state.bounds
         );
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("window-state path '{}' has no parent", path.display()))?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("create parent directory for '{}'", path.display()))?;
-
     let payload = serialize_window_state(state);
-    let mut staged = tempfile::Builder::new()
-        .prefix(".harbor-window-state-")
-        .tempfile_in(parent)
-        .with_context(|| format!("stage temp file in '{}'", parent.display()))?;
-    staged
-        .write_all(payload.as_bytes())
-        .and_then(|_| staged.as_file().sync_all())
-        .with_context(|| {
-            format!(
-                "write/sync staged window-state file for '{}'",
-                path.display()
-            )
-        })?;
-    staged
-        .persist(path)
-        .map_err(|err| err.error)
-        .with_context(|| format!("persist window-state file to '{}'", path.display()))?;
-    Ok(())
+    write_atomic_state_file(path, ".harbor-window-state-", &payload)
+        .with_context(|| format!("persist window-state file to '{}'", path.display()))
 }
 
 /// Validates and fully clamps `saved` into the best matching connected monitor's work area.
@@ -262,7 +242,7 @@ fn serialize_window_state(state: PersistedWindowState) -> String {
 }
 
 fn parse_window_state(source: &str) -> Result<PersistedWindowState> {
-    let root = parse_json(source)?;
+    let root = parse_json(source, MAX_JSON_DEPTH).map_err(|err| anyhow!(err))?;
     let fields = match root {
         JsonValue::Object(fields) => fields,
         _ => bail!("root JSON value must be an object"),
@@ -302,283 +282,6 @@ fn parse_window_state(source: &str) -> Result<PersistedWindowState> {
     }
 
     Ok(PersistedWindowState { bounds, maximized })
-}
-
-fn find_field<'a>(fields: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
-    fields.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
-const MAX_JSON_DEPTH: usize = 8;
-
-#[derive(Debug)]
-enum JsonValue {
-    Null,
-    Bool(bool),
-    Int(i128),
-    OtherNumber,
-    String,
-    Array,
-    Object(Vec<(String, JsonValue)>),
-}
-
-impl JsonValue {
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Int(n) => u64::try_from(*n).ok(),
-            _ => None,
-        }
-    }
-
-    fn as_i32(&self) -> Option<i32> {
-        match self {
-            Self::Int(n) => i32::try_from(*n).ok(),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    depth: usize,
-}
-
-fn parse_json(source: &str) -> Result<JsonValue> {
-    let mut parser = JsonParser {
-        bytes: source.as_bytes(),
-        pos: 0,
-        depth: 0,
-    };
-    let value = parser.parse_value()?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        bail!("unexpected trailing data at byte {}", parser.pos);
-    }
-    Ok(value)
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&mut self) -> Option<u8> {
-        self.skip_ws();
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn expect_byte(&mut self, expected: u8) -> Result<()> {
-        self.skip_ws();
-        match self.bytes.get(self.pos).copied() {
-            Some(b) if b == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            Some(other) => bail!("expected '{}', found '{}'", expected as char, other as char),
-            None => bail!("unexpected EOF looking for '{}'", expected as char),
-        }
-    }
-
-    fn parse_value(&mut self) -> Result<JsonValue> {
-        let Some(b) = self.peek() else {
-            bail!("unexpected EOF in JSON value");
-        };
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self.parse_string().map(|_| JsonValue::String),
-            b't' => self.parse_literal(b"true", JsonValue::Bool(true)),
-            b'f' => self.parse_literal(b"false", JsonValue::Bool(false)),
-            b'n' => self.parse_literal(b"null", JsonValue::Null),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            other => bail!("unexpected JSON token '{}'", other as char),
-        }
-    }
-
-    fn parse_literal(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            bail!("invalid JSON literal at byte {}", self.pos);
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<JsonValue> {
-        let start = self.pos;
-        if self.bytes.get(self.pos) == Some(&b'-') {
-            self.pos += 1;
-        }
-        match self.bytes.get(self.pos).copied() {
-            Some(b'0') => {
-                self.pos += 1;
-                if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                    bail!("leading zeros not allowed in JSON integer");
-                }
-            }
-            Some(b'1'..=b'9') => {
-                while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                    self.pos += 1;
-                }
-            }
-            _ => bail!("invalid JSON number at byte {}", self.pos),
-        }
-        let mut is_int = true;
-        if self.bytes.get(self.pos) == Some(&b'.') {
-            is_int = false;
-            self.pos += 1;
-            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                bail!("invalid JSON fraction at byte {}", self.pos);
-            }
-            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
-            is_int = false;
-            self.pos += 1;
-            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                bail!("invalid JSON exponent at byte {}", self.pos);
-            }
-            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                self.pos += 1;
-            }
-        }
-        if !is_int {
-            return Ok(JsonValue::OtherNumber);
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos])
-            .context("invalid UTF-8 in JSON integer")?;
-        match text.parse::<i128>() {
-            Ok(n) => Ok(JsonValue::Int(n)),
-            Err(_) => Ok(JsonValue::OtherNumber),
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String> {
-        self.expect_byte(b'"')?;
-        let mut out = String::new();
-        while let Some(&b) = self.bytes.get(self.pos) {
-            self.pos += 1;
-            match b {
-                b'"' => return Ok(out),
-                b'\\' => {
-                    let Some(&esc) = self.bytes.get(self.pos) else {
-                        bail!("unterminated escape sequence");
-                    };
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hex = self
-                                .bytes
-                                .get(self.pos..self.pos + 4)
-                                .ok_or_else(|| anyhow!("incomplete unicode escape"))?;
-                            let hex_str =
-                                std::str::from_utf8(hex).context("invalid unicode escape bytes")?;
-                            let code = u32::from_str_radix(hex_str, 16)
-                                .context("invalid unicode escape hex")?;
-                            self.pos += 4;
-                            if let Some(ch) = char::from_u32(code) {
-                                out.push(ch);
-                            } else {
-                                bail!("unsupported unicode escape \\u{hex_str}");
-                            }
-                        }
-                        other => bail!("invalid escape '\\{}'", other as char),
-                    }
-                }
-                0..=0x1f => bail!("unescaped control byte in JSON string"),
-                _ => {
-                    let ch_bytes = &self.bytes[self.pos - 1..];
-                    let s = std::str::from_utf8(ch_bytes).context("invalid UTF-8 in string")?;
-                    let ch = s.chars().next().expect("non-empty UTF-8 slice");
-                    out.push(ch);
-                    self.pos += ch.len_utf8() - 1;
-                }
-            }
-        }
-        bail!("unterminated JSON string")
-    }
-
-    fn parse_array(&mut self) -> Result<JsonValue> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            bail!("JSON nesting too deep");
-        }
-        self.expect_byte(b'[')?;
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Array);
-        }
-        loop {
-            let _ = self.parse_value()?;
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Array);
-                }
-                Some(other) => bail!("expected ',' or ']', found '{}'", other as char),
-                None => bail!("unterminated JSON array"),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JsonValue> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            bail!("JSON nesting too deep");
-        }
-        self.expect_byte(b'{')?;
-        let mut fields = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Object(fields));
-        }
-        loop {
-            let key = self.parse_string()?;
-            self.expect_byte(b':')?;
-            let value = self.parse_value()?;
-            fields.push((key, value));
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Object(fields));
-                }
-                Some(other) => bail!("expected ',' or '}}', found '{}'", other as char),
-                None => bail!("unterminated JSON object"),
-            }
-        }
-    }
 }
 
 /// Enumerates connected monitor work areas in virtual-screen physical pixels.
@@ -787,6 +490,7 @@ pub(crate) fn show_window_with_state(window: &Window, maximized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn primary(x: i32, y: i32, width: i32, height: i32) -> MonitorWorkArea {
         MonitorWorkArea {

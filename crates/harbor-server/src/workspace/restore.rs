@@ -283,16 +283,6 @@ impl ServerWorkspace {
             })
             .or_else(|| harbor_config::default_launch_directory().ok())
     }
-
-    fn default_shell_in_dir(&self, directory: Option<PathBuf>) -> ShellCommand {
-        ShellCommand {
-            program: self.settings.shell.program.clone(),
-            args: self.settings.shell.args.clone(),
-            environment: self.settings.shell.environment.clone(),
-            directory,
-            ..ShellCommand::default()
-        }
-    }
 }
 
 fn validate_saved_local_directory(raw: &str) -> Option<harbor_pty::LocalDirectory> {

@@ -250,7 +250,6 @@ impl ServerWorkspace {
         if !prev_restore && next_restore && !self.tabs.is_empty() {
             self.mark_workspace_state_dirty(now);
         } else if prev_restore && !next_restore {
-            self.workspace_state_dirty = false;
             self.workspace_state_deadline = None;
         }
         self.config_diagnostics = super::map_config_diagnostics(&loaded.diagnostics);
@@ -389,7 +388,6 @@ impl ServerWorkspace {
     }
 
     pub fn retire_all(&mut self) {
-        self.workspace_state_dirty = false;
         self.workspace_state_deadline = None;
         self.search.cancel();
         self.pending_quick_save = None;

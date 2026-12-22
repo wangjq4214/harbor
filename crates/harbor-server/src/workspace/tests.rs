@@ -2645,7 +2645,7 @@ fn workspace_persistence_opt_out_never_writes_state_file() {
     let (_dir, mut ws, state_path) = test_workspace_for_persistence(false);
     let (_tab1, _s1) = add_headless_tab(&mut ws, None);
     ws.mark_workspace_state_dirty(Instant::now());
-    assert!(!ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_none());
     assert!(ws.workspace_state_deadline.is_none());
 
     ws.poll_workspace_state_save(Instant::now() + WORKSPACE_SAVE_DEBOUNCE * 2);
@@ -2710,7 +2710,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
 
     assert!(ws.activate_tab(tab2));
     ws.workspace_state_deadline = Some(t0 + WORKSPACE_SAVE_DEBOUNCE);
-    assert!(ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_some());
     assert!(!state_path.exists());
 
     // Deadline is exposed to the event loop and does not write early.
@@ -2721,7 +2721,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
     // Firing at the deadline persists once and clears dirty state.
     ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE);
     assert!(state_path.exists());
-    assert!(!ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_none());
     assert!(ws.workspace_state_deadline.is_none());
 
     // Plain PTY output without a CWD change does not mark dirty.
@@ -2731,7 +2731,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
         .terminal
         .put_bytes(b"hello world\r\n");
     let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(2));
-    assert!(!ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_none());
 
     // Validated local CWD change via OSC 9;9 marks dirty.
     let local_dir = dir.path().join("cwd-hit");
@@ -2743,7 +2743,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
         .terminal
         .put_bytes(osc99.as_bytes());
     let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(3));
-    assert!(ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_some());
 }
 
 #[test]

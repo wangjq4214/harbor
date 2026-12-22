@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 dirs = { workspace = true }
+tempfile = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 

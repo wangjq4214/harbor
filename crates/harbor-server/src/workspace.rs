@@ -193,7 +193,6 @@ pub struct ServerWorkspace {
     config_path: Option<PathBuf>,
     group_state_path: Option<PathBuf>,
     workspace_state_path: Option<PathBuf>,
-    workspace_state_dirty: bool,
     workspace_state_deadline: Option<Instant>,
     cold_restore_attempted: bool,
     pending_startup_notices: Vec<HostEffectDto>,
@@ -255,7 +254,6 @@ impl ServerWorkspace {
             config_path,
             group_state_path,
             workspace_state_path,
-            workspace_state_dirty: false,
             workspace_state_deadline: None,
             cold_restore_attempted: false,
             pending_startup_notices: Vec::new(),
@@ -377,11 +375,7 @@ impl ServerWorkspace {
             })
             .collect();
 
-        let rail_order = if self.rail_order.is_empty() && !self.tabs.is_empty() {
-            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
-        } else {
-            self.rail_order.clone()
-        };
+        let rail_order = self.effective_rail_order();
 
         PersistedWorkspace {
             groups,
@@ -391,20 +385,25 @@ impl ServerWorkspace {
         }
     }
 
+    pub(super) fn effective_rail_order(&self) -> Vec<RailItemDto> {
+        if self.rail_order.is_empty() && !self.tabs.is_empty() {
+            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
+        } else {
+            self.rail_order.clone()
+        }
+    }
+
     pub(super) fn mark_workspace_state_dirty(&mut self, now: Instant) {
         if !self.settings.workspace.restore_session || self.workspace_state_path.is_none() {
             return;
         }
-        self.workspace_state_dirty = true;
-        if self.workspace_state_deadline.is_none() {
-            self.workspace_state_deadline = Some(now + WORKSPACE_SAVE_DEBOUNCE);
-        }
+        self.workspace_state_deadline
+            .get_or_insert(now + WORKSPACE_SAVE_DEBOUNCE);
     }
 
     /// Flushes the current workspace snapshot synchronously when `restore_session` is enabled.
     /// Save failures are logged and never crash or block shutdown.
     pub fn flush_workspace_state_if_enabled(&mut self) {
-        self.workspace_state_dirty = false;
         self.workspace_state_deadline = None;
         if !self.settings.workspace.restore_session {
             return;
@@ -420,7 +419,7 @@ impl ServerWorkspace {
 
     /// Persists debounced workspace state once its deadline has elapsed.
     pub fn poll_workspace_state_save(&mut self, now: Instant) {
-        if self.workspace_state_dirty && self.workspace_state_deadline.is_some_and(|d| now >= d) {
+        if self.workspace_state_deadline.is_some_and(|d| now >= d) {
             self.flush_workspace_state_if_enabled();
         }
     }
@@ -449,19 +448,24 @@ impl ServerWorkspace {
         id
     }
 
-    fn default_shell_command(&self) -> ShellCommand {
+    pub(super) fn default_shell_in_dir(&self, directory: Option<PathBuf>) -> ShellCommand {
         ShellCommand {
             program: self.settings.shell.program.clone(),
             args: self.settings.shell.args.clone(),
             environment: self.settings.shell.environment.clone(),
-            directory: self
-                .settings
-                .shell
-                .directory
-                .clone()
-                .or_else(|| harbor_config::default_launch_directory().ok()),
+            directory,
             ..ShellCommand::default()
         }
+    }
+
+    fn default_shell_command(&self) -> ShellCommand {
+        let directory = self
+            .settings
+            .shell
+            .directory
+            .clone()
+            .or_else(|| harbor_config::default_launch_directory().ok());
+        self.default_shell_in_dir(directory)
     }
 
     pub(super) fn resolve_group_directory(&self, raw: &str) -> anyhow::Result<PathBuf> {
@@ -503,13 +507,7 @@ impl ServerWorkspace {
                 .ok_or_else(|| anyhow::anyhow!("tab group {} does not exist", gid.0))?;
             if let Some(raw) = group.default_directory.as_deref() {
                 let directory = self.resolve_group_directory(raw)?;
-                return Ok(ShellCommand {
-                    program: self.settings.shell.program.clone(),
-                    args: self.settings.shell.args.clone(),
-                    environment: self.settings.shell.environment.clone(),
-                    directory: Some(directory),
-                    ..ShellCommand::default()
-                });
+                return Ok(self.default_shell_in_dir(Some(directory)));
             }
         }
         Ok(self.default_shell_command())

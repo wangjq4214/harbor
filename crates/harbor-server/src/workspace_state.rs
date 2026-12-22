@@ -6,11 +6,13 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use harbor_config::state_json::{
+    JsonValue, find_field, parse_json, push_json_string, read_optional_state_file,
+    write_atomic_state_file,
+};
 use harbor_config::{SPLIT_RATIO_MAX, SPLIT_RATIO_MIN};
 use harbor_ipc::protocol::{GroupIdDto, PaneIdDto, RailItemDto, SplitAxisDto, TabIdDto};
 
@@ -75,24 +77,16 @@ pub(crate) struct PersistedPane {
 }
 
 /// Opaque JSON value preserved in the reserved `resume` extension slot.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ReservedJson {
-    Null,
-    Bool(bool),
-    Number(String),
-    String(String),
-    Array(Vec<ReservedJson>),
-    Object(Vec<(String, ReservedJson)>),
-}
+pub(crate) use harbor_config::state_json::JsonValue as ReservedJson;
 
 /// Loads and validates a persisted workspace snapshot from `path`.
 ///
 /// Missing files yield `None` silently; unreadable or invalid files log a warning
 /// and yield `None` without mutating disk state.
 pub(crate) fn load_persisted_workspace(path: &Path) -> Option<PersistedWorkspace> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+    let source = match read_optional_state_file(path) {
+        Ok(Some(source)) => source,
+        Ok(None) => return None,
         Err(err) => {
             tracing::warn!(
                 path = %path.display(),
@@ -118,26 +112,9 @@ pub(crate) fn load_persisted_workspace(path: &Path) -> Option<PersistedWorkspace
 
 /// Atomically writes `workspace` as versioned JSON to `path`.
 pub(crate) fn save_persisted_workspace(path: &Path, workspace: &PersistedWorkspace) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("workspace state path '{}' has no parent", path.display()))?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("create parent directory for '{}'", path.display()))?;
-
     let payload = serialize_persisted_workspace(workspace);
-    let mut staged = tempfile::Builder::new()
-        .prefix(".harbor-workspace-state-")
-        .tempfile_in(parent)
-        .with_context(|| format!("stage temp file in '{}'", parent.display()))?;
-    staged
-        .write_all(payload.as_bytes())
-        .and_then(|_| staged.as_file().sync_all())
-        .with_context(|| format!("write/sync staged workspace state for '{}'", path.display()))?;
-    staged
-        .persist(path)
-        .map_err(|err| err.error)
-        .with_context(|| format!("persist workspace state to '{}'", path.display()))?;
-    Ok(())
+    write_atomic_state_file(path, ".harbor-workspace-state-", &payload)
+        .with_context(|| format!("persist workspace state to '{}'", path.display()))
 }
 
 fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
@@ -231,7 +208,7 @@ fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
                 if let Some(resume) = &pane.resume {
                     let _ = writeln!(out, ",");
                     let _ = write!(out, "          \"resume\": ");
-                    push_reserved_json(&mut out, resume);
+                    resume.push_compact(&mut out);
                     let _ = writeln!(out);
                 } else {
                     let _ = writeln!(out);
@@ -308,59 +285,8 @@ fn push_opt_string(out: &mut String, value: Option<&str>) {
     }
 }
 
-fn push_reserved_json(out: &mut String, value: &ReservedJson) {
-    match value {
-        ReservedJson::Null => out.push_str("null"),
-        ReservedJson::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        ReservedJson::Number(raw) => out.push_str(raw),
-        ReservedJson::String(s) => push_json_string(out, s),
-        ReservedJson::Array(items) => {
-            out.push('[');
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push_str(", ");
-                }
-                push_reserved_json(out, item);
-            }
-            out.push(']');
-        }
-        ReservedJson::Object(fields) => {
-            out.push('{');
-            for (idx, (key, val)) in fields.iter().enumerate() {
-                if idx > 0 {
-                    out.push_str(", ");
-                }
-                push_json_string(out, key);
-                out.push_str(": ");
-                push_reserved_json(out, val);
-            }
-            out.push('}');
-        }
-    }
-}
-
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
-    let root = parse_json(source)?;
+    let root = parse_json(source, MAX_JSON_DEPTH).map_err(|err| anyhow!(err))?;
     let fields = match root {
         JsonValue::Object(fields) => fields,
         _ => bail!("root JSON value must be an object"),
@@ -461,11 +387,12 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
                 bail!("duplicate pane id {raw_pid}");
             }
             tab_pane_ids.insert(raw_pid);
-            let profile_id = normalize_nonempty(optional_string(pentry, "profile_id", "pane")?);
-            let cwd = normalize_nonempty(optional_string(pentry, "cwd", "pane")?);
+            let profile_id =
+                normalize_group_directory(optional_string(pentry, "profile_id", "pane")?);
+            let cwd = normalize_group_directory(optional_string(pentry, "cwd", "pane")?);
             let resume = match find_field(pentry, "resume") {
                 None | Some(JsonValue::Null) => None,
-                Some(value) => Some(value.to_reserved()),
+                Some(value) => Some(value.clone()),
             };
             panes.push(PersistedPane {
                 id: PaneIdDto(raw_pid),
@@ -660,358 +587,10 @@ fn optional_string(fields: &[(String, JsonValue)], key: &str, ctx: &str) -> Resu
     }
 }
 
-fn normalize_nonempty(raw: Option<String>) -> Option<String> {
-    raw.and_then(|s| {
-        let trimmed = s.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    })
-}
-
-fn find_field<'a>(fields: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
-    fields.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
-#[derive(Debug)]
-enum JsonValue {
-    Null,
-    Bool(bool),
-    Number { raw: String, uint: Option<u64> },
-    String(String),
-    Array(Vec<JsonValue>),
-    Object(Vec<(String, JsonValue)>),
-}
-
-impl JsonValue {
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Number { uint, .. } => *uint,
-            _ => None,
-        }
-    }
-
-    fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Number { raw, .. } => raw.parse::<f64>().ok().filter(|v| v.is_finite()),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            Self::Array(arr) => Some(arr.as_slice()),
-            _ => None,
-        }
-    }
-
-    fn as_object(&self) -> Option<&[(String, JsonValue)]> {
-        match self {
-            Self::Object(fields) => Some(fields.as_slice()),
-            _ => None,
-        }
-    }
-
-    fn to_reserved(&self) -> ReservedJson {
-        match self {
-            Self::Null => ReservedJson::Null,
-            Self::Bool(b) => ReservedJson::Bool(*b),
-            Self::Number { raw, .. } => ReservedJson::Number(raw.clone()),
-            Self::String(s) => ReservedJson::String(s.clone()),
-            Self::Array(items) => {
-                ReservedJson::Array(items.iter().map(Self::to_reserved).collect())
-            }
-            Self::Object(fields) => ReservedJson::Object(
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.to_reserved()))
-                    .collect(),
-            ),
-        }
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    depth: usize,
-}
-
-fn parse_json(source: &str) -> Result<JsonValue> {
-    let mut parser = JsonParser {
-        bytes: source.as_bytes(),
-        pos: 0,
-        depth: 0,
-    };
-    let value = parser.parse_value()?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        bail!("unexpected trailing data at byte {}", parser.pos);
-    }
-    Ok(value)
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&mut self) -> Option<u8> {
-        self.skip_ws();
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn expect_byte(&mut self, expected: u8) -> Result<()> {
-        self.skip_ws();
-        match self.bytes.get(self.pos).copied() {
-            Some(b) if b == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            Some(other) => bail!("expected '{}', found '{}'", expected as char, other as char),
-            None => bail!("unexpected EOF looking for '{}'", expected as char),
-        }
-    }
-
-    fn parse_value(&mut self) -> Result<JsonValue> {
-        let Some(b) = self.peek() else {
-            bail!("unexpected EOF in JSON value");
-        };
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self.parse_string().map(JsonValue::String),
-            b't' => self.parse_literal(b"true", JsonValue::Bool(true)),
-            b'f' => self.parse_literal(b"false", JsonValue::Bool(false)),
-            b'n' => self.parse_literal(b"null", JsonValue::Null),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            other => bail!("unexpected JSON token '{}'", other as char),
-        }
-    }
-
-    fn parse_literal(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            bail!("invalid JSON literal at byte {}", self.pos);
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<JsonValue> {
-        let start = self.pos;
-        let negative = self.bytes.get(self.pos) == Some(&b'-');
-        if negative {
-            self.pos += 1;
-        }
-        match self.bytes.get(self.pos).copied() {
-            Some(b'0') => {
-                self.pos += 1;
-                if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                    bail!("leading zeros not allowed in JSON integer");
-                }
-            }
-            Some(b'1'..=b'9') => {
-                while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                    self.pos += 1;
-                }
-            }
-            _ => bail!("invalid JSON number at byte {}", self.pos),
-        }
-        let mut is_uint = !negative;
-        if self.bytes.get(self.pos) == Some(&b'.') {
-            is_uint = false;
-            self.pos += 1;
-            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                bail!("invalid JSON fraction at byte {}", self.pos);
-            }
-            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
-            is_uint = false;
-            self.pos += 1;
-            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                bail!("invalid JSON exponent at byte {}", self.pos);
-            }
-            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-                self.pos += 1;
-            }
-        }
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos])?.to_owned();
-        let uint = if is_uint {
-            raw.parse::<u64>().ok()
-        } else {
-            None
-        };
-        Ok(JsonValue::Number { raw, uint })
-    }
-
-    fn parse_string(&mut self) -> Result<String> {
-        self.expect_byte(b'"')?;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self
-                    .bytes
-                    .get(self.pos)
-                    .ok_or_else(|| anyhow!("unterminated escape in JSON string"))?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                bail!("unpaired high UTF-16 surrogate in JSON string");
-                            }
-                            self.pos += 2;
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                bail!("invalid low UTF-16 surrogate in JSON string");
-                            }
-                            let combined = 0x10000
-                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-                            let ch = char::from_u32(combined)
-                                .ok_or_else(|| anyhow!("invalid Unicode scalar from surrogates"))?;
-                            out.push(ch);
-                        } else {
-                            let ch = char::from_u32(u32::from(code))
-                                .ok_or_else(|| anyhow!("invalid \\uXXXX codepoint"))?;
-                            out.push(ch);
-                        }
-                    }
-                    other => bail!("invalid JSON escape '\\{}'", other as char),
-                }
-                continue;
-            }
-            if b < 0x20 {
-                bail!("unescaped control character in JSON string");
-            }
-            let rest = std::str::from_utf8(&self.bytes[self.pos..])?;
-            let ch = rest
-                .chars()
-                .next()
-                .ok_or_else(|| anyhow!("unterminated UTF-8 character"))?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
-        }
-        bail!("unterminated JSON string")
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16> {
-        let slice = self
-            .bytes
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| anyhow!("truncated \\uXXXX escape"))?;
-        let hex = std::str::from_utf8(slice)?;
-        self.pos += 4;
-        u16::from_str_radix(hex, 16).with_context(|| format!("invalid hex escape '{hex}'"))
-    }
-
-    fn parse_array(&mut self) -> Result<JsonValue> {
-        if self.depth >= MAX_JSON_DEPTH {
-            bail!("JSON nesting depth exceeds limit");
-        }
-        self.depth += 1;
-        let result = self.parse_array_inner();
-        self.depth -= 1;
-        result
-    }
-
-    fn parse_array_inner(&mut self) -> Result<JsonValue> {
-        self.expect_byte(b'[')?;
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Array(items));
-                }
-                _ => bail!("expected ',' or ']' in JSON array"),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JsonValue> {
-        if self.depth >= MAX_JSON_DEPTH {
-            bail!("JSON nesting depth exceeds limit");
-        }
-        self.depth += 1;
-        let result = self.parse_object_inner();
-        self.depth -= 1;
-        result
-    }
-
-    fn parse_object_inner(&mut self) -> Result<JsonValue> {
-        self.expect_byte(b'{')?;
-        let mut fields = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(fields));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.expect_byte(b':')?;
-            let value = self.parse_value()?;
-            fields.push((key, value));
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Object(fields));
-                }
-                _ => bail!("expected ',' or '}}' in JSON object"),
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn sample_workspace() -> PersistedWorkspace {
         PersistedWorkspace {

@@ -13,6 +13,7 @@ mod paths;
 mod profile_save;
 mod profiles;
 pub mod project;
+pub mod state_json;
 mod theme_defaults;
 
 pub use color::{Color, Palette, Rgba};
