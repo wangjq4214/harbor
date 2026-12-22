@@ -1499,3 +1499,228 @@ fn command_palette_lists_both_tab_rail_toggle_commands() {
         entry.id == "app.toggle-tab-rail-hidden" && entry.command == AppCommand::ToggleTabRailHidden
     }));
 }
+
+fn find_keyed_fiber(runtime: &Runtime, key: &str) -> Option<FiberId> {
+    fiber_ids(runtime).into_iter().find(|id| {
+        runtime
+            .arena()
+            .get(*id)
+            .and_then(|fiber| fiber.key())
+            .is_some_and(|candidate| candidate.text() == key)
+    })
+}
+
+#[test]
+fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
+    use std::time::Duration;
+    let mut tab = snapshot(1, true, false);
+    tab.title = "Alpha Full Title".into();
+    let controller = controller(800.0, vec![tab], 1);
+    let mut runtime = mount(controller.clone(), 800, 480);
+    let term_before = terminal_surface_rect(&runtime).expect("terminal rect before hover");
+    assert_eq!(term_before.size().width, 800.0 - 8.0 - 56.0);
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
+
+    let t0 = Instant::now();
+    // Brief hover (< 150ms) and leave never opens flyout.
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, t0, false);
+    assert_eq!(
+        controller.advance_rail_hover(t0 + Duration::from_millis(149)),
+        (false, Some(t0 + Duration::from_millis(150)))
+    );
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(false, t0 + Duration::from_millis(149), false);
+    assert_eq!(
+        controller.advance_rail_hover(t0 + Duration::from_millis(200)),
+        (false, None)
+    );
+    runtime.update(t0 + Duration::from_millis(200));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
+
+    // Hovering for 150ms opens flyout via Portal with zero terminal reflow.
+    let t1 = t0 + Duration::from_millis(300);
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, t1, false);
+    assert_eq!(
+        controller.advance_rail_hover(t1 + Duration::from_millis(150)),
+        (true, None)
+    );
+    runtime.update(t1 + Duration::from_millis(150));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+    assert!(find_keyed_fiber(&runtime, "flyout-terminal-tab-1").is_some());
+    let delta = runtime.pending_delta().unwrap();
+    let texts: Vec<_> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text { text, .. } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let flyout_rect = keyed_rect(&runtime, "compact-rail-flyout");
+    assert_eq!(flyout_rect.size().width, 200.0);
+    assert!(
+        texts.iter().any(|text| text.starts_with("Alpha Full")),
+        "flyout must display expanded tab titles (flyout_rect={flyout_rect:?}, texts={texts:?})"
+    );
+    assert!(
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+        "translucent compact flyout uses glass backdrop"
+    );
+    assert_eq!(
+        terminal_surface_rect(&runtime)
+            .expect("terminal rect with flyout")
+            .size()
+            .width,
+        term_before.size().width,
+        "compact flyout must not reflow terminal viewport"
+    );
+
+    // Handoff to overlay cancels pending close.
+    let t2 = t1 + Duration::from_millis(300);
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(false, t2, false);
+    controller
+        .tabs()
+        .hover()
+        .set_overlay_hovered(true, t2 + Duration::from_millis(40), false);
+    assert_eq!(
+        controller.advance_rail_hover(t2 + Duration::from_millis(200)),
+        (false, None)
+    );
+    runtime.update(t2 + Duration::from_millis(200));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+
+    // Open group context menu holds flyout open even after pointer leaves.
+    controller.open_group_context_menu(harbor_app::tab_manager::TabGroupId(99), (40.0, 40.0));
+    let t3 = t2 + Duration::from_millis(300);
+    controller.tabs().hover().set_overlay_hovered(
+        false,
+        t3,
+        controller.is_group_context_menu_open(),
+    );
+    assert_eq!(
+        controller.advance_rail_hover(t3 + Duration::from_secs(1)),
+        (false, None)
+    );
+    runtime.update(t3 + Duration::from_secs(1));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+
+    // Closing context menu while pointer is outside schedules 150ms close.
+    let menu_generation = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .generation()
+        .expect("group context menu generation");
+    assert!(controller.close_group_popup(menu_generation));
+    let t4 = t3 + Duration::from_secs(2);
+    assert_eq!(
+        controller.advance_rail_hover(t4),
+        (false, Some(t4 + Duration::from_millis(150)))
+    );
+    assert_eq!(
+        controller.advance_rail_hover(t4 + Duration::from_millis(150)),
+        (true, None)
+    );
+    runtime.update(t4 + Duration::from_millis(150));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
+
+    // Escape dismisses open flyout immediately.
+    let t5 = t4 + Duration::from_millis(300);
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, t5, false);
+    assert_eq!(
+        controller.advance_rail_hover(t5 + Duration::from_millis(150)),
+        (true, None)
+    );
+    runtime.update(t5 + Duration::from_millis(150));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    runtime.update(t5 + Duration::from_millis(155));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
+
+    // Opening Command Palette dismisses open flyout immediately.
+    let t6 = t5 + Duration::from_millis(300);
+    controller
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, t6, false);
+    assert_eq!(
+        controller.advance_rail_hover(t6 + Duration::from_millis(150)),
+        (true, None)
+    );
+    runtime.update(t6 + Duration::from_millis(150));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+    controller.open_palette();
+    runtime.update(t6 + Duration::from_millis(155));
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
+}
+
+#[test]
+fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use std::time::Duration;
+
+    // Persistent docked rail emits 0 Backdrop primitives even in translucent dark mode.
+    let translucent = controller(800.0, vec![snapshot(1, true, false)], 1);
+    let rt_translucent = mount(translucent, 800, 480);
+    let delta = rt_translucent.pending_delta().unwrap();
+    assert!(
+        !delta
+            .added
+            .iter()
+            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+        "persistent docked rail must not emit Backdrop primitives"
+    );
+
+    for (mode, reduced_transparency) in [
+        (AppearanceMode::Dark, AccessibilityOverride::Enabled),
+        (AppearanceMode::HighContrast, AccessibilityOverride::System),
+    ] {
+        let ctrl = controller(800.0, vec![snapshot(1, true, false)], 1);
+        ctrl.publish_appearance_config(AppearanceSettings {
+            mode,
+            reduced_transparency,
+            reduced_motion: AccessibilityOverride::System,
+        });
+        let mut rt = mount(ctrl.clone(), 800, 480);
+        let t0 = Instant::now();
+        ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+        assert_eq!(
+            ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
+            (true, None)
+        );
+        rt.update(t0 + Duration::from_millis(150));
+        assert!(find_keyed_fiber(&rt, "compact-rail-flyout").is_some());
+        let delta = rt.pending_delta().unwrap();
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on compact flyout"
+        );
+    }
+}

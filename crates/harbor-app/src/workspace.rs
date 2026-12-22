@@ -516,6 +516,40 @@ impl WorkspaceUiController {
         self.tabs.drag().advance_dwell(now, &state)
     }
 
+    pub fn is_group_context_menu_open(&self) -> bool {
+        self.store
+            .state()
+            .read()
+            .popups
+            .is_open::<GroupContextMenuState>()
+    }
+
+    /// Advances the `150ms` hover dwell timer for compact flyouts and hidden popovers.
+    pub fn advance_rail_hover(
+        &self,
+        now: std::time::Instant,
+    ) -> (bool, Option<std::time::Instant>) {
+        let presentation = self.tabs.state().read().presentation;
+        if presentation == crate::tab_view::RailPresentation::Expanded {
+            return (self.tabs.hover().dismiss_immediately(), None);
+        }
+        let (exclusive_popup_open, group_menu_open) = {
+            let state = self.store.state().read();
+            let active = state.popups.active_ref();
+            let group_menu = matches!(
+                active,
+                Some(crate::popups::ActivePopupRef::GroupContextMenu(_))
+            );
+            let exclusive = active.is_some() && !group_menu;
+            (exclusive, group_menu)
+        };
+        if exclusive_popup_open {
+            return (self.tabs.hover().dismiss_immediately(), None);
+        }
+        let hold_open = self.tabs.drag().is_dragging() || group_menu_open;
+        self.tabs.hover().advance(now, hold_open)
+    }
+
     pub fn resolved_appearance(&self) -> ResolvedAppearance {
         self.store.state().read().resolved_appearance()
     }
@@ -566,11 +600,19 @@ impl WorkspaceUiController {
             return false;
         }
         let mut state = current.clone();
+        let prev_popup_generation = state.popups.generation();
         drop(current);
         if !update(&mut state, value) {
             return false;
         }
+        let dismiss_hover = state.popups.generation() != prev_popup_generation
+            && state.popups.active_ref().is_some_and(|popup| {
+                !matches!(popup, crate::popups::ActivePopupRef::GroupContextMenu(_))
+            });
         self.store.set_state(state);
+        if dismiss_hover {
+            self.tabs.hover().dismiss_immediately();
+        }
         true
     }
 

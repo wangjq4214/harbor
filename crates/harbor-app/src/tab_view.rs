@@ -1,6 +1,7 @@
 //! Product-owned tab snapshots, responsive presentation and interaction handles.
 
 use crate::{
+    rail_hover::RailHoverController,
     tab_drag::TabDragController,
     tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabIndex, TabSnapshot},
     terminal_view::TerminalWidgetBridge,
@@ -140,6 +141,7 @@ pub struct TabUiController {
     group_focus: Arc<Mutex<HashMap<TabGroupId, FocusHandle>>>,
     presentation_state: Arc<Mutex<RailPresentationState>>,
     drag: TabDragController,
+    hover: RailHoverController,
     #[doc(hidden)]
     pub scroll: ScrollController,
 }
@@ -169,6 +171,7 @@ impl TabUiController {
             group_focus: Arc::new(Mutex::new(HashMap::new())),
             presentation_state: Arc::new(Mutex::new(presentation_state)),
             drag: TabDragController::new(),
+            hover: RailHoverController::new(),
             scroll: ScrollController::new(),
         }
     }
@@ -312,6 +315,7 @@ impl TabUiController {
         if current.presentation == presentation {
             return false;
         }
+        self.hover.dismiss_immediately();
         self.state.set(TabUiState {
             presentation,
             ..current
@@ -333,6 +337,10 @@ impl TabUiController {
 
     pub fn drag(&self) -> &TabDragController {
         &self.drag
+    }
+
+    pub fn hover(&self) -> &RailHoverController {
+        &self.hover
     }
 
     pub fn scroll(&self) -> &ScrollController {

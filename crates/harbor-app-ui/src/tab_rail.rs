@@ -2,7 +2,10 @@
 
 use std::time::Instant;
 
-use crate::appearance::design_system::{self as design, InteractiveRowStyleSpec, ProductTokens};
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self as design, InteractiveRowStyleSpec, ProductTokens},
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_drag::{TAB_DRAG_THRESHOLD_DP, TabDragVisual, TabDropTarget},
@@ -11,25 +14,63 @@ use harbor_app::{
         TabSnapshot,
     },
     tab_view::{RailPresentation, TabCommand, TabFocusPolicy, TabUiController, TabUiState},
-    workspace::{ResolvedAppearance, ResolvedAppearancePreset},
+    workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
     ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure, Dispatcher,
     DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState,
-    InteractiveRegion, LayoutObserver, LucideIcon, Row, ScrollView, Separator, SizedBox, Stack,
+    InteractiveRegion, LayoutObserver, LucideIcon, MouseRegion, Portal, PositionAlignment, Row,
+    ScrollController, ScrollView, Separator, SizedBox, Stack,
     layout::{Point, Rect, Size},
     scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
     widgets::{Tooltip, padding::Padding, text_label::TextLabel},
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RailSurface {
+    Docked,
+    CompactFlyout,
+}
+
+impl RailSurface {
+    fn key_prefix(self) -> &'static str {
+        match self {
+            Self::Docked => "",
+            Self::CompactFlyout => "flyout-",
+        }
+    }
+}
+
 struct RailCtx<'a> {
+    surface: RailSurface,
     presentation: RailPresentation,
     drag_visual: Option<TabDragVisual>,
+    write_drag_rects: bool,
     controller: &'a TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &'a ProductTokens,
+}
+
+impl<'a> RailCtx<'a> {
+    fn key(&self, base: impl std::fmt::Display) -> String {
+        format!("{}{base}", self.surface.key_prefix())
+    }
+}
+
+fn rail_hold_open(ui: &WorkspaceUiController) -> bool {
+    ui.tabs().drag().is_dragging() || ui.is_group_context_menu_open()
+}
+
+/// Shared transient glass/opaque surface for compact flyout and hidden popover.
+pub(crate) fn rail_overlay_surface(appearance: ResolvedAppearance, content: View) -> View {
+    let surface = GlassAppearance::for_appearance(appearance, false);
+    harbor_widget::view! {
+        surface.glass_panel() => {
+            content;
+        }
+    }
 }
 
 struct GroupRollup {
@@ -51,10 +92,12 @@ fn status_dot(size: f32, color: Color) -> Icon {
 pub(crate) fn tab_rail(
     cx: &mut BuildCx,
     state: &TabUiState,
-    controller: &TabUiController,
+    ui: &WorkspaceUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
 ) -> View {
+    let controller = ui.tabs();
+    cx.track(controller.hover().visible_signal());
     if state.presentation == RailPresentation::Hidden {
         return SizedBox::width(0.0)
             .expect("valid zero rail width")
@@ -64,6 +107,120 @@ pub(crate) fn tab_rail(
     let drag_visual = *controller.drag().visual().read();
     let tokens = ProductTokens::resolve(appearance);
     let compact = state.presentation == RailPresentation::Compact;
+    let flyout_visible = compact && controller.hover().is_visible();
+
+    let docked = rail_contents(
+        cx,
+        state,
+        RailCtx {
+            surface: RailSurface::Docked,
+            presentation: state.presentation,
+            drag_visual,
+            write_drag_rects: !flyout_visible,
+            controller,
+            dispatcher: dispatcher.clone(),
+            tokens: &tokens,
+        },
+        controller.scroll().clone(),
+    );
+
+    let ui_enter = ui.clone();
+    let ui_exit = ui.clone();
+    let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+    let flyout_portal = flyout_visible.then(|| {
+        let flyout_contents = rail_contents(
+            cx,
+            state,
+            RailCtx {
+                surface: RailSurface::CompactFlyout,
+                presentation: RailPresentation::Expanded,
+                drag_visual,
+                write_drag_rects: true,
+                controller,
+                dispatcher,
+                tokens: &tokens,
+            },
+            overlay_scroll,
+        );
+        let flyout_panel = rail_overlay_surface(appearance, flyout_contents);
+        let ui_ov_enter = ui.clone();
+        let ui_ov_exit = ui.clone();
+        harbor_widget::view! {
+            Portal::new() => {
+                Align::new(Alignment2D::new(
+                    PositionAlignment::Start,
+                    PositionAlignment::Start,
+                ))
+                .loose()
+                .insets(Insets {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                })
+                .expect("valid compact flyout insets") => {
+                    MouseRegion::new()
+                        .on_enter(move |_| {
+                            let hold = rail_hold_open(&ui_ov_enter);
+                            ui_ov_enter
+                                .tabs()
+                                .hover()
+                                .set_overlay_hovered(true, Instant::now(), hold);
+                        })
+                        .on_exit(move |_| {
+                            let hold = rail_hold_open(&ui_ov_exit);
+                            ui_ov_exit
+                                .tabs()
+                                .hover()
+                                .set_overlay_hovered(false, Instant::now(), hold);
+                        })
+                        .keyed("compact-rail-flyout") => {
+                        flyout_panel;
+                    }
+                }
+            }
+        }
+    });
+
+    // Keep Stack -> MouseRegion -> docked topology stable across Expanded <-> Compact
+    // so responsive breakpoint crossings never remount rail fibers or drop focus.
+    harbor_widget::view! {
+        Stack::new() => {
+            MouseRegion::new()
+                .on_enter(move |_| {
+                    if ui_enter.tabs().state().read().presentation == RailPresentation::Compact {
+                        let hold = rail_hold_open(&ui_enter);
+                        ui_enter
+                            .tabs()
+                            .hover()
+                            .set_trigger_hovered(true, Instant::now(), hold);
+                    }
+                })
+                .on_exit(move |_| {
+                    if ui_exit.tabs().state().read().presentation == RailPresentation::Compact {
+                        let hold = rail_hold_open(&ui_exit);
+                        ui_exit
+                            .tabs()
+                            .hover()
+                            .set_trigger_hovered(false, Instant::now(), hold);
+                    }
+                }) => {
+                docked;
+            }
+            if let Some(portal) = flyout_portal {
+                portal;
+            }
+        }
+    }
+}
+
+fn rail_contents(
+    cx: &mut BuildCx,
+    state: &TabUiState,
+    rail_ctx: RailCtx<'_>,
+    scroll: ScrollController,
+) -> View {
+    let compact = rail_ctx.presentation == RailPresentation::Compact;
     let actions = [
         (
             LucideIcon::Plus,
@@ -105,26 +262,32 @@ pub(crate) fn tab_rail(
         ),
     ]
     .map(|(icon, label, request, key)| {
-        rail_action(cx, icon, label, request, dispatcher.clone(), &tokens).keyed(key)
+        rail_action(
+            cx,
+            icon,
+            label,
+            request,
+            rail_ctx.dispatcher.clone(),
+            rail_ctx.tokens,
+        )
+        .keyed(rail_ctx.key(key))
     });
     let action_options = FlexOptions {
         gap: 4.0,
         cross_axis_alignment: CrossAxisAlignment::Center,
         ..Default::default()
     };
-    let drag_listener = rail_drag_listener(controller.clone(), dispatcher.clone(), tokens.accent);
-    let rail_ctx = RailCtx {
-        presentation: state.presentation,
-        drag_visual,
-        controller,
-        dispatcher,
-        tokens: &tokens,
-    };
-    harbor_widget::view! { SizedBox::width(state.presentation.width()) => {
+    let drag_listener = rail_drag_listener(
+        rail_ctx.controller.clone(),
+        rail_ctx.dispatcher.clone(),
+        rail_ctx.tokens.accent,
+        rail_ctx.presentation,
+    );
+    harbor_widget::view! { SizedBox::width(rail_ctx.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
                 drag_listener => {
-                    ScrollView::new().controller(controller.scroll().clone()) => {
+                    ScrollView::new().controller(scroll) => {
                         Padding::new(Insets { top: 0.0, right: 6.0, bottom: 4.0, left: 6.0 }) => {
                             Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
                                 for item in state.rail_order.iter() {
@@ -147,7 +310,7 @@ pub(crate) fn tab_rail(
                 }
             }
             Padding::new(Insets { top: 0.0, right: 6.0, bottom: 0.0, left: 6.0 }) => {
-                Separator::horizontal().color(tokens.divider).expect("valid separator color");
+                Separator::horizontal().color(rail_ctx.tokens.divider).expect("valid separator color");
             }
             Padding::all(6.0) => {
                 // Keep the same keyed controls mounted when only orientation changes.
@@ -201,13 +364,23 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
-    let region = InteractiveRegion::new()
-        .style(style.clone()).expect("valid control style")
+    let write_drag_rects = rctx.write_drag_rects;
+    let key_prefix = rctx.surface.key_prefix();
+    let mut region = InteractiveRegion::new()
+        .style(style.clone())
+        .expect("valid control style")
         .selected(snapshot.active)
-        .focus_handle(controller.tab_focus(id).expect("live tab has a focus handle"))
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
-        })
+        });
+    if rctx.surface == RailSurface::Docked {
+        region = region.focus_handle(
+            controller
+                .tab_focus(id)
+                .expect("live tab has a focus handle"),
+        );
+    }
+    let region = region
         .child_with(move |cx, state| {
             let color = style.resolve_state(&state).foreground;
             if compact {
@@ -223,17 +396,17 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
                                 }
                                 if broadcast_input {
                                     Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
-                                        status_dot(12.0, tokens_copy.warning).keyed(format!("tab-broadcast-indicator-{id}"));
+                                        status_dot(12.0, tokens_copy.warning).keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
                                     }
                                 }
                                 if needs_attention {
                                     Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
-                                        status_dot(12.0, tokens_copy.accent).keyed(format!("tab-attention-{id}"));
+                                        status_dot(12.0, tokens_copy.accent).keyed(format!("{key_prefix}tab-attention-{id}"));
                                     }
                                 }
                                 if let Some(kind) = program_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        status_dot(10.0, program_status_color(kind, &tokens_copy)).keyed(format!("tab-program-status-{id}"));
+                                        status_dot(10.0, program_status_color(kind, &tokens_copy)).keyed(format!("{key_prefix}tab-program-status-{id}"));
                                     }
                                 } else if let Some(status) = command_status {
                                     Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
@@ -264,15 +437,15 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
                                         .expect("valid icon size")
                                         .foreground(tokens_copy.accent)
                                         .expect("valid color")
-                                        .keyed(format!("tab-attention-{id}"));
+                                        .keyed(format!("{key_prefix}tab-attention-{id}"));
                                 }
                                 if broadcast_input {
                                     broadcast_tab_badge(&tokens_copy)
-                                        .keyed(format!("tab-broadcast-indicator-{id}"));
+                                        .keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
                                 }
                                 if let Some(kind) = program_status {
                                     program_status_badge(kind, &tokens_copy)
-                                        .keyed(format!("tab-program-status-{id}"));
+                                        .keyed(format!("{key_prefix}tab-program-status-{id}"));
                                 } else if let Some(status) = command_status {
                                     command_status_badge(status, color, &tokens_copy);
                                 }
@@ -285,7 +458,7 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
                             harbor_widget::PositionAlignment::Start,
                             harbor_widget::PositionAlignment::End,
                         ))
-                        .keyed(format!("tab-progress-{id}")) => {
+                        .keyed(format!("{key_prefix}tab-progress-{id}")) => {
                             progress_bar(progress, &tokens_copy);
                         }
                     }
@@ -299,8 +472,15 @@ fn tab_row(cx: &mut BuildCx, snapshot: &TabSnapshot, rctx: &RailCtx<'_>) -> impl
         _ => snapshot.title.clone(),
     };
     Tooltip::new(tooltip)
-        .child(LayoutObserver::new(move |rect| drag_for_obs.set_tab_rect(id, rect)).child(region))
-        .keyed(format!("terminal-tab-{id}"))
+        .child(
+            LayoutObserver::new(move |rect| {
+                if write_drag_rects {
+                    drag_for_obs.set_tab_rect(id, rect);
+                }
+            })
+            .child(region),
+        )
+        .keyed(rctx.key(format!("terminal-tab-{id}")))
 }
 
 fn group_section(
@@ -330,7 +510,7 @@ fn group_section(
             .open(!group.collapsed)
             .gap(2.0)
             .expect("valid group column gap")
-            .keyed(format!("tab-group-section-{}", group.id)) => {
+            .keyed(rctx.key(format!("tab-group-section-{}", group.id))) => {
             if !members.is_empty() {
                 Column::with_options(FlexOptions {
                     gap: 2.0,
@@ -346,7 +526,7 @@ fn group_section(
                             left: indent,
                         })
                         .expect("valid indent")
-                        .keyed(format!("terminal-tab-group-indent-{}", member.id)) => {
+                        .keyed(rctx.key(format!("terminal-tab-group-indent-{}", member.id))) => {
                             tab_row(cx, member, rctx);
                         }
                     }
@@ -409,6 +589,8 @@ fn group_header_row(
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
+    let write_drag_rects = rctx.write_drag_rects;
+    let key_prefix = rctx.surface.key_prefix();
     let toggle_dispatcher = dispatcher.clone();
     let menu_dispatcher = dispatcher.clone();
     let add_dispatcher = dispatcher;
@@ -435,7 +617,9 @@ fn group_header_row(
                 source: CommandSource::Direct,
             });
         });
-    if let Some(handle) = controller.group_focus(gid) {
+    if rctx.surface == RailSurface::Docked
+        && let Some(handle) = controller.group_focus(gid)
+    {
         region = region.focus_handle(handle);
     }
 
@@ -506,7 +690,7 @@ fn group_header_row(
                                 .expect("valid icon size")
                                 .foreground(tokens_copy.accent)
                                 .expect("valid color")
-                                .keyed(format!("tab-group-attention-{gid}"));
+                                .keyed(format!("{key_prefix}tab-group-attention-{gid}"));
                         }
                         if collapsed && any_unread {
                             Icon::new(LucideIcon::Dot)
@@ -517,24 +701,28 @@ fn group_header_row(
                         }
                         if collapsed && let Some(kind) = rolled_program_status {
                             program_status_badge(kind, &tokens_copy)
-                                .keyed(format!("tab-group-program-status-{gid}"));
+                                .keyed(format!("{key_prefix}tab-group-program-status-{gid}"));
                         } else if collapsed && let Some(status) = rolled_status {
                             command_status_badge(status, fg, &tokens_copy);
                         }
                     }
                 }
                 group_add_button(cx, gid, add_dispatcher.clone(), &tokens_copy)
-                    .keyed(format!("tab-group-add-{gid}"));
+                    .keyed(format!("{key_prefix}tab-group-add-{gid}"));
             }
         }
     });
 
     Tooltip::new(tooltip)
         .child(
-            LayoutObserver::new(move |rect| drag_for_obs.set_group_header_rect(gid, rect))
-                .child(region),
+            LayoutObserver::new(move |rect| {
+                if write_drag_rects {
+                    drag_for_obs.set_group_header_rect(gid, rect);
+                }
+            })
+            .child(region),
         )
-        .keyed(format!("tab-group-header-{gid}"))
+        .keyed(rctx.key(format!("tab-group-header-{gid}")))
 }
 
 fn group_add_button(
@@ -623,6 +811,7 @@ fn rail_drag_listener(
     controller: TabUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     accent_color: Color,
+    presentation: RailPresentation,
 ) -> DragRecognizer {
     let press_controller = controller.clone();
     let move_controller = controller.clone();
@@ -636,8 +825,8 @@ fn rail_drag_listener(
             let state = press_controller.state().read().clone();
             let drag = press_controller.drag();
             if let Some((tab_id, tab_rect, is_ungrouped)) = drag.tab_at_point(origin, &state) {
-                let in_close_zone = state.presentation == RailPresentation::Expanded
-                    && origin.x >= tab_rect.max.x - 28.0;
+                let in_close_zone =
+                    presentation == RailPresentation::Expanded && origin.x >= tab_rect.max.x - 28.0;
                 if !in_close_zone {
                     drag.begin_press(0, tab_id, is_ungrouped, origin);
                     return true;
