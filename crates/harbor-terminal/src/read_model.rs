@@ -192,9 +192,31 @@ pub enum FragmentEnd {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RowProof {
+pub(crate) struct RowProof {
     generation: u64,
     revision: u64,
+}
+
+pub(crate) struct ScanFragment {
+    pub(crate) line: LogicalLineId,
+    pub(crate) atom_start: usize,
+    pub(crate) proof: RowProof,
+    pub(crate) end: FragmentEnd,
+    pub(crate) unit_start: usize,
+    pub(crate) unit_len: usize,
+}
+
+pub(crate) struct ScanPage {
+    pub(crate) version: ContentVersion,
+    pub(crate) selected_rows: usize,
+    pub(crate) scope_clipped: bool,
+    pub(crate) rows_visited: usize,
+    pub(crate) copied_units: usize,
+    pub(crate) copied_payload_bytes: usize,
+    pub(crate) continuation: Option<ReadContinuation>,
+    pub(crate) text: String,
+    pub(crate) unit_ends: Vec<u32>,
+    pub(crate) fragments: Vec<ScanFragment>,
 }
 
 /// One bounded physical-row fragment with logical boundaries. Empty hard lines
@@ -269,6 +291,29 @@ pub struct ContentRange {
 }
 
 impl ContentRange {
+    pub(crate) fn from_unit_proofs(
+        version: ContentVersion,
+        line: LogicalLineId,
+        start_offset: usize,
+        end_offset: usize,
+        rows: Vec<RowProof>,
+    ) -> Self {
+        Self {
+            version,
+            start: LogicalPosition {
+                line,
+                offset: LogicalAtomOffset(start_offset),
+                affinity: Affinity::Before,
+            },
+            end: LogicalPosition {
+                line,
+                offset: LogicalAtomOffset(end_offset),
+                affinity: Affinity::After,
+            },
+            rows,
+        }
+    }
+
     pub fn version(&self) -> ContentVersion {
         self.version
     }
@@ -373,14 +418,11 @@ impl Terminal {
         }
     }
 
-    /// Reads an explicitly selected subset without mutable Screen or full-history
-    /// projection. Overshooting the available scope clips and reports it; a start
-    /// beyond available rows is an error. Zero selected rows return a complete page.
-    pub fn read_content(
+    fn initial_read_continuation(
         &self,
         scope: ReadScope,
         budget: ReadBudget,
-    ) -> Result<ReadPage, ReadError> {
+    ) -> Result<ReadContinuation, ReadError> {
         budget.validate()?;
         let normal = self.screen.read_buffer();
         let (base, available, start_row, row_count) = match scope {
@@ -412,20 +454,54 @@ impl Terminal {
             generation: next_generation,
             revision: normal.row_version(next_generation).unwrap_or(0),
         };
-        self.read_content_at(
-            ReadContinuation {
-                version: self.content_version(),
-                scope,
-                selected_rows,
-                scope_clipped: selected_rows != row_count,
-                next_generation,
-                end_generation: next_generation + selected_rows as u64,
-                col: 0,
-                atom_offset: 0,
-                checkpoint,
-            },
-            budget,
-        )
+        Ok(ReadContinuation {
+            version: self.content_version(),
+            scope,
+            selected_rows,
+            scope_clipped: selected_rows != row_count,
+            next_generation,
+            end_generation: next_generation + selected_rows as u64,
+            col: 0,
+            atom_offset: 0,
+            checkpoint,
+        })
+    }
+
+    /// Reads an explicitly selected subset without mutable Screen or full-history
+    /// projection. Overshooting the available scope clips and reports it; a start
+    /// beyond available rows is an error. Zero selected rows return a complete page.
+    pub fn read_content(
+        &self,
+        scope: ReadScope,
+        budget: ReadBudget,
+    ) -> Result<ReadPage, ReadError> {
+        let cursor = self.initial_read_continuation(scope, budget)?;
+        self.read_content_at(cursor, budget)
+    }
+
+    /// Crate-internal bounded scan reusing `ReadContinuation` and budget/proof
+    /// accounting without allocating per-cell `ReadUnit`/`String`/`OwnedHyperlink`.
+    pub(crate) fn scan_content(
+        &self,
+        scope: ReadScope,
+        budget: ReadBudget,
+    ) -> Result<ScanPage, ReadError> {
+        let cursor = self.initial_read_continuation(scope, budget)?;
+        self.scan_content_at(cursor, budget)
+    }
+
+    /// Strict continuation for `scan_content`; any intervening semantic revision
+    /// requires an explicit `rebase_content_read`.
+    pub(crate) fn continue_content_scan(
+        &self,
+        continuation: &ReadContinuation,
+        budget: ReadBudget,
+    ) -> Result<ScanPage, ReadError> {
+        budget.validate()?;
+        if continuation.version != self.content_version() {
+            return Err(ReadError::StaleContinuation);
+        }
+        self.scan_content_at(continuation.clone(), budget)
     }
 
     /// Strict: any intervening semantic revision requires an explicit rebase.
@@ -488,6 +564,10 @@ impl Terminal {
 
     fn valid_read_row(&self, proof: RowProof) -> bool {
         self.screen.read_buffer().row_version(proof.generation) == Some(proof.revision)
+    }
+
+    pub(crate) fn valid_row_proof(&self, proof: RowProof) -> bool {
+        self.valid_read_row(proof)
     }
 
     /// Project proven logical ranges using only current visible row geometry.
@@ -683,6 +763,123 @@ impl Terminal {
                 None => FragmentEnd::RetainedEnd,
             };
             page.fragments.push(fragment);
+            cursor.checkpoint = proof;
+            cursor.next_generation += 1;
+            cursor.col = 0;
+            cursor.atom_offset = 0;
+            if page.copied_units == budget.units {
+                break;
+            }
+        }
+        if cursor.next_generation < cursor.end_generation {
+            page.continuation = Some(cursor);
+        }
+        Ok(page)
+    }
+
+    fn scan_content_at(
+        &self,
+        mut cursor: ReadContinuation,
+        budget: ReadBudget,
+    ) -> Result<ScanPage, ReadError> {
+        let normal = self.screen.read_buffer();
+        let mut page = ScanPage {
+            version: cursor.version,
+            selected_rows: cursor.selected_rows,
+            scope_clipped: cursor.scope_clipped,
+            rows_visited: 0,
+            copied_units: 0,
+            copied_payload_bytes: 0,
+            continuation: None,
+            text: String::with_capacity(budget.units.min(1024)),
+            unit_ends: Vec::with_capacity(budget.units.min(1024)),
+            fragments: Vec::with_capacity(budget.rows.min(32)),
+        };
+        while cursor.next_generation < cursor.end_generation && page.rows_visited < budget.rows {
+            let row = normal
+                .retained_row(cursor.next_generation)
+                .ok_or(ReadError::StaleContinuation)?;
+            page.rows_visited += 1;
+            let extent = row.metadata.meaningful_extent.min(row.cells.len());
+            if cursor.col == 0 {
+                cursor.atom_offset = row.metadata.logical_atom_start;
+            }
+            let proof = RowProof {
+                generation: row.generation,
+                revision: normal
+                    .row_version(row.generation)
+                    .ok_or(ReadError::InvalidContent)?,
+            };
+            let frag_atom_start = cursor.atom_offset;
+            let unit_start = page.unit_ends.len();
+            let mut unit_len = 0usize;
+            while cursor.col < extent {
+                let width = crate::logical_content::row_glyph_width(row, cursor.col)
+                    .map_err(|_| ReadError::InvalidContent)?;
+                let cell = &row.cells[cursor.col];
+                let suffix = cell.suffix();
+                let link_bytes = cell
+                    .hyperlink()
+                    .and_then(|id| self.screen.read_hyperlink(id))
+                    .map_or(0, |(uri, id)| uri.len() + id.map_or(0, str::len));
+                let bytes = cell.ch.len_utf8() + suffix.len() + link_bytes;
+                if page.copied_units == budget.units
+                    || bytes > budget.payload_bytes - page.copied_payload_bytes
+                {
+                    if page.copied_units == 0 && bytes > budget.payload_bytes {
+                        return Err(ReadError::UnitTooLarge {
+                            required_payload_bytes: bytes,
+                        });
+                    }
+                    // Do not emit an empty continuation fragment as a fake blank line.
+                    if unit_len > 0 {
+                        page.fragments.push(ScanFragment {
+                            line: row.metadata.logical_line_id,
+                            atom_start: frag_atom_start,
+                            proof,
+                            end: FragmentEnd::Continued,
+                            unit_start,
+                            unit_len,
+                        });
+                    }
+                    cursor.checkpoint = proof;
+                    page.continuation = Some(cursor);
+                    return Ok(page);
+                }
+                page.text.push(cell.ch);
+                if !suffix.is_empty() {
+                    page.text.push_str(suffix);
+                }
+                page.unit_ends.push(page.text.len() as u32);
+                unit_len += 1;
+                page.copied_units += 1;
+                page.copied_payload_bytes += bytes;
+                cursor.col += usize::from(width);
+                cursor.atom_offset += 1;
+            }
+            let next = normal.retained_row(row.generation + 1);
+            let end = match next {
+                Some(next) if next.metadata.soft_wrapped => {
+                    if next.metadata.logical_line_id != row.metadata.logical_line_id
+                        || next.metadata.logical_atom_start != cursor.atom_offset
+                        || next.metadata.logical_start
+                            != row.metadata.logical_start + row.metadata.meaningful_extent
+                    {
+                        return Err(ReadError::InvalidContent);
+                    }
+                    FragmentEnd::SoftWrap
+                }
+                Some(_) => FragmentEnd::HardBreak,
+                None => FragmentEnd::RetainedEnd,
+            };
+            page.fragments.push(ScanFragment {
+                line: row.metadata.logical_line_id,
+                atom_start: frag_atom_start,
+                proof,
+                end,
+                unit_start,
+                unit_len,
+            });
             cursor.checkpoint = proof;
             cursor.next_generation += 1;
             cursor.col = 0;
