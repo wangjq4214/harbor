@@ -2,6 +2,8 @@
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;
 
+pub mod animation;
+pub use animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
 pub mod construction;
 pub use construction::{
     AcceptsChildCount, ChildCardinality, ChildConstructionError, Children, ComponentExt,

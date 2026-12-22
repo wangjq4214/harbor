@@ -60,6 +60,7 @@ pub(crate) struct ExternalRegistrations {
     pub(crate) draws: Vec<(ExternalDrawId, Arc<ExternalDrawFn<'static>>)>,
     pub(crate) schedules: Vec<(ExternalDrawId, Arc<ExternalScheduleFn>)>,
     pub(crate) ime: Vec<(ExternalDrawId, Arc<crate::scene::primitive::ExternalImeFn>)>,
+    pub(crate) animations: Vec<std::rc::Rc<std::cell::RefCell<crate::animation::AnimationTrack>>>,
 }
 
 impl ExternalRegistrations {
@@ -67,6 +68,7 @@ impl ExternalRegistrations {
         self.draws.append(&mut other.draws);
         self.schedules.append(&mut other.schedules);
         self.ime.append(&mut other.ime);
+        self.animations.append(&mut other.animations);
     }
 }
 
@@ -170,6 +172,79 @@ impl BuildCx {
             signal.subscribe(fiber);
             self.subscriptions.push(Box::new(signal.clone()));
         }
+    }
+
+    /// Animates an `f32` value toward `target` using `spec`, driven by
+    /// `Runtime::update(now)`.
+    ///
+    /// Automatically honors `self.theme().reduced_motion` by snapping
+    /// immediately to `target` without scheduling animation frames.
+    pub fn use_animated_f32(
+        &mut self,
+        target: f32,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        self.use_animated_f32_immediate(target, false, spec)
+    }
+
+    /// Like [`Self::use_animated_f32`], but allows forcing an immediate snap
+    /// (for example on `Escape` or mode changes).
+    pub fn use_animated_f32_immediate(
+        &mut self,
+        target: f32,
+        immediate: bool,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        let snap = immediate || self.theme.reduced_motion;
+        let handle = if self.hook_index < self.hooks.len() {
+            let hook = &self.hooks[self.hook_index];
+            if let Some(handle) = hook
+                .as_any_ref()
+                .downcast_ref::<crate::animation::AnimationHandle>()
+            {
+                handle.clone()
+            } else {
+                panic!(
+                    "hook type mismatch at index {} (expected AnimationHandle)",
+                    self.hook_index
+                );
+            }
+        } else {
+            let handle = crate::animation::AnimationHandle::new(target, spec, self.current_fiber);
+            self.hooks.push(Box::new(handle.clone()));
+            handle
+        };
+        self.hook_index += 1;
+
+        let snapshot = {
+            let mut track = handle.track.borrow_mut();
+            track.set_target(target, spec, snap, self.current_fiber);
+            track.snapshot()
+        };
+        self.externals.animations.push(handle.track);
+        snapshot
+    }
+
+    /// Tracks enter/exit presence so a closing subtree can stay mounted until
+    /// its exit transition settles.
+    pub fn use_presence(
+        &mut self,
+        present: bool,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::Presence {
+        self.use_presence_immediate(present, false, spec)
+    }
+
+    /// Like [`Self::use_presence`], but allows forcing an immediate snap.
+    pub fn use_presence_immediate(
+        &mut self,
+        present: bool,
+        immediate: bool,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::Presence {
+        let target = if present { 1.0 } else { 0.0 };
+        let animated = self.use_animated_f32_immediate(target, immediate, spec);
+        crate::animation::presence_from_animated(present, animated)
     }
 }
 

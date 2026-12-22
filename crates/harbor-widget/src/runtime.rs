@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod animation_tests;
 mod event_router;
 mod frame_encoder;
 #[cfg(test)]
@@ -5,6 +7,7 @@ mod portal_tests;
 #[cfg(test)]
 mod text_input_blink_tests;
 
+use crate::animation::AnimationRegistry;
 use crate::construction::IntoChildView;
 use crate::effects::{
     ClipboardEffect, ControlFlowEffect, CursorEffect, ExternalInvalidation, ImeEffect,
@@ -160,6 +163,7 @@ pub struct Runtime {
     pending_delta: Option<SceneDelta>,
     current_viewport: Option<Viewport>,
     externals: ExternalRegistry,
+    animations: AnimationRegistry,
     events: EventRouter,
     encoder: FrameEncoder,
     pending_effects: RuntimeEffects,
@@ -191,6 +195,7 @@ impl Runtime {
             pending_delta: None,
             current_viewport: None,
             externals: ExternalRegistry::default(),
+            animations: AnimationRegistry::default(),
             events: EventRouter::new(),
             encoder: FrameEncoder::new(),
             pending_effects: RuntimeEffects::default(),
@@ -223,6 +228,7 @@ impl Runtime {
         let old_root_view = self.root_view.take();
         let mut old_arena = std::mem::take(&mut self.arena);
         let old_externals = std::mem::take(&mut self.externals);
+        self.animations.clear();
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
         let mut next_events = EventRouter::new();
         next_events.retire_ime_from(&self.events);
@@ -311,6 +317,7 @@ impl Runtime {
     /// turns, so hosts can wait until the next deadline without polling.
     pub fn update(&mut self, now: Instant) -> RuntimeEffects {
         let mut effects = std::mem::take(&mut self.pending_effects);
+        let _ = self.animations.advance(self.runtime_id, now);
         effects.merge(self.flush_pending_work());
         if let Some(cursor) = self.events.take_cursor() {
             effects.cursor = Some(cursor);
@@ -323,6 +330,16 @@ impl Runtime {
         };
         effects.merge(animation);
         effects.control_flow = control_flow;
+        let anim_active = self.animations.anchor_and_check_active(now);
+        let settled_edge = self.animations.update_control_flow_state(anim_active);
+        if anim_active {
+            effects.control_flow = Some(match effects.control_flow {
+                Some(existing) => existing.arbitrate(ControlFlowEffect::Poll),
+                None => ControlFlowEffect::Poll,
+            });
+        } else if settled_edge {
+            effects.control_flow = Some(ControlFlowEffect::Wait);
+        }
         effects.merge(self.externals.collect_focused_ime(
             &self.arena,
             &self.events,
@@ -416,6 +433,7 @@ impl Runtime {
             .clone();
         let mut externals = ExternalRegistrations::default();
         rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
+        self.animations.install(&mut externals.animations);
         self.externals.install(&mut externals);
 
         // Resolve stale input identities before painting so fallback focus and

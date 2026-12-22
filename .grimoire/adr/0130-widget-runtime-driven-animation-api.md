@@ -1,6 +1,6 @@
 # Runtime-Driven Declarative Widget Animation API
 
-**Status:** Proposed
+**Status:** Implementing
 **Date:** 2026-12-22
 
 ## Context

@@ -13,6 +13,8 @@ mod hmr;
 mod host;
 mod presenter;
 mod scheduler;
+#[cfg(test)]
+pub(crate) use scheduler::FrameScheduler;
 mod surface;
 
 use crate::effects::RuntimeEffects;
