@@ -157,6 +157,24 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (!$Binary) { $Binary = Join-Path $root 'target\debug\harbor.exe' }
 $Binary = [IO.Path]::GetFullPath($Binary)
 if (!(Test-Path $Binary)) { throw 'Build harbor.exe first (cargo build --bin harbor).' }
+$serverBinary = Join-Path (Split-Path -Parent $Binary) 'harbor-server.exe'
+if (!(Test-Path $serverBinary)) { throw 'Build harbor-server.exe beside harbor.exe first (scripts/dev/run_harbor.ps1 -BuildOnly).' }
+$activeInstances = New-Object 'System.Collections.Generic.List[string]'
+function Stop-Osc52Instance([string]$InstanceId) {
+    if (!$InstanceId) { return }
+    $savedPipe = $env:HARBOR_IPC_PIPE
+    try {
+        Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+        & $Binary --quit-server --instance $InstanceId | Out-Null
+    } catch {
+    } finally {
+        if ($null -eq $savedPipe) {
+            Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+        } else {
+            $env:HARBOR_IPC_PIPE = $savedPipe
+        }
+    }
+}
 $work = Join-Path ([IO.Path]::GetTempPath()) ('harbor-osc52-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
 $results = New-Object 'System.Collections.Generic.List[object]'
@@ -179,6 +197,8 @@ function Start-PrivateProcess([string]$Exe,[string]$Arguments,[string]$Profile) 
     $info.WorkingDirectory=$root; $info.EnvironmentVariables['USERPROFILE']=$Profile
     $info.EnvironmentVariables['HOME']=$Profile
     $info.EnvironmentVariables['RUST_LOG']='off'
+    $info.EnvironmentVariables['HARBOR_SERVER_NO_TRAY']='1'
+    $info.EnvironmentVariables.Remove('HARBOR_IPC_PIPE')
     # Drain and discard; never retain app diagnostic/terminal contents.
     $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
     $p = New-Object Diagnostics.Process; $p.StartInfo=$info
@@ -245,7 +265,9 @@ try {
             $cfg="[shell]`nprogram = 'powershell.exe'`nargs = ['-NoProfile', '-File', '$PSCommandPath', '-Emitter', '$ctl']`n"
             if ($Policy -ne 'default') { $cfg+="[clipboard]`nosc52_write = '$Policy'`n" }
             [IO.File]::WriteAllText((Join-Path $dir '.harbor\config.toml'),$cfg)
-            $app=Start-PrivateProcess $Binary '' $dir
+            $instanceId='osc52-'+([Guid]::NewGuid().ToString('N').Substring(0,12))
+            $null=$activeInstances.Add($instanceId)
+            $app=Start-PrivateProcess $Binary ('--instance '+$instanceId) $dir
             $app.BeginOutputReadLine(); $app.BeginErrorReadLine()
             if (!(Wait-Until { @(Get-ChildItem $ctl -Filter 'ready-*').Count -gt 0 } 12)) {
                 throw 'Private emitter did not start: stop, do not modify real user settings'
@@ -256,7 +278,7 @@ try {
             if ($hwnds.Count -ne 1) { throw 'Main HWND discovery ambiguous' }
             Focus $hwnds[0]
             $report['application_transport_exercised']=$true
-            return [pscustomobject]@{ App=$app; Main=$hwnds[0]; Control=$ctl; Source=$source }
+            return [pscustomobject]@{ App=$app; Main=$hwnds[0]; Control=$ctl; Source=$source; InstanceId=$instanceId }
         }
         function Emit($Session,[string]$Kind) {
             $id=[Guid]::NewGuid().ToString('N')
@@ -314,6 +336,7 @@ try {
                 Seed; Focus $s.Main; Emit $s 'incomplete'; Observe 'incomplete' (Fixture 'seed')
             }
             $s.App.Kill(); $s.App.WaitForExit()
+            Stop-Osc52Instance $s.InstanceId
         }
         $s=Launch 'confirm'
         foreach ($item in @(@('write',$true,'confirm-approve'),@('clear',$true,'confirm-clear-approve'),@('write',$false,'confirm-deny'),@('clear',$false,'confirm-clear-deny'))) {
@@ -342,6 +365,7 @@ try {
     foreach ($name in $rows) { if (!@($results|Where-Object case -eq $name).Count) { Record $name 'NOT RUN' $null $null 'runner stopped before case' } }
 } finally {
     foreach ($p in $children) { try { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }; $p.Dispose() } catch {} }
+    foreach ($instanceId in $activeInstances) { Stop-Osc52Instance $instanceId }
     if ($external) { $external.Close(); $external.Dispose() }
     if ([Osc52Native]::IsWindow($previousFocus)) { $null=[Osc52Native]::SetForegroundWindow($previousFocus) }
     Remove-Item -Recurse -Force $work

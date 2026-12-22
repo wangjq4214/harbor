@@ -199,12 +199,39 @@ with `--nocapture`; the pane GPU case prints quiet/visible/hidden callback work.
 Neither establishes native desktop latency or a universal leak threshold.
 
 `pwsh -NoProfile -File scripts/terminal/observe_panes_windows.ps1 -Executable <staged-harbor.exe> -OutputDirectory <new-directory>`
-creates an isolated portable copy and dedicated local pwsh sessions. It posts only
-to that verified PID/HWND, uses custom single-key bindings, samples five seconds
-of quiet process CPU/handles/private bytes and closes its own app. It does not
-inject global keys, access the clipboard, inspect unrelated windows, install tools
-or connect to hosts. Reports/configuration/synthetic child receipts remain in the
-new output directory. A successful probe is bounded native-window evidence, not
-manual IME/candidate/clipboard, default Ctrl-chord, cross-monitor DPI or remote
+creates an isolated portable copy (including sibling `harbor-server.exe`), sets
+`HARBOR_SERVER_NO_TRAY=1`, runs dedicated local pwsh sessions, posts only to that
+verified PID/HWND, uses custom single-key bindings, samples five seconds of quiet
+process CPU/handles/private bytes, closes its own app, and sends `--quit-server`
+in `finally` so no portable server lingers. It does not inject global keys,
+access the clipboard, inspect unrelated windows, install tools or connect to
+hosts. Reports/configuration/synthetic child receipts remain in the new output
+directory. A successful probe is bounded native-window evidence, not manual
+IME/candidate/clipboard, default Ctrl-chord, cross-monitor DPI or remote
 acceptance. Do not replace missing mandatory observations with model/offscreen
 results or unrelated hosted performance numbers.
+
+## Dev and Named-Instance Server Isolation
+
+Non-portable debug builds automatically isolate their Named Pipe by user identity
+and executable directory, keeping `cargo run` and `target/debug/harbor.exe`
+separate from an Installed release Harbor. Portable directories (`harbor.portable`)
+take precedence over debug auto-isolation so test fixtures preserve
+`InstallMode::Portable`.
+
+- `scripts/dev/run_harbor.ps1` derives a deterministic instance ID from the
+  canonical repository root and build profile (`debug` / `release`) without
+  assuming `target/`, stops only a stale `harbor-server.exe` matching that exact
+  `--instance` before rebuilding, and launches `harbor.exe --instance <id>`.
+- Pass `-KeepServer` to `scripts/dev/run_harbor.ps1` when testing detach/reattach
+  or focus-existing flows against the already-running dev server.
+- Use `--instance <name>` (or `HARBOR_INSTANCE`) for parallel local runs and
+  `harbor.exe --quit-server [--instance <name> | --pipe <name>]` to stop only
+  that instance cleanly.
+- Dev and named instances continue reading/watching `~/.harbor/config.toml` while
+  isolating persisted `tab-groups.json` under
+  `~/.harbor/instances/<instance-key>/tab-groups.json` and showing a distinct
+  system tray tooltip (`Harbor (Dev)` or `Harbor (<name>)`).
+- `scripts/terminal/verify_osc52_windows.ps1` runs each session under a unique
+  `--instance` with `HARBOR_SERVER_NO_TRAY=1` and invokes `--quit-server` during
+  teardown and in `finally`.

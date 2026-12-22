@@ -127,31 +127,73 @@ fn utc_formatting_handles_known_epoch_timestamps() {
 }
 
 #[test]
-fn cli_parser_supports_diagnostics_and_optional_output_directory() {
+fn cli_parser_supports_diagnostics_quit_instance_pipe_and_output() {
     use std::ffi::OsString;
 
     let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
 
-    assert_eq!(parse_cli_args(args(&[])), Ok(CliAction::RunApp));
     assert_eq!(
-        parse_cli_args(args(&["--diagnostics"])),
-        Ok(CliAction::ExportDiagnostics { output: None })
+        parse_cli_args(args(&[])),
+        Ok(CliAction::RunApp {
+            endpoint: CliEndpointArgs::default()
+        })
     );
     assert_eq!(
-        parse_cli_args(args(&["--diagnostics", "--output", "C:\\temp\\diag"])),
+        parse_cli_args(args(&["--instance", "dev-1", "--pipe=p1"])),
+        Ok(CliAction::RunApp {
+            endpoint: CliEndpointArgs {
+                instance: Some("dev-1".to_owned()),
+                pipe: Some("p1".to_owned()),
+            }
+        })
+    );
+    assert_eq!(
+        parse_cli_args(args(&["--quit-server", "--instance=dev-2"])),
+        Ok(CliAction::QuitServer {
+            endpoint: CliEndpointArgs {
+                instance: Some("dev-2".to_owned()),
+                pipe: None,
+            }
+        })
+    );
+    assert_eq!(
+        parse_cli_args(args(&["--diagnostics"])),
         Ok(CliAction::ExportDiagnostics {
-            output: Some(PathBuf::from("C:\\temp\\diag"))
+            output: None,
+            endpoint: CliEndpointArgs::default(),
+        })
+    );
+    assert_eq!(
+        parse_cli_args(args(&[
+            "--diagnostics",
+            "--output",
+            "C:\\temp\\diag",
+            "--instance",
+            "wt-a"
+        ])),
+        Ok(CliAction::ExportDiagnostics {
+            output: Some(PathBuf::from("C:\\temp\\diag")),
+            endpoint: CliEndpointArgs {
+                instance: Some("wt-a".to_owned()),
+                pipe: None,
+            },
         })
     );
     assert_eq!(
         parse_cli_args(args(&["--diagnostics", "--output=/tmp/diag"])),
         Ok(CliAction::ExportDiagnostics {
-            output: Some(PathBuf::from("/tmp/diag"))
+            output: Some(PathBuf::from("/tmp/diag")),
+            endpoint: CliEndpointArgs::default(),
         })
     );
 
     assert!(parse_cli_args(args(&["--output", "C:\\temp"])).is_err());
     assert!(parse_cli_args(args(&["--diagnostics", "--output"])).is_err());
+    assert!(parse_cli_args(args(&["--diagnostics", "--quit-server"])).is_err());
+    assert!(parse_cli_args(args(&["--instance"])).is_err());
+    assert!(parse_cli_args(args(&["--instance=   "])).is_err());
+    assert!(parse_cli_args(args(&["--pipe"])).is_err());
+    assert!(parse_cli_args(args(&["--pipe="])).is_err());
     assert!(parse_cli_args(args(&["--unknown-flag"])).is_err());
 }
 

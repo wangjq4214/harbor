@@ -31,7 +31,7 @@ fn sibling_frontend_resolves_beside_server_exe() {
 fn tray_handle_starts_dispatches_click_and_shuts_down_cleanly() {
     use std::time::Duration;
     let (tx, rx) = mpsc::channel();
-    let mut handle = TrayHandle::start(tx, false).expect("start tray handle");
+    let mut handle = TrayHandle::start(tx, "Harbor (Dev)").expect("start tray handle");
     assert_ne!(handle.hwnd_raw, 0);
 
     let hwnd = HWND(handle.hwnd_raw as *mut c_void);
@@ -58,4 +58,16 @@ fn tray_handle_starts_dispatches_click_and_shuts_down_cleanly() {
     assert!(matches!(action, ServerControl::TrayOpenOrFocus));
 
     handle.shutdown();
+}
+
+#[test]
+fn build_notify_icon_data_writes_distinct_tooltip_text() {
+    let nid = build_notify_icon_data(HWND::default(), HICON::default(), "Harbor (dev-debug-1)");
+    let len = nid
+        .szTip
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(nid.szTip.len());
+    let decoded = String::from_utf16_lossy(&nid.szTip[..len]);
+    assert_eq!(decoded, "Harbor (dev-debug-1)");
 }

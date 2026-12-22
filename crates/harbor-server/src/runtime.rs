@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use harbor_ipc::PROTOCOL_VERSION;
 use harbor_ipc::codec::{read_message, write_message};
-use harbor_ipc::endpoint::{InstallMode, normalize_pipe_name, resolve_pipe_name};
+use harbor_ipc::endpoint::{
+    INSTANCE_ENV_VAR, PIPE_ENV_VAR, PipeEndpoint, resolve_pipe_name_with_overrides,
+};
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, HostEffectDto, ServerMessage,
     ServerStatusDto, SessionIdDto,
@@ -24,6 +26,7 @@ use crate::workspace::ServerWorkspace;
 /// Configuration options for starting `harbor-server`.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
+    pub instance_override: Option<String>,
     pub pipe_override: Option<String>,
     pub config_path_override: Option<PathBuf>,
     pub enable_tray: bool,
@@ -32,6 +35,7 @@ pub struct ServerOptions {
 impl Default for ServerOptions {
     fn default() -> Self {
         Self {
+            instance_override: None,
             pipe_override: None,
             config_path_override: None,
             enable_tray: true,
@@ -132,15 +136,7 @@ pub fn spawn_server_in_process(options: ServerOptions) -> Result<ServerHandle> {
     let loop_tx = control_tx.clone();
     let join_handle = thread::Builder::new()
         .name("harbor-server-main".into())
-        .spawn(move || {
-            run_server_loop(
-                listener,
-                endpoint.mode == InstallMode::Portable,
-                options,
-                loop_tx,
-                control_rx,
-            )
-        })?;
+        .spawn(move || run_server_loop(listener, endpoint, options, loop_tx, control_rx))?;
 
     Ok(ServerHandle {
         pipe_name,
@@ -162,21 +158,14 @@ pub fn run_server(options: ServerOptions) -> Result<()> {
     };
 
     let (control_tx, control_rx) = mpsc::channel();
-    run_server_loop(
-        listener,
-        endpoint.mode == InstallMode::Portable,
-        options,
-        control_tx,
-        control_rx,
-    )
+    run_server_loop(listener, endpoint, options, control_tx, control_rx)
 }
 
-fn resolve_endpoint(options: &ServerOptions) -> harbor_ipc::endpoint::PipeEndpoint {
-    let mut endpoint = resolve_pipe_name();
-    if let Some(pipe) = &options.pipe_override {
-        endpoint.pipe_name = normalize_pipe_name(pipe);
-    }
-    endpoint
+fn resolve_endpoint(options: &ServerOptions) -> PipeEndpoint {
+    resolve_pipe_name_with_overrides(
+        options.instance_override.as_deref(),
+        options.pipe_override.as_deref(),
+    )
 }
 
 struct ServerState {
@@ -186,8 +175,7 @@ struct ServerState {
     next_client_id: u64,
     control_tx: mpsc::Sender<ServerControl>,
     quitting: Arc<AtomicBool>,
-    pipe_override: Option<String>,
-    portable: bool,
+    endpoint: PipeEndpoint,
     #[cfg(windows)]
     tray_handle: Option<crate::tray::TrayHandle>,
 }
@@ -290,7 +278,7 @@ impl ServerState {
                     server_pid: std::process::id(),
                     tab_count: self.workspace.tab_count(),
                     attached: self.attached.is_some(),
-                    portable: self.portable,
+                    portable: self.endpoint.is_portable(),
                 };
                 let _ = server_send_hello(&mut stream, HandshakeOutcome::Status(status));
                 let _ = reply.send(HandshakeOutcome::Status(status));
@@ -696,7 +684,7 @@ impl ServerState {
         if let Err(err) = self.workspace.ensure_default_tab(&self.control_tx) {
             tracing::warn!(%err, "tray open failed to create default tab");
         }
-        spawn_sibling_frontend(self.pipe_override.as_deref());
+        spawn_sibling_frontend(&self.endpoint);
     }
 
     fn handle_tray_focus_session(&mut self, session_id: SessionIdDto) {
@@ -707,7 +695,7 @@ impl ServerState {
         }
         notified &= self.send(&ServerMessage::FocusWindow);
         if !notified {
-            spawn_sibling_frontend(self.pipe_override.as_deref());
+            spawn_sibling_frontend(&self.endpoint);
         }
     }
 
@@ -718,7 +706,7 @@ impl ServerState {
         }
         let notified = self.send_topology_and_title() && self.send(&ServerMessage::FocusWindow);
         if !notified {
-            spawn_sibling_frontend(self.pipe_override.as_deref());
+            spawn_sibling_frontend(&self.endpoint);
         }
     }
 
@@ -734,7 +722,7 @@ impl ServerState {
 
 fn run_server_loop(
     listener: Arc<PipeListener>,
-    portable: bool,
+    endpoint: PipeEndpoint,
     options: ServerOptions,
     control_tx: mpsc::Sender<ServerControl>,
     control_rx: mpsc::Receiver<ServerControl>,
@@ -744,7 +732,11 @@ fn run_server_loop(
         None => harbor_config::load_with_path(),
     };
 
-    let workspace = ServerWorkspace::new(config_path.clone(), loaded);
+    let workspace = ServerWorkspace::new_with_instance_key(
+        config_path.clone(),
+        loaded,
+        endpoint.instance_key.as_deref(),
+    );
 
     let config_tx = control_tx.clone();
     let _config_watch = ServerConfigWatch::start(config_path, move || {
@@ -755,7 +747,7 @@ fn run_server_loop(
     #[cfg(windows)]
     let tray_handle = if options.enable_tray && std::env::var_os("HARBOR_SERVER_NO_TRAY").is_none()
     {
-        match crate::tray::TrayHandle::start(control_tx.clone(), portable) {
+        match crate::tray::TrayHandle::start(control_tx.clone(), endpoint.tray_tooltip()) {
             Ok(handle) => Some(handle),
             Err(err) => {
                 tracing::warn!(%err, "failed to initialize system tray icon");
@@ -829,8 +821,7 @@ fn run_server_loop(
         next_client_id: 1,
         control_tx,
         quitting: Arc::clone(&quitting),
-        pipe_override: options.pipe_override,
-        portable,
+        endpoint,
         #[cfg(windows)]
         tray_handle,
     };
@@ -919,7 +910,19 @@ fn run_server_loop(
     Ok(())
 }
 
-fn spawn_sibling_frontend(pipe_override: Option<&str>) {
+#[cfg(any(windows, test))]
+fn configure_sibling_frontend_command(cmd: &mut std::process::Command, endpoint: &PipeEndpoint) {
+    if endpoint.pipe_overridden {
+        cmd.env(PIPE_ENV_VAR, &endpoint.pipe_name);
+        cmd.args(["--pipe", &endpoint.pipe_name]);
+    }
+    if let Some(instance) = &endpoint.instance_name {
+        cmd.env(INSTANCE_ENV_VAR, instance);
+        cmd.args(["--instance", instance]);
+    }
+}
+
+fn spawn_sibling_frontend(endpoint: &PipeEndpoint) {
     #[cfg(windows)]
     {
         let Ok(current_exe) = std::env::current_exe() else {
@@ -933,20 +936,62 @@ fn spawn_sibling_frontend(pipe_override: Option<&str>) {
             return;
         }
         let mut cmd = std::process::Command::new(&frontend);
-        if let Some(pipe) = pipe_override {
-            cmd.env(harbor_ipc::endpoint::PIPE_ENV_VAR, pipe);
-        }
+        configure_sibling_frontend_command(&mut cmd, endpoint);
         if let Err(err) = cmd.spawn() {
             tracing::warn!(%err, path = %frontend.display(), "failed to spawn sibling harbor.exe");
         }
     }
     #[cfg(not(windows))]
-    let _ = pipe_override;
+    let _ = endpoint;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harbor_ipc::endpoint::InstallMode;
+
+    #[test]
+    fn configure_sibling_frontend_command_propagates_instance_and_pipe() {
+        let mut cmd = std::process::Command::new("harbor.exe");
+        let ep = PipeEndpoint {
+            pipe_name: r"\\.\pipe\custom-pipe".to_owned(),
+            mode: InstallMode::NamedInstance,
+            instance_key: Some("named-123".to_owned()),
+            instance_name: Some("dev-debug-abc".to_owned()),
+            pipe_overridden: true,
+        };
+        configure_sibling_frontend_command(&mut cmd, &ep);
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--pipe",
+                r"\\.\pipe\custom-pipe",
+                "--instance",
+                "dev-debug-abc"
+            ]
+        );
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&(
+            PIPE_ENV_VAR.to_owned(),
+            Some(r"\\.\pipe\custom-pipe".to_owned())
+        )));
+        assert!(envs.contains(&(
+            INSTANCE_ENV_VAR.to_owned(),
+            Some("dev-debug-abc".to_owned())
+        )));
+    }
 
     #[test]
     fn flush_drain_outcome_sends_host_effects_even_without_terminal_update() {
@@ -979,8 +1024,13 @@ mod tests {
             next_client_id: 2,
             control_tx,
             quitting: Arc::new(AtomicBool::new(false)),
-            pipe_override: None,
-            portable: false,
+            endpoint: PipeEndpoint {
+                pipe_name: r"\\.\pipe\harbor-server-flush-test".to_owned(),
+                mode: InstallMode::Dev,
+                instance_key: Some("dev-test".to_owned()),
+                instance_name: None,
+                pipe_overridden: true,
+            },
             #[cfg(windows)]
             tray_handle: None,
         };
