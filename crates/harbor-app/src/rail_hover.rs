@@ -159,12 +159,9 @@ impl RailHoverController {
                 inner.pending = None;
                 (None, None)
             } else if let Some(pending) = inner.pending {
-                if !pending.target_visible
-                    && (inner.trigger_hovered || inner.overlay_hovered || hold_open)
-                {
-                    inner.pending = None;
-                    (None, None)
-                } else if pending.target_visible && !inner.trigger_hovered && !inner.overlay_hovered
+                if (!pending.target_visible
+                    && (inner.trigger_hovered || inner.overlay_hovered || hold_open))
+                    || (pending.target_visible && !inner.trigger_hovered && !inner.overlay_hovered)
                 {
                     inner.pending = None;
                     (None, None)
@@ -198,10 +195,12 @@ impl RailHoverController {
                 (None, None)
             };
 
-            if !track_idle {
-                inner.idle = false;
-                inner.idle_deadline = None;
-            } else if inner.visible || inner.trigger_hovered || inner.overlay_hovered || hold_open {
+            if !track_idle
+                || inner.visible
+                || inner.trigger_hovered
+                || inner.overlay_hovered
+                || hold_open
+            {
                 inner.idle = false;
                 inner.idle_deadline = None;
             } else if !inner.idle {

@@ -392,14 +392,12 @@ impl AnimationTrack {
 
         if (self.target - target).abs() > f32::EPSILON {
             self.target = target;
-            if (self.value - target).abs() <= f32::EPSILON && self.velocity.abs() <= 1e-4 {
-                self.value = target;
-                self.velocity = 0.0;
-                self.phase = TrackPhase::Settled;
-            } else if matches!(
-                self.spec,
-                TransitionSpec::Tween { duration, .. } if duration.is_zero()
-            ) {
+            if ((self.value - target).abs() <= f32::EPSILON && self.velocity.abs() <= 1e-4)
+                || matches!(
+                    self.spec,
+                    TransitionSpec::Tween { duration, .. } if duration.is_zero()
+                )
+            {
                 self.value = target;
                 self.velocity = 0.0;
                 self.phase = TrackPhase::Settled;
