@@ -4,6 +4,7 @@ use crate::layout::{BoxConstraints, Point, Rect, Size};
 use crate::scene::primitive::{ExternalDrawFn, ExternalDrawId, ExternalScheduleFn, Primitive};
 use crate::text::TextMetrics;
 use crate::view::{AnyView, BuildCx, Component, FocusMetadata, View};
+use crate::widgets::focus::FocusHandle;
 use std::sync::Arc;
 
 /// Optional in-tree input adapter for a focusable external-paint leaf.
@@ -60,6 +61,7 @@ pub struct ExternalSurface {
     on_input: Option<Arc<ExternalInputFn>>,
     on_unmount: Option<Arc<ExternalUnmountFn>>,
     cursor: Option<Arc<ExternalCursorFn>>,
+    focus_handle: Option<FocusHandle>,
     child: Option<View>,
 }
 
@@ -73,6 +75,7 @@ impl ExternalSurface {
             on_input: None,
             on_unmount: None,
             cursor: None,
+            focus_handle: None,
             child: None,
         }
     }
@@ -116,6 +119,12 @@ impl ExternalSurface {
     /// Sets a dynamic pointer-cursor provider queried while hovered.
     pub fn cursor_with(mut self, cursor: Arc<ExternalCursorFn>) -> Self {
         self.cursor = Some(cursor);
+        self
+    }
+
+    /// Associates a stable focus handle for programmatic focus requests and restoration.
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
         self
     }
 
@@ -191,7 +200,7 @@ impl AnyView for ExternalSurface {
             enabled: true,
             participates_in_tab_traversal: false,
             order: 0,
-            handle: None,
+            handle: self.focus_handle.map(|handle| handle.0),
         })
     }
     fn external_draw_id(&self) -> Option<ExternalDrawId> {
