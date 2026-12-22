@@ -14,6 +14,12 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 - **Definition:** Declarative Rust/wgpu UI runtime (`harbor-widget`) executing pull-based `Signal` reactivity, `View` → `Fiber` reconciliation, layout, and retained GPU `SceneGraph` / `SceneDelta` encoding.
 - **Synonyms:** Widget Runtime, Runtime
 
+### Widget Animation
+- **Definition:** Runtime-driven declarative animation mechanism in `harbor-widget` providing non-linear easing curves, spring physics, mid-flight retargeting, and exit-transition presence driven by `Runtime::update(now)` (`ControlFlowEffect::Poll` while active, settling to `Wait`) while snapping immediately under `Theme.reduced_motion` ([ADR 0130](./adr/0130-widget-runtime-driven-animation-api.md)).
+- **Relationships:**
+  - belongs to Harbor Widget Runtime
+  - references Application Appearance Mode
+
 ### Reusable Widget Component
 - **Definition:** A `harbor-widget` mechanism meaningful in a non-terminal application without interpreting Harbor business types. Consumer count and icon names do not determine ownership; product composition, command meaning, and policy remain application-owned ([ADR 0064](./adr/0064-widget-and-application-component-ownership.md)).
 - **Relationships:**
