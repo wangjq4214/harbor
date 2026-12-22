@@ -462,9 +462,16 @@ fn quick_save_final_actions_align_right_and_wrap_at_narrow_widths() {
 #[test]
 fn quick_save_entry_and_palette_reach_input_only_naming_and_equivalent_advance() {
     let (tabs, ui, mut runtime, bytes) = fixture();
-    let entry = keyed_rect(&runtime, "save-profile");
-    click(&mut runtime, entry);
-    assert_eq!(take_one(&ui).command, AppCommand::SaveCurrentSession);
+    assert!(
+        fiber_ids(&runtime).into_iter().all(|id| {
+            runtime
+                .arena()
+                .get(id)
+                .and_then(|fiber| fiber.key())
+                .is_none_or(|key| key.text() != "save-profile")
+        }),
+        "save-profile button is removed from the tab rail action bar"
+    );
     open(&ui, &mut runtime);
     replace(&mut runtime, "app.save-current-session");
     tap(&mut runtime, Key::Enter);

@@ -448,16 +448,10 @@ fn keyed_rect(runtime: &Runtime, key: &str) -> Rect {
 }
 
 fn rail_action_rects(runtime: &Runtime) -> Vec<Rect> {
-    [
-        "new-terminal",
-        "new-profile",
-        "save-profile",
-        "toggle-rail-compact",
-        "toggle-rail-hidden",
-    ]
-    .into_iter()
-    .map(|key| keyed_rect(runtime, key))
-    .collect()
+    ["new-terminal", "new-profile"]
+        .into_iter()
+        .map(|key| keyed_rect(runtime, key))
+        .collect()
 }
 
 #[test]
@@ -514,7 +508,7 @@ fn bottom_actions_stay_fixed_outside_the_scrolling_tab_list() {
         );
         let mut runtime = mount(controller.clone(), width, 320);
         let before = rail_action_rects(&runtime);
-        assert_eq!(before.len(), 5);
+        assert_eq!(before.len(), 2);
         assert!(controller.tabs.scroll.metrics().max_scroll_extent() > 0.0);
         controller
             .tabs
@@ -1436,40 +1430,21 @@ fn rail_toggle_shortcuts_and_controls_switch_three_state_widths() {
         [AppCommandRequest::shortcut(AppCommand::ToggleTabRailHidden)]
     );
 
-    // Distinct rail UI toggle buttons exist and dispatch the expected commands.
-    for (key, expected_cmd, expected_focus) in [
-        (
-            "toggle-rail-compact",
-            AppCommand::ToggleTabRailCompact,
-            TabFocusPolicy::PreserveRail,
-        ),
-        (
-            "toggle-rail-hidden",
-            AppCommand::ToggleTabRailHidden,
-            TabFocusPolicy::Terminal,
-        ),
+    // Rail action bar contains only the two new-tab actions; removed controls are absent.
+    for key in ["new-terminal", "new-profile"] {
+        assert!(find_keyed_fiber(&runtime, key).is_some(), "missing {key}");
+    }
+    for key in [
+        "save-profile",
+        "toggle-rail-compact",
+        "toggle-rail-hidden",
+        "flyout-save-profile",
+        "flyout-toggle-rail-compact",
+        "flyout-toggle-rail-hidden",
     ] {
-        let rect = keyed_rect(&runtime, key);
-        let center = Point::new(
-            (rect.min.x + rect.max.x) / 2.0,
-            (rect.min.y + rect.max.y) / 2.0,
-        );
-        for phase in [PointerPhase::Down, PointerPhase::Up] {
-            runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
-                center,
-                phase,
-                PointerButton::Left,
-                11,
-            )));
-            runtime.update(Instant::now());
-        }
-        assert_eq!(
-            controller.drain_actions(),
-            [AppCommandRequest {
-                command: expected_cmd,
-                focus: expected_focus,
-                source: CommandSource::Direct,
-            }]
+        assert!(
+            find_keyed_fiber(&runtime, key).is_none(),
+            "unexpected removed rail button {key}"
         );
     }
 
@@ -1481,6 +1456,12 @@ fn rail_toggle_shortcuts_and_controls_switch_three_state_widths() {
     runtime.update(Instant::now());
     let compact_term = terminal_surface_rect(&runtime).expect("compact terminal rect");
     assert_eq!(compact_term.size().width, 1000.0 - 8.0 - 56.0);
+    for key in ["save-profile", "toggle-rail-compact", "toggle-rail-hidden"] {
+        assert!(
+            find_keyed_fiber(&runtime, key).is_none(),
+            "unexpected removed compact rail button {key}"
+        );
+    }
 
     assert!(controller.tabs().toggle_hidden());
     runtime.update(Instant::now());
@@ -1858,7 +1839,13 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         |item| matches!(&item.primitive, Primitive::Text { text, .. } if text.as_ref() == "2")
     ));
 
-    // Hover floating button for 150ms opens popover.
+    // Record collapsed floating button origin/size (badge active).
+    let collapsed_rect = keyed_rect(&rt, "hidden-rail-button");
+    assert_eq!(collapsed_rect.min.x, 8.0);
+    assert_eq!(collapsed_rect.min.y, 8.0);
+    assert_eq!(collapsed_rect.size().height, 28.0);
+
+    // Hover floating button for 150ms morphs button in place into popover.
     let t0 = Instant::now();
     ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
     assert_eq!(
@@ -1867,28 +1854,53 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
     );
     rt.update(t0 + Duration::from_millis(149));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+    assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_some());
 
     assert_eq!(
         ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
         (true, None)
     );
     rt.update(t0 + Duration::from_millis(150));
-    let start_y = keyed_rect(&rt, "hidden-rail-popover").min.y;
+    assert!(
+        find_keyed_fiber(&rt, "hidden-rail-button").is_none(),
+        "floating button must be hidden while morphed popover is mounted"
+    );
+    let start_rect = keyed_rect(&rt, "hidden-rail-popover");
+    assert_eq!(start_rect.min.x, collapsed_rect.min.x);
+    assert_eq!(start_rect.min.y, collapsed_rect.min.y);
+    assert_eq!(start_rect.size().height, collapsed_rect.size().height);
     rt.update(t0 + Duration::from_millis(200));
     let mid_rect = keyed_rect(&rt, "hidden-rail-popover");
+    assert_eq!(mid_rect.min.x, collapsed_rect.min.x);
+    assert_eq!(mid_rect.min.y, collapsed_rect.min.y);
     assert!(
-        mid_rect.size().width > 100.0 && mid_rect.size().width < 200.0,
-        "expected non-linear popover open width, got {}",
+        mid_rect.size().width > collapsed_rect.size().width && mid_rect.size().width < 200.0,
+        "expected non-linear popover morph width, got {}",
         mid_rect.size().width
     );
     assert!(
-        mid_rect.min.y < start_y,
-        "expected popover vertical offset to animate upward toward settled position"
+        mid_rect.size().height > collapsed_rect.size().height && mid_rect.size().height < 464.0,
+        "expected non-linear popover morph height, got {}",
+        mid_rect.size().height
     );
     rt.update(t0 + Duration::from_millis(350));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
+    assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_none());
     assert_eq!(keyed_rect(&rt, "hidden-rail-popover").size().width, 200.0);
+    assert_eq!(keyed_rect(&rt, "hidden-rail-popover").size().height, 464.0);
     assert!(find_keyed_fiber(&rt, "popover-pin-rail").is_some());
+    assert!(find_keyed_fiber(&rt, "popover-new-terminal").is_some());
+    assert!(find_keyed_fiber(&rt, "popover-new-profile").is_some());
+    for removed in [
+        "popover-save-profile",
+        "popover-toggle-rail-compact",
+        "popover-toggle-rail-hidden",
+    ] {
+        assert!(
+            find_keyed_fiber(&rt, removed).is_none(),
+            "unexpected removed popover action {removed}"
+        );
+    }
     assert!(find_keyed_fiber(&rt, "popover-terminal-tab-2").is_some());
 
     // Clicking a tab inside popover switches tab and immediately dismisses popover while staying Hidden.
@@ -1911,6 +1923,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         [AppCommandRequest::rail(TabCommand::Activate(TabId(2)))]
     );
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
+    assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_some());
     assert_eq!(
         ctrl.tabs().state().read().presentation,
         RailPresentation::Hidden
@@ -2131,19 +2144,25 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
     hctrl.tabs().hover().set_trigger_hovered(false, h1, false);
     assert_eq!(
         hctrl.advance_rail_hover(h1 + Duration::from_millis(150)),
-        (true, None)
+        (
+            true,
+            Some(
+                h1 + Duration::from_millis(150) + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY
+            )
+        )
     );
     hrt.update(h1 + Duration::from_millis(150));
     hrt.update(h1 + Duration::from_millis(200));
     assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_some());
     let closing_pop_width = keyed_rect(&hrt, "hidden-rail-popover").size().width;
-    assert!(closing_pop_width > 0.0 && closing_pop_width < 200.0);
+    assert!(closing_pop_width > 32.0 && closing_pop_width < 200.0);
     let pop_settled = hrt.update(h1 + Duration::from_millis(350));
     assert_eq!(
         pop_settled.control_flow,
         Some(harbor_widget::ControlFlowEffect::Wait)
     );
     assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_none());
+    assert!(find_keyed_fiber(&hrt, "hidden-rail-button").is_some());
 
     // 3. reduced_motion snaps both overlays in 0 frames with no Poll.
     for (width, hide) in [(800.0, false), (1000.0, true)] {
@@ -2177,9 +2196,12 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
 
         let rt1 = rt0 + Duration::from_millis(200);
         rm.tabs().hover().set_trigger_hovered(false, rt1, false);
+        let expected_deadline = hide.then_some(
+            rt1 + Duration::from_millis(150) + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY,
+        );
         assert_eq!(
             rm.advance_rail_hover(rt1 + Duration::from_millis(150)),
-            (true, None)
+            (true, expected_deadline)
         );
         let close_fx = rrt.update(rt1 + Duration::from_millis(150));
         assert_ne!(
@@ -2188,4 +2210,277 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
         );
         assert!(find_keyed_fiber(&rrt, key).is_none());
     }
+}
+
+#[test]
+fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention() {
+    use harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use std::time::Duration;
+
+    fn backdrop_sigma(rt: &Runtime) -> Option<f32> {
+        rt.pending_delta()
+            .into_iter()
+            .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+            .find_map(|item| match item.primitive {
+                Primitive::Backdrop { sigma, .. } => Some(sigma),
+                _ => None,
+            })
+    }
+
+    fn backdrop_sigma_and_icon_alpha(rt: &Runtime) -> (Option<f32>, Option<f32>) {
+        let mut sigma = None;
+        let mut icon_alpha = None;
+        for item in rt
+            .pending_delta()
+            .into_iter()
+            .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+        {
+            match &item.primitive {
+                Primitive::Backdrop { sigma: s, .. } if sigma.is_none() => sigma = Some(*s),
+                Primitive::Icon { color, .. } if icon_alpha.is_none() => icon_alpha = Some(color.a),
+                _ => {}
+            }
+        }
+        (sigma, icon_alpha)
+    }
+
+    fn has_backdrop(rt: &Runtime) -> bool {
+        backdrop_sigma(rt).is_some()
+    }
+
+    // 1. Without attention, button stays active before idle delay, then fades to light frosted ghost.
+    let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    assert!(ctrl.tabs().toggle_hidden());
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let (active_sigma, active_icon_alpha) = backdrop_sigma_and_icon_alpha(&rt);
+    let active_sigma = active_sigma.expect("active hidden button must emit Backdrop");
+    let active_icon_alpha = active_icon_alpha.expect("active hidden button must emit Icon");
+    let t0 = Instant::now();
+    assert_eq!(
+        ctrl.advance_rail_hover(t0),
+        (false, Some(t0 + HIDDEN_BUTTON_IDLE_DELAY))
+    );
+    assert!(!ctrl.tabs().hover().is_idle());
+
+    assert_eq!(
+        ctrl.advance_rail_hover(t0 + HIDDEN_BUTTON_IDLE_DELAY),
+        (true, None)
+    );
+    assert!(ctrl.tabs().hover().is_idle());
+    let start_fx = rt.update(t0 + HIDDEN_BUTTON_IDLE_DELAY);
+    assert_eq!(
+        start_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    // Settled ghost state keeps light frosted glass (reduced blur + softened icon alpha).
+    let settle_fx = rt.update(t0 + HIDDEN_BUTTON_IDLE_DELAY + Duration::from_millis(250));
+    assert_eq!(
+        settle_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Wait)
+    );
+    let (ghost_sigma, ghost_icon_alpha) = backdrop_sigma_and_icon_alpha(&rt);
+    let ghost_sigma = ghost_sigma.expect("settled ghost button must retain light Backdrop");
+    assert!(
+        ghost_sigma > 0.0 && ghost_sigma < active_sigma,
+        "expected 0 < ghost_sigma < {active_sigma}, got {ghost_sigma}"
+    );
+    let ghost_icon_alpha = ghost_icon_alpha.expect("settled ghost button must emit Icon");
+    let ratio = ghost_icon_alpha / active_icon_alpha;
+    assert!(
+        (0.55..=0.75).contains(&ratio),
+        "expected ghost icon alpha ratio around 0.65, got {ratio} ({ghost_icon_alpha} / {active_icon_alpha})"
+    );
+
+    // Hovering wakes the button back to active glass immediately.
+    let t1 = t0 + Duration::from_secs(4);
+    ctrl.tabs().hover().set_trigger_hovered(true, t1, false);
+    assert!(!ctrl.tabs().hover().is_idle());
+    rt.update(t1);
+    rt.update(t1 + Duration::from_millis(250));
+    let hovered_sigma = backdrop_sigma(&rt).expect("hovered button must restore active Backdrop");
+    assert!(
+        (hovered_sigma - active_sigma).abs() < 0.01,
+        "expected hovered sigma {active_sigma}, got {hovered_sigma}"
+    );
+
+    // 2. With needs_attention > 0, idle timeout never ghosts the floating button.
+    let mut attn = snapshot(2, false, true);
+    attn.needs_attention = true;
+    let actrl = controller(1000.0, vec![snapshot(1, true, false), attn], 1);
+    assert!(actrl.tabs().toggle_hidden());
+    let mut art = mount(actrl.clone(), 1000, 480);
+    let a0 = Instant::now();
+    actrl.advance_rail_hover(a0);
+    actrl.advance_rail_hover(a0 + HIDDEN_BUTTON_IDLE_DELAY);
+    let attn_fx = art.update(a0 + HIDDEN_BUTTON_IDLE_DELAY);
+    assert_ne!(
+        attn_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    assert!(find_keyed_fiber(&art, "hidden-rail-attention-badge").is_some());
+    assert!(
+        has_backdrop(&art),
+        "button with needs_attention must remain active instead of ghosting"
+    );
+
+    // 3. reduced_motion snaps ghost transition with 0 animation frames (no Poll).
+    let rm = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    rm.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::System,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    assert!(rm.tabs().toggle_hidden());
+    let mut rrt = mount(rm.clone(), 1000, 480);
+    let r0 = Instant::now();
+    rm.advance_rail_hover(r0);
+    rm.advance_rail_hover(r0 + HIDDEN_BUTTON_IDLE_DELAY);
+    let rm_fx = rrt.update(r0 + HIDDEN_BUTTON_IDLE_DELAY);
+    assert_ne!(
+        rm_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let rm_sigma = backdrop_sigma(&rrt).expect("reduced_motion ghost must retain light Backdrop");
+    assert!(
+        (rm_sigma - ghost_sigma).abs() < 0.01,
+        "expected reduced_motion to snap immediately to ghost sigma {ghost_sigma}, got {rm_sigma}"
+    );
+
+    // 4. opaque_surfaces() emits 0 Backdrop primitives in both active and ghost states.
+    for (mode, rt_mode) in [
+        (AppearanceMode::Dark, AccessibilityOverride::Enabled),
+        (AppearanceMode::HighContrast, AccessibilityOverride::System),
+    ] {
+        let octrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+        octrl.publish_appearance_config(AppearanceSettings {
+            mode,
+            reduced_transparency: rt_mode,
+            reduced_motion: AccessibilityOverride::System,
+        });
+        assert!(octrl.tabs().toggle_hidden());
+        let mut ort = mount(octrl.clone(), 1000, 480);
+        assert!(!has_backdrop(&ort));
+        let o0 = Instant::now();
+        octrl.advance_rail_hover(o0);
+        octrl.advance_rail_hover(o0 + HIDDEN_BUTTON_IDLE_DELAY);
+        ort.update(o0 + HIDDEN_BUTTON_IDLE_DELAY);
+        assert!(!has_backdrop(&ort));
+        ort.update(o0 + HIDDEN_BUTTON_IDLE_DELAY + Duration::from_millis(250));
+        assert!(!has_backdrop(&ort));
+    }
+}
+
+#[test]
+fn hidden_rail_button_icon_is_centered_in_button_rect() {
+    let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    assert!(ctrl.tabs().toggle_hidden());
+    let rt = mount(ctrl, 1000, 480);
+    let btn_rect = keyed_rect(&rt, "hidden-rail-button");
+    let icon_rect = rt
+        .pending_delta()
+        .into_iter()
+        .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+        .find_map(|item| match item.primitive {
+            Primitive::Icon {
+                icon: harbor_widget::LucideIcon::Layers,
+                rect,
+                ..
+            } => Some(rect),
+            _ => None,
+        })
+        .expect("hidden rail button must emit Layers icon primitive");
+    let btn_center_x = btn_rect.min.x + btn_rect.size().width / 2.0;
+    let btn_center_y = btn_rect.min.y + btn_rect.size().height / 2.0;
+    let icon_center_x = icon_rect.min.x + icon_rect.size().width / 2.0;
+    let icon_center_y = icon_rect.min.y + icon_rect.size().height / 2.0;
+    assert!(
+        (icon_center_x - btn_center_x).abs() <= 1.0,
+        "expected icon center x {btn_center_x}, got {icon_center_x} (btn={btn_rect:?}, icon={icon_rect:?})"
+    );
+    assert!(
+        (icon_center_y - btn_center_y).abs() <= 1.0,
+        "expected icon center y {btn_center_y}, got {icon_center_y} (btn={btn_rect:?}, icon={icon_rect:?})"
+    );
+}
+
+#[test]
+fn compact_flyout_has_top_padding_before_first_tab() {
+    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    assert!(ctrl.tabs().toggle_compact());
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let t0 = Instant::now();
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    ctrl.advance_rail_hover(t0 + RAIL_HOVER_DWELL);
+    rt.update(t0 + RAIL_HOVER_DWELL);
+    rt.update(t0 + RAIL_HOVER_DWELL + std::time::Duration::from_millis(250));
+
+    let flyout_rect = keyed_rect(&rt, "compact-rail-flyout");
+    let first_tab_rect = keyed_rect(&rt, "flyout-terminal-tab-1");
+    let top_gap = first_tab_rect.min.y - flyout_rect.min.y;
+    assert!(
+        top_gap >= 6.0,
+        "expected compact flyout top gap >= 6.0dp, got {top_gap} (flyout={flyout_rect:?}, tab={first_tab_rect:?})"
+    );
+}
+
+#[test]
+fn ctrl_shift_backslash_as_shifted_pipe_toggles_compact_rail_when_terminal_focused() {
+    use harbor_widget::input::event::KeyMetadata;
+
+    let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let term_rect = terminal_surface_rect(&rt).expect("terminal surface rect");
+    let center = Point::new(
+        term_rect.min.x + term_rect.size().width / 2.0,
+        term_rect.min.y + term_rect.size().height / 2.0,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        center,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let metadata = KeyMetadata {
+        unshifted_key: Some('\\'),
+        shifted_key: Some('|'),
+        ..KeyMetadata::default()
+    };
+    let down_fx = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyDown {
+        key: Key::Character('|'),
+        modifiers: ctrl_shift,
+        metadata: metadata.clone(),
+    }));
+    assert!(down_fx.request_redraw, "shortcut should be consumed");
+    assert_eq!(
+        ctrl.drain_actions(),
+        [AppCommandRequest::shortcut(
+            AppCommand::ToggleTabRailCompact
+        )]
+    );
+    let up_fx = rt.dispatch(UiEvent::Keyboard(KeyboardEvent::KeyUp {
+        key: Key::Character('\\'),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        metadata: KeyMetadata::default(),
+    }));
+    assert!(
+        up_fx.request_redraw,
+        "unshifted KeyUp should also be consumed after shifted KeyDown"
+    );
 }

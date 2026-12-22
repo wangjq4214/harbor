@@ -531,7 +531,9 @@ impl WorkspaceUiController {
     ) -> (bool, Option<std::time::Instant>) {
         let presentation = self.tabs.state().read().presentation;
         if presentation == crate::tab_view::RailPresentation::Expanded {
-            return (self.tabs.hover().dismiss_immediately(), None);
+            let vis = self.tabs.hover().dismiss_immediately();
+            let idle = self.tabs.hover().clear_idle();
+            return (vis || idle, None);
         }
         let (exclusive_popup_open, group_menu_open) = {
             let state = self.store.state().read();
@@ -547,7 +549,11 @@ impl WorkspaceUiController {
             return (self.tabs.hover().dismiss_immediately(), None);
         }
         let hold_open = self.tabs.drag().is_dragging() || group_menu_open;
-        self.tabs.hover().advance(now, hold_open)
+        self.tabs.hover().advance_with_idle(
+            now,
+            hold_open,
+            presentation == crate::tab_view::RailPresentation::Hidden,
+        )
     }
 
     pub fn resolved_appearance(&self) -> ResolvedAppearance {
