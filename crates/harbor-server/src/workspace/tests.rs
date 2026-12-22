@@ -21,6 +21,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal: term,
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -581,6 +582,7 @@ fn add_headless_tab(
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal: Terminal::new_headless(8, 20),
             title: format!("tab-{}", tab_id.0),
             shell_fallback: "pwsh".to_owned(),
@@ -1379,6 +1381,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
             sid,
             ServerSession {
                 id: sid,
+                profile_id: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: format!("pane-{}", pane_id.0),
                 shell_fallback: "pwsh".to_owned(),
@@ -1707,6 +1710,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
         sid,
         ServerSession {
             id: sid,
+            profile_id: None,
             terminal,
             title: format!("s-{}", sid.0),
             shell_fallback: "pwsh".to_owned(),
@@ -1937,6 +1941,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             sid,
             ServerSession {
                 id: sid,
+                profile_id: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
@@ -2156,6 +2161,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         s3,
         ServerSession {
             id: s3,
+            profile_id: None,
             terminal: Terminal::new_headless(8, 20),
             title: "s3".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2246,6 +2252,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         s1b,
         ServerSession {
             id: s1b,
+            profile_id: None,
             terminal: Terminal::new_headless(4, 24),
             title: "s1b".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2608,4 +2615,159 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     );
     ws.retire_all();
     assert!(ws.pending_quick_save.is_none());
+}
+
+fn test_workspace_for_persistence(
+    restore_session: bool,
+) -> (tempfile::TempDir, ServerWorkspace, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let state_path = harbor_config::workspace_state_path_in_dir(dir.path(), None);
+    let mut settings = harbor_config::Settings::default();
+    settings.workspace.restore_session = restore_session;
+    settings.shell.environment.insert(
+        "HARBOR_SECRET_ENV".to_owned(),
+        "super-secret-value".to_owned(),
+    );
+    let ws = ServerWorkspace::new_with_instance_key(
+        Some(config_path),
+        harbor_config::SettingsLoad {
+            settings,
+            diagnostics: Vec::new(),
+        },
+        None,
+    );
+    (dir, ws, state_path)
+}
+
+#[test]
+fn workspace_persistence_opt_out_never_writes_state_file() {
+    let (_dir, mut ws, state_path) = test_workspace_for_persistence(false);
+    let (_tab1, _s1) = add_headless_tab(&mut ws, None);
+    ws.mark_workspace_state_dirty(Instant::now());
+    assert!(!ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_none());
+
+    ws.poll_workspace_state_save(Instant::now() + WORKSPACE_SAVE_DEBOUNCE * 2);
+    ws.flush_workspace_state_if_enabled();
+    assert!(!state_path.exists());
+}
+
+#[test]
+fn workspace_capture_records_profile_id_and_validated_local_cwd_only() {
+    let (dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let local_dir = dir.path().join("proj");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, s2) = add_headless_tab(&mut ws, None);
+    ws.active_tab = Some(tab2);
+    ws.tabs
+        .iter_mut()
+        .find(|t| t.id == tab1)
+        .unwrap()
+        .broadcast_input = true;
+    ws.sessions.get_mut(&s1).unwrap().profile_id = harbor_config::ProfileId::new("dev-pwsh");
+    let osc99_local = format!("\x1b]9;9;{}\x07", local_dir.display());
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(osc99_local.as_bytes());
+    let _ = ws.drain_session_output(s1, false, false, Instant::now());
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]7;file://remote-host.example/srv/secret-path\x07");
+    let _ = ws.drain_session_output(s2, false, false, Instant::now());
+
+    ws.flush_workspace_state_if_enabled();
+    let raw = std::fs::read_to_string(&state_path).unwrap();
+    assert!(!raw.contains("HARBOR_SECRET_ENV"));
+    assert!(!raw.contains("super-secret-value"));
+    assert!(!raw.contains("broadcast_input"));
+    assert!(!raw.contains("remote-host.example"));
+    assert!(!raw.contains("/srv/secret-path"));
+
+    let loaded = crate::workspace_state::load_persisted_workspace(&state_path).unwrap();
+    assert_eq!(loaded.tabs.len(), 2);
+    assert_eq!(loaded.active_tab, Some(tab2));
+    assert_eq!(
+        loaded.tabs[0].panes[0].profile_id.as_deref(),
+        Some("dev-pwsh")
+    );
+    assert!(loaded.tabs[0].panes[0].cwd.is_some());
+    assert_eq!(loaded.tabs[1].panes[0].profile_id, None);
+    assert_eq!(loaded.tabs[1].panes[0].cwd, None);
+}
+
+#[test]
+fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
+    let (dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let (_tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, _s2) = add_headless_tab(&mut ws, None);
+    let t0 = Instant::now();
+
+    assert!(ws.activate_tab(tab2));
+    ws.workspace_state_deadline = Some(t0 + WORKSPACE_SAVE_DEBOUNCE);
+    assert!(ws.workspace_state_dirty);
+    assert!(!state_path.exists());
+
+    // Deadline is exposed to the event loop and does not write early.
+    assert_eq!(ws.earliest_deadline(), Some(t0 + WORKSPACE_SAVE_DEBOUNCE));
+    ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE - Duration::from_millis(1));
+    assert!(!state_path.exists());
+
+    // Firing at the deadline persists once and clears dirty state.
+    ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE);
+    assert!(state_path.exists());
+    assert!(!ws.workspace_state_dirty);
+    assert!(ws.workspace_state_deadline.is_none());
+
+    // Plain PTY output without a CWD change does not mark dirty.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"hello world\r\n");
+    let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(2));
+    assert!(!ws.workspace_state_dirty);
+
+    // Validated local CWD change via OSC 9;9 marks dirty.
+    let local_dir = dir.path().join("cwd-hit");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let osc99 = format!("\x1b]9;9;{}\x07", local_dir.display());
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(osc99.as_bytes());
+    let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(3));
+    assert!(ws.workspace_state_dirty);
+}
+
+#[test]
+fn workspace_persistence_flushes_empty_snapshot_on_last_tab_close_and_survives_bad_path() {
+    let (_dir, mut ws, state_path) = test_workspace_for_persistence(true);
+    let (tab1, _s1) = add_headless_tab(&mut ws, None);
+    ws.active_tab = Some(tab1);
+    ws.flush_workspace_state_if_enabled();
+    assert_eq!(
+        crate::workspace_state::load_persisted_workspace(&state_path)
+            .unwrap()
+            .tabs
+            .len(),
+        1
+    );
+
+    // Closing the last tab immediately persists an empty snapshot.
+    assert!(ws.close_tab(tab1));
+    let empty = crate::workspace_state::load_persisted_workspace(&state_path).unwrap();
+    assert!(empty.tabs.is_empty());
+    assert!(empty.active_tab.is_none());
+
+    // Pointing workspace_state_path at an existing directory logs a warning without panicking.
+    let bad_dir = tempfile::tempdir().unwrap();
+    ws.workspace_state_path = Some(bad_dir.path().to_path_buf());
+    ws.flush_workspace_state_if_enabled();
 }

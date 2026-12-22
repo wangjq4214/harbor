@@ -1,8 +1,10 @@
 //! Server workspace tab and pane layout tree operations.
 
 use std::sync::mpsc;
+use std::time::Instant;
 
 use anyhow::{Result, anyhow};
+use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, PaneActionDto, PaneNodeDto, RailItemDto, SessionIdDto,
     SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
@@ -35,6 +37,16 @@ impl ServerWorkspace {
         override_command: Option<&ShellCommand>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, SessionIdDto)> {
+        self.create_tab_in_group_with_profile(group_id, override_command, None, wake_tx)
+    }
+
+    pub(super) fn create_tab_in_group_with_profile(
+        &mut self,
+        group_id: Option<GroupIdDto>,
+        override_command: Option<&ShellCommand>,
+        profile_id: Option<ProfileId>,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(TabIdDto, SessionIdDto)> {
         if let Some(gid) = group_id
             && !self.groups.iter().any(|g| g.id == gid)
         {
@@ -48,7 +60,7 @@ impl ServerWorkspace {
             Some(cmd) => (cmd.clone(), None),
             None => self.shell_command_for_group(group_id)?,
         };
-        let session_id = self.spawn_session(size, &cmd, wake_tx)?;
+        let session_id = self.spawn_session_with_profile(size, &cmd, profile_id, wake_tx)?;
         let tab_id = self.alloc_tab_id();
         let pane_id = self.alloc_pane_id();
 
@@ -84,6 +96,7 @@ impl ServerWorkspace {
             self.sync_persisted_groups();
         }
         self.active_tab = Some(tab_id);
+        self.mark_workspace_state_dirty(Instant::now());
         Ok((tab_id, session_id))
     }
 
@@ -176,7 +189,19 @@ impl ServerWorkspace {
         size: TerminalSize,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<()> {
-        let new_session = self.spawn_session(size, cmd, wake_tx)?;
+        self.split_active_pane_with_profile(active_id, axis, cmd, None, size, wake_tx)
+    }
+
+    pub(super) fn split_active_pane_with_profile(
+        &mut self,
+        active_id: TabIdDto,
+        axis: SplitAxisDto,
+        cmd: &ShellCommand,
+        profile_id: Option<ProfileId>,
+        size: TerminalSize,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<()> {
+        let new_session = self.spawn_session_with_profile(size, cmd, profile_id, wake_tx)?;
         let new_pane = self.alloc_pane_id();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
             self.retire_session(new_session);
@@ -220,7 +245,13 @@ impl ServerWorkspace {
                 Some(next_id)
             };
         }
-        self.tabs.is_empty()
+        if self.tabs.is_empty() {
+            self.flush_workspace_state_if_enabled();
+            true
+        } else {
+            self.mark_workspace_state_dirty(Instant::now());
+            false
+        }
     }
 
     pub fn close_active_tab(&mut self) -> bool {
@@ -235,6 +266,7 @@ impl ServerWorkspace {
         if self.tabs.iter().any(|t| t.id == tab_id) && self.active_tab != Some(tab_id) {
             self.active_tab = Some(tab_id);
             self.clear_tab_unread(tab_id);
+            self.mark_workspace_state_dirty(Instant::now());
             true
         } else {
             false
@@ -299,6 +331,7 @@ impl ServerWorkspace {
             tab.focused_pane = pane.id;
             (tab.id, tab.group_id, pane.id, changed)
         };
+        let mut expanded_group = false;
         let mut expanded_persistent = false;
         let mut topology_changed = tab_changed;
         if let Some(gid) = group_id
@@ -306,6 +339,7 @@ impl ServerWorkspace {
             && group.collapsed
         {
             group.collapsed = false;
+            expanded_group = true;
             expanded_persistent = group.persistent;
             topology_changed = true;
         }
@@ -314,6 +348,9 @@ impl ServerWorkspace {
         topology_changed |= self.clear_tab_unread(tab_id);
         if expanded_persistent {
             self.sync_persisted_groups();
+        }
+        if tab_changed || expanded_group {
+            self.mark_workspace_state_dirty(Instant::now());
         }
         topology_changed
     }
@@ -426,6 +463,14 @@ impl ServerWorkspace {
     }
 
     pub fn execute_group_action(&mut self, action: GroupActionDto) -> Result<bool> {
+        let changed = self.execute_group_action_inner(action)?;
+        if changed {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+        Ok(changed)
+    }
+
+    fn execute_group_action_inner(&mut self, action: GroupActionDto) -> Result<bool> {
         match action {
             GroupActionDto::Create {
                 name,
@@ -667,6 +712,20 @@ impl ServerWorkspace {
         action: PaneActionDto,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(bool, bool)> {
+        let is_broadcast_toggle = matches!(action, PaneActionDto::ToggleBroadcastInput);
+        let is_close = matches!(action, PaneActionDto::Close);
+        let (changed, last_closed) = self.execute_pane_action_inner(action, wake_tx)?;
+        if changed && !is_broadcast_toggle && !is_close {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+        Ok((changed, last_closed))
+    }
+
+    fn execute_pane_action_inner(
+        &mut self,
+        action: PaneActionDto,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(bool, bool)> {
         let Some(active_id) = self.active_tab else {
             return Ok((false, false));
         };
@@ -842,6 +901,7 @@ impl ServerWorkspace {
             tab.maximized_pane = None;
         }
         tab.clear_broadcast_if_single_or_maximized();
+        self.mark_workspace_state_dirty(Instant::now());
         (true, false)
     }
 

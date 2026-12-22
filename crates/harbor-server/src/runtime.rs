@@ -712,6 +712,8 @@ impl ServerState {
 
     fn begin_shutdown(&mut self) {
         self.quitting.store(true, Ordering::Release);
+        // Flush workspace layout synchronously BEFORE retire_all() clears tabs/sessions.
+        self.workspace.flush_workspace_state_if_enabled();
         if let Some(mut client) = self.attached.take() {
             let _ = client.send(&ServerMessage::ServerQuitting);
             client.close();
@@ -855,6 +857,7 @@ fn run_server_loop(
                 break;
             }
         }
+        state.workspace.poll_workspace_state_save(now);
         if state.workspace.has_pending_search() {
             let search_msgs = state.workspace.advance_search();
             if state.has_writable_client() {

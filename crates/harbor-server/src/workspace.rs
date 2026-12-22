@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use harbor_config::{Osc52WritePolicy, Settings, SettingsLoad};
+use harbor_config::{Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
     SessionIdDto, TabIdDto,
@@ -29,6 +30,7 @@ pub use search::SearchQueryOutcome;
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
 const MAX_PENDING_UPDATES: usize = 8;
+const WORKSPACE_SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
 
 struct ServerPane {
     id: PaneIdDto,
@@ -94,6 +96,7 @@ impl ServerTab {
 
 struct ServerSession {
     id: SessionIdDto,
+    profile_id: Option<ProfileId>,
     terminal: Terminal,
     title: String,
     shell_fallback: String,
@@ -188,6 +191,9 @@ pub struct ServerWorkspace {
     settings: Settings,
     config_path: Option<PathBuf>,
     group_state_path: Option<PathBuf>,
+    workspace_state_path: Option<PathBuf>,
+    workspace_state_dirty: bool,
+    workspace_state_deadline: Option<Instant>,
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
     search: search::WorkspaceSearch,
@@ -210,6 +216,10 @@ impl ServerWorkspace {
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|dir| harbor_config::tab_groups_path_in_dir(dir, instance_key));
+        let workspace_state_path = config_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| harbor_config::workspace_state_path_in_dir(dir, instance_key));
         let restored = group_state_path
             .as_deref()
             .map(crate::group_state::load_persisted_groups)
@@ -241,6 +251,9 @@ impl ServerWorkspace {
             settings: loaded.settings,
             config_path,
             group_state_path,
+            workspace_state_path,
+            workspace_state_dirty: false,
+            workspace_state_deadline: None,
             config_diagnostics,
             backdrop_available: false,
             search: search::WorkspaceSearch::default(),
@@ -286,6 +299,124 @@ impl ServerWorkspace {
             .collect();
         if let Err(err) = crate::group_state::save_persisted_groups(path, &persisted) {
             tracing::warn!(path = %path.display(), %err, "failed to persist tab groups");
+        }
+    }
+
+    pub(crate) fn capture_persisted_workspace(&self) -> crate::workspace_state::PersistedWorkspace {
+        use crate::workspace_state::{
+            PersistedPane, PersistedPaneNode, PersistedTab, PersistedWorkspace,
+            PersistedWorkspaceGroup,
+        };
+
+        fn map_tree(node: &PaneNodeDto) -> PersistedPaneNode {
+            match node {
+                PaneNodeDto::Leaf { pane_id, .. } => PersistedPaneNode::Leaf { pane_id: *pane_id },
+                PaneNodeDto::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                } => PersistedPaneNode::Split {
+                    axis: *axis,
+                    ratio: *ratio,
+                    first: Box::new(map_tree(first)),
+                    second: Box::new(map_tree(second)),
+                },
+            }
+        }
+
+        let groups = self
+            .groups
+            .iter()
+            .map(|group| PersistedWorkspaceGroup {
+                id: group.id,
+                name: group.name.clone(),
+                default_directory: group.default_directory.clone(),
+                collapsed: group.collapsed,
+                persistent: group.persistent,
+            })
+            .collect();
+
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let panes = tab
+                    .panes
+                    .iter()
+                    .map(|pane| {
+                        let session = self.sessions.get(&pane.session_id);
+                        let profile_id = session
+                            .and_then(|s| s.profile_id.as_ref())
+                            .map(|id| id.as_str().to_owned());
+                        let cwd = session
+                            .and_then(|s| s.working_directory.as_ref())
+                            .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
+                            .and_then(|local| local.path().to_str().map(str::to_owned));
+                        PersistedPane {
+                            id: pane.id,
+                            profile_id,
+                            cwd,
+                            resume: None,
+                        }
+                    })
+                    .collect();
+                PersistedTab {
+                    id: tab.id,
+                    group_id: tab.group_id,
+                    focused_pane: tab.focused_pane,
+                    maximized_pane: tab.maximized_pane,
+                    tree: map_tree(&tab.tree),
+                    panes,
+                }
+            })
+            .collect();
+
+        let rail_order = if self.rail_order.is_empty() && !self.tabs.is_empty() {
+            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
+        } else {
+            self.rail_order.clone()
+        };
+
+        PersistedWorkspace {
+            groups,
+            rail_order,
+            tabs,
+            active_tab: self.active_tab.or_else(|| self.tabs.first().map(|t| t.id)),
+        }
+    }
+
+    pub(super) fn mark_workspace_state_dirty(&mut self, now: Instant) {
+        if !self.settings.workspace.restore_session || self.workspace_state_path.is_none() {
+            return;
+        }
+        self.workspace_state_dirty = true;
+        if self.workspace_state_deadline.is_none() {
+            self.workspace_state_deadline = Some(now + WORKSPACE_SAVE_DEBOUNCE);
+        }
+    }
+
+    /// Flushes the current workspace snapshot synchronously when `restore_session` is enabled.
+    /// Save failures are logged and never crash or block shutdown.
+    pub fn flush_workspace_state_if_enabled(&mut self) {
+        self.workspace_state_dirty = false;
+        self.workspace_state_deadline = None;
+        if !self.settings.workspace.restore_session {
+            return;
+        }
+        let Some(path) = self.workspace_state_path.as_deref() else {
+            return;
+        };
+        let snapshot = self.capture_persisted_workspace();
+        if let Err(err) = crate::workspace_state::save_persisted_workspace(path, &snapshot) {
+            tracing::warn!(path = %path.display(), %err, "failed to persist workspace state");
+        }
+    }
+
+    /// Persists debounced workspace state once its deadline has elapsed.
+    pub fn poll_workspace_state_save(&mut self, now: Instant) {
+        if self.workspace_state_dirty && self.workspace_state_deadline.is_some_and(|d| now >= d) {
+            self.flush_workspace_state_if_enabled();
         }
     }
 

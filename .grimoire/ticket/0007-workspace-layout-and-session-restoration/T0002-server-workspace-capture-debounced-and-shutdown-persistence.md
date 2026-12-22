@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0076](../../spec/0076-workspace-layout-and-session-restoration.md), [ADR 0132](../../adr/0132-opt-in-workspace-layout-and-session-restoration.md), GitHub Issue #250
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,12 +33,12 @@ Retain each session's originating `profile_id`, capture safe server-owned `Persi
 
 ## Acceptance
 
-- [ ] When `restore_session = false`, runtime mutations and shutdown do not write `workspace-state.json`.
-- [ ] When `restore_session = true`, topology and validated local CWD changes coalesce through debounced saves without writing on every PTY output chunk.
-- [ ] Clean `TrayQuit` / `Shutdown` flushes any pending dirty state synchronously before exiting; write errors are logged and never block exit.
-- [ ] Closing all tabs writes an empty snapshot (when `restore_session = true`) rather than keeping the previous non-empty layout.
-- [ ] `ServerSession.profile_id` is recorded for `Named Session Profile` launches and captured in `workspace-state.json`, while resolved environment variables, secrets, command history, and `broadcast_input = true` never appear in the persisted file.
-- [ ] Unit tests cover snapshot extraction, debounce coalescing, opt-out silence, shutdown flush, and empty snapshot on last-tab close.
+- [x] When `restore_session = false`, runtime mutations and shutdown do not write `workspace-state.json`.
+- [x] When `restore_session = true`, topology and validated local CWD changes coalesce through debounced saves without writing on every PTY output chunk.
+- [x] Clean `TrayQuit` / `Shutdown` flushes any pending dirty state synchronously before exiting; write errors are logged and never block exit.
+- [x] Closing all tabs writes an empty snapshot (when `restore_session = true`) rather than keeping the previous non-empty layout.
+- [x] `ServerSession.profile_id` is recorded for `Named Session Profile` launches and captured in `workspace-state.json`, while resolved environment variables, secrets, command history, and `broadcast_input = true` never appear in the persisted file.
+- [x] Unit tests cover snapshot extraction, debounce coalescing, opt-out silence, shutdown flush, and empty snapshot on last-tab close.
 
 ## Out of Scope
 
