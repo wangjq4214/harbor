@@ -352,6 +352,143 @@ fn windows_process_inspection_helpers_work_on_current_process() {
 }
 
 #[test]
+fn verified_descendant_walk_handles_hops_pid_reuse_cycles_and_depth_limit() {
+    use std::collections::HashMap;
+
+    let probe_from = |map: HashMap<u32, (bool, u64, Option<u32>)>| {
+        move |pid: u32| {
+            map.get(&pid)
+                .map(|&(in_job, start_time_100ns, parent_pid)| AncestorProbe {
+                    in_job,
+                    start_time_100ns,
+                    parent_pid,
+                })
+        }
+    };
+
+    // Direct parent in job.
+    let direct = HashMap::from([(10, (true, 100, Some(1)))]);
+    assert!(is_verified_descendant_of_job_with(
+        20,
+        Some(10),
+        200,
+        probe_from(direct)
+    ));
+
+    // Multi-hop grandparent in job.
+    let multi = HashMap::from([(20, (false, 200, Some(10))), (10, (true, 100, Some(1)))]);
+    assert!(is_verified_descendant_of_job_with(
+        30,
+        Some(20),
+        300,
+        probe_from(multi)
+    ));
+
+    // Unrelated root / missing parent.
+    let unrelated = HashMap::from([(20, (false, 200, Some(10)))]);
+    assert!(!is_verified_descendant_of_job_with(
+        30,
+        Some(20),
+        300,
+        probe_from(unrelated)
+    ));
+    assert!(!is_verified_descendant_of_job_with(
+        30,
+        None,
+        300,
+        probe_from(HashMap::new())
+    ));
+
+    // PID reuse: ancestor started after its claimed child.
+    let reused = HashMap::from([(10, (true, 250, Some(1)))]);
+    assert!(!is_verified_descendant_of_job_with(
+        20,
+        Some(10),
+        200,
+        probe_from(reused)
+    ));
+    let reused_mid = HashMap::from([(20, (false, 200, Some(10))), (10, (true, 201, Some(1)))]);
+    assert!(!is_verified_descendant_of_job_with(
+        30,
+        Some(20),
+        300,
+        probe_from(reused_mid)
+    ));
+
+    // Cycles (A -> A and A -> B -> A).
+    assert!(!is_verified_descendant_of_job_with(
+        10,
+        Some(10),
+        200,
+        probe_from(HashMap::from([(10, (true, 100, Some(10)))]))
+    ));
+    let cycle = HashMap::from([(20, (false, 200, Some(30))), (30, (false, 190, Some(20)))]);
+    assert!(!is_verified_descendant_of_job_with(
+        40,
+        Some(20),
+        300,
+        probe_from(cycle)
+    ));
+
+    // Exceeding MAX_JOB_ANCESTOR_HOPS stops before reaching the ancestor in job.
+    let mut deep = HashMap::new();
+    for i in 1..=MAX_JOB_ANCESTOR_HOPS as u32 {
+        deep.insert(i + 1, (false, 1000 - u64::from(i), Some(i)));
+    }
+    deep.insert(1, (true, 500, None));
+    assert!(!is_verified_descendant_of_job_with(
+        MAX_JOB_ANCESTOR_HOPS as u32 + 2,
+        Some(MAX_JOB_ANCESTOR_HOPS as u32 + 1),
+        2000,
+        probe_from(deep)
+    ));
+}
+
+#[test]
+fn inspect_job_process_rejects_unrelated_pid_and_accepts_job_member() {
+    use std::os::windows::io::AsRawHandle;
+
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.expect("create job");
+    let job = OwnedHandle::new(job);
+    let mut limit_info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limit_info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        SetInformationJobObject(
+            job.handle(),
+            JobObjectExtendedLimitInformation,
+            &limit_info as *const _ as *const _,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    }
+    .expect("configure job");
+
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/C", "ping -n 10 127.0.0.1 >nul"])
+        .spawn()
+        .expect("spawn child");
+    let assigned = unsafe { AssignProcessToJobObject(job.handle(), HANDLE(child.as_raw_handle())) };
+    if let Err(err) = assigned {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("AssignProcessToJobObject failed: {err:?}");
+    }
+
+    let snapshot = inspect_job_process_in(job.handle(), child.id());
+    let parent_snapshot = inspect_job_process_in(job.handle(), std::process::id());
+    let zero_snapshot = inspect_job_process_in(job.handle(), 0);
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(snapshot.is_some(), "direct job member must be accepted");
+    assert!(
+        parent_snapshot.is_none(),
+        "parent outside job must not be accepted as a descendant"
+    );
+    assert!(zero_snapshot.is_none(), "PID 0 must be rejected");
+}
+
+#[test]
 fn format_windows_sid_decodes_well_known_sids() {
     // S-1-5-18 (Local System)
     let system_sid = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];

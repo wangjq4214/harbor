@@ -1886,3 +1886,101 @@ fn osc7577_deny_policy_omits_token_from_child_environment() {
     let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
     assert!(server.wait_exit(Duration::from_secs(5)).success());
 }
+
+#[test]
+fn osc7577_child_process_report_persists_under_default_shell() {
+    let app = IsolatedAppDir::new(true);
+    let work_dir = app._temp.path().join("osc7577_child");
+    fs::create_dir_all(&work_dir).unwrap();
+    let echo_script = work_dir.join("child_target.ps1");
+    fs::write(&echo_script, "Write-Output 'CHILD_TARGET_OK'\n").unwrap();
+    let child_pid_file = work_dir.join("child_pid.txt");
+    let child_emitter = work_dir.join("emit_child_7577.ps1");
+    fs::write(
+        &child_emitter,
+        format!(
+            "$tok = $env:OSC7577_TOKEN\n\
+             if ([string]::IsNullOrEmpty($tok)) {{ Write-Output 'NO_CHILD_TOKEN'; exit 1 }}\n\
+             Set-Content -LiteralPath '{}' -Value $PID\n\
+             $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n\
+             $b0 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))\n\
+             $body = \"pid=${{PID}}:time=${{ts}}:argv=${{b0}}:cwd=${{cwd}}\"\n\
+             $sha = [System.Security.Cryptography.SHA256]::Create()\n\
+             $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(\"${{body}}:${{tok}}\"))\n\
+             $mac = ([BitConverter]::ToString($hashBytes)).Replace('-','').ToLowerInvariant()\n\
+             [Console]::Write([char]27 + \"]7577;${{body}}:mac=${{mac}}\" + [char]27 + \"\\\")\n\
+             Write-Output 'CHILD_OSC7577_EMITTED'\n\
+             Start-Sleep -Seconds 20\n",
+            child_pid_file.display().to_string().replace('\'', "''"),
+            echo_script.display().to_string().replace('\'', "''"),
+            work_dir.display().to_string().replace('\'', "''"),
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        app.app_dir.join("config.toml"),
+        "[resume]\npolicy = \"confirm\"\nallow_elevated = true\n",
+    )
+    .unwrap();
+    let pipe1 = next_unique_pipe("osc7577-child-1");
+    let mut server1 = app.spawn_server(&pipe1, &[]);
+    let (mut client1, snap1) = TestClient::attach(&pipe1);
+    let sid1 = first_session_id(&snap1);
+    client1.send_command_line(
+        sid1,
+        &format!(
+            "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}'",
+            child_emitter.display()
+        ),
+    );
+    client1.wait_for_text(sid1, "CHILD_OSC7577_EMITTED", Duration::from_secs(12));
+
+    let child_pid: u32 = fs::read_to_string(&child_pid_file)
+        .expect("read child pid")
+        .trim()
+        .parse()
+        .expect("parse child pid");
+    let records_path = app.app_dir.join(harbor_config::RESUME_RECORDS_FILENAME);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut persisted_text = String::new();
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&records_path)
+            && text.contains(&format!("\"pid\": {child_pid}"))
+        {
+            persisted_text = text;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        persisted_text.contains(&format!("\"pid\": {child_pid}")),
+        "expected resume-records.json to persist child process PID {child_pid}, got: {persisted_text}"
+    );
+    assert!(persisted_text.contains("child_target.ps1"));
+    client1.detach();
+
+    let mut quit_stream = PipeStream::connect(&pipe1, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream, ConnectMode::RequestQuit).unwrap();
+    assert!(server1.wait_exit(Duration::from_secs(5)).success());
+
+    let pipe2 = next_unique_pipe("osc7577-child-2");
+    let mut server2 = app.spawn_server(&pipe2, &[]);
+    let (mut client2, _snap2) = TestClient::attach(&pipe2);
+    let (records, open_overlay) = client2.recv_until(Duration::from_secs(6), |msg| match msg {
+        ServerMessage::PendingResumes {
+            records,
+            open_overlay,
+        } => Some((records.clone(), *open_overlay)),
+        _ => None,
+    });
+    assert!(open_overlay);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].escaped_command.contains("child_target.ps1"));
+    client2.detach();
+
+    let mut quit_stream2 = PipeStream::connect(&pipe2, Duration::from_secs(2)).unwrap();
+    let _ = client_handshake(&mut quit_stream2, ConnectMode::RequestQuit).unwrap();
+    assert!(server2.wait_exit(Duration::from_secs(5)).success());
+}

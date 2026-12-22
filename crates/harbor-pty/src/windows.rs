@@ -1104,11 +1104,90 @@ fn open_process_for_inspection(pid: u32) -> Option<(OwnedHandle, bool)> {
     if !full.is_null() {
         return Some((OwnedHandle::new(HANDLE(full)), true));
     }
-    let limited = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if !limited.is_null() {
-        return Some((OwnedHandle::new(HANDLE(limited)), false));
+    open_process_limited(pid).map(|handle| (handle, false))
+}
+
+fn open_process_limited(pid: u32) -> Option<OwnedHandle> {
+    if pid == 0 {
+        return None;
     }
-    None
+    // SAFETY: `OpenProcess` takes plain integer arguments and returns null on failure.
+    let limited = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!limited.is_null()).then(|| OwnedHandle::new(HANDLE(limited)))
+}
+
+const MAX_JOB_ANCESTOR_HOPS: usize = 32;
+
+struct AncestorProbe {
+    in_job: bool,
+    start_time_100ns: u64,
+    parent_pid: Option<u32>,
+}
+
+/// Walks a bounded parent chain with monotonic creation-time checks to guard against PID reuse.
+fn is_verified_descendant_of_job_with(
+    start_pid: u32,
+    first_parent_pid: Option<u32>,
+    start_time_100ns: u64,
+    mut probe: impl FnMut(u32) -> Option<AncestorProbe>,
+) -> bool {
+    let mut visited = Vec::with_capacity(8);
+    visited.push(start_pid);
+    let mut child_start = start_time_100ns;
+    let mut current = first_parent_pid;
+
+    for _ in 0..MAX_JOB_ANCESTOR_HOPS {
+        let Some(ancestor_pid) = current else {
+            return false;
+        };
+        if ancestor_pid == 0 || visited.contains(&ancestor_pid) {
+            return false;
+        }
+        visited.push(ancestor_pid);
+
+        let Some(info) = probe(ancestor_pid) else {
+            return false;
+        };
+        // Reject reused PIDs: an ancestor cannot have been created after its child.
+        if info.start_time_100ns > child_start {
+            return false;
+        }
+        if info.in_job {
+            return true;
+        }
+        child_start = info.start_time_100ns;
+        current = info.parent_pid;
+    }
+    false
+}
+
+/// MSIX/Store shells (such as `WindowsApps\pwsh.exe`) break non-packaged children out of nested
+/// Job Objects via Desktop App Breakaway. Walking the parent chain with monotonic creation times
+/// verifies ownership without weakening PID-reuse or cross-session isolation.
+fn is_verified_descendant_of_job(
+    job: HANDLE,
+    start_pid: u32,
+    first_parent_pid: Option<u32>,
+    start_time_100ns: u64,
+) -> bool {
+    is_verified_descendant_of_job_with(
+        start_pid,
+        first_parent_pid,
+        start_time_100ns,
+        |ancestor_pid| {
+            let handle = open_process_limited(ancestor_pid)?;
+            let ancestor_start = process_start_time_100ns(handle.handle())?;
+            let in_job = is_process_in_job(handle.handle(), job);
+            let parent_pid = query_process_basic_info(handle.handle())
+                .and_then(|info| u32::try_from(info.inherited_from_unique_process_id).ok())
+                .filter(|&ppid| ppid != 0);
+            Some(AncestorProbe {
+                in_job,
+                start_time_100ns: ancestor_start,
+                parent_pid,
+            })
+        },
+    )
 }
 
 fn is_process_in_job(process: HANDLE, job: HANDLE) -> bool {
@@ -1154,15 +1233,17 @@ fn query_process_basic_info(process: HANDLE) -> Option<ProcessBasicInformation> 
 
 fn inspect_job_process_in(job: HANDLE, pid: u32) -> Option<crate::ProcessSnapshot> {
     let (process, has_vm_read) = open_process_for_inspection(pid)?;
-    if !is_process_in_job(process.handle(), job) {
-        return None;
-    }
     let start_time_100ns = process_start_time_100ns(process.handle())?;
     let basic_info = query_process_basic_info(process.handle());
     let parent_pid = basic_info
         .as_ref()
         .and_then(|info| u32::try_from(info.inherited_from_unique_process_id).ok())
         .filter(|&ppid| ppid != 0);
+    if !is_process_in_job(process.handle(), job)
+        && !is_verified_descendant_of_job(job, pid, parent_pid, start_time_100ns)
+    {
+        return None;
+    }
     let cwd = if has_vm_read {
         basic_info
             .as_ref()
