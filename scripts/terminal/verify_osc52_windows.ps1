@@ -162,7 +162,18 @@ if (!(Test-Path $serverBinary)) { throw 'Build harbor-server.exe beside harbor.e
 $activeInstances = New-Object 'System.Collections.Generic.List[string]'
 function Stop-Osc52Instance([string]$InstanceId) {
     if (!$InstanceId) { return }
-    try { & $Binary --quit-server --instance $InstanceId | Out-Null } catch {}
+    $savedPipe = $env:HARBOR_IPC_PIPE
+    try {
+        Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+        & $Binary --quit-server --instance $InstanceId | Out-Null
+    } catch {
+    } finally {
+        if ($null -eq $savedPipe) {
+            Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+        } else {
+            $env:HARBOR_IPC_PIPE = $savedPipe
+        }
+    }
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('harbor-osc52-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
@@ -187,6 +198,7 @@ function Start-PrivateProcess([string]$Exe,[string]$Arguments,[string]$Profile) 
     $info.EnvironmentVariables['HOME']=$Profile
     $info.EnvironmentVariables['RUST_LOG']='off'
     $info.EnvironmentVariables['HARBOR_SERVER_NO_TRAY']='1'
+    $info.EnvironmentVariables.Remove('HARBOR_IPC_PIPE')
     # Drain and discard; never retain app diagnostic/terminal contents.
     $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
     $p = New-Object Diagnostics.Process; $p.StartInfo=$info

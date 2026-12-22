@@ -129,6 +129,8 @@ try {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.Environment['HARBOR_SERVER_NO_TRAY'] = '1'
+    [void]$psi.Environment.Remove('HARBOR_IPC_PIPE')
+    [void]$psi.Environment.Remove('HARBOR_INSTANCE')
     $app = [Diagnostics.Process]::Start($psi)
     Wait-Until { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero -and @(Reports).Count -eq 1 } 'source window/report'
     Check-OwnedWindow
@@ -207,7 +209,24 @@ try {
     try {
         $portableHarbor = Join-Path $portable 'harbor.exe'
         if (Test-Path -LiteralPath $portableHarbor -PathType Leaf) {
-            & $portableHarbor --quit-server | Out-Null
+            $savedPipe = $env:HARBOR_IPC_PIPE
+            $savedInstance = $env:HARBOR_INSTANCE
+            try {
+                Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+                Remove-Item Env:HARBOR_INSTANCE -ErrorAction SilentlyContinue
+                & $portableHarbor --quit-server | Out-Null
+            } finally {
+                if ($null -eq $savedPipe) {
+                    Remove-Item Env:HARBOR_IPC_PIPE -ErrorAction SilentlyContinue
+                } else {
+                    $env:HARBOR_IPC_PIPE = $savedPipe
+                }
+                if ($null -eq $savedInstance) {
+                    Remove-Item Env:HARBOR_INSTANCE -ErrorAction SilentlyContinue
+                } else {
+                    $env:HARBOR_INSTANCE = $savedInstance
+                }
+            }
         }
     } catch {}
     ConvertTo-Json -InputObject @($events.ToArray()) -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'observation.json')

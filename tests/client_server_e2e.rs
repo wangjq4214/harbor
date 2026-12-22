@@ -1533,7 +1533,8 @@ fn portable_mode_outranks_debug_auto_isolation() {
 #[test]
 fn named_instances_run_concurrently_and_quit_server_targets_only_matching_instance() {
     let app = IsolatedAppDir::new(false);
-    let temp_cfg_dir = app._temp.path().join("cfg");
+    let temp_home = app._temp.path().join("home");
+    let temp_cfg_dir = temp_home.join(".harbor");
     fs::create_dir_all(&temp_cfg_dir).unwrap();
     let cfg_path = temp_cfg_dir.join("config.toml");
     fs::write(&cfg_path, "[shell]\nprogram = \"cmd.exe\"\nargs = []\n").unwrap();
@@ -1548,6 +1549,8 @@ fn named_instances_run_concurrently_and_quit_server_targets_only_matching_instan
         let child = Command::new(&app.server_exe)
             .args(["--instance", inst, "--no-tray"])
             .current_dir(&app.app_dir)
+            .env("USERPROFILE", &temp_home)
+            .env("HOME", &temp_home)
             .env_remove(PIPE_ENV_VAR)
             .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
             .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
@@ -1576,6 +1579,8 @@ fn named_instances_run_concurrently_and_quit_server_targets_only_matching_instan
     let status = Command::new(&app.client_exe)
         .args(["--quit-server", "--instance", &inst_a])
         .current_dir(&app.app_dir)
+        .env("USERPROFILE", &temp_home)
+        .env("HOME", &temp_home)
         .env_remove(PIPE_ENV_VAR)
         .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
         .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
@@ -1593,6 +1598,8 @@ fn named_instances_run_concurrently_and_quit_server_targets_only_matching_instan
     let status_b = Command::new(&app.client_exe)
         .args(["--quit-server", "--instance", &inst_b])
         .current_dir(&app.app_dir)
+        .env("USERPROFILE", &temp_home)
+        .env("HOME", &temp_home)
         .env_remove(PIPE_ENV_VAR)
         .env_remove(harbor_ipc::endpoint::INSTANCE_ENV_VAR)
         .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")

@@ -139,7 +139,7 @@ fn endpoint_precedence_enforces_pipe_over_instance_over_portable_over_dev_over_i
     assert_eq!(named_a.instance_name.as_deref(), Some("Dev-Debug-123"));
     assert_eq!(named_a.tray_tooltip(), "Harbor (Dev-Debug-123)");
 
-    // 1. Raw pipe override wins pipe_name and isolates Installed tab-groups state
+    // 1. Raw pipe override wins pipe_name and isolates Installed/Dev tab-groups state consistently
     let raw_on_installed = resolve_endpoint_for(
         Some(&normal_exe),
         "DOMAIN\\Alice",
@@ -157,6 +157,31 @@ fn endpoint_precedence_enforces_pipe_over_instance_over_portable_over_dev_over_i
             .is_some_and(|k| k.starts_with("pipe-"))
     );
     assert_eq!(raw_on_installed.tray_tooltip(), "Harbor (Dev)");
+
+    let raw_on_dev = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        true,
+        None,
+        Some("custom-test-pipe"),
+    );
+    let raw_on_dev_other = resolve_endpoint_for(
+        Some(&normal_exe),
+        "DOMAIN\\Alice",
+        true,
+        None,
+        Some("other-test-pipe"),
+    );
+    assert_eq!(raw_on_dev.mode, InstallMode::Dev);
+    assert!(raw_on_dev.pipe_overridden);
+    assert!(
+        raw_on_dev
+            .instance_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("pipe-"))
+    );
+    assert_eq!(raw_on_dev.instance_key, raw_on_installed.instance_key);
+    assert_ne!(raw_on_dev.instance_key, raw_on_dev_other.instance_key);
 
     let raw_on_named = resolve_endpoint_for(
         Some(&portable_exe),

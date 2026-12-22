@@ -153,7 +153,7 @@ pub fn resolve_endpoint_for(
         let normalized = normalize_pipe_name(raw_pipe);
         endpoint.pipe_name = normalized;
         endpoint.pipe_overridden = true;
-        if endpoint.mode == InstallMode::Installed {
+        if matches!(endpoint.mode, InstallMode::Installed | InstallMode::Dev) {
             let pipe_hash = fnv1a64(endpoint.pipe_name.to_ascii_lowercase().as_bytes());
             endpoint.instance_key = Some(format!("pipe-{pipe_hash:016x}"));
         }
