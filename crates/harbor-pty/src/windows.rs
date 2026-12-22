@@ -1244,8 +1244,10 @@ fn read_process_cwd(process: HANDLE, peb_address: usize) -> Option<std::path::Pa
         return None;
     }
     let units: Vec<u16> = raw_utf16
-        .chunks_exact(2)
-        .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| u16::from_ne_bytes(chunk))
         .collect();
     let mut text = String::from_utf16(&units).ok()?;
     while text.ends_with('\0') {

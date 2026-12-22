@@ -1869,12 +1869,17 @@ fn osc7577_deny_policy_omits_token_from_child_environment() {
     let mut server = app.spawn_server(&pipe, &[]);
     let (mut client, snap) = TestClient::attach(&pipe);
     let sid = first_session_id(&snap);
+    let marker = app.app_dir.join("deny_token_check.txt");
     client.send_command_line(
         sid,
-        "if ([string]::IsNullOrEmpty($env:OSC7577_TOKEN)) { 'TOKEN_OMITTED_OK' } else { 'TOKEN_LEAKED' }",
+        &format!(
+            "Set-Content -LiteralPath '{}' -Value ([string]::IsNullOrEmpty($env:OSC7577_TOKEN)); Write-Host ('DENY_' + 'DONE')",
+            marker.display()
+        ),
     );
-    client.wait_for_text(sid, "TOKEN_OMITTED_OK", Duration::from_secs(10));
-    assert!(!client.visible_text(sid).contains("TOKEN_LEAKED"));
+    client.wait_for_text(sid, "DENY_DONE", Duration::from_secs(10));
+    let result = fs::read_to_string(&marker).unwrap();
+    assert_eq!(result.trim(), "True", "deny policy must omit OSC7577_TOKEN");
     client.detach();
 
     let mut quit_stream = PipeStream::connect(&pipe, Duration::from_secs(2)).unwrap();
