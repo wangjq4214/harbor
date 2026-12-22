@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0072](../../spec/0072-widget-animation-api-and-tab-rail-transitions.md), [Spec 0071](../../spec/0071-enhanced-tab-rail-interaction.md), [ADR 0130](../../adr/0130-widget-runtime-driven-animation-api.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 

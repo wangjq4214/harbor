@@ -1,6 +1,12 @@
 //! Tab rail presentation and tab-specific controls.
 
-use std::time::Instant;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Snappy non-linear transition for transient tab rail floating overlays.
+const RAIL_OVERLAY_TRANSITION: TransitionSpec =
+    TransitionSpec::tween(Duration::from_millis(200), Curve::SNAPPY_EASE_OUT);
 
 use crate::appearance::{
     GlassAppearance,
@@ -19,10 +25,10 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure, Dispatcher,
+    ConstrainedBox, ControlStyle, CrossAxisAlignment, Curve, DecoratedBox, Disclosure, Dispatcher,
     DragRecognizer, Expanded, Flex, FlexOptions, Icon, IconButton, Insets, InteractionState,
-    InteractiveRegion, LayoutObserver, LucideIcon, MouseRegion, Portal, PositionAlignment, Row,
-    ScrollController, ScrollView, Separator, SizedBox, Stack,
+    InteractiveRegion, LayoutObserver, LucideIcon, MouseRegion, Portal, PositionAlignment,
+    Presence, Row, ScrollController, ScrollView, Separator, SizedBox, Stack, TransitionSpec,
     layout::{Point, Rect, Size},
     scene::primitive::{Color, Primitive},
     view::{BuildCx, Component, View},
@@ -105,6 +111,23 @@ pub(crate) fn tab_rail(
     let drag_visual = *controller.drag().visual().read();
     let tokens = ProductTokens::resolve(appearance);
     let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+    // Keep hook order invariant across Expanded / Compact / Hidden; snap if the
+    // rail presentation changed so a previous surface's progress never bleeds over.
+    let last_presentation = cx
+        .use_state(|| Rc::new(Cell::new(state.presentation)))
+        .read()
+        .clone();
+    let presentation_changed = last_presentation.replace(state.presentation) != state.presentation;
+    let overlay_open = matches!(
+        state.presentation,
+        RailPresentation::Compact | RailPresentation::Hidden
+    ) && controller.hover().is_visible();
+    let overlay_snap = presentation_changed
+        || state.presentation == RailPresentation::Expanded
+        || (!overlay_open && controller.hover().last_close_immediate());
+    let overlay_presence =
+        cx.use_presence_immediate(overlay_open, overlay_snap, RAIL_OVERLAY_TRANSITION);
+
     if state.presentation == RailPresentation::Hidden {
         return hidden_rail_portal(
             cx,
@@ -115,10 +138,11 @@ pub(crate) fn tab_rail(
             appearance,
             &tokens,
             overlay_scroll,
+            overlay_presence,
         );
     }
     let compact = state.presentation == RailPresentation::Compact;
-    let flyout_visible = compact && controller.hover().is_visible();
+    let flyout_mounted = compact && overlay_presence.is_mounted();
 
     let docked = rail_contents(
         cx,
@@ -127,7 +151,7 @@ pub(crate) fn tab_rail(
             surface: RailSurface::Docked,
             presentation: state.presentation,
             drag_visual,
-            write_drag_rects: !flyout_visible,
+            write_drag_rects: !flyout_mounted,
             controller,
             dispatcher: dispatcher.clone(),
             tokens: &tokens,
@@ -137,7 +161,11 @@ pub(crate) fn tab_rail(
 
     let ui_enter = ui.clone();
     let ui_exit = ui.clone();
-    let flyout_portal = flyout_visible.then(|| {
+    let flyout_portal = flyout_mounted.then(|| {
+        let compact_w = RailPresentation::Compact.width();
+        let expanded_w = RailPresentation::Expanded.width();
+        let animated_width = (compact_w + (expanded_w - compact_w) * overlay_presence.progress())
+            .clamp(compact_w, expanded_w);
         let flyout_contents = rail_contents(
             cx,
             state,
@@ -185,7 +213,9 @@ pub(crate) fn tab_rail(
                                 .set_overlay_hovered(false, Instant::now(), hold);
                         })
                         .keyed("compact-rail-flyout") => {
-                        flyout_panel;
+                        SizedBox::width(animated_width).expect("valid animated flyout width") => {
+                            flyout_panel;
+                        }
                     }
                 }
             }
@@ -234,10 +264,11 @@ fn hidden_rail_portal(
     appearance: ResolvedAppearance,
     tokens: &ProductTokens,
     overlay_scroll: ScrollController,
+    popover_presence: Presence,
 ) -> View {
     let controller = ui.tabs();
     let attention_count = state.snapshots.iter().filter(|s| s.needs_attention).count();
-    let popover_visible = controller.hover().is_visible();
+    let popover_mounted = popover_presence.is_mounted();
 
     let mut btn_style = popup_icon_button_style(cx, appearance);
     btn_style.min_height = 28.0;
@@ -334,7 +365,11 @@ fn hidden_rail_portal(
         }
     };
 
-    let popover = popover_visible.then(|| {
+    let popover = popover_mounted.then(|| {
+        let progress = popover_presence.progress().clamp(0.0, 1.0);
+        let animated_width = (RailPresentation::Expanded.width() * progress)
+            .clamp(0.0, RailPresentation::Expanded.width());
+        let top_offset = 6.0 * (1.0 - progress);
         let pin_dispatcher = dispatcher.clone();
         let hover_for_pin = controller.hover().clone();
         let mut pin_style = rail_style(cx, true, tokens);
@@ -406,23 +441,33 @@ fn hidden_rail_portal(
         let ui_pop_enter = ui.clone();
         let ui_pop_exit = ui.clone();
         harbor_widget::view! {
-            MouseRegion::new()
-                .on_enter(move |_| {
-                    let hold = rail_hold_open(&ui_pop_enter);
-                    ui_pop_enter
-                        .tabs()
-                        .hover()
-                        .set_overlay_hovered(true, Instant::now(), hold);
-                })
-                .on_exit(move |_| {
-                    let hold = rail_hold_open(&ui_pop_exit);
-                    ui_pop_exit
-                        .tabs()
-                        .hover()
-                        .set_overlay_hovered(false, Instant::now(), hold);
-                })
-                .keyed("hidden-rail-popover") => {
-                popover_panel;
+            Padding::new(Insets {
+                top: top_offset,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .expect("valid popover transition offset") => {
+                MouseRegion::new()
+                    .on_enter(move |_| {
+                        let hold = rail_hold_open(&ui_pop_enter);
+                        ui_pop_enter
+                            .tabs()
+                            .hover()
+                            .set_overlay_hovered(true, Instant::now(), hold);
+                    })
+                    .on_exit(move |_| {
+                        let hold = rail_hold_open(&ui_pop_exit);
+                        ui_pop_exit
+                            .tabs()
+                            .hover()
+                            .set_overlay_hovered(false, Instant::now(), hold);
+                    })
+                    .keyed("hidden-rail-popover") => {
+                    SizedBox::width(animated_width).expect("valid animated popover width") => {
+                        popover_panel;
+                    }
+                }
             }
         }
     });

@@ -20,6 +20,7 @@ struct HoverInner {
     visible: bool,
     trigger_hovered: bool,
     overlay_hovered: bool,
+    last_close_immediate: bool,
     pending: Option<PendingTransition>,
 }
 
@@ -51,6 +52,15 @@ impl RailHoverController {
 
     pub fn is_visible(&self) -> bool {
         *self.visible.read()
+    }
+
+    /// Returns `true` when the most recent hide transition came from
+    /// [`Self::dismiss_immediately`] rather than the normal hover dwell timer.
+    pub fn last_close_immediate(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.last_close_immediate)
+            .unwrap_or(false)
     }
 
     pub fn is_hovered(&self) -> bool {
@@ -107,6 +117,7 @@ impl RailHoverController {
                     inner.pending = None;
                     if inner.visible != pending.target_visible {
                         inner.visible = pending.target_visible;
+                        inner.last_close_immediate = false;
                         if !pending.target_visible {
                             inner.overlay_hovered = false;
                         }
@@ -150,6 +161,7 @@ impl RailHoverController {
             let was_visible = inner.visible;
             inner.visible = false;
             inner.overlay_hovered = false;
+            inner.last_close_immediate = true;
             inner.pending = None;
             was_visible
         };
@@ -318,11 +330,20 @@ mod tests {
         );
         assert!(hover.is_visible());
         assert!(hover.dismiss_immediately());
+        assert!(hover.last_close_immediate());
         assert!(!hover.is_visible());
         assert!(!hover.dismiss_immediately());
         assert_eq!(
             hover.advance(t0 + Duration::from_secs(1), false),
             (false, None)
         );
+
+        // A subsequent dwell open resets last_close_immediate.
+        hover.set_trigger_hovered(true, t0 + Duration::from_secs(2), false);
+        assert_eq!(
+            hover.advance(t0 + Duration::from_secs(2) + RAIL_HOVER_DWELL, false),
+            (true, None)
+        );
+        assert!(!hover.last_close_immediate());
     }
 }

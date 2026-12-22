@@ -1,7 +1,7 @@
 # Widget Animation API and Tab Rail Floating Overlay Transitions
 
 **Spec ID:** 0072
-**Status:** Draft
+**Status:** Implemented
 **Date:** 2026-12-22
 **Sources:** Conversation refinement (`grimoire-refine`), [Spec 0071](./0071-enhanced-tab-rail-interaction.md), [ADR 0064](../adr/0064-widget-and-application-component-ownership.md), [ADR 0070](../adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0088](../adr/0088-native-host-root-deadline-and-shared-gpu-fault-contracts.md), [ADR 0116](../adr/0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](../adr/0121-application-appearance-presets-and-accessibility-fallbacks.md), [ADR 0129](../adr/0129-whole-chrome-liquid-glass-gate-and-degradation-policy.md), [ADR 0130](../adr/0130-widget-runtime-driven-animation-api.md)
 

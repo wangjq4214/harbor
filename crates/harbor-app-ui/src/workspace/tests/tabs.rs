@@ -1552,9 +1552,50 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
         controller.advance_rail_hover(t1 + Duration::from_millis(150)),
         (true, None)
     );
-    runtime.update(t1 + Duration::from_millis(150));
+    let open_effects = runtime.update(t1 + Duration::from_millis(150));
+    assert_eq!(
+        open_effects.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
     assert!(find_keyed_fiber(&runtime, "flyout-terminal-tab-1").is_some());
+    let start_width = keyed_rect(&runtime, "compact-rail-flyout").size().width;
+    assert_eq!(start_width, 56.0);
+    assert_eq!(
+        terminal_surface_rect(&runtime)
+            .expect("terminal rect at flyout start")
+            .size()
+            .width,
+        term_before.size().width,
+        "compact flyout must not reflow terminal viewport at transition start"
+    );
+
+    // At 25% of the 200ms snappy ease-out transition (50ms), width is well past linear 25%.
+    let mid_effects = runtime.update(t1 + Duration::from_millis(200));
+    assert_eq!(
+        mid_effects.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let mid_width = keyed_rect(&runtime, "compact-rail-flyout").size().width;
+    assert!(
+        mid_width > 56.0 + (200.0 - 56.0) * 0.5 && mid_width < 200.0,
+        "expected non-linear ease-out width, got {mid_width}"
+    );
+    assert_eq!(
+        terminal_surface_rect(&runtime)
+            .expect("terminal rect mid-transition")
+            .size()
+            .width,
+        term_before.size().width,
+        "compact flyout must not reflow terminal viewport mid-transition"
+    );
+
+    // Settle at t1 + 150ms + 200ms = t1 + 350ms.
+    let settle_effects = runtime.update(t1 + Duration::from_millis(350));
+    assert_eq!(
+        settle_effects.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Wait)
+    );
     let delta = runtime.pending_delta().unwrap();
     let texts: Vec<_> = delta
         .added
@@ -1589,7 +1630,7 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
     );
 
     // Handoff to overlay cancels pending close.
-    let t2 = t1 + Duration::from_millis(300);
+    let t2 = t1 + Duration::from_millis(450);
     controller
         .tabs()
         .hover()
@@ -1638,11 +1679,31 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
         controller.advance_rail_hover(t4 + Duration::from_millis(150)),
         (true, None)
     );
-    runtime.update(t4 + Duration::from_millis(150));
+    let close_start = runtime.update(t4 + Duration::from_millis(150));
+    assert_eq!(
+        close_start.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
+    let close_mid = runtime.update(t4 + Duration::from_millis(200));
+    assert_eq!(
+        close_mid.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let closing_width = keyed_rect(&runtime, "compact-rail-flyout").size().width;
+    assert!(
+        closing_width > 56.0 && closing_width < 200.0,
+        "expected closing flyout width in (56, 200), got {closing_width}"
+    );
+    let close_settle = runtime.update(t4 + Duration::from_millis(350));
+    assert_eq!(
+        close_settle.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Wait)
+    );
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
 
     // Escape dismisses open flyout immediately.
-    let t5 = t4 + Duration::from_millis(300);
+    let t5 = t4 + Duration::from_millis(500);
     controller
         .tabs()
         .hover()
@@ -1652,16 +1713,17 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
         (true, None)
     );
     runtime.update(t5 + Duration::from_millis(150));
+    runtime.update(t5 + Duration::from_millis(350));
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
     runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
         Key::Escape,
         Modifiers::default(),
     )));
-    runtime.update(t5 + Duration::from_millis(155));
+    runtime.update(t5 + Duration::from_millis(355));
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
 
     // Opening Command Palette dismisses open flyout immediately.
-    let t6 = t5 + Duration::from_millis(300);
+    let t6 = t5 + Duration::from_millis(500);
     controller
         .tabs()
         .hover()
@@ -1671,9 +1733,10 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
         (true, None)
     );
     runtime.update(t6 + Duration::from_millis(150));
+    runtime.update(t6 + Duration::from_millis(350));
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
     controller.open_palette();
-    runtime.update(t6 + Duration::from_millis(155));
+    runtime.update(t6 + Duration::from_millis(355));
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_none());
 }
 
@@ -1713,15 +1776,18 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
         );
         rt.update(t0 + Duration::from_millis(150));
         assert!(find_keyed_fiber(&rt, "compact-rail-flyout").is_some());
-        let delta = rt.pending_delta().unwrap();
-        assert!(
-            !delta
-                .added
-                .iter()
-                .chain(&delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on compact flyout"
-        );
+        for at in [150, 200, 350] {
+            rt.update(t0 + Duration::from_millis(at));
+            let delta = rt.pending_delta().unwrap();
+            assert!(
+                !delta
+                    .added
+                    .iter()
+                    .chain(&delta.modified)
+                    .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+                "opaque mode ({mode:?}) must emit 0 Backdrop primitives on compact flyout at {at}ms"
+            );
+        }
     }
 }
 
@@ -1807,7 +1873,21 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         (true, None)
     );
     rt.update(t0 + Duration::from_millis(150));
+    let start_y = keyed_rect(&rt, "hidden-rail-popover").min.y;
+    rt.update(t0 + Duration::from_millis(200));
+    let mid_rect = keyed_rect(&rt, "hidden-rail-popover");
+    assert!(
+        mid_rect.size().width > 100.0 && mid_rect.size().width < 200.0,
+        "expected non-linear popover open width, got {}",
+        mid_rect.size().width
+    );
+    assert!(
+        mid_rect.min.y < start_y,
+        "expected popover vertical offset to animate upward toward settled position"
+    );
+    rt.update(t0 + Duration::from_millis(350));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
+    assert_eq!(keyed_rect(&rt, "hidden-rail-popover").size().width, 200.0);
     assert!(find_keyed_fiber(&rt, "popover-pin-rail").is_some());
     assert!(find_keyed_fiber(&rt, "popover-terminal-tab-2").is_some());
 
@@ -1824,7 +1904,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
             PointerButton::Left,
             21,
         )));
-        rt.update(t0 + Duration::from_millis(160));
+        rt.update(t0 + Duration::from_millis(360));
     }
     assert_eq!(
         ctrl.drain_actions(),
@@ -1837,17 +1917,18 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
     );
 
     // Group context menu holds popover open; Escape and exclusive popup dismiss immediately.
-    let t1 = t0 + Duration::from_millis(400);
+    let t1 = t0 + Duration::from_millis(500);
     ctrl.tabs().hover().set_trigger_hovered(true, t1, false);
     assert_eq!(
         ctrl.advance_rail_hover(t1 + Duration::from_millis(150)),
         (true, None)
     );
     rt.update(t1 + Duration::from_millis(150));
+    rt.update(t1 + Duration::from_millis(350));
     ctrl.open_group_context_menu(harbor_app::tab_manager::TabGroupId(7), (40.0, 40.0));
     ctrl.tabs()
         .hover()
-        .set_trigger_hovered(false, t1 + Duration::from_millis(160), true);
+        .set_trigger_hovered(false, t1 + Duration::from_millis(360), true);
     assert_eq!(
         ctrl.advance_rail_hover(t1 + Duration::from_secs(1)),
         (false, None)
@@ -1877,6 +1958,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         (true, None)
     );
     rt.update(t2 + Duration::from_millis(150));
+    rt.update(t2 + Duration::from_millis(350));
     let pin_rect = keyed_rect(&rt, "popover-pin-rail");
     let pin_center = Point::new(
         (pin_rect.min.x + pin_rect.max.x) / 2.0,
@@ -1889,7 +1971,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
             PointerButton::Left,
             22,
         )));
-        rt.update(t2 + Duration::from_millis(160));
+        rt.update(t2 + Duration::from_millis(360));
     }
     assert_eq!(
         ctrl.drain_actions(),
@@ -1965,14 +2047,145 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
         );
         rt.update(t0 + Duration::from_millis(150));
         assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
-        let pop_delta = rt.pending_delta().unwrap();
-        assert!(
-            !pop_delta
-                .added
-                .iter()
-                .chain(&pop_delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on hidden popover"
+        for at in [150, 200, 350] {
+            rt.update(t0 + Duration::from_millis(at));
+            let pop_delta = rt.pending_delta().unwrap();
+            assert!(
+                !pop_delta
+                    .added
+                    .iter()
+                    .chain(&pop_delta.modified)
+                    .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+                "opaque mode ({mode:?}) must emit 0 Backdrop primitives on hidden popover at {at}ms"
+            );
+        }
+    }
+}
+
+#[test]
+fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion() {
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use std::time::Duration;
+
+    // 1. Compact flyout mid-flight hover exit -> re-enter reverses smoothly without unmounting.
+    let ctrl = controller(800.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ctrl.clone(), 800, 480);
+    let t0 = Instant::now();
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t0 + Duration::from_millis(150));
+    rt.update(t0 + Duration::from_millis(350));
+    assert_eq!(keyed_rect(&rt, "compact-rail-flyout").size().width, 200.0);
+
+    // Begin dwell close, trigger re-entry 10ms later so dwell finishes at +160ms
+    // (still inside the 200ms exit transition), proving true mid-flight reversal.
+    let t1 = t0 + Duration::from_millis(400);
+    ctrl.tabs().hover().set_trigger_hovered(false, t1, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t1 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t1 + Duration::from_millis(150));
+    rt.update(t1 + Duration::from_millis(200));
+    let mid_close_width = keyed_rect(&rt, "compact-rail-flyout").size().width;
+    assert!(mid_close_width > 56.0 && mid_close_width < 200.0);
+
+    let t2 = t1 + Duration::from_millis(160);
+    ctrl.tabs().hover().set_trigger_hovered(true, t2, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t2 + Duration::from_millis(150)),
+        (true, None)
+    );
+    let rev = rt.update(t2 + Duration::from_millis(150));
+    assert_eq!(
+        rev.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    assert!(find_keyed_fiber(&rt, "compact-rail-flyout").is_some());
+    let rev_width = keyed_rect(&rt, "compact-rail-flyout").size().width;
+    assert!(
+        rev_width > 56.0 && rev_width < 200.0,
+        "expected mid-flight reversal width in (56, 200), got {rev_width}"
+    );
+    rt.update(t2 + Duration::from_millis(350));
+    assert_eq!(keyed_rect(&rt, "compact-rail-flyout").size().width, 200.0);
+
+    // 2. Hidden popover animates exit non-linearly and unmounts once settled.
+    let hctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    assert!(hctrl.tabs().toggle_hidden());
+    let mut hrt = mount(hctrl.clone(), 1000, 480);
+    let h0 = Instant::now();
+    hctrl.tabs().hover().set_trigger_hovered(true, h0, false);
+    assert_eq!(
+        hctrl.advance_rail_hover(h0 + Duration::from_millis(150)),
+        (true, None)
+    );
+    hrt.update(h0 + Duration::from_millis(150));
+    hrt.update(h0 + Duration::from_millis(350));
+    assert_eq!(keyed_rect(&hrt, "hidden-rail-popover").size().width, 200.0);
+
+    let h1 = h0 + Duration::from_millis(400);
+    hctrl.tabs().hover().set_trigger_hovered(false, h1, false);
+    assert_eq!(
+        hctrl.advance_rail_hover(h1 + Duration::from_millis(150)),
+        (true, None)
+    );
+    hrt.update(h1 + Duration::from_millis(150));
+    hrt.update(h1 + Duration::from_millis(200));
+    assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_some());
+    let closing_pop_width = keyed_rect(&hrt, "hidden-rail-popover").size().width;
+    assert!(closing_pop_width > 0.0 && closing_pop_width < 200.0);
+    let pop_settled = hrt.update(h1 + Duration::from_millis(350));
+    assert_eq!(
+        pop_settled.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Wait)
+    );
+    assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_none());
+
+    // 3. reduced_motion snaps both overlays in 0 frames with no Poll.
+    for (width, hide) in [(800.0, false), (1000.0, true)] {
+        let rm = controller(width, vec![snapshot(1, true, false)], 1);
+        rm.publish_appearance_config(AppearanceSettings {
+            mode: AppearanceMode::Dark,
+            reduced_transparency: AccessibilityOverride::System,
+            reduced_motion: AccessibilityOverride::Enabled,
+        });
+        if hide {
+            assert!(rm.tabs().toggle_hidden());
+        }
+        let mut rrt = mount(rm.clone(), width as u32, 480);
+        let key = if hide {
+            "hidden-rail-popover"
+        } else {
+            "compact-rail-flyout"
+        };
+        let rt0 = Instant::now();
+        rm.tabs().hover().set_trigger_hovered(true, rt0, false);
+        assert_eq!(
+            rm.advance_rail_hover(rt0 + Duration::from_millis(150)),
+            (true, None)
         );
+        let open_fx = rrt.update(rt0 + Duration::from_millis(150));
+        assert_ne!(
+            open_fx.control_flow,
+            Some(harbor_widget::ControlFlowEffect::Poll)
+        );
+        assert_eq!(keyed_rect(&rrt, key).size().width, 200.0);
+
+        let rt1 = rt0 + Duration::from_millis(200);
+        rm.tabs().hover().set_trigger_hovered(false, rt1, false);
+        assert_eq!(
+            rm.advance_rail_hover(rt1 + Duration::from_millis(150)),
+            (true, None)
+        );
+        let close_fx = rrt.update(rt1 + Duration::from_millis(150));
+        assert_ne!(
+            close_fx.control_flow,
+            Some(harbor_widget::ControlFlowEffect::Poll)
+        );
+        assert!(find_keyed_fiber(&rrt, key).is_none());
     }
 }
