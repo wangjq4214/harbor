@@ -899,6 +899,7 @@ fn focused_external_ime_provider_tracks_layout_and_disables_after_focus_leaves()
         Some(ImeEffect {
             allowed: Some(true),
             position: Some(context.logical_rect.max),
+            size: None,
         })
     });
     let mut rt = Runtime::new();
@@ -915,6 +916,7 @@ fn focused_external_ime_provider_tracks_layout_and_disables_after_focus_leaves()
         Some(ImeEffect {
             allowed: Some(true),
             position: Some(Point::new(100.0, 40.0)),
+            size: None,
         })
     );
 
@@ -943,6 +945,7 @@ fn external_schedule_refreshes_state_before_focused_ime_is_collected() {
         Some(ImeEffect {
             allowed: Some(true),
             position: Some(Point::new(ime_state.load(Ordering::SeqCst) as f32, 0.0)),
+            size: None,
         })
     });
     let mut rt = Runtime::new();
@@ -961,6 +964,81 @@ fn external_schedule_refreshes_state_before_focused_ime_is_collected() {
     assert_eq!(
         effects.ime.and_then(|effect| effect.position),
         Some(Point::new(7.0, 0.0))
+    );
+}
+
+#[test]
+fn request_focus_and_sync_focused_ime_update_cursor_area_before_preedit() {
+    use crate::widgets::focus::FocusHandle;
+
+    let first_cursor = Arc::new(AtomicUsize::new(10));
+    let first_cursor_ime = Arc::clone(&first_cursor);
+    let first_ime: Arc<ExternalImeFn> = Arc::new(move |_, _| {
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(
+                first_cursor_ime.load(Ordering::SeqCst) as f32,
+                4.0,
+            )),
+            size: Some(Size::new(8.0, 16.0)),
+        })
+    });
+    let second_ime: Arc<ExternalImeFn> = Arc::new(|_, _| {
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(200.0, 40.0)),
+            size: Some(Size::new(9.0, 18.0)),
+        })
+    });
+    let first_handle = FocusHandle::new();
+    let second_handle = FocusHandle::new();
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(400, 120, 1.0));
+    rt.set_root(
+        Column::new()
+            .push_child(
+                ExternalSurface::new(91)
+                    .focus_handle(first_handle)
+                    .ime_with(first_ime),
+            )
+            .push_child(
+                ExternalSurface::new(92)
+                    .focus_handle(second_handle)
+                    .ime_with(second_ime),
+            ),
+    );
+    let _ = rt.update(Instant::now());
+
+    let focused_first = rt.request_focus(&first_handle);
+    assert_eq!(
+        focused_first.ime,
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(10.0, 4.0)),
+            size: Some(Size::new(8.0, 16.0)),
+        })
+    );
+
+    first_cursor.store(42, Ordering::SeqCst);
+    let synced = rt.sync_focused_ime();
+    assert_eq!(
+        synced.ime,
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(42.0, 4.0)),
+            size: Some(Size::new(8.0, 16.0)),
+        })
+    );
+
+    let focused_second = rt.request_focus(&second_handle);
+    assert_eq!(
+        focused_second.ime,
+        Some(ImeEffect {
+            allowed: Some(true),
+            position: Some(Point::new(200.0, 40.0)),
+            size: Some(Size::new(9.0, 18.0)),
+        })
     );
 }
 #[test]

@@ -236,6 +236,11 @@ impl WinitAdapter {
             );
         }
 
+        if matches!(event, WindowEvent::Ime(Ime::Enabled)) {
+            self.ime_composing = false;
+            return WinitEventOutcome::handled(runtime.sync_focused_ime());
+        }
+
         let state_only = matches!(
             event,
             WindowEvent::ModifiersChanged(_) | WindowEvent::Ime(_)

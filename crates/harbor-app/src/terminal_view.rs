@@ -13,7 +13,7 @@ use harbor_widget::input::event::{
     FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerPhase, UiEvent,
 };
 use harbor_widget::input::event_ctx::EventHandled;
-use harbor_widget::layout::{Point, Rect};
+use harbor_widget::layout::{Point, Rect, Size};
 use harbor_widget::renderer::Viewport;
 use harbor_widget::scene::primitive::{
     ExternalDrawContext, ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalScheduleDemand,
@@ -456,25 +456,38 @@ impl TerminalWidgetBridge {
             }
             let target = render_target_from_context(context);
             let mut effect = ImeEffect::set_allowed(true);
-            let position = (|| {
+            let area = (|| {
+                if target.allocation_size.0 == 0
+                    || target.allocation_size.1 == 0
+                    || !target.scale_factor.is_finite()
+                    || target.scale_factor <= 0.0
+                {
+                    return None;
+                }
                 let mut renderer_guard = ime_renderer.lock().ok()?;
                 let renderer = renderer_guard.as_mut()?;
                 renderer.sync_shared_fonts();
+                let metrics = *renderer.metrics();
                 let state = ime_handle.state.lock().ok()?;
                 let (_, proj, _) = state.projection.as_ref()?;
-                let preedit = proj.preedit.as_ref()?;
-                let viewport = RenderViewport::from_target(target, renderer.metrics());
-                Some(ime_anchor_for_projection(
-                    preedit,
+                let viewport = RenderViewport::from_target(target, &metrics);
+                let (x, y) = ime_anchor_for_projection(
+                    proj.preedit.as_ref(),
                     (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
                     proj.snapshot.rows,
                     proj.snapshot.cols,
                     &viewport,
-                ))
+                );
+                let position = Point::new(x / target.scale_factor, y / target.scale_factor);
+                let size = Size::new(
+                    (metrics.cell_width / target.scale_factor).max(1.0),
+                    (metrics.line_height / target.scale_factor).max(1.0),
+                );
+                Some((position, size))
             })();
-            if let Some((x, y)) = position {
-                effect.position =
-                    Some(Point::new(x / target.scale_factor, y / target.scale_factor));
+            if let Some((position, size)) = area {
+                effect.position = Some(position);
+                effect.size = Some(size);
             }
             Some(effect)
         });

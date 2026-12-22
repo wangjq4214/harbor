@@ -861,6 +861,15 @@ impl Runtime {
         self.events.input()
     }
 
+    /// Immediately collects the focused widget's current IME allowance and cursor area.
+    pub fn sync_focused_ime(&mut self) -> RuntimeEffects {
+        self.externals.collect_focused_ime(
+            &self.arena,
+            &self.events,
+            self.current_viewport.as_ref(),
+        )
+    }
+
     /// Requests focus by stable public handle. An absent target is retained until
     /// reconciliation creates a matching enabled Focus wrapper.
     pub fn request_focus(&mut self, handle: &crate::widgets::FocusHandle) -> RuntimeEffects {
@@ -872,7 +881,9 @@ impl Runtime {
             if let Some(root_id) = self.root_id {
                 mark_dirty_for(self.runtime_id, root_id);
             }
-            RuntimeEffects::request_redraw()
+            let mut effects = RuntimeEffects::request_redraw();
+            effects.merge(self.sync_focused_ime());
+            effects
         } else {
             RuntimeEffects::default()
         }
@@ -920,6 +931,8 @@ impl Runtime {
         {
             mark_dirty_for(self.runtime_id, root_id);
             self.pending_effects.merge(RuntimeEffects::request_redraw());
+            let ime = self.sync_focused_ime();
+            self.pending_effects.merge(ime);
         }
     }
 

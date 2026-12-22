@@ -3,7 +3,7 @@
 //! These values describe requests for a host to apply. They deliberately do
 //! not contain window-system or application-specific types.
 
-use crate::layout::Point;
+use crate::layout::{Point, Size};
 use std::time::Instant;
 
 /// A requested event-loop waiting mode.
@@ -98,14 +98,15 @@ impl CursorEffect {
     }
 }
 
-/// A platform-neutral IME allowance and candidate-position request.
+/// A platform-neutral IME allowance and candidate-area request.
 ///
-/// Allowance and position are independent operations, so a single effect can
+/// Allowance and position/size are independent operations, so a single effect can
 /// carry both when separate requests are merged into one runtime turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ImeEffect {
     pub allowed: Option<bool>,
     pub position: Option<Point>,
+    pub size: Option<Size>,
 }
 
 impl ImeEffect {
@@ -113,6 +114,7 @@ impl ImeEffect {
         Self {
             allowed: Some(allowed),
             position: None,
+            size: None,
         }
     }
 
@@ -120,12 +122,26 @@ impl ImeEffect {
         Self {
             allowed: None,
             position: Some(position),
+            size: None,
+        }
+    }
+
+    pub const fn set_cursor_area(position: Point, size: Size) -> Self {
+        Self {
+            allowed: None,
+            position: Some(position),
+            size: Some(size),
         }
     }
 
     fn merge(&mut self, other: Self) {
         self.allowed = other.allowed.or(self.allowed);
-        self.position = other.position.or(self.position);
+        if other.position.is_some() {
+            self.position = other.position;
+            self.size = other.size;
+        } else if other.size.is_some() {
+            self.size = other.size;
+        }
     }
 }
 

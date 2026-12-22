@@ -56,6 +56,7 @@ fn effects_merge_coalesces_redraw_and_keeps_latest_commands() {
         Some(ImeEffect {
             allowed: Some(false),
             position: Some(Point::new(4.0, 8.0)),
+            size: None,
         })
     );
     assert_eq!(
@@ -80,6 +81,7 @@ fn ime_allowance_and_position_survive_one_merged_batch() {
         Some(ImeEffect {
             allowed: Some(true),
             position: Some(Point::new(12.0, 18.0)),
+            size: None,
         })
     );
 }
@@ -90,6 +92,7 @@ fn ime_merge_replaces_latest_allowance_without_losing_position() {
         ime: Some(ImeEffect {
             allowed: Some(true),
             position: Some(Point::new(4.0, 8.0)),
+            size: None,
         }),
         ..RuntimeEffects::default()
     };
@@ -104,6 +107,7 @@ fn ime_merge_replaces_latest_allowance_without_losing_position() {
         Some(ImeEffect {
             allowed: Some(false),
             position: Some(Point::new(4.0, 8.0)),
+            size: None,
         })
     );
 }
@@ -293,4 +297,45 @@ fn should_not_treat_force_present_as_noop() {
     // Act / Assert
     assert!(!effects.is_noop());
     assert!(!effects.request_redraw);
+}
+
+#[test]
+fn ime_cursor_area_merge_replaces_stale_size_with_new_position() {
+    use harbor_widget::layout::Size;
+
+    let mut effects = RuntimeEffects {
+        ime: Some(ImeEffect::set_cursor_area(
+            Point::new(10.0, 20.0),
+            Size::new(8.0, 16.0),
+        )),
+        ..RuntimeEffects::default()
+    };
+    effects.merge(RuntimeEffects {
+        ime: Some(ImeEffect::set_position(Point::new(30.0, 40.0))),
+        ..RuntimeEffects::default()
+    });
+    assert_eq!(
+        effects.ime,
+        Some(ImeEffect {
+            allowed: None,
+            position: Some(Point::new(30.0, 40.0)),
+            size: None,
+        })
+    );
+
+    effects.merge(RuntimeEffects {
+        ime: Some(ImeEffect::set_cursor_area(
+            Point::new(50.0, 60.0),
+            Size::new(9.0, 18.0),
+        )),
+        ..RuntimeEffects::default()
+    });
+    assert_eq!(
+        effects.ime,
+        Some(ImeEffect {
+            allowed: None,
+            position: Some(Point::new(50.0, 60.0)),
+            size: Some(Size::new(9.0, 18.0)),
+        })
+    );
 }

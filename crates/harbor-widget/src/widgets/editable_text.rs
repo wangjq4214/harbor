@@ -490,8 +490,9 @@ impl AnyView for EditorView {
             allowed: Some(self.config.enabled && !self.config.read_only && runtime.focused),
             position: Some(Point::new(
                 rect.min.x + runtime.caret - runtime.scroll,
-                rect.min.y + runtime.line_height,
+                rect.min.y,
             )),
+            size: Some(Size::new(1.0, runtime.line_height.max(1.0))),
         })
     }
 

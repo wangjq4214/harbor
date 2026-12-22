@@ -3,7 +3,8 @@
 #[cfg(feature = "hmr")]
 use super::WidgetHmrWork;
 use super::effects::{
-    apply_editor_clipboard_request, apply_window_effects, apply_window_effects_checked,
+    AppliedImeState, apply_editor_clipboard_request, apply_window_effects_checked_with_ime_state,
+    apply_window_effects_with_ime_state,
 };
 #[cfg(feature = "hmr")]
 use super::hmr::{WidgetHmrConfig, WidgetHmrRoot, WidgetHmrState, WidgetHmrWorkKind};
@@ -388,7 +389,8 @@ where
         }
         let mut initial_effects = presenter.fold_effects(initial_effects);
         initial_effects.merge(presenter.request_frame());
-        apply_window_effects(&window, initial_effects);
+        let mut ime_state = AppliedImeState::default();
+        apply_window_effects_with_ime_state(&window, initial_effects, &mut ime_state);
 
         #[cfg(feature = "hmr")]
         let hmr = self
@@ -418,6 +420,7 @@ where
                 window,
                 gpu,
                 backdrop_available,
+                ime_state,
                 #[cfg(feature = "hmr")]
                 hmr,
             },
@@ -501,6 +504,7 @@ pub struct WinitWindowHost {
     window: Arc<Window>,
     gpu: Arc<SharedGpu>,
     backdrop_available: bool,
+    ime_state: AppliedImeState,
     #[cfg(feature = "hmr")]
     hmr: Option<WidgetHmrState>,
 }
@@ -583,7 +587,8 @@ impl WinitWindowHost {
             clipboard: Some(ClipboardEffect::write(text)),
             ..RuntimeEffects::default()
         });
-        let (wait, clipboard_result) = apply_window_effects_checked(&self.window, effects);
+        let (wait, clipboard_result) =
+            apply_window_effects_checked_with_ime_state(&self.window, effects, &mut self.ime_state);
         clipboard_result
             .expect("clipboard write effect must survive presenter folding")
             .map(|()| self.idle_outcome(wait))
@@ -779,6 +784,14 @@ impl WinitWindowHost {
             event,
             Some((size.width, size.height)),
         );
+        if matches!(
+            event,
+            WindowEvent::Ime(winit::event::Ime::Enabled)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::Focused(true)
+        ) {
+            self.ime_state.invalidate_area();
+        }
         let wait = self.apply_folded_effects(outcome.effects);
         HostEventOutcome {
             fatal: self.gpu_fault(),
@@ -804,7 +817,7 @@ impl WinitWindowHost {
 
     fn apply_folded_effects(&mut self, mut effects: RuntimeEffects) -> Option<ControlFlowEffect> {
         self.resolve_editor_clipboard(&mut effects);
-        apply_window_effects(&self.window, effects)
+        apply_window_effects_with_ime_state(&self.window, effects, &mut self.ime_state)
     }
 
     fn idle_outcome(&self, wait: Option<ControlFlowEffect>) -> HostIdleOutcome {

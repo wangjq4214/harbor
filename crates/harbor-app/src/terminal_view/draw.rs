@@ -150,14 +150,16 @@ pub(super) fn draw_remote_projection<'pass>(
 }
 
 pub(super) fn ime_anchor_for_projection(
-    preedit: &Preedit,
+    preedit: Option<&Preedit>,
     cursor: (usize, usize),
     rows: usize,
     cols: usize,
     viewport: &RenderViewport,
 ) -> (f32, f32) {
-    let layout = harbor_terminal::layout::layout_preedit(preedit, cursor, rows, cols);
-    let (row, col) = layout.caret;
+    let (row, col) = match preedit.filter(|preedit| !preedit.is_empty()) {
+        Some(preedit) => harbor_terminal::layout::layout_preedit(preedit, cursor, rows, cols).caret,
+        None => (cursor.1.min(rows.max(1) - 1), cursor.0.min(cols.max(1))),
+    };
     let (mut x, mut y) = viewport.cell_pos(row, col.min(cols));
     let max_x = viewport.allocation_origin.0 + viewport.allocation_size.0 as f32;
     let max_y = viewport.allocation_origin.1 + viewport.allocation_size.1 as f32;

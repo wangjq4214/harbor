@@ -4,7 +4,7 @@ use crate::effects::{
     ClipboardEffect, ClipboardEffectError, ControlFlowEffect, CursorEffect, CursorShape, ImeEffect,
     RuntimeEffects,
 };
-use crate::layout::Point;
+use crate::layout::{Point, Size};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::window::{CursorIcon, Window};
 
@@ -66,21 +66,39 @@ fn apply_editor_clipboard_with<E>(
     }
 }
 
-pub(super) fn apply_window_effects(
-    window: &Window,
-    effects: RuntimeEffects,
-) -> Option<ControlFlowEffect> {
-    apply_window_effects_checked(window, effects).0
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct AppliedImeState {
+    allowed: Option<bool>,
+    area: Option<(LogicalPosition<f64>, LogicalSize<f64>)>,
 }
 
-pub(super) fn apply_window_effects_checked(
+impl AppliedImeState {
+    pub(super) fn invalidate_area(&mut self) {
+        self.area = None;
+    }
+}
+
+pub(super) fn apply_window_effects_with_ime_state(
     window: &Window,
     effects: RuntimeEffects,
+    ime_state: &mut AppliedImeState,
+) -> Option<ControlFlowEffect> {
+    apply_window_effects_checked_with_ime_state(window, effects, ime_state).0
+}
+
+pub(super) fn apply_window_effects_checked_with_ime_state(
+    window: &Window,
+    effects: RuntimeEffects,
+    ime_state: &mut AppliedImeState,
 ) -> (
     Option<ControlFlowEffect>,
     Option<Result<(), ClipboardEffectError>>,
 ) {
-    apply_effects_to_sink_checked(&mut NativeWindowEffectSink { window }, effects)
+    apply_effects_to_sink_checked_with_ime_state(
+        &mut NativeWindowEffectSink { window },
+        effects,
+        Some(ime_state),
+    )
 }
 
 #[cfg(test)]
@@ -91,6 +109,7 @@ fn apply_effects_to_sink(
     apply_effects_to_sink_checked(sink, effects).0
 }
 
+#[cfg(test)]
 fn apply_effects_to_sink_checked(
     sink: &mut impl WindowEffectSink,
     effects: RuntimeEffects,
@@ -98,16 +117,56 @@ fn apply_effects_to_sink_checked(
     Option<ControlFlowEffect>,
     Option<Result<(), ClipboardEffectError>>,
 ) {
+    apply_effects_to_sink_checked_with_ime_state(sink, effects, None)
+}
+
+fn apply_effects_to_sink_checked_with_ime_state(
+    sink: &mut impl WindowEffectSink,
+    effects: RuntimeEffects,
+    mut ime_state: Option<&mut AppliedImeState>,
+) -> (
+    Option<ControlFlowEffect>,
+    Option<Result<(), ClipboardEffectError>>,
+) {
     if let Some(cursor) = effects.cursor {
         sink.set_cursor(cursor_icon(cursor));
     }
-    if let Some(ImeEffect { allowed, position }) = effects.ime {
+    if let Some(ImeEffect {
+        allowed,
+        position,
+        size,
+    }) = effects.ime
+    {
         if let Some(allowed) = allowed {
-            sink.set_ime_allowed(allowed);
+            let should_apply = ime_state
+                .as_deref()
+                .is_none_or(|state| state.allowed != Some(allowed));
+            if should_apply {
+                sink.set_ime_allowed(allowed);
+                if let Some(state) = ime_state.as_deref_mut() {
+                    state.allowed = Some(allowed);
+                    state.area = None;
+                }
+            }
         }
-        if let Some(position) = position {
-            let (position, size) = ime_cursor_area(position);
-            sink.set_ime_cursor_area(position, size);
+        let disallowed = allowed == Some(false)
+            || ime_state
+                .as_deref()
+                .is_some_and(|state| state.allowed == Some(false));
+        if !disallowed
+            && let Some(position) = position
+            && position.is_valid()
+        {
+            let area = ime_cursor_area(position, size);
+            let should_apply = ime_state
+                .as_deref()
+                .is_none_or(|state| state.area != Some(area));
+            if should_apply {
+                sink.set_ime_cursor_area(area.0, area.1);
+                if let Some(state) = ime_state {
+                    state.area = Some(area);
+                }
+            }
         }
     }
     let clipboard_result = effects
@@ -133,10 +192,16 @@ fn cursor_icon(effect: CursorEffect) -> CursorIcon {
     }
 }
 
-fn ime_cursor_area(position: Point) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+fn ime_cursor_area(
+    position: Point,
+    size: Option<Size>,
+) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    let size = size
+        .filter(|size| size.is_valid() && size.width > 0.0 && size.height > 0.0)
+        .unwrap_or(Size::new(1.0, 1.0));
     (
         LogicalPosition::new(position.x as f64, position.y as f64),
-        LogicalSize::new(1.0, 1.0),
+        LogicalSize::new(size.width as f64, size.height as f64),
     )
 }
 
@@ -329,9 +394,87 @@ mod tests {
     #[test]
     fn ime_area_uses_logical_coordinates() {
         assert_eq!(
-            ime_cursor_area(Point::new(12.5, 8.0)),
+            ime_cursor_area(Point::new(12.5, 8.0), None),
             (LogicalPosition::new(12.5, 8.0), LogicalSize::new(1.0, 1.0))
         );
+        assert_eq!(
+            ime_cursor_area(Point::new(12.5, 8.0), Some(Size::new(9.0, 18.0))),
+            (LogicalPosition::new(12.5, 8.0), LogicalSize::new(9.0, 18.0))
+        );
+        assert_eq!(
+            ime_cursor_area(Point::new(12.5, 8.0), Some(Size::new(0.0, f32::NAN))),
+            (LogicalPosition::new(12.5, 8.0), LogicalSize::new(1.0, 1.0))
+        );
+    }
+
+    #[test]
+    fn ime_state_deduplicates_and_reapplies_area_on_enable_or_invalidation() {
+        let mut sink = RecordingSink::default();
+        let mut ime_state = AppliedImeState::default();
+        let first = RuntimeEffects {
+            ime: Some(ImeEffect {
+                allowed: Some(true),
+                position: Some(Point::new(10.0, 20.0)),
+                size: Some(Size::new(8.0, 16.0)),
+            }),
+            ..RuntimeEffects::default()
+        };
+
+        apply_effects_to_sink_checked_with_ime_state(
+            &mut sink,
+            first.clone(),
+            Some(&mut ime_state),
+        );
+        apply_effects_to_sink_checked_with_ime_state(
+            &mut sink,
+            first.clone(),
+            Some(&mut ime_state),
+        );
+        assert_eq!(sink.ime_allowed, vec![true]);
+        assert_eq!(
+            sink.ime_areas,
+            vec![(
+                LogicalPosition::new(10.0, 20.0),
+                LogicalSize::new(8.0, 16.0)
+            )]
+        );
+
+        let moved = RuntimeEffects {
+            ime: Some(ImeEffect {
+                allowed: Some(true),
+                position: Some(Point::new(30.0, 20.0)),
+                size: Some(Size::new(8.0, 16.0)),
+            }),
+            ..RuntimeEffects::default()
+        };
+        apply_effects_to_sink_checked_with_ime_state(
+            &mut sink,
+            moved.clone(),
+            Some(&mut ime_state),
+        );
+        assert_eq!(sink.ime_allowed, vec![true]);
+        assert_eq!(sink.ime_areas.len(), 2);
+
+        ime_state.invalidate_area();
+        apply_effects_to_sink_checked_with_ime_state(&mut sink, moved, Some(&mut ime_state));
+        assert_eq!(sink.ime_allowed, vec![true]);
+        assert_eq!(sink.ime_areas.len(), 3);
+
+        let disabled = RuntimeEffects {
+            ime: Some(ImeEffect {
+                allowed: Some(false),
+                position: Some(Point::new(50.0, 60.0)),
+                size: Some(Size::new(8.0, 16.0)),
+            }),
+            ..RuntimeEffects::default()
+        };
+        apply_effects_to_sink_checked_with_ime_state(&mut sink, disabled, Some(&mut ime_state));
+        assert_eq!(sink.ime_allowed, vec![true, false]);
+        assert_eq!(sink.ime_areas.len(), 3);
+
+        apply_effects_to_sink_checked_with_ime_state(&mut sink, first, Some(&mut ime_state));
+        assert_eq!(sink.ime_allowed, vec![true, false, true]);
+        assert_eq!(sink.ime_areas.len(), 4);
     }
 
     #[test]
@@ -345,6 +488,7 @@ mod tests {
             ime: Some(ImeEffect {
                 allowed: Some(true),
                 position: Some(Point::new(12.5, 8.0)),
+                size: None,
             }),
             clipboard: Some(ClipboardEffect::write("secret payload")),
             ..RuntimeEffects::default()
