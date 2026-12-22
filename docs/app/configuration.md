@@ -38,6 +38,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | `shell.program`, `shell.args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
+| `workspace.restore_session` | Cold-start restoration; enabling live marks the current workspace dirty for persistence, disabling cancels pending saves |
 | Portable marker/path choice | **Restart required**; not a TOML setting |
 
 Live terminal-font changes do not change UI fonts or restart shells. Resizing can reflow primary-buffer text or clip alternate-screen content; retained history is bounded. If a font or resize change fails, inspect the diagnostic before continuing.
@@ -176,6 +177,26 @@ Vertical tab groups organize tabs in the vertical rail with collapsible headers,
   - When no valid CWD applies and an explicit `TabGroup.default_directory` is invalid or missing, launch fails visibly rather than silently falling through to `[shell].directory`. Expanding `~` / `~/...` / `~\...` works in `TabGroup.default_directory`, and relative paths resolve against the same parent directory as the active `config.toml`.
 - **Isolated persistence (`tab-groups.json`):** Harbor **never mutates `config.toml`** when tab groups are created, edited, collapsed, or persisted. Only groups with persistence enabled are saved atomically to `tab-groups.json` alongside the active configuration scope (`~/.harbor/tab-groups.json` in Installed mode, or `<exe-dir>/tab-groups.json` in Portable mode). Only group definitions (name, optional `default_directory`, collapsed state, and relative rail order) are restored across daemon restarts—old terminal tabs and processes are not resurrected automatically.
 - **Window geometry persistence (`window-state.json`):** Harbor automatically remembers the last closed window's normal (restored) position, size, and maximized state in a dedicated `window-state.json` file without mutating `config.toml` or adding a configuration toggle. It follows the same isolation layout as `tab-groups.json` (`~/.harbor/window-state.json` in Installed mode, `<exe-dir>/window-state.json` in Portable mode, and `~/.harbor/instances/<instance-key>/window-state.json` for non-portable dev/named instances). On reopen (including tray double-click, tray "Open / Focus", or a fresh launch), Harbor validates the saved bounds against connected monitors, work areas, and DPI scaling so windows never reopen off-screen or minimized; missing or malformed files fall back silently to default placement (`1200×600` logical size).
+
+## Workspace layout restoration (`[workspace]`)
+
+| Option | Type / accepted values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `workspace.restore_session` | Boolean (`true` / `false`) | `false` | `false` |
+
+Workspace layout restoration is **opt-in and disabled by default** so cold startup opens a fresh default tab unless explicitly enabled:
+
+```toml
+[workspace]
+restore_session = true
+```
+
+- **Hot reattach vs. cold-start restoration:** Closing the `harbor.exe` window while `harbor-server.exe` remains running continues to hot-reattach to live terminal sessions without touching disk restoration. Saved layout restoration runs only once when `harbor-server.exe` cold-starts with no active sessions.
+- **Isolated `workspace-state.json` storage:** Snapshots are written atomically as versioned JSON (`version: 1`) beside `tab-groups.json` without mutating `config.toml` (`~/.harbor/workspace-state.json` in Installed mode, `<exe-dir>/workspace-state.json` in Portable mode, and `~/.harbor/instances/<instance-key>/workspace-state.json` for non-portable dev/named instances). Window geometry remains client-owned in `window-state.json`.
+- **Persistence cadence:** While `restore_session = true`, topology and validated local CWD changes coalesce through a debounced save (750 ms) and flush synchronously on clean server shutdown (`TrayQuit` / `Shutdown`). Plain PTY output does not trigger writes. Closing the last tab writes an empty snapshot so the next cold start opens a fresh default tab.
+- **Reconciliation with `tab-groups.json`:** Persistent groups loaded from `tab-groups.json` are matched by group ID and never duplicated. Temporary groups that still own open tabs are restored alongside `rail_order`, active tab, focused/maximized pane, and binary split tree axes/ratios.
+- **Safe fallbacks:** Missing or inaccessible saved CWDs fall back in order: `group.default_directory` → `[shell].directory` → user home `~`. Missing `profile_id` entries preserve the pane slot and split tree, launch the default `[shell]`, and emit a non-blocking notice. Missing files fall back silently to a fresh default tab; unreadable or malformed files log a warning and fall back cleanly.
+- **Security invariants and #292 boundary:** Harbor never persists resolved environment variables, secrets, or command history in `workspace-state.json`, and always resets `broadcast_input` to `false` on restore. The v1 schema reserves an optional opaque `resume` slot per pane for future authenticated OSC 7577 program-resume descriptors (#292); OSC 7577 resume is **not yet implemented or active** and populated `resume` payloads are ignored.
 
 ## Small complete example
 

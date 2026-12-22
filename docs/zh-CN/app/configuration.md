@@ -38,6 +38,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | `shell.program`、`shell.args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
+| `workspace.restore_session` | 冷启动恢复；运行中热切换为开启时会标记当前布局待持久化，切换为关闭会取消待写入任务 |
 | 便携标记 `harbor.portable` 变更 | **需要重启**（非 TOML 配置项） |
 
 终端字号与字体族热更新不会改变 UI 界面字体或重启 Shell。调整尺寸可能触发主缓冲区重排或备用屏幕裁切，历史缓冲保持有界上限。
@@ -167,6 +168,26 @@ HARBOR_EXAMPLE = "literal value"
   - **未分组新建标签页（活动标签未分组时按 `Ctrl+T`）：** `[shell].directory` → 用户主目录 `~`（或进程目录兜底）。
   - 若无可用活动窗格目录且目标/所属组显式配置了无效或缺失的 `TabGroup.default_directory`，将直接报错而非静默回退到 `[shell].directory`。`TabGroup.default_directory` 支持 `~` / `~/...` / `~\...` 展开，相对路径基于当前生效 `config.toml` 所在目录解析。
 - **独立状态持久化（`tab-groups.json`）：** 创建、编辑、折叠或开启持久化保存标签组时，Harbor **绝不会改写 `config.toml`**。仅开启“持久化”的标签组定义会被原子写入与当前配置作用域隔离的 `tab-groups.json`（标准安装模式下为 `~/.harbor/tab-groups.json`，Portable 便携模式下为可执行文件同目录的 `tab-groups.json`）。重启服务后仅恢复分组定义（名称、可选默认目录、折叠状态及相对位置），不会自动复活旧终端标签或子进程。
+
+## 工作区布局恢复（`[workspace]`）
+
+| 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `workspace.restore_session` | 布尔值（`true` / `false`） | `false` | `false` |
+
+工作区布局恢复为**显式开启、默认关闭**，未启用时冷启动始终打开单个全新默认标签页：
+
+```toml
+[workspace]
+restore_session = true
+```
+
+- **热重连与冷启动恢复分离：** `harbor-server.exe` 仍在运行时关闭并重开 `harbor.exe` 继续热重连既有在线会话，不会触发磁盘恢复。磁盘快照恢复仅在 `harbor-server.exe` 冷启动且无活跃会话时执行一次。
+- **独立的 `workspace-state.json` 存储：** 快照以带版本号的 JSON（`version: 1`）原子写入到与 `tab-groups.json` 相同的隔离路径，绝不改写 `config.toml`（标准安装模式 `~/.harbor/workspace-state.json`、Portable 便携模式 `<exe-dir>/workspace-state.json`、非便携开发/命名实例 `~/.harbor/instances/<instance-key>/workspace-state.json`）。窗口位置与最大化状态仍由客户端在 `window-state.json` 中独立管理。
+- **持久化节奏：** 开启 `restore_session = true` 时，拓扑与经校验的本地 CWD 变更会通过防抖定时器（750 ms）合并写入，并在正常退出服务（`TrayQuit` / `Shutdown`）时同步刷盘；普通 PTY 输出不会触发写盘。关闭最后一个标签页会立即写入空快照，确保下次冷启动打开全新默认标签页而非复活已关闭标签。
+- **与 `tab-groups.json` 对账：** 来自 `tab-groups.json` 的持久化标签组按 ID 匹配，不会重复创建；仍包含打开标签页的临时分组会与 `rail_order`、活动标签页、焦点/最大化窗格及二分分屏树轴向和比例一并恢复。
+- **安全回退：** 缺失或不可访问的已保存 CWD 按 `group.default_directory` → `[shell].directory` → 用户主目录 `~` 顺序回退；已移除的 `profile_id` 保留窗格槽位与分屏结构，回退为默认 `[shell]` 启动并向客户端发出非阻塞提示。快照文件缺失时静默打开默认标签页；不可读或损坏时记录警告并安全回退。
+- **安全不变量与 #292 边界：** `workspace-state.json` 绝不保存已解析的环境变量、凭据或命令历史，且恢复时始终将 `broadcast_input` 重置为 `false`。v1 schema 为每个窗格预留了可选的 `resume` 扩展槽位用于未来的 OSC 7577 程序恢复协议（#292）；目前 OSC 7577 **尚未实现或启用**，恢复逻辑会安全忽略任何 `resume` 载荷。
 
 ## 精简完整示例
 

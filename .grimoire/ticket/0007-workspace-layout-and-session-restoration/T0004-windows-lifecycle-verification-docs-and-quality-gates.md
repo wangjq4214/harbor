@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0076](../../spec/0076-workspace-layout-and-session-restoration.md), [ADR 0132](../../adr/0132-opt-in-workspace-layout-and-session-restoration.md), GitHub Issue #250
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -33,11 +33,11 @@ Capture Windows lifecycle verification evidence for workspace layout persistence
 
 ## Acceptance
 
-- [ ] Verification record under `docs/verification/` documents Windows hot reattach vs. cold restart, debounced recovery, empty-snapshot restart, missing CWD/profile fallback, and Portable/Dev-NamedInstance isolation.
-- [ ] User docs accurately describe implemented and evidenced behavior only, without claiming OSC 7577 (#292) is active.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes (covers `cargo fmt --all -- --check`, `check_docs.py`, `check_layout.py`, lockfile checks).
-- [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes.
-- [ ] `cargo test --workspace` passes.
+- [x] Verification record under `docs/verification/` documents Windows hot reattach vs. cold restart, debounced recovery, empty-snapshot restart, missing CWD/profile fallback, and Portable/Dev-NamedInstance isolation.
+- [x] User docs accurately describe implemented and evidenced behavior only, without claiming OSC 7577 (#292) is active.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes (covers `cargo fmt --all -- --check`, `check_docs.py`, `check_layout.py`, lockfile checks).
+- [x] `cargo clippy --all-targets --all-features -- -D warnings` passes.
+- [x] `cargo test --workspace` passes.
 
 ## Out of Scope
 
