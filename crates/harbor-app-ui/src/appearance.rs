@@ -465,6 +465,157 @@ impl GlassAppearance {
         }
     }
 
+    /// Liquid-glass surface for per-pane hover pills and the maximized status pill.
+    pub fn pane_pill_for(appearance: ResolvedAppearance) -> Self {
+        let tokens = ProductTokens::resolve(appearance);
+        let base = Self::for_appearance(appearance, false);
+        let radius = BorderRadius::all(14.0).unwrap();
+        if appearance.opaque_surfaces() {
+            let border_color = if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                tokens.accent
+            } else {
+                tokens.border_strong
+            };
+            let border_width = if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                2.0
+            } else {
+                1.0
+            };
+            return Self {
+                blur_sigma: 0.0,
+                refraction: EdgeRefraction::default(),
+                material: None,
+                radius,
+                panel_fill: Paint::Solid(tokens.surface_elevated),
+                panel_border: Border::all(border_color, border_width)
+                    .expect("valid opaque pane pill border"),
+                ..base
+            };
+        }
+
+        if appearance.preset == ResolvedAppearancePreset::Light {
+            let fill = LinearGradient::new(
+                Point::ZERO,
+                Point::new(0.0, 1.0),
+                &[
+                    GradientStop::new(
+                        0.0,
+                        Color {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.78,
+                        },
+                    ),
+                    GradientStop::new(
+                        1.0,
+                        Color {
+                            r: 0.96,
+                            g: 0.97,
+                            b: 0.99,
+                            a: 0.68,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+            return Self {
+                radius,
+                panel_fill: fill.into(),
+                panel_border: Border::all(
+                    Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.14,
+                    },
+                    1.0,
+                )
+                .expect("valid light pane pill border"),
+                ..base
+            };
+        }
+
+        let fill = LinearGradient::new(
+            Point::ZERO,
+            Point::new(0.0, 1.0),
+            &[
+                GradientStop::new(
+                    0.0,
+                    Color {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.14,
+                    },
+                ),
+                GradientStop::new(
+                    1.0,
+                    Color {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.07,
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+        Self {
+            radius,
+            panel_fill: fill.into(),
+            panel_border: Border::all(
+                Color {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.22,
+                },
+                1.0,
+            )
+            .expect("valid dark pane pill border"),
+            ..base
+        }
+    }
+
+    /// Subtle resting translucent top-center bar shown on panes in multi-pane tabs.
+    pub fn pane_indicator_bar_for(appearance: ResolvedAppearance) -> BoxDecoration {
+        let tokens = ProductTokens::resolve(appearance);
+        let radius = BorderRadius::all(3.0).unwrap();
+        if appearance.opaque_surfaces() {
+            let color = if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                tokens.accent
+            } else {
+                Color {
+                    a: 0.65,
+                    ..tokens.foreground
+                }
+            };
+            let mut dec = BoxDecoration::new()
+                .try_color(color)
+                .expect("valid opaque pane indicator color")
+                .border_radius(radius);
+            if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                dec = dec.border(
+                    Border::all(tokens.foreground, 1.0).expect("valid hc indicator border"),
+                );
+            }
+            return dec;
+        }
+        let alpha = if appearance.preset == ResolvedAppearancePreset::Light {
+            0.28
+        } else {
+            0.30
+        };
+        BoxDecoration::new()
+            .try_color(Color {
+                a: alpha,
+                ..tokens.foreground
+            })
+            .expect("valid translucent pane indicator color")
+            .border_radius(radius)
+    }
+
     /// Floating `Hidden` rail button interpolating between active glass and idle ghost.
     pub fn hidden_rail_button_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
         let mut surface = Self::for_appearance(appearance, false);

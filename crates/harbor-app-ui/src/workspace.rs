@@ -10,23 +10,36 @@ use crate::{
     notifications::configuration_notification_with_appearance,
     tab_rail::tab_rail,
 };
+use std::time::Duration;
+
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings},
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
+    tab_manager::PaneBinding,
     tab_view::TabFocusPolicy,
     terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
-    CrossAxisAlignment, DecoratedBox, Expanded, FlexOptions, FocusScope, Icon, IconButton, Insets,
-    KeyChord, LucideIcon, PositionAlignment, Row, ShortcutMap, SplitPane, ThemeProvider,
+    CrossAxisAlignment, Curve, DecoratedBox, Expanded, FlexOptions, FocusScope, Icon, IconButton,
+    Insets, KeyChord, LucideIcon, MouseRegion, PositionAlignment, Row, ShortcutMap, SizedBox,
+    SplitPane, ThemeProvider, Tooltip, TransitionSpec,
     input::event::{Key, Modifiers},
+    layout::Size,
     scene::primitive::Color,
+    signal::Signal,
     view::{BuildCx, Component, View},
     widgets::{padding::Padding, stack::Stack, text_label::TextLabel},
 };
+
+const PANE_PILL_TRANSITION: TransitionSpec =
+    TransitionSpec::tween(Duration::from_millis(160), Curve::SNAPPY_EASE_OUT);
+const PANE_INDICATOR_REST_WIDTH: f32 = 44.0;
+const PANE_INDICATOR_REST_HEIGHT: f32 = 5.0;
+const PANE_PILL_EXPANDED_WIDTH: f32 = 64.0;
+const PANE_PILL_EXPANDED_HEIGHT: f32 = 28.0;
 
 #[cfg(test)]
 mod tests;
@@ -71,10 +84,10 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let dispatcher = props.controller.dispatcher();
     let action_dispatcher = dispatcher.clone();
     let active_bridge = tab_state.active_bridge.clone();
-    let active_broadcast = tab_state
-        .snapshots
-        .iter()
-        .any(|tab| tab.active && tab.broadcast_input);
+    let active_tab = tab_state.snapshots.iter().find(|tab| tab.active);
+    let active_broadcast = active_tab.is_some_and(|tab| tab.broadcast_input);
+    let active_maximized = active_tab.is_some_and(|tab| tab.maximized);
+    let active_pane_count = active_tab.map_or(0, |tab| tab.pane_count);
     let effective_backdrop = props.backdrop_available && !resolved_appearance.opaque_surfaces();
     let effective_fallback = if resolved_appearance.preset
         == harbor_app::workspace::ResolvedAppearancePreset::Dark
@@ -176,6 +189,8 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                                                         active_bridge: active_bridge.clone(),
                                                         layout: tab_state.layout.as_ref(),
                                                         active_broadcast,
+                                                        active_maximized,
+                                                        active_pane_count,
                                                         popups: &popups,
                                                         bindings: &bindings_owned,
                                                         appearance: resolved_appearance,
@@ -206,6 +221,8 @@ fn build_pane_layout(
     ui: &WorkspaceUiController,
     appearance: ResolvedAppearance,
     broadcast_active: bool,
+    show_pane_pill: bool,
+    maximize_shortcut: Option<&str>,
 ) -> View {
     match layout {
         PaneLayout::Leaf { binding, bridge } => {
@@ -242,10 +259,21 @@ fn build_pane_layout(
             } else {
                 TerminalDecorationPreset::container_for(appearance)
             };
+            let pill = show_pane_pill.then(|| PaneHoverPill {
+                binding: *binding,
+                ui: ui.clone(),
+                appearance,
+                maximize_shortcut: maximize_shortcut.map(str::to_owned),
+            });
             harbor_widget::view! {
                 observer => {
-                    container => {
-                        leaf;
+                    Stack::new() => {
+                        container => {
+                            leaf;
+                        }
+                        if let Some(pill) = pill {
+                            pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
+                        }
                     }
                 }
             }
@@ -257,8 +285,24 @@ fn build_pane_layout(
             first,
             second,
         } => {
-            let first = build_pane_layout(cx, first, ui, appearance, broadcast_active);
-            let second = build_pane_layout(cx, second, ui, appearance, broadcast_active);
+            let first = build_pane_layout(
+                cx,
+                first,
+                ui,
+                appearance,
+                broadcast_active,
+                show_pane_pill,
+                maximize_shortcut,
+            );
+            let second = build_pane_layout(
+                cx,
+                second,
+                ui,
+                appearance,
+                broadcast_active,
+                show_pane_pill,
+                maximize_shortcut,
+            );
             let ui_for_commit = ui.clone();
             let path_for_commit = path.clone();
             SplitPane::new(*axis, ratio.clone(), first, second)
@@ -266,6 +310,217 @@ fn build_pane_layout(
                     ui_for_commit.record_split_ratio(path_for_commit.clone(), committed);
                 })
                 .build(cx)
+        }
+    }
+}
+
+fn shortcut_tooltip(base: &str, shortcut: Option<&str>) -> String {
+    match shortcut {
+        Some(chord) if !chord.is_empty() => format!("{base} ({chord})"),
+        _ => base.to_owned(),
+    }
+}
+
+struct PaneHoverPill {
+    binding: PaneBinding,
+    ui: WorkspaceUiController,
+    appearance: ResolvedAppearance,
+    maximize_shortcut: Option<String>,
+}
+
+impl Component for PaneHoverPill {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let hovered = cx.use_state(|| Signal::new(false)).read().clone();
+        cx.track(&hovered);
+        let is_hovered = *hovered.read();
+        let progress = cx
+            .use_animated_f32(if is_hovered { 1.0 } else { 0.0 }, PANE_PILL_TRANSITION)
+            .value()
+            .clamp(0.0, 1.0);
+        let expanded = progress >= 0.15;
+        let width = PANE_INDICATOR_REST_WIDTH
+            + (PANE_PILL_EXPANDED_WIDTH - PANE_INDICATOR_REST_WIDTH) * progress;
+        let height = PANE_INDICATOR_REST_HEIGHT
+            + (PANE_PILL_EXPANDED_HEIGHT - PANE_INDICATOR_REST_HEIGHT) * progress;
+        let enter_hovered = hovered.clone();
+        let exit_hovered = hovered;
+        let binding = self.binding;
+        let appearance = self.appearance;
+        let pane_id = binding.pane.0;
+        let bar_decoration = GlassAppearance::pane_indicator_bar_for(appearance);
+        let glass = GlassAppearance::pane_pill_for(appearance);
+        let dispatcher_max = self.ui.dispatcher();
+        let dispatcher_close = self.ui.dispatcher();
+        let maximize_label = shortcut_tooltip("Maximize pane", self.maximize_shortcut.as_deref());
+        let mut button_style = popup_icon_button_style(cx, appearance);
+        button_style.min_height = 22.0;
+        button_style.icon_size = 12.0;
+        button_style.horizontal_padding = 5.0;
+        button_style.radius = 11.0;
+        let close_style = button_style.clone();
+
+        let content = if expanded {
+            harbor_widget::view! {
+                SizedBox::new(Size::new(width, height)) => {
+                    glass.glass_panel().keyed(format!("pane-indicator-bar-{pane_id}")) => {
+                        Align::new(Alignment2D::CENTER) => {
+                            Row::with_options(FlexOptions {
+                                gap: 2.0,
+                                cross_axis_alignment: CrossAxisAlignment::Center,
+                                ..Default::default()
+                            }) => {
+                                Tooltip::new(maximize_label.clone()) => {
+                                    IconButton::new(LucideIcon::Square, &maximize_label)
+                                        .style(button_style)
+                                        .expect("valid pane maximize button style")
+                                        .icon_size(12.0)
+                                        .expect("valid pane maximize icon size")
+                                        .focusable(false)
+                                        .on_click(move |_| {
+                                            dispatcher_max.dispatch(AppCommandRequest {
+                                                command: AppCommand::Pane(
+                                                    PaneCommand::MaximizePane(binding),
+                                                ),
+                                                focus: TabFocusPolicy::Terminal,
+                                                source: CommandSource::Direct,
+                                            });
+                                        })
+                                        .keyed(format!("pane-maximize-button-{pane_id}"));
+                                }
+                                Tooltip::new("Close pane") => {
+                                    IconButton::new(LucideIcon::X, "Close pane")
+                                        .style(close_style)
+                                        .expect("valid pane close button style")
+                                        .icon_size(12.0)
+                                        .expect("valid pane close icon size")
+                                        .focusable(false)
+                                        .on_click(move |_| {
+                                            dispatcher_close.dispatch(AppCommandRequest {
+                                                command: AppCommand::Pane(PaneCommand::ClosePane(
+                                                    binding,
+                                                )),
+                                                focus: TabFocusPolicy::Terminal,
+                                                source: CommandSource::Direct,
+                                            });
+                                        })
+                                        .keyed(format!("pane-close-button-{pane_id}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            harbor_widget::view! {
+                SizedBox::new(Size::new(width, height)) => {
+                    DecoratedBox::new(bar_decoration)
+                        .keyed(format!("pane-indicator-bar-{pane_id}"));
+                }
+            }
+        };
+
+        harbor_widget::view! {
+            Align::new(Alignment2D::new(
+                PositionAlignment::Center,
+                PositionAlignment::Start,
+            ))
+            .loose()
+            .insets(Insets {
+                top: 4.0,
+                right: 8.0,
+                bottom: 0.0,
+                left: 8.0,
+            })
+            .expect("valid pane pill alignment insets") => {
+                MouseRegion::new()
+                    .on_enter(move |_| enter_hovered.set(true))
+                    .on_exit(move |_| exit_hovered.set(false))
+                    .keyed(format!("pane-hover-region-{pane_id}")) => {
+                    Padding::new(Insets {
+                        top: 2.0,
+                        right: 8.0,
+                        bottom: 6.0,
+                        left: 8.0,
+                    })
+                    .expect("valid pane pill hit padding") => {
+                        content;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn maximized_status_pill(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    appearance: ResolvedAppearance,
+    pane_count: usize,
+    maximize_shortcut: Option<&str>,
+) -> View {
+    let tokens = ProductTokens::resolve(appearance);
+    let dispatcher = controller.dispatcher();
+    let mut restore_style = popup_icon_button_style(cx, appearance);
+    restore_style.min_height = 24.0;
+    restore_style.icon_size = 13.0;
+    restore_style.horizontal_padding = 5.0;
+    restore_style.radius = 12.0;
+    let glass = GlassAppearance::pane_pill_for(appearance);
+    let restore_tooltip = shortcut_tooltip("Restore pane", maximize_shortcut);
+    let label = format!("Maximized (1/{pane_count}) · Restore");
+    harbor_widget::view! {
+        Align::new(Alignment2D::new(
+            PositionAlignment::Center,
+            PositionAlignment::Start,
+        ))
+        .loose()
+        .insets(Insets {
+            top: 10.0,
+            right: 12.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .expect("valid maximized pill alignment insets") => {
+            glass.glass_panel().keyed("maximized-status-pill") => {
+                Padding::new(Insets {
+                    top: 3.0,
+                    right: 6.0,
+                    bottom: 3.0,
+                    left: 12.0,
+                })
+                .expect("valid maximized pill inner padding") => {
+                    Row::with_options(FlexOptions {
+                        gap: 8.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(LucideIcon::Square)
+                            .size(13.0)
+                            .expect("valid maximized pill icon size")
+                            .foreground(tokens.accent)
+                            .expect("valid maximized pill icon color");
+                        TextLabel::new(label)
+                            .foreground(tokens.foreground)
+                            .expect("valid maximized pill text color");
+                        Tooltip::new(restore_tooltip.clone()) => {
+                            IconButton::new(LucideIcon::Columns2, &restore_tooltip)
+                                .style(restore_style)
+                                .expect("valid maximized restore button style")
+                                .icon_size(13.0)
+                                .expect("valid maximized restore icon size")
+                                .focusable(false)
+                                .on_click(move |_| {
+                                    dispatcher.dispatch(AppCommandRequest {
+                                        command: AppCommand::Pane(PaneCommand::Maximize),
+                                        focus: TabFocusPolicy::Terminal,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed("maximized-restore-button");
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -341,6 +596,8 @@ struct TerminalPanelProps<'a> {
     active_bridge: Option<TerminalWidgetBridge>,
     layout: Option<&'a PaneLayout>,
     active_broadcast: bool,
+    active_maximized: bool,
+    active_pane_count: usize,
     popups: &'a PopupSlot,
     bindings: &'a ResolvedKeybindings,
     appearance: ResolvedAppearance,
@@ -355,16 +612,28 @@ fn terminal_panel(
         active_bridge,
         layout,
         active_broadcast,
+        active_maximized,
+        active_pane_count,
         popups,
         bindings,
         appearance,
     } = props;
+    let maximize_shortcut = bindings.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize));
+    let show_pane_pill = active_pane_count > 1 && !active_maximized;
     harbor_widget::view! { Expanded::new() => {
         harbor_widget::Column::new() => {
             Expanded::new().keyed("terminal-surface") => {
                 Stack::new() => {
                     if let Some(layout) = layout {
-                        build_pane_layout(cx, layout, controller, appearance, active_broadcast);
+                        build_pane_layout(
+                            cx,
+                            layout,
+                            controller,
+                            appearance,
+                            active_broadcast,
+                            show_pane_pill,
+                            maximize_shortcut.as_deref(),
+                        );
                     } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container_for(appearance) => {
                             terminal_widget(active_bridge).focus_handle(controller.terminal_focus());
@@ -372,7 +641,15 @@ fn terminal_panel(
                     } else {
                         harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
                     }
-                    if active_broadcast {
+                    if active_maximized {
+                        maximized_status_pill(
+                            cx,
+                            controller,
+                            appearance,
+                            active_pane_count.max(2),
+                            maximize_shortcut.as_deref(),
+                        );
+                    } else if active_broadcast {
                         broadcast_warning_banner(cx, controller, appearance);
                     }
                 }

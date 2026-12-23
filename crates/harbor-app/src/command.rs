@@ -352,6 +352,15 @@ impl ResolvedKeybindings {
     pub fn bindings(&self) -> impl Iterator<Item = (KeyChord, AppCommand)> + '_ {
         self.bindings.iter().copied()
     }
+
+    /// Formats the first resolved chord bound to `command` (for example `"Ctrl+Shift+M"`),
+    /// or returns `None` when the command is unbound.
+    pub fn format_first_shortcut(&self, command: AppCommand) -> Option<String> {
+        self.bindings
+            .iter()
+            .find(|(_, bound)| *bound == command)
+            .map(|(chord, _)| chord.display_parts().join("+"))
+    }
 }
 
 /// Result of resolving raw startup settings against the command registry.

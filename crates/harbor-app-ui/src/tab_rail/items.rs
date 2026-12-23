@@ -54,6 +54,7 @@ pub(super) fn tab_row(
     let unread = snapshot.unread;
     let needs_attention = snapshot.needs_attention;
     let broadcast_input = snapshot.broadcast_input;
+    let maximized = snapshot.maximized;
     let command_status = snapshot.command_status;
     let program_status = snapshot
         .program_status
@@ -123,6 +124,15 @@ pub(super) fn tab_row(
                                     Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
                                         status_dot(12.0, tokens_copy.warning).keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
                                     }
+                                } else if maximized {
+                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
+                                        Icon::new(LucideIcon::Square)
+                                            .size(9.0)
+                                            .expect("valid maximized icon size")
+                                            .foreground(tokens_copy.accent)
+                                            .expect("valid maximized icon color")
+                                            .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
+                                    }
                                 }
                                 if needs_attention {
                                     Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
@@ -167,6 +177,10 @@ pub(super) fn tab_row(
                                 if broadcast_input {
                                     broadcast_tab_badge(&tokens_copy)
                                         .keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
+                                }
+                                if maximized {
+                                    maximized_tab_badge(&tokens_copy)
+                                        .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
                                 }
                                 if let Some(kind) = program_status {
                                     program_status_badge(kind, &tokens_copy)
@@ -646,6 +660,10 @@ fn command_status_badge(
 
 fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
     rail_icon_badge(LucideIcon::Radio, tokens.warning, tokens)
+}
+
+fn maximized_tab_badge(tokens: &ProductTokens) -> Badge {
+    rail_icon_badge(LucideIcon::Square, tokens.accent, tokens)
 }
 
 fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Color {
