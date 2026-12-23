@@ -1,4 +1,5 @@
 //! Application-owned command discovery and the reusable editor's palette consumer.
+use super::fuzzy::fuzzy_match;
 use super::*;
 use crate::command::{
     CommandCompletion, CommandContext, CommandDescriptor, CommandSource, command_availability,
@@ -8,6 +9,10 @@ use crate::tab_manager::{SessionId, TabSnapshot};
 use harbor_config::{ProfileId, SessionProfile};
 use harbor_widget::ScrollController;
 use std::collections::BTreeMap;
+use std::ops::Range;
+
+/// Score advantage favoring primary label/name matches over ID-only matches.
+const LABEL_MATCH_BIAS: i32 = 8;
 
 #[derive(Clone)]
 pub struct PaletteState {
@@ -35,36 +40,131 @@ pub struct PaletteEntry {
     pub label: String,
     pub command: AppCommand,
     pub profile: Option<(ProfileId, SessionProfile)>,
+    pub label_highlights: Vec<Range<usize>>,
+    pub id_highlights: Vec<Range<usize>>,
+}
+
+struct RankedMatch {
+    exact_match: bool,
+    effective_score: i32,
+    label_matched: bool,
+    matched_len: usize,
+    original_index: usize,
+    label_highlights: Vec<Range<usize>>,
+    id_highlights: Vec<Range<usize>>,
+}
+
+fn eq_case_insensitive(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+fn score_pair(query: &str, label: &str, id: &str, original_index: usize) -> Option<RankedMatch> {
+    if query.is_empty() {
+        return Some(RankedMatch {
+            exact_match: false,
+            effective_score: 0,
+            label_matched: false,
+            matched_len: label.len(),
+            original_index,
+            label_highlights: Vec::new(),
+            id_highlights: Vec::new(),
+        });
+    }
+    let label_match = fuzzy_match(query, label);
+    let id_match = fuzzy_match(query, id);
+    if label_match.is_none() && id_match.is_none() {
+        return None;
+    }
+    let exact_match = (label_match.is_some() && eq_case_insensitive(query, label))
+        || (id_match.is_some() && eq_case_insensitive(query, id));
+    let label_score = label_match
+        .as_ref()
+        .map(|m| m.score.saturating_add(LABEL_MATCH_BIAS));
+    let id_score = id_match.as_ref().map(|m| m.score);
+    let (effective_score, matched_len) = match (label_score, id_score) {
+        (Some(ls), Some(is)) => (ls.max(is), if ls >= is { label.len() } else { id.len() }),
+        (Some(ls), None) => (ls, label.len()),
+        (None, Some(is)) => (is, id.len()),
+        (None, None) => unreachable!(),
+    };
+    Some(RankedMatch {
+        exact_match,
+        effective_score,
+        label_matched: label_match.is_some(),
+        matched_len,
+        original_index,
+        label_highlights: label_match.map(|m| m.matched_ranges).unwrap_or_default(),
+        id_highlights: id_match.map(|m| m.matched_ranges).unwrap_or_default(),
+    })
+}
+
+fn cmp_ranked(a: &RankedMatch, b: &RankedMatch) -> std::cmp::Ordering {
+    b.exact_match
+        .cmp(&a.exact_match)
+        .then_with(|| b.effective_score.cmp(&a.effective_score))
+        .then_with(|| b.label_matched.cmp(&a.label_matched))
+        .then_with(|| a.matched_len.cmp(&b.matched_len))
+        .then_with(|| a.original_index.cmp(&b.original_index))
+}
+
+fn ranked_commands(query: &str) -> Vec<(&'static CommandDescriptor, RankedMatch)> {
+    let mut matches: Vec<_> = command_registry_slice()
+        .iter()
+        .filter(|entry| entry.palette_visible)
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            score_pair(query, entry.label, entry.id, index).map(|ranked| (entry, ranked))
+        })
+        .collect();
+    if !query.is_empty() {
+        matches.sort_by(|a, b| cmp_ranked(&a.1, &b.1));
+    }
+    matches
 }
 
 fn entries(
     palette: &PaletteState,
     profiles: &BTreeMap<ProfileId, SessionProfile>,
 ) -> Vec<PaletteEntry> {
-    let query = palette.input.text().to_lowercase();
+    let query = palette.input.text();
     match palette.level {
-        PaletteLevel::Commands => candidates(&query)
+        PaletteLevel::Commands => ranked_commands(&query)
             .into_iter()
-            .map(|entry| PaletteEntry {
+            .map(|(entry, ranked)| PaletteEntry {
                 id: entry.id.into(),
                 label: entry.label.into(),
                 command: entry.command,
                 profile: None,
+                label_highlights: ranked.label_highlights,
+                id_highlights: Vec::new(),
             })
             .collect(),
-        PaletteLevel::Profiles => profiles
-            .iter()
-            .filter(|(id, profile)| {
-                id.as_str().to_lowercase().contains(&query)
-                    || profile.name.to_lowercase().contains(&query)
-            })
-            .map(|(id, profile)| PaletteEntry {
-                id: id.as_str().into(),
-                label: profile.name.clone(),
-                command: AppCommand::LaunchProfile,
-                profile: Some((id.clone(), profile.clone())),
-            })
-            .collect(),
+        PaletteLevel::Profiles => {
+            let mut matches: Vec<_> = profiles
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (id, profile))| {
+                    score_pair(&query, &profile.name, id.as_str(), index)
+                        .map(|ranked| (id, profile, ranked))
+                })
+                .collect();
+            if !query.is_empty() {
+                matches.sort_by(|a, b| cmp_ranked(&a.2, &b.2));
+            }
+            matches
+                .into_iter()
+                .map(|(id, profile, ranked)| PaletteEntry {
+                    id: id.as_str().into(),
+                    label: profile.name.clone(),
+                    command: AppCommand::LaunchProfile,
+                    profile: Some((id.clone(), profile.clone())),
+                    label_highlights: ranked.label_highlights,
+                    id_highlights: ranked.id_highlights,
+                })
+                .collect()
+        }
     }
 }
 
@@ -94,14 +194,9 @@ impl Drop for PaletteEditorLifetime {
 }
 
 pub fn candidates(query: &str) -> Vec<&'static CommandDescriptor> {
-    let query = query.to_lowercase();
-    command_registry_slice()
-        .iter()
-        .filter(|entry| {
-            entry.palette_visible
-                && (entry.id.to_lowercase().contains(&query)
-                    || entry.label.to_lowercase().contains(&query))
-        })
+    ranked_commands(query)
+        .into_iter()
+        .map(|(entry, _)| entry)
         .collect()
 }
 
@@ -545,5 +640,107 @@ impl crate::popups::Popup for PaletteState {
     }
     fn blocks_shortcuts(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harbor_config::ShellSettings;
+
+    fn test_profiles() -> BTreeMap<ProfileId, SessionProfile> {
+        [
+            ("dev-pwsh", "PowerShell dev"),
+            ("work-wsl", "工作 shell"),
+            ("ops-ssh", "Production SSH"),
+        ]
+        .into_iter()
+        .map(|(id, name)| {
+            (
+                ProfileId::new(id).unwrap(),
+                SessionProfile {
+                    project: None,
+                    name: name.into(),
+                    launch: ShellSettings::default(),
+                },
+            )
+        })
+        .collect()
+    }
+
+    fn test_palette(level: PaletteLevel, query: &str) -> PaletteState {
+        PaletteState {
+            generation: 1,
+            target: None,
+            input: TextEditingController::new(query),
+            selected: 0,
+            level,
+            invocation: None,
+            focus: FocusHandle::new(),
+            scroll: ScrollController::new(),
+            row_height: Default::default(),
+        }
+    }
+
+    #[test]
+    fn empty_query_preserves_catalog_order_without_highlights() {
+        let palette = test_palette(PaletteLevel::Commands, "");
+        let items = entries(&palette, &BTreeMap::new());
+        let expected_ids: Vec<_> = command_registry_slice()
+            .iter()
+            .filter(|d| d.palette_visible)
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(
+            items.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            expected_ids
+        );
+        assert!(
+            items
+                .iter()
+                .all(|e| e.label_highlights.is_empty() && e.id_highlights.is_empty())
+        );
+    }
+
+    #[test]
+    fn command_candidates_and_entries_rank_fuzzy_matches_deterministically() {
+        let ranked = candidates("nt");
+        assert!(!ranked.is_empty());
+        assert_eq!(ranked[0].id, "app.new-tab");
+        assert_eq!(candidates("nt"), candidates("NT"));
+
+        let palette = test_palette(PaletteLevel::Commands, "nt");
+        let items = entries(&palette, &BTreeMap::new());
+        assert_eq!(items[0].id, "app.new-tab");
+        assert_eq!(items[0].label_highlights, vec![0..1, 4..5]);
+        assert!(items[0].id_highlights.is_empty());
+
+        let exact_id = candidates("terminal.search");
+        assert_eq!(exact_id[0].id, "terminal.search");
+    }
+
+    #[test]
+    fn command_id_only_match_includes_entry_without_highlighting_label() {
+        let palette = test_palette(PaletteLevel::Commands, "app.new-tab");
+        let items = entries(&palette, &BTreeMap::new());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "app.new-tab");
+        assert!(items[0].label_highlights.is_empty());
+        assert!(items[0].id_highlights.is_empty());
+    }
+
+    #[test]
+    fn profile_entries_match_and_highlight_both_name_and_id() {
+        let profiles = test_profiles();
+        let palette = test_palette(PaletteLevel::Profiles, "ps");
+        let items = entries(&palette, &profiles);
+        let dev = items.iter().find(|e| e.id == "dev-pwsh").unwrap();
+        assert!(!dev.label_highlights.is_empty());
+        assert!(!dev.id_highlights.is_empty());
+
+        let palette = test_palette(PaletteLevel::Profiles, "ops");
+        let items = entries(&palette, &profiles);
+        assert_eq!(items[0].id, "ops-ssh");
+        assert!(!items[0].id_highlights.is_empty());
     }
 }

@@ -396,14 +396,36 @@ fn palette_entry_row(
     } else {
         tokens.foreground
     };
-    let label = TextLabel::new(entry.label.clone())
+    let (highlight_fg, highlight_bg) = if disabled {
+        (
+            cx.theme().button.disabled.foreground,
+            Some(Color {
+                a: tokens.match_highlight_bg.a * 0.45,
+                ..tokens.match_highlight_bg
+            }),
+        )
+    } else {
+        (tokens.match_highlight_fg, Some(tokens.match_highlight_bg))
+    };
+    let mut label = TextLabel::new(entry.label.clone())
         .foreground(foreground)
         .expect("valid color")
         .ellipsis();
+    if !entry.label_highlights.is_empty() {
+        label = label
+            .highlight_ranges(entry.label_highlights.clone(), highlight_fg, highlight_bg)
+            .expect("valid highlight color");
+    }
     let profile_id_label = profiles_level.then(|| {
-        TextLabel::new(entry.id.clone())
+        let mut id_label = TextLabel::new(entry.id.clone())
             .foreground(foreground)
-            .expect("valid color")
+            .expect("valid color");
+        if !entry.id_highlights.is_empty() {
+            id_label = id_label
+                .highlight_ranges(entry.id_highlights.clone(), highlight_fg, highlight_bg)
+                .expect("valid highlight color");
+        }
+        id_label
     });
     let shortcuts = (!profiles_level).then(|| {
         let chords = pctx

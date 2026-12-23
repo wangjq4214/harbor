@@ -15,7 +15,15 @@ pub struct TextLabel {
     color: Color,
     scale: f32,
     mode: LabelMode,
+    highlight: Option<HighlightConfig>,
     geometry: RefCell<Option<LabelGeometry>>,
+}
+
+#[derive(Clone)]
+struct HighlightConfig {
+    ranges: Vec<std::ops::Range<usize>>,
+    foreground: Color,
+    background: Option<Color>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +40,7 @@ impl TextLabel {
             color: Color::WHITE,
             scale: 1.0,
             mode: LabelMode::SingleLine,
+            highlight: None,
             geometry: RefCell::new(None),
         }
     }
@@ -78,6 +87,56 @@ impl TextLabel {
         self.color = color;
         Ok(self)
     }
+
+    /// Highlights byte ranges within the label text using `foreground` and an optional
+    /// background quad drawn behind each highlighted segment.
+    ///
+    /// Ranges are clamped to the text length, empty ranges are dropped, overlapping or
+    /// adjacent ranges are merged, and painted segments snap to grapheme cluster boundaries.
+    pub fn highlight_ranges(
+        mut self,
+        ranges: Vec<std::ops::Range<usize>>,
+        foreground: Color,
+        background: Option<Color>,
+    ) -> Result<Self, crate::theme::ColorConfigError> {
+        crate::theme::validate_color("TextLabel.highlight_foreground", foreground)?;
+        if let Some(bg) = background {
+            crate::theme::validate_color("TextLabel.highlight_background", bg)?;
+        }
+        let normalized = normalize_highlight_ranges(ranges, self.text.len());
+        self.highlight = (!normalized.is_empty()).then_some(HighlightConfig {
+            ranges: normalized,
+            foreground,
+            background,
+        });
+        Ok(self)
+    }
+}
+
+fn normalize_highlight_ranges(
+    ranges: Vec<std::ops::Range<usize>>,
+    text_len: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut normalized: Vec<std::ops::Range<usize>> = ranges
+        .into_iter()
+        .filter_map(|range| {
+            let start = range.start.min(text_len);
+            let end = range.end.min(text_len);
+            (start < end).then_some(start..end)
+        })
+        .collect();
+    normalized.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(normalized.len());
+    for range in normalized {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
 }
 
 impl Component for TextLabel {
@@ -117,6 +176,9 @@ impl AnyView for TextLabel {
         if self.scale == 0.0 {
             return Vec::new();
         }
+        if let Some(highlight) = self.highlight.as_ref().filter(|hl| !hl.ranges.is_empty()) {
+            return self.paint_highlighted_primitives(rect, metrics, highlight);
+        }
         let lines = self.with_geometry(metrics, |geometry| match self.mode {
             LabelMode::Wrap => geometry.wrapped(&self.text, rect.size().width, None),
             LabelMode::Ellipsis => vec![geometry.ellipsized(&self.text, rect.size().width)],
@@ -134,6 +196,93 @@ impl AnyView for TextLabel {
                 Primitive::scaled_text(text, origin, self.color, self.scale)
             })
             .collect()
+    }
+}
+
+impl TextLabel {
+    fn paint_highlighted_primitives(
+        &self,
+        rect: Rect,
+        metrics: &TextMetrics,
+        highlight: &HighlightConfig,
+    ) -> Vec<Primitive> {
+        let line_height = metrics.line_height * self.scale;
+        self.with_geometry(metrics, |geometry| {
+            let visible_lines = geometry.visible_lines(&self.text, self.mode, rect.size().width);
+            let mut primitives = Vec::new();
+            for (line_index, (start_idx, end_idx, has_ellipsis)) in
+                visible_lines.into_iter().enumerate()
+            {
+                if start_idx == end_idx && !has_ellipsis && self.mode != LabelMode::SingleLine {
+                    continue;
+                }
+                let line_y = rect.min.y + line_index as f32 * line_height;
+                let base_x = geometry.prefixes[start_idx].1;
+                let snapped = geometry.snap_highlight_ranges(start_idx, end_idx, &highlight.ranges);
+
+                if let Some(bg) = highlight.background {
+                    for &(gs, g_end) in &snapped {
+                        let x0 = rect.min.x + (geometry.prefixes[gs].1 - base_x);
+                        let x1 = rect.min.x + (geometry.prefixes[g_end].1 - base_x);
+                        if x1 > x0 {
+                            primitives.push(Primitive::Quad {
+                                rect: Rect::from_min_size(
+                                    crate::layout::Point::new(x0, line_y),
+                                    Size::new(x1 - x0, line_height),
+                                ),
+                                paint: crate::paint::Paint::Solid(bg),
+                                corner_radii: [2.0; 4],
+                            });
+                        }
+                    }
+                }
+
+                let mut cursor = start_idx;
+                for &(gs, g_end) in &snapped {
+                    if cursor < gs {
+                        let x = rect.min.x + (geometry.prefixes[cursor].1 - base_x);
+                        let slice =
+                            &self.text[geometry.prefixes[cursor].0..geometry.prefixes[gs].0];
+                        primitives.push(Primitive::scaled_text(
+                            slice.to_owned(),
+                            crate::layout::Point::new(x, line_y),
+                            self.color,
+                            self.scale,
+                        ));
+                    }
+                    let x = rect.min.x + (geometry.prefixes[gs].1 - base_x);
+                    let slice = &self.text[geometry.prefixes[gs].0..geometry.prefixes[g_end].0];
+                    primitives.push(Primitive::scaled_text(
+                        slice.to_owned(),
+                        crate::layout::Point::new(x, line_y),
+                        highlight.foreground,
+                        self.scale,
+                    ));
+                    cursor = g_end;
+                }
+                if cursor < end_idx {
+                    let x = rect.min.x + (geometry.prefixes[cursor].1 - base_x);
+                    let slice =
+                        &self.text[geometry.prefixes[cursor].0..geometry.prefixes[end_idx].0];
+                    primitives.push(Primitive::scaled_text(
+                        slice.to_owned(),
+                        crate::layout::Point::new(x, line_y),
+                        self.color,
+                        self.scale,
+                    ));
+                }
+                if has_ellipsis {
+                    let x = rect.min.x + (geometry.prefixes[end_idx].1 - base_x);
+                    primitives.push(Primitive::scaled_text(
+                        "…",
+                        crate::layout::Point::new(x, line_y),
+                        self.color,
+                        self.scale,
+                    ));
+                }
+            }
+            primitives
+        })
     }
 }
 
@@ -167,6 +316,78 @@ impl LabelGeometry {
 
     pub(super) fn ellipsized(&self, text: &str, width: f32) -> String {
         self.display_range(text, 0, self.prefixes.len() - 1, width, false)
+    }
+
+    fn visible_lines(&self, text: &str, mode: LabelMode, width: f32) -> Vec<(usize, usize, bool)> {
+        let last = self.prefixes.len() - 1;
+        match mode {
+            LabelMode::SingleLine => vec![(0, last, false)],
+            LabelMode::Ellipsis => {
+                if !width.is_finite() || width <= 0.0 {
+                    return Vec::new();
+                }
+                if self.prefixes[last].1 <= width {
+                    return vec![(0, last, false)];
+                }
+                if self.ellipsis_width > width {
+                    return Vec::new();
+                }
+                let end_idx = self.prefixes[..=last]
+                    .iter()
+                    .enumerate()
+                    .take_while(|(_, (_, advance))| *advance + self.ellipsis_width <= width)
+                    .last()
+                    .map_or(0, |(idx, _)| idx);
+                vec![(0, end_idx, true)]
+            }
+            LabelMode::Wrap => self
+                .line_ranges(text, width, true)
+                .into_iter()
+                .map(|(start, end)| (start, end, false))
+                .collect(),
+        }
+    }
+
+    /// Maps normalized byte highlight ranges intersecting `start_idx..end_idx` onto
+    /// merged grapheme index ranges within `start_idx..=end_idx`.
+    fn snap_highlight_ranges(
+        &self,
+        start_idx: usize,
+        end_idx: usize,
+        ranges: &[std::ops::Range<usize>],
+    ) -> Vec<(usize, usize)> {
+        if start_idx >= end_idx {
+            return Vec::new();
+        }
+        let vis_start = self.prefixes[start_idx].0;
+        let vis_end = self.prefixes[end_idx].0;
+        let line_prefixes = &self.prefixes[start_idx..=end_idx];
+        let mut snapped: Vec<(usize, usize)> = Vec::new();
+        for range in ranges {
+            if range.end <= vis_start || range.start >= vis_end {
+                continue;
+            }
+            let clamped_start = range.start.max(vis_start);
+            let clamped_end = range.end.min(vis_end);
+            // Find the grapheme containing `clamped_start`.
+            let rel_start = line_prefixes
+                .partition_point(|(byte, _)| *byte <= clamped_start)
+                .saturating_sub(1);
+            // Find the smallest grapheme end >= `clamped_end`.
+            let rel_end = line_prefixes.partition_point(|(byte, _)| *byte < clamped_end);
+            let gs = start_idx + rel_start;
+            let g_end = (start_idx + rel_end).min(end_idx);
+            if gs < g_end {
+                if let Some(last) = snapped.last_mut()
+                    && gs <= last.1
+                {
+                    last.1 = last.1.max(g_end);
+                } else {
+                    snapped.push((gs, g_end));
+                }
+            }
+        }
+        snapped
     }
 
     /// Wrap with the exact advances used by UI rendering, never terminal cells.
@@ -600,5 +821,150 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn highlight_ranges_merge_adjacent_and_overlapping_into_single_quad_and_run() {
+        let metrics = crate::runtime::DEFAULT_TEXT_METRICS;
+        let hl_fg = Color::RED;
+        let hl_bg = Color::BLUE;
+        let label = TextLabel::new("New tab")
+            .foreground(Color::WHITE)
+            .unwrap()
+            .highlight_ranges(vec![1..3, 0..2, 3..3, 3..4, 100..200], hl_fg, Some(hl_bg))
+            .unwrap();
+        label.prepare_text_geometry(&metrics, &mut |_| 10.0);
+        let prims = label.paint_primitives(
+            Rect::from_min_size(Point::new(5.0, 8.0), Size::new(200.0, 20.0)),
+            &metrics,
+        );
+        assert!(matches!(
+            &prims[0],
+            Primitive::Quad {
+                rect,
+                paint: crate::paint::Paint::Solid(c),
+                corner_radii,
+            } if *c == hl_bg
+                && *corner_radii == [2.0; 4]
+                && *rect == Rect::from_min_size(Point::new(5.0, 8.0), Size::new(40.0, metrics.line_height))
+        ));
+        let runs: Vec<_> = prims.iter().filter_map(Primitive::text_run).collect();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0, "New ");
+        assert_eq!(runs[0].1, Point::new(5.0, 8.0));
+        assert_eq!(runs[0].2, hl_fg);
+        assert_eq!(runs[1].0, "tab");
+        assert_eq!(runs[1].1, Point::new(45.0, 8.0));
+        assert_eq!(runs[1].2, Color::WHITE);
+    }
+
+    #[test]
+    fn highlight_ranges_split_proportionally_with_quads_before_text() {
+        let metrics = crate::runtime::DEFAULT_TEXT_METRICS;
+        let hl_fg = Color::GREEN;
+        let hl_bg = Color::RED;
+        let label = TextLabel::new("iWiW")
+            .foreground(Color::WHITE)
+            .unwrap()
+            .highlight_ranges(vec![0..1, 2..3], hl_fg, Some(hl_bg))
+            .unwrap();
+        label.prepare_text_geometry(&metrics, &mut |ch| if ch == 'i' { 3.0 } else { 9.0 });
+        let prims = label.paint_primitives(
+            Rect::from_min_size(Point::new(10.0, 4.0), Size::new(100.0, 20.0)),
+            &metrics,
+        );
+        let first_text_idx = prims
+            .iter()
+            .position(|p| matches!(p, Primitive::Text { .. }))
+            .unwrap();
+        assert!(
+            prims[..first_text_idx]
+                .iter()
+                .all(|p| matches!(p, Primitive::Quad { .. }))
+        );
+        assert_eq!(first_text_idx, 2);
+        match (&prims[0], &prims[1]) {
+            (Primitive::Quad { rect: r0, .. }, Primitive::Quad { rect: r1, .. }) => {
+                assert_eq!(r0.min.x, 10.0);
+                assert_eq!(r0.size().width, 3.0);
+                assert_eq!(r1.min.x, 22.0);
+                assert_eq!(r1.size().width, 3.0);
+            }
+            _ => panic!("expected two quads"),
+        }
+        let runs: Vec<_> = prims.iter().filter_map(Primitive::text_run).collect();
+        assert_eq!(
+            runs.iter().map(|r| (r.0, r.1.x, r.2)).collect::<Vec<_>>(),
+            vec![
+                ("i", 10.0, hl_fg),
+                ("W", 13.0, Color::WHITE),
+                ("i", 22.0, hl_fg),
+                ("W", 25.0, Color::WHITE),
+            ]
+        );
+    }
+
+    #[test]
+    fn highlight_ranges_clip_at_grapheme_boundaries_under_ellipsis_and_never_highlight_ellipsis() {
+        let metrics = crate::runtime::DEFAULT_TEXT_METRICS;
+        let hl_fg = Color::RED;
+        let hl_bg = Color::BLUE;
+        // "e\u{0301}" (bytes 0..3, width 6) + "WW" (bytes 3..5, width 8 each); ellipsis width 4.
+        let label = TextLabel::new("e\u{0301}WW")
+            .foreground(Color::WHITE)
+            .unwrap()
+            .ellipsis()
+            .highlight_ranges(vec![1..5], hl_fg, Some(hl_bg))
+            .unwrap();
+        label.prepare_text_geometry(&metrics, &mut |ch| match ch {
+            'e' => 6.0,
+            '\u{0301}' => 0.0,
+            'W' => 8.0,
+            '…' => 4.0,
+            _ => 5.0,
+        });
+        let prims = label.paint_primitives(
+            Rect::from_min_size(Point::ZERO, Size::new(12.0, 20.0)),
+            &metrics,
+        );
+        let quads: Vec<_> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Quad { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quads,
+            vec![Rect::from_min_size(
+                Point::ZERO,
+                Size::new(6.0, metrics.line_height)
+            )]
+        );
+        let runs: Vec<_> = prims.iter().filter_map(Primitive::text_run).collect();
+        assert_eq!(
+            runs.iter().map(|r| (r.0, r.1.x, r.2)).collect::<Vec<_>>(),
+            vec![("e\u{0301}", 0.0, hl_fg), ("…", 6.0, Color::WHITE)]
+        );
+    }
+
+    #[test]
+    fn highlight_ranges_validate_colors() {
+        let nan = Color {
+            r: f32::NAN,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let fg_err = TextLabel::new("ab")
+            .highlight_ranges(vec![0..1], nan, None)
+            .err()
+            .unwrap();
+        assert_eq!(fg_err.field, "TextLabel.highlight_foreground");
+        let bg_err = TextLabel::new("ab")
+            .highlight_ranges(vec![0..1], Color::WHITE, Some(nan))
+            .err()
+            .unwrap();
+        assert_eq!(bg_err.field, "TextLabel.highlight_background");
     }
 }
