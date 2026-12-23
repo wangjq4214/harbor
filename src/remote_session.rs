@@ -176,6 +176,13 @@ pub(super) struct HostEffects {
     request_frame: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostEffectStep {
+    RequestFocus(harbor_widget::FocusHandle),
+    InvalidateExternal,
+    RequestFrame,
+}
+
 impl HostEffects {
     fn frame() -> Self {
         Self {
@@ -208,18 +215,36 @@ impl HostEffects {
     }
 
     fn apply(self, host: &mut WinitWindowHost, wait: &mut Option<ControlFlowEffect>) {
-        if self.invalidate_external {
-            merge_wait(
-                wait,
-                host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
-                    .wait,
-            );
-        }
+        // Request focus before `invalidate_external` so `EventRouter::pending_focus_handle`
+        // is armed prior to the synchronous `runtime.update` / `clear_dead_targets` rebuild;
+        // otherwise rebuilding a split unmounts the old pane and restores focus onto it,
+        // firing `pane_focused` and bouncing focus back to the previous pane.
+        self.apply_in_order(|step| match step {
+            HostEffectStep::RequestFocus(focus) => {
+                merge_wait(wait, host.request_focus(&focus).wait);
+            }
+            HostEffectStep::InvalidateExternal => {
+                merge_wait(
+                    wait,
+                    host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
+                        .wait,
+                );
+            }
+            HostEffectStep::RequestFrame => {
+                merge_wait(wait, host.request_frame().wait);
+            }
+        });
+    }
+
+    fn apply_in_order(self, mut on_step: impl FnMut(HostEffectStep)) {
         if let Some(focus) = self.focus {
-            merge_wait(wait, host.request_focus(&focus).wait);
+            on_step(HostEffectStep::RequestFocus(focus));
+        }
+        if self.invalidate_external {
+            on_step(HostEffectStep::InvalidateExternal);
         }
         if self.request_frame {
-            merge_wait(wait, host.request_frame().wait);
+            on_step(HostEffectStep::RequestFrame);
         }
     }
 }
@@ -522,7 +547,12 @@ impl RemoteSessionCoordinator {
                     tracing::warn!(%err, "failed to apply workspace snapshot");
                 }
                 host.window().set_title(&self.active_window_title());
-                effects = HostEffects::invalidate_and_frame();
+                effects = HostEffects {
+                    focus: (!self.workspace_ui.popup_is_open())
+                        .then(|| self.workspace_ui.terminal_focus()),
+                    invalidate_external: true,
+                    request_frame: true,
+                };
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
                 let preserve_search =
@@ -955,6 +985,26 @@ mod tests {
         state.clear(&ui);
         assert!(!gate.load(Ordering::Acquire));
         assert!(state.take_if_matching(7).is_none());
+    }
+
+    #[test]
+    fn host_effects_apply_in_order_requests_focus_before_invalidate_external() {
+        let focus = harbor_widget::FocusHandle::new();
+        let mut steps = Vec::new();
+        let effects = HostEffects {
+            focus: Some(focus),
+            invalidate_external: true,
+            request_frame: true,
+        };
+        effects.apply_in_order(|step| steps.push(step));
+        assert_eq!(
+            steps,
+            [
+                HostEffectStep::RequestFocus(focus),
+                HostEffectStep::InvalidateExternal,
+                HostEffectStep::RequestFrame,
+            ]
+        );
     }
 
     mod gpu {
