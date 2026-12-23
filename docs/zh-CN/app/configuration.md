@@ -35,7 +35,8 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | 配置项 | 生效方式 |
 | --- | --- |
 | `appearance.*`、`history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
-| `shell.program`、`shell.args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
+| `shells.<id>.*` | 供 `[shell]` 与 `[profiles.<id>]` 复用的目录；重载后仅作用于**新建会话**；不直接出现在配置选择器中 |
+| `shell.shell`、`shell.program`、`shell.args`、`shell.extra_args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
 | `workspace.restore_session` | 冷启动恢复；运行中热切换为开启时会标记当前布局待持久化，切换为关闭会取消待写入任务 |
@@ -65,18 +66,45 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 
 当超出任一上限时，将从**最旧的完整物理行**开始逐行淘汰，直到同时满足两项限制；不会为了凑字节数而截断多单元格文本单元。新输出与主缓冲区尺寸重排均受此上限约束，因此窗口缩窄或放大字号也可能在不产生新输出的情况下触发淘汰。热重载调小上限会立即执行淘汰且无法通过后续调大恢复已丢弃内容。
 
+## 可复用 Shell 定义
+
+在 `[shells.<id>]` 中集中定义常用 Shell，再由 `[shell]` 或 `[profiles.<id>]` 通过 `shell = "<id>"` 显式引用：
+
+```toml
+[shells.pwsh]
+program = "pwsh.exe"
+args = ["-NoLogo"]
+
+[shells.pwsh.environment]
+HARBOR_SHELL_BASE = "1"
+```
+
+表键 `<id>` 与命名配置 ID 规则一致：非空 ASCII 字母、数字、`_` 与 `-`。
+
+| 选项 | 类型与允许范围 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `shells.<id>.program` | 去除首尾空白后非空、不含 NUL 的可执行文件名/路径（**必填**） | — | 排除该定义并输出诊断错误 |
+| `shells.<id>.args` | 不含 NUL 的字符串数组 | `[]` | 排除该定义并输出诊断错误 |
+| `shells.<id>.environment` | 符合下述规则的字面量字符串映射表 | 空表 | 排除该定义并输出诊断错误 |
+
+- `[shells.<id>]` 禁止设置 `directory`（工作目录仅归启动配置所有），禁止链式引用 `shell`，出现任意未知字段均视为错误。
+- 无效的 `[shells.<id>]` 在启动阶段会被排除并输出不含敏感值的诊断；在手动或监听热重载阶段会**整份拒绝**候选配置。
+- `[shells.<id>]` 仅作为可复用定义目录，**不会**直接出现在配置选择器（Profile Chooser）中；如需快速启动项，请定义引用 `shell = "<id>"` 的 `[profiles.<id>]`。
+
 ## Shell 启动选项
 
 | 选项 | 类型与允许范围 | 默认值 | 启动无效值恢复 |
 | --- | --- | --- | --- |
-| `shell.program` | 去除首尾空白后非空的可执行文件名/路径 | 省略：平台默认 Shell 回退序列 | 平台默认回退 |
-| `shell.args` | 字符串数组，逐参数传递给子进程 | `[]` | 无参数 |
-| `shell.environment` | 字符串到字符串映射表（规则见下） | 在继承环境基础上覆盖，保留受保护的 `TERM` | 丢弃整张无效表，保留继承环境与 `TERM` |
+| `shell.shell` | 引用 `[shells.<id>]` 的合法 ID；与 `shell.program` 互斥 | 省略：使用 `shell.program` 或平台默认回退 | 平台默认回退（`program = None`、`args = []`），保留有效的 `directory` 与 `environment` |
+| `shell.program` | 去除首尾空白后非空的可执行文件名/路径；与 `shell.shell` 互斥 | 省略：平台默认 Shell 回退序列 | 平台默认回退 |
+| `shell.args` | 字符串数组，逐参数传递给子进程；引用 `shell` 时完全替换 `shells.<id>.args`（`[]` 清空） | `[]`（引用 `shell` 时继承 `shells.<id>.args`） | 无参数 |
+| `shell.extra_args` | 追加到 `shells.<id>.args` 末尾的字符串数组；须搭配 `shell.shell` 且与 `shell.args` 互斥 | 省略 | 忽略 `extra_args`（若与 `args` 冲突则置空参数） |
+| `shell.environment` | 字符串到字符串映射表（规则见下）；引用 `shell` 时覆盖/扩展 `shells.<id>.environment` | 在继承环境（或 Shell 基础环境）上覆盖，保留受保护的 `TERM` | 丢弃整张无效表，保留继承环境与 `TERM` |
 | `shell.directory` | 不含 NUL 的非空路径（支持 `~` / `~/...` / `~\...` 展开为用户主目录），必须解析为可访问的已存在目录 | 省略：用户主目录 `~`（不可用时兜底为 Harbor 进程目录） | 默认目录（`~` 或进程目录兜底） |
 
-若指定的 `shell.program` 启动失败，Harbor 会不带其 `shell.args` 回退尝试默认 Shell。仅配置 `shell.args` 而未配置 `shell.program` 时，参数会传递给选中的默认 Shell。默认顺序见[快速入门](getting-started.md#1-在-windows-上启动)。
+若指定的 `shell.program`（直接配置或从 `[shells.<id>]` 解析而来）启动失败，Harbor 会不带其 `shell.args` 回退尝试默认 Shell（`LegacyFallback`）。仅配置 `shell.args` 而未配置 `shell.program` 时，参数会传递给选中的默认 Shell。默认顺序见[快速入门](getting-started.md#1-在-windows-上启动)。
 
-环境变量覆盖仅作用于新建子 Shell，不影响 Harbor 自身或已运行会话。Windows 环境变量名不区分大小写，存在大小写冲突的重复键会拒绝整张映射表。变量名不可为空或包含 `=`/NUL，值不可包含 NUL；空字符串表示设为空值而非删除继承变量。`$VAR`、`%VAR%` 与 Shell 表达式均按字面量传递。`TERM` 固定保持为 `xterm-256color`。
+环境变量覆盖仅作用于新建子 Shell，不影响 Harbor 自身或已运行会话。Windows 环境变量名不区分大小写，同一张映射表内存在大小写冲突的重复键会拒绝整张表。当启动配置引用 `[shells.<id>]` 时，启动层 `environment` 会扩展并覆盖基础 Shell 的 `environment`：在 Windows 上跨层按大小写不敏感匹配，并以启动层的键名与值替换基础层旧键，避免产生重复键。变量名不可为空或包含 `=`/NUL，值不可包含 NUL；空字符串表示设为空值而非删除继承变量。`$VAR`、`%VAR%` 与 Shell 表达式均按字面量传递。`TERM` 固定保持为 `xterm-256color`。
 
 `shell.directory` 支持前导 `~`、`~/...` 与 `~\...` 展开为当前用户主目录（不展开 `~user`）；其余相对路径相对于**当前选中配置文件的父目录**解析，而不是 Harbor 启动目录、活动标签页目录或 OSC 7 元数据。除此之外路径按字面量处理，不进行环境变量或 Shell 展开。如果目标目录不存在，新建会话将失败并保留现有会话不受影响。
 
@@ -95,7 +123,7 @@ directory = "projects" # 已存在的目录，相对当前配置文件解析
 HARBOR_EXAMPLE = "literal value"
 ```
 
-表键 `work` 为稳定 ID（非空 ASCII 字母、数字、`_` 与 `-`）；修改显示名 `name` 不会改变稳定 ID。`name` 与 `program` 为必填项，且显示名不可为空、含控制字符或与其他配置重复（区分大小写）。命名配置中的 `directory` 同样支持 `~` / `~/...` / `~\...` 展开（项目预设目录不展开 `~`）。命名配置既不继承 `[shell]`，也不继承其他配置；出现不支持的字段视为错误。
+表键 `work` 为稳定 ID（非空 ASCII 字母、数字、`_` 与 `-`）；修改显示名 `name` 不会改变稳定 ID。`name` 为必填项，且显示名不可为空、含控制字符或与其他配置重复（区分大小写）；同时须在 `program` 与 `shell = "<id>"` 中**二选一**（互斥）。引用 `shell` 时：同时省略 `args` 与 `extra_args` 则沿用 `shells.<id>.args`；`args = [...]` 完全替换（`[]` 清空）；`extra_args = [...]` 追加到末尾（`args` 与 `extra_args` 互斥，未设置 `shell` 时使用 `extra_args` 会报错）。`directory` 与 `environment` 沿用上述字段规则（包括跨层启动层覆盖基础层环境变量、以及 `~` / `~/...` / `~\...` 展开；项目预设目录不展开 `~`）。项目预设（`[profiles.<id>.project]`）禁止使用 `shell` 与 `extra_args`；Quick Save 继续写入自包含的独立配置并保留 `[shells]` 表与注释。命名配置既不继承 `[shell]`，也不继承其他配置；出现不支持的字段视为错误。
 
 任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 `OSC 9;9` / `OSC 7` 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
 

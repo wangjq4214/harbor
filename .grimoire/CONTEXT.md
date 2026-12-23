@@ -195,15 +195,24 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - depends on Manual Configuration Reload
 
 ### New-Session Launch Settings
-- **Definition:** Literal `[shell]` `env` overrides (`TERM=xterm-256color` protected) and `working_directory` (resolved relative to config file; no fallback on missing directory) for future spawned children only ([ADR 0062](./adr/0062-watched-reload-and-new-session-launch-settings.md)).
+- **Definition:** Default launch configuration (`[shell]`) specifying literal `env` overrides (`TERM=xterm-256color` protected) and `working_directory` (resolved relative to config file; no fallback on missing directory) for future spawned children only, optionally referencing a `Reusable Shell Definition` via `shell = "<id>"` (mutually exclusive with `program`) with `args` replacement, `extra_args` appending, and launch-over-shell `environment` merging ([ADR 0062](./adr/0062-watched-reload-and-new-session-launch-settings.md), [ADR 0134](./adr/0134-reusable-shell-definitions-and-launch-overrides.md)).
 - **Relationships:**
   - references TOML User Settings
+  - references Reusable Shell Definition
+
+### Reusable Shell Definition
+- **Definition:** Named shell-level executable catalog entry (`[shells.<id>]`, ASCII `[A-Za-z0-9_-]+`) declaring a required `program`, optional default `args`, and optional base `environment` with no `directory`, no shell-to-shell chaining, and unknown keys rejected as errors. Referenced explicitly via `shell = "<id>"` by `New-Session Launch Settings` (`[shell]`) or `Named Session Profile` (`[profiles.<id>]`), supporting `args` replacement, `extra_args` appending, per-launch `directory`, and launch-over-shell `environment` merging (case-insensitive key replacement on Windows) without appearing directly in the Profile Chooser ([ADR 0134](./adr/0134-reusable-shell-definitions-and-launch-overrides.md)).
+- **Synonyms:** Shell definition, Shell catalog entry
+- **Relationships:**
+  - references TOML User Settings
+  - references New-Session Launch Settings
 
 ### Named Session Profile
-- **Definition:** Independent named launch preset with no inheritance from other profiles or `[shell]`, failing visibly on error. Launch directory priority: explicit launch dir → profile dir → target group `default_directory` → usable local `OSC 9;9` / `OSC 7` dir → user home `~` → process dir ([ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md)).
+- **Definition:** Named launch preset independent of `[shell]` and other profiles, optionally referencing a `Reusable Shell Definition` via `shell = "<id>"` (mutually exclusive with `program`; forbidden on `[profiles.<id>.project]`), failing visibly on error. Launch directory priority: explicit launch dir → profile dir → target group `default_directory` → usable local `OSC 9;9` / `OSC 7` dir → user home `~` → process dir ([ADR 0106](./adr/0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0134](./adr/0134-reusable-shell-definitions-and-launch-overrides.md)).
 - **Synonyms:** Session profile
 - **Relationships:**
   - references New-Session Launch Settings
+  - references Reusable Shell Definition
 
 ### Tab Group
 - **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with an optional tilde-expanded `default_directory` (for ordinary new tabs inside the active pane's own group, precedence is validated local active-pane `OSC 9;9`/`OSC 7` CWD → `default_directory` → `[shell].directory` → `~`; empty or non-active groups use `default_directory` → `[shell].directory` → `~`; `default_directory` also serves as split fallback after source-pane CWD and when a `Named Session Profile` omits `directory`) and an independent per-group `persistent` toggle writing definitions (never `config.toml` or auto-relaunched shells) to a dedicated local state file (`~/.harbor/tab-groups.json`, portable directory, or isolated per-instance path for debug-dev and explicit named instances) ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0131](./adr/0131-dev-and-named-instance-server-isolation.md)).

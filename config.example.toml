@@ -15,9 +15,21 @@ size = 24.0
 max_rows = 4000
 max_bytes = 4194304
 
+# Reusable shell definitions referenced by [shell] or [profiles.<id>] via `shell = "<id>"`.
+# Allowed keys: program (required), args (optional), environment (optional).
+# Directories and shell-to-shell chaining are not supported inside [shells.<id>].
+# [shells.pwsh]
+# program = "pwsh.exe"
+# args = ["-NoLogo"]
+# [shells.pwsh.environment]
+# HARBOR_SHELL_BASE = "1"
+
 [shell]
+# Either `program` or `shell = "<id>"` (mutually exclusive).
 program = "pwsh.exe"
 args = ["-NoLogo"]
+# With `shell = "<id>"`, use `extra_args = [...]` to append (mutually exclusive with `args`).
+# extra_args = ["-NoProfile"]
 # Optional; supports ~ / ~/... (user home) or relative paths anchored at config.toml's directory.
 # Must exist. Omit to default to ~ (falls back to Harbor's process directory if ~ is unavailable);
 # unavailable later means failed spawn.
@@ -29,6 +41,15 @@ args = ["-NoLogo"]
 # [shell.environment]
 # HARBOR_EXAMPLE = '$VAR %VAR% $(literal text)'
 # HARBOR_EMPTY = ""
+
+# Named profiles remain independent of [shell] and other profiles, but can reference [shells.<id>].
+# [profiles.work]
+# name = "Work"
+# shell = "pwsh"
+# extra_args = ["-NoProfile"]
+# directory = "~/projects"
+# [profiles.work.environment]
+# HARBOR_PROFILE = "work"
 
 # OSC 52 system clipboard writes: allow (default), deny, or confirm.
 # Foreground active live tab only; confirm approves exactly one request.

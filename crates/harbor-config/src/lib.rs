@@ -14,6 +14,7 @@ mod profile_save;
 mod profiles;
 pub mod project;
 mod resume;
+mod shells;
 pub mod state_json;
 mod theme_defaults;
 
@@ -37,6 +38,7 @@ pub use resume::{
     ResumePolicy, ResumeSettings, ResumeTrustDecision, TrustedProgramRule, escape_resume_display,
     evaluate_resume_trust, format_escaped_command,
 };
+pub use shells::{ShellDefinition, ShellId};
 pub use theme_defaults::{
     BACKGROUND, BLINK_INTERVAL_MS, DEFAULT_UI_FONT_SIZE, FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN,
     SCROLLBAR_BORDER_RADIUS, SCROLLBAR_COLOR, SCROLLBAR_HIDE_DELAY_MS, SCROLLBAR_MARGIN,
@@ -54,6 +56,8 @@ use paths::{PORTABLE_CONFIG, PORTABLE_MARKER, config_path, default_launch_direct
 pub struct Settings {
     pub font: FontSettings,
     pub history: HistoryLimits,
+    /// Reusable shell catalog (`[shells.<id>]`), keyed by persistent TOML identity.
+    pub shells: BTreeMap<ShellId, ShellDefinition>,
     pub shell: ShellSettings,
     /// Complete independent catalog, keyed by persistent TOML identity.
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
