@@ -127,7 +127,7 @@ HARBOR_EXAMPLE = "literal value"
 
 任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 `OSC 9;9` / `OSC 7` 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
 
-关于 `OSC 9;9` 与 `OSC 7`：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），拒绝远程主机、UNC/设备路径、网络映射驱动器及重解析点（reparse point）；`OSC 7` 不对已完成解码的路径做二次百分号解码，`OSC 9;9` 按原始 UTF-8 解析（可选成对外层双引号，不做百分号解码）。Harbor 绝不会自动改写用户的 PowerShell/bash 配置文件，也不强制要求加载 `scripts/shell/harbor-project.ps1`。
+关于 `OSC 9;9` 与 `OSC 7`：这是由 Host 显式执行的策略，而非由解析器驱动 `chdir`。Host 仅接受本机磁盘路径（空主机名、`localhost` 或本机计算机名），允许受控本地重解析点（OneDrive 云占位符、本地 Junction 与符号链接，经 `GetFinalPathNameByHandleW` 与句柄身份校验确认仍位于非映射盘的本地 DOS 卷），同时保留校验前的逻辑路径供悬停建组命名等面向用户的展示使用；拒绝远程主机、UNC/设备路径与网络映射驱动器（`resume-records.json` 状态文件仍严格拒绝重解析点）。`OSC 7` 不对已完成解码的路径做二次百分号解码，`OSC 9;9` 按原始 UTF-8 解析（可选成对外层双引号，不做百分号解码）。Harbor 绝不会自动改写用户的 PowerShell/bash 配置文件，也不强制要求加载 `scripts/shell/harbor-project.ps1`。
 
 ## 应用外观
 

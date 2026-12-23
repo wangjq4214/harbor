@@ -648,7 +648,8 @@ impl ServerWorkspace {
                     .and_then(|s| s.working_directory.as_ref())
                     .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
                     .and_then(|local| {
-                        let normalized: std::path::PathBuf = local.path().components().collect();
+                        let normalized: std::path::PathBuf =
+                            local.logical_path().components().collect();
                         normalized.to_str().map(str::to_owned)
                     });
 

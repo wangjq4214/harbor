@@ -3,6 +3,7 @@
 **Status:** Testing
 **Date:** 2026-12-21
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0119](./0119-shell-integration-command-anchors-and-workflows.md), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0127](./0127-agent-progress-status-notifications-and-attention-navigation.md).
+**Extended by:** [ADR 0135](./0135-controlled-local-reparse-point-validation-and-path-semantics.md) (controlled local reparse-point validation, TOCTOU-safe handle verification, and logical-vs-canonical path distinction).
 
 ## Context
 
