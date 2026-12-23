@@ -845,6 +845,211 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
     assert!(has_keyed(&rt, "tab-maximized-indicator-1"));
 }
 
+#[test]
+fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_and_merge() {
+    use harbor_app::pane_drag::PaneDockSide;
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+
+    let mut tab1 = snapshot(1, true, false);
+    tab1.pane_count = 2;
+    let tab2 = snapshot(2, false, false);
+    let b1 = bridge(1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+    let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![tab1.clone(), tab2.clone()],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        Some(b1.clone()),
+        Some(layout.clone()),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(has_keyed(&rt, "pane-drag-handle-1"));
+    assert!(has_keyed(&rt, "pane-drag-handle-2"));
+
+    let handle_1 = keyed_rect(&rt, "pane-drag-handle-1");
+    let start = Point::new(
+        (handle_1.min.x + handle_1.max.x) * 0.5,
+        (handle_1.min.y + handle_1.max.y) * 0.5,
+    );
+    let pane_2_key = format!("pane-2-{}", ui.pane_allocations.generation());
+    let pane_2_rect = keyed_rect(&rt, &pane_2_key);
+    let pane_2_center = Point::new(
+        (pane_2_rect.min.x + pane_2_rect.max.x) * 0.5,
+        (pane_2_rect.min.y + pane_2_rect.max.y) * 0.5,
+    );
+    let pane_2_left = Point::new(pane_2_rect.min.x + 12.0, pane_2_center.y);
+    let tab_2_rect = keyed_rect(&rt, "terminal-tab-2");
+    let tab_2_center = Point::new(
+        (tab_2_rect.min.x + tab_2_rect.max.x) * 0.5,
+        (tab_2_rect.min.y + tab_2_rect.max.y) * 0.5,
+    );
+
+    let drag_step = |rt: &mut Runtime, from: Point, to: Point| {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            from,
+            PointerPhase::Move,
+            PointerButton::Left,
+            0,
+        )));
+        rt.update(Instant::now());
+        let mid = Point::new(from.x + 8.0, from.y);
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            from,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            mid,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            to,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        rt.update(Instant::now());
+    };
+
+    // Drag over pane 2 center -> swap preview, then Esc cancels cleanly.
+    drag_step(&mut rt, start, pane_2_center);
+    assert!(ui.pane_drag().is_dragging());
+    assert!(has_keyed(&rt, "pane-drop-swap-2"));
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert!(!ui.pane_drag().is_dragging());
+    assert!(ui.drain_actions().is_empty());
+
+    // Drag over pane 2 center and release -> SwapPanes.
+    drag_step(&mut rt, start, pane_2_center);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::SwapPanes {
+            source: PaneId(1),
+            target: PaneId(2),
+        })
+    );
+
+    // Drag over pane 2 left edge -> dock preview + DockPane.
+    drag_step(&mut rt, start, pane_2_left);
+    assert!(has_keyed(&rt, "pane-drop-dock-2"));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_left,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::DockPane {
+            source: PaneId(1),
+            target: PaneId(2),
+            side: PaneDockSide::Left,
+        })
+    );
+
+    // Drag onto tab 2 in tab_rail -> MergeIntoTab.
+    drag_step(&mut rt, start, tab_2_center);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        tab_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::MergeIntoTab {
+            pane: PaneId(1),
+            target_tab: TabId(2),
+        })
+    );
+
+    // Maximized tab disables pane drag handles.
+    tab1.maximized = true;
+    ui.sync_remote_panes(
+        vec![tab1, tab2],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    rt.update(Instant::now());
+    assert!(!has_keyed(&rt, "pane-drag-handle-1"));
+    assert!(!has_keyed(&rt, "pane-drag-handle-2"));
+}
+
 #[cfg(test)]
 mod gpu {
     use super::*;

@@ -66,8 +66,11 @@ pub(super) fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
-    let is_merge_target =
-        drag_visual.is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id });
+    let is_merge_target = drag_visual
+        .is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id })
+        || rctx.pane_drag_visual.is_some_and(|v| {
+            v.target == Some(harbor_app::pane_drag::PaneDropTarget::MergeIntoTab { target_tab: id })
+        });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
     if is_merge_target {
@@ -315,6 +318,14 @@ fn group_header_row(
                 group_id,
                 index: None
             } if group_id == gid
+        )
+    }) || rctx.pane_drag_visual.is_some_and(|v| {
+        matches!(
+            v.target,
+            Some(harbor_app::pane_drag::PaneDropTarget::DetachToNewTab {
+                group_id: Some(group_id),
+                index: None,
+            }) if group_id == gid
         )
     });
     let mut style = group_header_style(cx, compact, tokens);

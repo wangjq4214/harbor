@@ -106,6 +106,14 @@ impl TabDragController {
         }
     }
 
+    /// Returns a snapshot of mounted tab and group header rects for cross-controller hit-testing.
+    pub fn rect_snapshots(&self) -> (HashMap<TabId, Rect>, HashMap<TabGroupId, Rect>) {
+        self.inner
+            .lock()
+            .map(|inner| (inner.tab_rects.clone(), inner.group_header_rects.clone()))
+            .unwrap_or_default()
+    }
+
     pub fn prune_rects(&self, snapshots: &[TabSnapshot], groups: &[TabGroupSnapshot]) {
         if let Ok(mut inner) = self.inner.lock() {
             inner

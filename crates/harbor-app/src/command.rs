@@ -179,7 +179,11 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | PaneCommand::MaximizePane(_)
             | PaneCommand::Close
             | PaneCommand::ClosePane(_)
-            | PaneCommand::Focus(_) => AvailabilityPolicy::ActiveTerminal,
+            | PaneCommand::Focus(_)
+            | PaneCommand::SwapPanes { .. }
+            | PaneCommand::DockPane { .. }
+            | PaneCommand::DetachToNewTab { .. }
+            | PaneCommand::MergeIntoTab { .. } => AvailabilityPolicy::ActiveTerminal,
         },
         AppCommand::Group(group_cmd) => match group_cmd {
             TabGroupCommand::OpenCreateEditor
@@ -246,6 +250,24 @@ pub enum PaneCommand {
     ResizeUp,
     ResizeDown,
     ToggleBroadcastInput,
+    SwapPanes {
+        source: crate::tab_manager::PaneId,
+        target: crate::tab_manager::PaneId,
+    },
+    DockPane {
+        source: crate::tab_manager::PaneId,
+        target: crate::tab_manager::PaneId,
+        side: crate::pane_drag::PaneDockSide,
+    },
+    DetachToNewTab {
+        pane: crate::tab_manager::PaneId,
+        group_id: Option<crate::tab_manager::TabGroupId>,
+        index: Option<usize>,
+    },
+    MergeIntoTab {
+        pane: crate::tab_manager::PaneId,
+        target_tab: crate::tab_manager::TabId,
+    },
 }
 
 /// Vertical tab group management commands from rail headers, context menu, or palette.

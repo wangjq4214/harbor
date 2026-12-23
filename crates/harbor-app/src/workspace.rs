@@ -191,6 +191,7 @@ pub struct WorkspaceUiController {
     disconnect_focus: FocusHandle,
     #[doc(hidden)]
     pub pane_allocations: crate::pane_layout::PaneAllocations,
+    pane_drag: crate::pane_drag::PaneDragController,
     pending_split_ratios: SplitRatioQueue,
 }
 
@@ -209,8 +210,13 @@ impl WorkspaceUiController {
             palette_focus: FocusHandle::new(),
             disconnect_focus: FocusHandle::new(),
             pane_allocations: Default::default(),
+            pane_drag: crate::pane_drag::PaneDragController::new(),
             pending_split_ratios: Default::default(),
         }
+    }
+
+    pub fn pane_drag(&self) -> &crate::pane_drag::PaneDragController {
+        &self.pane_drag
     }
 
     pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {

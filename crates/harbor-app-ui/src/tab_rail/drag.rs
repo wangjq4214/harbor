@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
+    pane_drag::PaneDragController,
     tab_drag::TAB_DRAG_THRESHOLD_DP,
     tab_view::{RailPresentation, TabFocusPolicy, TabUiController},
 };
@@ -15,6 +16,7 @@ use harbor_widget::{
 
 pub(super) fn rail_drag_listener(
     controller: TabUiController,
+    pane_drag: PaneDragController,
     dispatcher: Dispatcher<AppCommandRequest>,
     accent_color: Color,
     presentation: RailPresentation,
@@ -63,10 +65,13 @@ pub(super) fn rail_drag_listener(
             cancel_controller.drag().cancel();
         })
         .paint_after_children(move |rect, _metrics| {
-            let Some(visual) = *paint_controller.drag().visual().read() else {
-                return Vec::new();
-            };
-            let Some(y) = visual.indicator_y else {
+            let indicator_y = paint_controller
+                .drag()
+                .visual()
+                .read()
+                .and_then(|v| v.indicator_y)
+                .or_else(|| pane_drag.visual().read().and_then(|v| v.rail_indicator_y));
+            let Some(y) = indicator_y else {
                 return Vec::new();
             };
             let min_x = rect.min.x + 6.0;

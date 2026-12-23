@@ -501,6 +501,24 @@ pub enum PaneActionDto {
     Focus(PaneIdDto),
     MaximizePane(PaneIdDto),
     ClosePane(PaneIdDto),
+    SwapPanes {
+        source: PaneIdDto,
+        target: PaneIdDto,
+    },
+    DockPane {
+        source: PaneIdDto,
+        target: PaneIdDto,
+        side: PaneDirectionDto,
+    },
+    DetachPaneToNewTab {
+        pane: PaneIdDto,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    },
+    MergePaneIntoTab {
+        pane: PaneIdDto,
+        target_tab: TabIdDto,
+    },
 }
 
 /// Scrollback commands sent by the frontend.
@@ -796,6 +814,24 @@ mod resume_tests {
         let targeted = [
             ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
             ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
+            ClientMessage::PaneAction(PaneActionDto::SwapPanes {
+                source: PaneIdDto(1),
+                target: PaneIdDto(2),
+            }),
+            ClientMessage::PaneAction(PaneActionDto::DockPane {
+                source: PaneIdDto(1),
+                target: PaneIdDto(2),
+                side: PaneDirectionDto::Left,
+            }),
+            ClientMessage::PaneAction(PaneActionDto::DetachPaneToNewTab {
+                pane: PaneIdDto(1),
+                group_id: Some(GroupIdDto(3)),
+                index: Some(0),
+            }),
+            ClientMessage::PaneAction(PaneActionDto::MergePaneIntoTab {
+                pane: PaneIdDto(1),
+                target_tab: TabIdDto(2),
+            }),
         ];
         for msg in targeted {
             let mut buf = Vec::new();

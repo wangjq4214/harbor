@@ -13,8 +13,8 @@ use harbor_pty::ShellCommand;
 use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
 
 use super::pane_tree::{
-    collect_preorder, remove_from_tree, resize_split_direction, select_directional_pane,
-    set_split_ratio,
+    collect_preorder, dock_pane, remove_from_tree, resize_split_direction, select_directional_pane,
+    set_split_ratio, split_tree, swap_leaves,
 };
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
 use crate::group_state::{normalize_group_directory, normalize_group_name};
@@ -897,6 +897,235 @@ impl ServerWorkspace {
                 if let Some(sid) = tab.focused_session_id()
                     && let Some(session) = self.sessions.get_mut(&sid)
                 {
+                    session.needs_attention = false;
+                }
+                Ok((true, false))
+            }
+            PaneActionDto::SwapPanes { source, target } => {
+                if source == target {
+                    return Ok((false, false));
+                }
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                    return Ok((false, false));
+                };
+                if !tab.panes.iter().any(|p| p.id == source)
+                    || !tab.panes.iter().any(|p| p.id == target)
+                {
+                    return Ok((false, false));
+                }
+                let changed = swap_leaves(&mut tab.tree, source, target);
+                if changed {
+                    let mut ordered = Vec::with_capacity(tab.panes.len());
+                    collect_preorder(&tab.tree, &mut ordered);
+                    tab.panes = ordered
+                        .into_iter()
+                        .map(|(id, session_id)| ServerPane { id, session_id })
+                        .collect();
+                }
+                Ok((changed, false))
+            }
+            PaneActionDto::DockPane {
+                source,
+                target,
+                side,
+            } => {
+                if source == target {
+                    return Ok((false, false));
+                }
+                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                    return Ok((false, false));
+                };
+                let Some(source_session) = tab
+                    .panes
+                    .iter()
+                    .find(|p| p.id == source)
+                    .map(|p| p.session_id)
+                else {
+                    return Ok((false, false));
+                };
+                if !tab.panes.iter().any(|p| p.id == target) {
+                    return Ok((false, false));
+                }
+                let Some(next_tree) =
+                    dock_pane(tab.tree.clone(), source, source_session, target, side)
+                else {
+                    return Ok((false, false));
+                };
+                tab.tree = next_tree;
+                let mut ordered = Vec::with_capacity(tab.panes.len());
+                collect_preorder(&tab.tree, &mut ordered);
+                tab.panes = ordered
+                    .into_iter()
+                    .map(|(id, session_id)| ServerPane { id, session_id })
+                    .collect();
+                Ok((true, false))
+            }
+            PaneActionDto::DetachPaneToNewTab {
+                pane,
+                group_id,
+                index,
+            } => {
+                if let Some(gid) = group_id
+                    && !self.groups.iter().any(|g| g.id == gid)
+                {
+                    return Ok((false, false));
+                }
+                let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if self.tabs[source_idx].panes.len() <= 1
+                    || self.tabs[source_idx].maximized_pane.is_some()
+                {
+                    return Ok((false, false));
+                }
+                let Some(pane_idx) = self.tabs[source_idx]
+                    .panes
+                    .iter()
+                    .position(|p| p.id == pane)
+                else {
+                    return Ok((false, false));
+                };
+                let moved_pane = self.tabs[source_idx].panes.remove(pane_idx);
+                let moved_session_id = moved_pane.session_id;
+                if let Some(new_tree) =
+                    remove_from_tree(self.tabs[source_idx].tree.clone(), moved_pane.id)
+                {
+                    self.tabs[source_idx].tree = new_tree;
+                }
+                if self.tabs[source_idx].focused_pane == moved_pane.id {
+                    let next_idx = pane_idx.min(self.tabs[source_idx].panes.len() - 1);
+                    self.tabs[source_idx].focused_pane = self.tabs[source_idx].panes[next_idx].id;
+                }
+                self.tabs[source_idx].clear_broadcast_if_single_or_maximized();
+
+                let new_tab_id = self.alloc_tab_id();
+                let mut expanded_persistent = false;
+                if let Some(gid) = group_id
+                    && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+                    && group.collapsed
+                {
+                    group.collapsed = false;
+                    expanded_persistent = group.persistent;
+                }
+                let new_tab = ServerTab {
+                    id: new_tab_id,
+                    group_id,
+                    focused_pane: moved_pane.id,
+                    maximized_pane: None,
+                    broadcast_input: false,
+                    tree: PaneNodeDto::Leaf {
+                        pane_id: moved_pane.id,
+                        session_id: moved_session_id,
+                    },
+                    panes: vec![moved_pane],
+                };
+                match group_id {
+                    Some(gid) => {
+                        let member_positions: Vec<usize> = self
+                            .tabs
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
+                            .collect();
+                        let offset = index
+                            .unwrap_or(member_positions.len())
+                            .min(member_positions.len());
+                        let insert_at = if offset < member_positions.len() {
+                            member_positions[offset]
+                        } else {
+                            member_positions
+                                .last()
+                                .map_or(self.tabs.len(), |&last| last + 1)
+                        };
+                        self.tabs.insert(insert_at, new_tab);
+                    }
+                    None => {
+                        self.tabs.push(new_tab);
+                        let insert_at = index
+                            .unwrap_or(self.rail_order.len())
+                            .min(self.rail_order.len());
+                        self.rail_order
+                            .insert(insert_at, RailItemDto::Tab(new_tab_id));
+                    }
+                }
+                self.normalize_tab_order();
+                if expanded_persistent {
+                    self.sync_persisted_groups();
+                }
+                self.active_tab = Some(new_tab_id);
+                if let Some(session) = self.sessions.get_mut(&moved_session_id) {
+                    session.needs_attention = false;
+                }
+                Ok((true, false))
+            }
+            PaneActionDto::MergePaneIntoTab { pane, target_tab } => {
+                if target_tab == active_id {
+                    return Ok((false, false));
+                }
+                let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                let Some(target_idx) = self.tabs.iter().position(|t| t.id == target_tab) else {
+                    return Ok((false, false));
+                };
+                if self.tabs[source_idx].panes.len() <= 1
+                    || self.tabs[source_idx].maximized_pane.is_some()
+                {
+                    return Ok((false, false));
+                }
+                let Some(pane_idx) = self.tabs[source_idx]
+                    .panes
+                    .iter()
+                    .position(|p| p.id == pane)
+                else {
+                    return Ok((false, false));
+                };
+                let moved_pane = self.tabs[source_idx].panes.remove(pane_idx);
+                if let Some(new_tree) =
+                    remove_from_tree(self.tabs[source_idx].tree.clone(), moved_pane.id)
+                {
+                    self.tabs[source_idx].tree = new_tree;
+                }
+                if self.tabs[source_idx].focused_pane == moved_pane.id {
+                    let next_idx = pane_idx.min(self.tabs[source_idx].panes.len() - 1);
+                    self.tabs[source_idx].focused_pane = self.tabs[source_idx].panes[next_idx].id;
+                }
+                self.tabs[source_idx].clear_broadcast_if_single_or_maximized();
+
+                let target_group = self.tabs[target_idx].group_id;
+                let mut expanded_persistent = false;
+                if let Some(gid) = target_group
+                    && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+                    && group.collapsed
+                {
+                    group.collapsed = false;
+                    expanded_persistent = group.persistent;
+                }
+                let target = &mut self.tabs[target_idx];
+                // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
+                target.maximized_pane = None;
+                let anchor = target.focused_pane;
+                split_tree(
+                    &mut target.tree,
+                    anchor,
+                    moved_pane.id,
+                    moved_pane.session_id,
+                    SplitAxisDto::Horizontal,
+                );
+                let mut ordered = Vec::with_capacity(target.panes.len() + 1);
+                collect_preorder(&target.tree, &mut ordered);
+                target.panes = ordered
+                    .into_iter()
+                    .map(|(id, session_id)| ServerPane { id, session_id })
+                    .collect();
+                target.focused_pane = moved_pane.id;
+                target.clear_broadcast_if_single_or_maximized();
+
+                if expanded_persistent {
+                    self.sync_persisted_groups();
+                }
+                self.active_tab = Some(target_tab);
+                if let Some(session) = self.sessions.get_mut(&moved_pane.session_id) {
                     session.needs_attention = false;
                 }
                 Ok((true, false))

@@ -14,18 +14,20 @@ use std::time::Duration;
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings},
+    pane_drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
-    tab_manager::PaneBinding,
+    tab_manager::{PaneBinding, PaneId},
     tab_view::TabFocusPolicy,
     terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
-    CrossAxisAlignment, Curve, DecoratedBox, Expanded, FlexOptions, FocusScope, Icon, IconButton,
-    Insets, KeyChord, LucideIcon, MouseRegion, PositionAlignment, Row, ShortcutMap, SizedBox,
-    SplitPane, ThemeProvider, Tooltip, TransitionSpec,
+    CrossAxisAlignment, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions, FocusScope,
+    Icon, IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, MouseRegion, PositionAlignment,
+    Row, ShortcutMap, SizedBox, SplitPane, ThemeProvider, Tooltip, TransitionSpec,
+    decoration::{BorderRadius, BoxDecoration},
     input::event::{Key, Modifiers},
     layout::Size,
     scene::primitive::Color,
@@ -129,6 +131,7 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let notices = state.notices.clone();
     let bindings_owned = bindings.clone();
     let drag = controller.tabs().drag().clone();
+    let pane_drag = controller.pane_drag().clone();
     let hover = controller.tabs().hover().clone();
     harbor_widget::view! {
         ThemeProvider::new(root_theme).expect("valid product root theme") => {
@@ -157,11 +160,15 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                     crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
                 });
                 let drag_for_cancel = drag.clone();
+                let pane_drag_for_cancel = pane_drag.clone();
                 let hover_for_cancel = hover.clone();
                 harbor_widget::view! { Stack::new() => {
                     root.clone() => {
                         ActionHandler::new(move |_: CancelTabDragAction| {
-                            if drag_for_cancel.cancel() || hover_for_cancel.dismiss_immediately() {
+                            if drag_for_cancel.cancel()
+                                || pane_drag_for_cancel.cancel()
+                                || hover_for_cancel.dismiss_immediately()
+                            {
                                 ActionOutcome::Consumed
                             } else {
                                 ActionOutcome::PassThrough
@@ -265,14 +272,28 @@ fn build_pane_layout(
                 appearance,
                 maximize_shortcut: maximize_shortcut.map(str::to_owned),
             });
+            let pane_drag_for_rect = ui.pane_drag().clone();
+            let pane_id_for_rect = binding.pane;
+            let drop_preview = show_pane_pill.then(|| PaneDropPreviewOverlay {
+                pane_id: binding.pane,
+                ui: ui.clone(),
+                appearance,
+            });
             harbor_widget::view! {
                 observer => {
-                    Stack::new() => {
-                        container => {
-                            leaf;
-                        }
-                        if let Some(pill) = pill {
-                            pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
+                    LayoutObserver::new(move |rect| {
+                        pane_drag_for_rect.set_pane_rect(pane_id_for_rect, rect);
+                    }) => {
+                        Stack::new() => {
+                            container => {
+                                leaf;
+                            }
+                            if let Some(drop_preview) = drop_preview {
+                                drop_preview.keyed(format!("pane-drop-preview-{}", binding.pane.0));
+                            }
+                            if let Some(pill) = pill {
+                                pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
+                            }
                         }
                     }
                 }
@@ -419,6 +440,46 @@ impl Component for PaneHoverPill {
             }
         };
 
+        let press_ui = self.ui.clone();
+        let move_ui = self.ui.clone();
+        let end_ui = self.ui.clone();
+        let cancel_ui = self.ui.clone();
+        let end_dispatcher = self.ui.dispatcher();
+        let drag_wrapper = DragRecognizer::new()
+            .threshold(PANE_DRAG_THRESHOLD_DP)
+            .expect("valid pane drag threshold")
+            .on_press(move |origin| {
+                press_ui
+                    .pane_drag()
+                    .begin_press(binding.pane, binding.workspace, origin);
+                true
+            })
+            .on_move(move |pos| {
+                let state = move_ui.tabs().state().read().clone();
+                let (tab_rects, group_rects) = move_ui.tabs().drag().rect_snapshots();
+                move_ui
+                    .pane_drag()
+                    .update_move(pos, &state, &tab_rects, &group_rects);
+            })
+            .on_end(move |pos| {
+                let state = end_ui.tabs().state().read().clone();
+                let (tab_rects, group_rects) = end_ui.tabs().drag().rect_snapshots();
+                if let Some(cmd) =
+                    end_ui
+                        .pane_drag()
+                        .finish_release(pos, &state, &tab_rects, &group_rects)
+                {
+                    end_dispatcher.dispatch(AppCommandRequest {
+                        command: AppCommand::Pane(cmd),
+                        focus: TabFocusPolicy::Terminal,
+                        source: CommandSource::Direct,
+                    });
+                }
+            })
+            .on_cancel(move || {
+                cancel_ui.pane_drag().cancel();
+            });
+
         harbor_widget::view! {
             Align::new(Alignment2D::new(
                 PositionAlignment::Center,
@@ -436,17 +497,111 @@ impl Component for PaneHoverPill {
                     .on_enter(move |_| enter_hovered.set(true))
                     .on_exit(move |_| exit_hovered.set(false))
                     .keyed(format!("pane-hover-region-{pane_id}")) => {
-                    Padding::new(Insets {
-                        top: 2.0,
-                        right: 8.0,
-                        bottom: 6.0,
-                        left: 8.0,
-                    })
-                    .expect("valid pane pill hit padding") => {
-                        content;
+                    drag_wrapper.keyed(format!("pane-drag-handle-{pane_id}")) => {
+                        Padding::new(Insets {
+                            top: 2.0,
+                            right: 8.0,
+                            bottom: 6.0,
+                            left: 8.0,
+                        })
+                        .expect("valid pane pill hit padding") => {
+                            content;
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+struct PaneDropPreviewOverlay {
+    pane_id: PaneId,
+    ui: WorkspaceUiController,
+    appearance: ResolvedAppearance,
+}
+
+impl Component for PaneDropPreviewOverlay {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        cx.track(self.ui.pane_drag().visual());
+        let mut empty = || {
+            Align::new(Alignment2D::CENTER)
+                .loose()
+                .child(SizedBox::new(Size::ZERO).expect("valid zero size"))
+                .build(cx)
+        };
+        let Some(visual) = *self.ui.pane_drag().visual().read() else {
+            return empty();
+        };
+        let Some(target) = visual.target else {
+            return empty();
+        };
+        let tokens = ProductTokens::resolve(self.appearance);
+        let fill = Color {
+            a: if self.appearance.opaque_surfaces() {
+                0.28
+            } else {
+                0.18
+            },
+            ..tokens.accent
+        };
+        let border = Border::all(
+            tokens.accent,
+            if self.appearance.preset
+                == harbor_app::workspace::ResolvedAppearancePreset::HighContrast
+            {
+                2.5
+            } else {
+                1.5
+            },
+        )
+        .expect("valid drop preview border");
+        let decoration = BoxDecoration::new()
+            .try_color(fill)
+            .expect("valid drop preview fill")
+            .border(border)
+            .border_radius(BorderRadius::all(6.0).unwrap());
+
+        match target {
+            PaneDropTarget::SwapWithPane { target } if target == self.pane_id => {
+                harbor_widget::view! {
+                    Padding::all(8.0).expect("valid swap preview padding") => {
+                        DecoratedBox::new(decoration)
+                            .keyed(format!("pane-drop-swap-{}", self.pane_id.0));
+                    }
+                }
+            }
+            PaneDropTarget::DockOnPane { target, side } if target == self.pane_id => {
+                let preview = DecoratedBox::new(decoration)
+                    .keyed(format!("pane-drop-dock-{}", self.pane_id.0));
+                let empty = SizedBox::new(Size::ZERO);
+                match side {
+                    PaneDockSide::Left => harbor_widget::view! {
+                        Row::new() => {
+                            Expanded::new() => { preview; }
+                            Expanded::new() => { empty; }
+                        }
+                    },
+                    PaneDockSide::Right => harbor_widget::view! {
+                        Row::new() => {
+                            Expanded::new() => { empty; }
+                            Expanded::new() => { preview; }
+                        }
+                    },
+                    PaneDockSide::Up => harbor_widget::view! {
+                        harbor_widget::Column::new() => {
+                            Expanded::new() => { preview; }
+                            Expanded::new() => { empty; }
+                        }
+                    },
+                    PaneDockSide::Down => harbor_widget::view! {
+                        harbor_widget::Column::new() => {
+                            Expanded::new() => { empty; }
+                            Expanded::new() => { preview; }
+                        }
+                    },
+                }
+            }
+            _ => empty(),
         }
     }
 }
