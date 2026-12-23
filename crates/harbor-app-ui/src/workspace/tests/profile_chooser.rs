@@ -575,3 +575,54 @@ fn profile_input_controls_share_edges_across_text_metrics_without_a_header() {
         );
     }
 }
+
+#[test]
+fn profile_fuzzy_query_highlights_both_profile_name_and_id() {
+    let (_tabs, ui, mut runtime, _bytes) = fixture();
+    let tokens = crate::appearance::design_system::ProductTokens::resolve(ui.resolved_appearance());
+    profiles(&ui, &mut runtime);
+    replace(&mut runtime, "al");
+    let (panel, row) = palette_geometry(&runtime);
+    let delta = runtime.pending_delta().unwrap();
+    let highlighted_text: Vec<String> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if origin.y >= row.min.y
+                && origin.y < row.max.y
+                && *color == tokens.match_highlight_fg =>
+            {
+                Some(text.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    let highlight_quads = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .filter(|item| match item.primitive {
+            Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii,
+            } => {
+                rect.min.y >= row.min.y
+                    && rect.max.y <= row.max.y
+                    && corner_radii == [2.0; 4]
+                    && color == tokens.match_highlight_bg
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(highlighted_text, vec!["Al", "al"]);
+    assert_eq!(highlight_quads, 2);
+}

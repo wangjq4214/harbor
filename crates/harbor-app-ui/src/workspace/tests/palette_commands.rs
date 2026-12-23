@@ -440,3 +440,180 @@ fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overr
         AppCommand::Pane(harbor_app::command::PaneCommand::FocusLeft)
     );
 }
+
+#[test]
+fn palette_fuzzy_query_ranks_matches_and_paints_accent_text_and_quad_highlights() {
+    let (_tabs, controller, mut runtime, _) = fixture();
+    let tokens =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance());
+    open(&controller, &mut runtime);
+    replace(&mut runtime, "nt");
+    let (panel, row) = palette_geometry(&runtime);
+    let delta = runtime.pending_delta().unwrap();
+    let row_items: Vec<_> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .collect();
+    let highlighted_text: Vec<String> = row_items
+        .iter()
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if origin.y >= row.min.y
+                && origin.y < row.max.y
+                && *color == tokens.match_highlight_fg =>
+            {
+                Some(text.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    let highlight_quads = row_items
+        .iter()
+        .filter(|item| match item.primitive {
+            Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii,
+            } => {
+                rect.min.y >= row.min.y
+                    && rect.max.y <= row.max.y
+                    && corner_radii == [2.0; 4]
+                    && color == tokens.match_highlight_bg
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(highlighted_text, vec!["N", "t"]);
+    assert_eq!(highlight_quads, 2);
+
+    // ID-only query includes the command without highlighting unrelated label characters.
+    replace(&mut runtime, "app.new-tab");
+    let (panel, row) = palette_geometry(&runtime);
+    let delta = runtime.pending_delta().unwrap();
+    let id_only_highlights = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .filter(|item| match &item.primitive {
+            Primitive::Text { origin, color, .. } => {
+                origin.y >= row.min.y && origin.y < row.max.y && *color == tokens.match_highlight_fg
+            }
+            Primitive::Quad {
+                rect, corner_radii, ..
+            } => rect.min.y >= row.min.y && rect.max.y <= row.max.y && *corner_radii == [2.0; 4],
+            _ => false,
+        })
+        .count();
+    assert_eq!(id_only_highlights, 0);
+}
+
+#[test]
+fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
+    let (_tabs, controller, mut runtime, _) = fixture();
+    let disabled_fg = harbor_widget::Theme::default().button.disabled.foreground;
+
+    // Dark disabled row keeps muted highlight foreground and subtle quad without reason text.
+    let dark_tokens =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance());
+    let expected_disabled_bg = Color {
+        a: dark_tokens.match_highlight_bg.a * 0.45,
+        ..dark_tokens.match_highlight_bg
+    };
+    open(&controller, &mut runtime);
+    replace(&mut runtime, "nxt");
+    let (panel, row) = palette_geometry(&runtime);
+    let delta = runtime.pending_delta().unwrap();
+    let row_items: Vec<_> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .collect();
+    let disabled_highlight_quads = row_items
+        .iter()
+        .filter(|item| match item.primitive {
+            Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii,
+            } => {
+                rect.min.y >= row.min.y
+                    && rect.max.y <= row.max.y
+                    && corner_radii == [2.0; 4]
+                    && color == expected_disabled_bg
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(disabled_highlight_quads, 2);
+    assert!(
+        row_text(&runtime, row, disabled_fg)
+            .concat()
+            .starts_with("Next tab")
+    );
+    assert!(!painted(&runtime).contains("No other tab"));
+
+    // High-contrast enabled row uses high-contrast accent highlight tokens.
+    // (High contrast renders an opaque panel quad rather than a Backdrop primitive.)
+    controller.apply_appearance_command(harbor_app::command::AppearanceCommand::HighContrast);
+    let hc_tokens =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance());
+    replace(&mut runtime, "nt");
+    let delta = runtime.pending_delta().unwrap();
+    let hc_items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+    let hc_row = hc_items
+        .iter()
+        .find_map(|item| match item.primitive {
+            Primitive::Quad {
+                rect,
+                corner_radii,
+                paint: harbor_widget::Paint::Solid(color),
+            } if corner_radii == [12.0; 4] && rect.size().width < 620.0 && color.a > 0.0 => {
+                Some(rect)
+            }
+            _ => None,
+        })
+        .expect("high-contrast selected command row");
+    let hc_texts: Vec<String> = hc_items
+        .iter()
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if origin.y >= hc_row.min.y
+                && origin.y < hc_row.max.y
+                && *color == hc_tokens.match_highlight_fg =>
+            {
+                Some(text.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    let hc_quads = hc_items
+        .iter()
+        .filter(|item| match item.primitive {
+            Primitive::Quad {
+                rect,
+                paint: harbor_widget::Paint::Solid(color),
+                corner_radii,
+            } => {
+                rect.min.y >= hc_row.min.y
+                    && rect.max.y <= hc_row.max.y
+                    && corner_radii == [2.0; 4]
+                    && color == hc_tokens.match_highlight_bg
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(hc_texts, vec!["N", "t"]);
+    assert_eq!(hc_quads, 2);
+}
