@@ -52,6 +52,7 @@ pub enum PaneDropTarget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneDragVisual {
     pub source_pane: PaneId,
+    pub pointer_pos: Point,
     pub target: Option<PaneDropTarget>,
     pub preview_rect: Option<Rect>,
     pub rail_indicator_y: Option<f32>,
@@ -290,6 +291,7 @@ fn evaluate_pane_drop(
             if pane_id == source_pane {
                 return PaneDragVisual {
                     source_pane,
+                    pointer_pos: pos,
                     target: None,
                     preview_rect: None,
                     rail_indicator_y: None,
@@ -298,6 +300,7 @@ fn evaluate_pane_drop(
             let (target, preview_rect) = classify_pane_zone(pane_id, rect, pos);
             return PaneDragVisual {
                 source_pane,
+                pointer_pos: pos,
                 target: Some(target),
                 preview_rect: Some(preview_rect),
                 rail_indicator_y: None,
@@ -307,6 +310,7 @@ fn evaluate_pane_drop(
 
     PaneDragVisual {
         source_pane,
+        pointer_pos: pos,
         target: None,
         preview_rect: None,
         rail_indicator_y: None,
@@ -440,6 +444,7 @@ fn evaluate_rail_drop(
             {
                 return PaneDragVisual {
                     source_pane,
+                    pointer_pos: pos,
                     target: Some(PaneDropTarget::DetachToNewTab {
                         group_id: Some(group_id),
                         index: None,
@@ -455,6 +460,7 @@ fn evaluate_rail_drop(
                 if tab_id == source_tab {
                     return PaneDragVisual {
                         source_pane,
+                        pointer_pos: pos,
                         target: None,
                         preview_rect: None,
                         rail_indicator_y: None,
@@ -462,6 +468,7 @@ fn evaluate_rail_drop(
                 }
                 return PaneDragVisual {
                     source_pane,
+                    pointer_pos: pos,
                     target: Some(PaneDropTarget::MergeIntoTab { target_tab: tab_id }),
                     preview_rect: None,
                     rail_indicator_y: None,
@@ -488,6 +495,7 @@ fn evaluate_rail_drop(
                     rail_index, rect, ..
                 } => PaneDragVisual {
                     source_pane,
+                    pointer_pos: pos,
                     target: Some(PaneDropTarget::DetachToNewTab {
                         group_id: None,
                         index: Some(rail_index),
@@ -502,6 +510,7 @@ fn evaluate_rail_drop(
                     ..
                 } => PaneDragVisual {
                     source_pane,
+                    pointer_pos: pos,
                     target: Some(PaneDropTarget::DetachToNewTab {
                         group_id: Some(group_id),
                         index: Some(group_index),
@@ -520,6 +529,7 @@ fn evaluate_rail_drop(
     });
     PaneDragVisual {
         source_pane,
+        pointer_pos: pos,
         target: Some(PaneDropTarget::DetachToNewTab {
             group_id: None,
             index: Some(tab_state.rail_order.len()),

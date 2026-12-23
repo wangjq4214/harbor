@@ -24,9 +24,10 @@ use harbor_app::{
 };
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
-    CrossAxisAlignment, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions, FocusScope,
-    Icon, IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, MouseRegion, PositionAlignment,
-    Row, ShortcutMap, SizedBox, SplitPane, ThemeProvider, Tooltip, TransitionSpec,
+    CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions,
+    FocusScope, Icon, IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, MouseRegion,
+    Portal, PositionAlignment, Row, Separator, ShortcutMap, SizedBox, SplitPane, ThemeProvider,
+    Tooltip, TransitionSpec,
     decoration::{BorderRadius, BoxDecoration},
     input::event::{Key, Modifiers},
     layout::Size,
@@ -39,9 +40,13 @@ use harbor_widget::{
 const PANE_PILL_TRANSITION: TransitionSpec =
     TransitionSpec::tween(Duration::from_millis(160), Curve::SNAPPY_EASE_OUT);
 const PANE_INDICATOR_REST_WIDTH: f32 = 44.0;
-const PANE_INDICATOR_REST_HEIGHT: f32 = 5.0;
+const PANE_INDICATOR_REST_HEIGHT: f32 = 7.0;
 const PANE_PILL_EXPANDED_WIDTH: f32 = 64.0;
 const PANE_PILL_EXPANDED_HEIGHT: f32 = 28.0;
+const PANE_DRAG_GHOST_WIDTH: f32 = 236.0;
+const PANE_DRAG_GHOST_HEIGHT: f32 = 128.0;
+const PANE_DRAG_GHOST_OFFSET: f32 = 14.0;
+const PANE_DRAG_GHOST_MARGIN: f32 = 8.0;
 
 #[cfg(test)]
 mod tests;
@@ -368,7 +373,7 @@ impl Component for PaneHoverPill {
         let binding = self.binding;
         let appearance = self.appearance;
         let pane_id = binding.pane.0;
-        let bar_decoration = GlassAppearance::pane_indicator_bar_for(appearance);
+        let bar_glass = GlassAppearance::pane_indicator_bar_for(appearance);
         let glass = GlassAppearance::pane_pill_for(appearance);
         let dispatcher_max = self.ui.dispatcher();
         let dispatcher_close = self.ui.dispatcher();
@@ -384,7 +389,7 @@ impl Component for PaneHoverPill {
             harbor_widget::view! {
                 SizedBox::new(Size::new(width, height)) => {
                     glass.glass_panel().keyed(format!("pane-indicator-bar-{pane_id}")) => {
-                        Align::new(Alignment2D::CENTER) => {
+                        Align::new(Alignment2D::CENTER).loose() => {
                             Row::with_options(FlexOptions {
                                 gap: 2.0,
                                 cross_axis_alignment: CrossAxisAlignment::Center,
@@ -434,7 +439,8 @@ impl Component for PaneHoverPill {
         } else {
             harbor_widget::view! {
                 SizedBox::new(Size::new(width, height)) => {
-                    DecoratedBox::new(bar_decoration)
+                    bar_glass
+                        .glass_panel()
                         .keyed(format!("pane-indicator-bar-{pane_id}"));
                 }
             }
@@ -448,6 +454,7 @@ impl Component for PaneHoverPill {
         let drag_wrapper = DragRecognizer::new()
             .threshold(PANE_DRAG_THRESHOLD_DP)
             .expect("valid pane drag threshold")
+            .capture_on_unhandled_press(true)
             .on_press(move |origin| {
                 press_ui
                     .pane_drag()
@@ -494,6 +501,7 @@ impl Component for PaneHoverPill {
             })
             .expect("valid pane pill alignment insets") => {
                 MouseRegion::new()
+                    .cursor(CursorShape::Grab)
                     .on_enter(move |_| enter_hovered.set(true))
                     .on_exit(move |_| exit_hovered.set(false))
                     .keyed(format!("pane-hover-region-{pane_id}")) => {
@@ -532,10 +540,59 @@ impl Component for PaneDropPreviewOverlay {
         let Some(visual) = *self.ui.pane_drag().visual().read() else {
             return empty();
         };
+        let tokens = ProductTokens::resolve(self.appearance);
+        if visual.source_pane == self.pane_id {
+            let dim_fill = if self.appearance.opaque_surfaces() {
+                Color {
+                    a: 0.20,
+                    ..tokens.surface_elevated
+                }
+            } else if self.appearance.preset
+                == harbor_app::workspace::ResolvedAppearancePreset::Light
+            {
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.14,
+                }
+            } else {
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.28,
+                }
+            };
+            let dim_border = Border::all(
+                Color {
+                    a: 0.55,
+                    ..tokens.accent
+                },
+                if self.appearance.preset
+                    == harbor_app::workspace::ResolvedAppearancePreset::HighContrast
+                {
+                    2.0
+                } else {
+                    1.5
+                },
+            )
+            .expect("valid source dim border");
+            let dim_decoration = BoxDecoration::new()
+                .try_color(dim_fill)
+                .expect("valid source dim fill")
+                .border(dim_border)
+                .border_radius(BorderRadius::all(6.0).unwrap());
+            return harbor_widget::view! {
+                Padding::all(2.0).expect("valid source dim padding") => {
+                    DecoratedBox::new(dim_decoration)
+                        .keyed(format!("pane-drag-source-dim-{}", self.pane_id.0));
+                }
+            };
+        }
         let Some(target) = visual.target else {
             return empty();
         };
-        let tokens = ProductTokens::resolve(self.appearance);
         let fill = Color {
             a: if self.appearance.opaque_surfaces() {
                 0.28
@@ -606,6 +663,174 @@ impl Component for PaneDropPreviewOverlay {
     }
 }
 
+struct PaneDragGhostOverlay {
+    ui: WorkspaceUiController,
+    appearance: ResolvedAppearance,
+}
+
+impl Component for PaneDragGhostOverlay {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let viewport = cx
+            .use_state(|| Signal::new(Size::new(1000.0, 700.0)))
+            .read()
+            .clone();
+        cx.track(self.ui.pane_drag().visual());
+        cx.track(&viewport);
+        let Some(visual) = *self.ui.pane_drag().visual().read() else {
+            return Align::new(Alignment2D::new(
+                PositionAlignment::Start,
+                PositionAlignment::Start,
+            ))
+            .loose()
+            .build(cx);
+        };
+
+        let tab_state = self.ui.tabs().state().read().clone();
+        let preview_lines = tab_state
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.bridge_for_pane(visual.source_pane))
+            .map(|bridge| bridge.preview_lines(4, 28))
+            .unwrap_or_default();
+        let intent_label = match visual.target {
+            None => "Move pane".to_owned(),
+            Some(PaneDropTarget::SwapWithPane { .. }) => "Swap panes".to_owned(),
+            Some(PaneDropTarget::DockOnPane { side, .. }) => match side {
+                PaneDockSide::Left => "Dock left",
+                PaneDockSide::Right => "Dock right",
+                PaneDockSide::Up => "Dock top",
+                PaneDockSide::Down => "Dock bottom",
+            }
+            .to_owned(),
+            Some(PaneDropTarget::DetachToNewTab { .. }) => "Detach to new tab".to_owned(),
+            Some(PaneDropTarget::MergeIntoTab { target_tab }) => tab_state
+                .snapshots
+                .iter()
+                .find(|snap| snap.id == target_tab)
+                .map_or_else(
+                    || "Merge into tab".to_owned(),
+                    |snap| format!("Merge into {}", snap.title),
+                ),
+        };
+
+        let vp = *viewport.read();
+        let max_x =
+            (vp.width - PANE_DRAG_GHOST_WIDTH - PANE_DRAG_GHOST_MARGIN).max(PANE_DRAG_GHOST_MARGIN);
+        let max_y = (vp.height - PANE_DRAG_GHOST_HEIGHT - PANE_DRAG_GHOST_MARGIN)
+            .max(PANE_DRAG_GHOST_MARGIN);
+        let card_x =
+            (visual.pointer_pos.x + PANE_DRAG_GHOST_OFFSET).clamp(PANE_DRAG_GHOST_MARGIN, max_x);
+        let card_y =
+            (visual.pointer_pos.y + PANE_DRAG_GHOST_OFFSET).clamp(PANE_DRAG_GHOST_MARGIN, max_y);
+
+        let tokens = ProductTokens::resolve(self.appearance);
+        let glass = GlassAppearance::for_appearance(self.appearance, false);
+        let preview_bg = BoxDecoration::new()
+            .try_color(glass.input_fill)
+            .expect("valid drag preview inset fill")
+            .border_radius(BorderRadius::all(6.0).unwrap());
+        let viewport_obs = viewport;
+
+        harbor_widget::view! {
+            Portal::new() => {
+                LayoutObserver::new(move |rect| {
+                    let size = rect.size();
+                    let current = *viewport_obs.read();
+                    if (current.width - size.width).abs() > 0.5
+                        || (current.height - size.height).abs() > 0.5
+                    {
+                        viewport_obs.set(size);
+                    }
+                }) => {
+                    MouseRegion::new()
+                        .cursor(CursorShape::Grabbing)
+                        .keyed("pane-drag-grabbing-cursor") => {
+                        Align::new(Alignment2D::new(
+                            PositionAlignment::Start,
+                            PositionAlignment::Start,
+                        ))
+                        .loose()
+                        .insets(Insets {
+                            top: card_y,
+                            left: card_x,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .expect("valid drag ghost insets") => {
+                            SizedBox::new(Size::new(PANE_DRAG_GHOST_WIDTH, PANE_DRAG_GHOST_HEIGHT))
+                                .expect("valid drag ghost size") => {
+                                glass.glass_panel().keyed("pane-drag-ghost-card") => {
+                                    Padding::all(8.0).expect("valid drag ghost padding") => {
+                                        harbor_widget::Column::with_options(FlexOptions {
+                                            gap: 6.0,
+                                            cross_axis_alignment: CrossAxisAlignment::Stretch,
+                                            ..Default::default()
+                                        }) => {
+                                            Row::with_options(FlexOptions {
+                                                gap: 6.0,
+                                                cross_axis_alignment: CrossAxisAlignment::Center,
+                                                ..Default::default()
+                                            }) => {
+                                                Icon::new(LucideIcon::Terminal)
+                                                    .size(13.0)
+                                                    .expect("valid drag ghost icon size")
+                                                    .foreground(tokens.accent)
+                                                    .expect("valid drag ghost icon color");
+                                                Expanded::new() => {
+                                                    TextLabel::new(intent_label)
+                                                        .ellipsis()
+                                                        .scale(0.85)
+                                                        .expect("valid drag ghost intent scale")
+                                                        .foreground(tokens.foreground)
+                                                        .expect("valid drag ghost intent color")
+                                                        .keyed("pane-drag-ghost-intent");
+                                                }
+                                            }
+                                            Separator::horizontal()
+                                                .color(tokens.divider)
+                                                .expect("valid drag ghost separator color");
+                                            Expanded::new() => {
+                                                DecoratedBox::new(preview_bg)
+                                                    .clip_behavior(ClipBehavior::AntiAlias) => {
+                                                    Padding::all(6.0)
+                                                        .expect("valid drag ghost preview padding") => {
+                                                        harbor_widget::Column::with_options(FlexOptions {
+                                                            gap: 2.0,
+                                                            cross_axis_alignment: CrossAxisAlignment::Start,
+                                                            ..Default::default()
+                                                        }) => {
+                                                            if preview_lines.is_empty() {
+                                                                TextLabel::new("Terminal")
+                                                                    .scale(0.75)
+                                                                    .expect("valid drag ghost placeholder scale")
+                                                                    .foreground(tokens.secondary)
+                                                                    .expect("valid drag ghost placeholder color");
+                                                            } else {
+                                                                for line in preview_lines {
+                                                                    TextLabel::new(line)
+                                                                        .ellipsis()
+                                                                        .scale(0.75)
+                                                                        .expect("valid drag ghost line scale")
+                                                                        .foreground(tokens.secondary)
+                                                                        .expect("valid drag ghost line color");
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn maximized_status_pill(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
@@ -622,7 +847,7 @@ fn maximized_status_pill(
     restore_style.radius = 12.0;
     let glass = GlassAppearance::pane_pill_for(appearance);
     let restore_tooltip = shortcut_tooltip("Restore pane", maximize_shortcut);
-    let label = format!("Maximized (1/{pane_count}) · Restore");
+    let label = format!("Maximized (1/{pane_count})");
     harbor_widget::view! {
         Align::new(Alignment2D::new(
             PositionAlignment::Center,
@@ -807,6 +1032,11 @@ fn terminal_panel(
                     } else if active_broadcast {
                         broadcast_warning_banner(cx, controller, appearance);
                     }
+                    PaneDragGhostOverlay {
+                        ui: controller.clone(),
+                        appearance,
+                    }
+                    .keyed("pane-drag-ghost-overlay");
                 }
             }
             if let Some(popup) = popups.active_ref() {
