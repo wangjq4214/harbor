@@ -2635,6 +2635,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         ServerSession {
             id: extra_sid,
             profile_id: None,
+            is_resumed_session: false,
             terminal: Terminal::new_headless(8, 20),
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2663,6 +2664,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         ServerSession {
             id: extra_sid_2,
             profile_id: None,
+            is_resumed_session: false,
             terminal: Terminal::new_headless(8, 20),
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
