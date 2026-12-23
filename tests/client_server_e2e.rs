@@ -1299,7 +1299,7 @@ fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
         other => panic!("expected surviving root split, got {other:?}"),
     }
 
-    // Maximize makes FocusDirection and ResizeDirection no-ops.
+    // Maximize auto-restores when FocusDirection runs, then ResizeDirection applies.
     client2.send(&ClientMessage::PaneAction(PaneActionDto::Maximize));
     recv_topology(&mut client2, Duration::from_secs(5), |t| {
         t.tabs[0].maximized_pane.is_some()
@@ -1307,14 +1307,15 @@ fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
     client2.send(&ClientMessage::PaneAction(PaneActionDto::FocusDirection(
         PaneDirectionDto::Right,
     )));
+    let after_restore = recv_topology(&mut client2, Duration::from_secs(5), |t| {
+        t.tabs[0].maximized_pane.is_none()
+    });
+    assert!(after_restore.tabs[0].maximized_pane.is_none());
     client2.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
         PaneDirectionDto::Right,
     )));
     client2.send(&ClientMessage::Ping { seq: 102 });
     client2.recv_until(Duration::from_secs(3), |msg| match msg {
-        ServerMessage::WorkspaceTopologyChanged(_) => {
-            panic!("FocusDirection/ResizeDirection must be no-op while maximized")
-        }
         ServerMessage::Pong { seq: 102 } => Some(()),
         _ => None,
     });

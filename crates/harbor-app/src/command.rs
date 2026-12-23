@@ -112,6 +112,7 @@ enum AvailabilityPolicy {
     ActiveTerminal,
     PrimaryScreen(&'static str),
     SearchOpen,
+    MultiPane,
     MultiPaneUnmaximized,
     TabExists(TabId),
     TabNumeric(TabIndex),
@@ -168,14 +169,16 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | PaneCommand::ResizeLeft
             | PaneCommand::ResizeRight
             | PaneCommand::ResizeUp
-            | PaneCommand::ResizeDown
-            | PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
+            | PaneCommand::ResizeDown => AvailabilityPolicy::MultiPane,
+            PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
             PaneCommand::SplitHorizontal
             | PaneCommand::SplitVertical
             | PaneCommand::Next
             | PaneCommand::Previous
             | PaneCommand::Maximize
+            | PaneCommand::MaximizePane(_)
             | PaneCommand::Close
+            | PaneCommand::ClosePane(_)
             | PaneCommand::Focus(_) => AvailabilityPolicy::ActiveTerminal,
         },
         AppCommand::Group(group_cmd) => match group_cmd {
@@ -230,7 +233,9 @@ pub enum PaneCommand {
     Next,
     Previous,
     Maximize,
+    MaximizePane(crate::tab_manager::PaneBinding),
     Close,
+    ClosePane(crate::tab_manager::PaneBinding),
     Focus(crate::tab_manager::PaneBinding),
     FocusLeft,
     FocusRight,
@@ -1105,6 +1110,14 @@ pub fn command_availability(
             active.ok_or("No active terminal")?;
             context.search_open.then_some(()).ok_or("Search is closed")
         }
+        AvailabilityPolicy::MultiPane => {
+            let tab = active.ok_or("No active terminal")?;
+            if tab.pane_count <= 1 {
+                Err("Requires multiple panes")
+            } else {
+                Ok(())
+            }
+        }
         AvailabilityPolicy::MultiPaneUnmaximized => {
             let tab = active.ok_or("No active terminal")?;
             if tab.pane_count <= 1 {
@@ -1868,7 +1881,14 @@ mod tests {
             let app_cmd = AppCommand::Pane(cmd);
             assert!(command_availability(app_cmd, &[], ctx).is_err());
             assert!(command_availability(app_cmd, &[make_snap(1, false)], ctx).is_err());
-            assert!(command_availability(app_cmd, &[make_snap(2, true)], ctx).is_err());
+            if cmd == PaneCommand::ToggleBroadcastInput {
+                assert!(command_availability(app_cmd, &[make_snap(2, true)], ctx).is_err());
+            } else {
+                assert_eq!(
+                    command_availability(app_cmd, &[make_snap(2, true)], ctx),
+                    Ok(())
+                );
+            }
             assert_eq!(
                 command_availability(app_cmd, &[make_snap(2, false)], ctx),
                 Ok(())

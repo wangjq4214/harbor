@@ -515,9 +515,13 @@ impl RemoteSessionCoordinator {
             PaneCommand::SplitHorizontal => PaneActionDto::SplitHorizontal,
             PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
             PaneCommand::Close => PaneActionDto::Close,
+            PaneCommand::ClosePane(binding) => PaneActionDto::ClosePane(PaneIdDto(binding.pane.0)),
             PaneCommand::Next => PaneActionDto::Next,
             PaneCommand::Previous => PaneActionDto::Previous,
             PaneCommand::Maximize => PaneActionDto::Maximize,
+            PaneCommand::MaximizePane(binding) => {
+                PaneActionDto::MaximizePane(PaneIdDto(binding.pane.0))
+            }
             PaneCommand::Focus(binding) => PaneActionDto::Focus(PaneIdDto(binding.pane.0)),
             PaneCommand::FocusLeft => PaneActionDto::FocusDirection(PaneDirectionDto::Left),
             PaneCommand::FocusRight => PaneActionDto::FocusDirection(PaneDirectionDto::Right),

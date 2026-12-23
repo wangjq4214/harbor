@@ -703,7 +703,7 @@ impl ServerWorkspace {
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(bool, bool)> {
         let is_broadcast_toggle = matches!(action, PaneActionDto::ToggleBroadcastInput);
-        let is_close = matches!(action, PaneActionDto::Close);
+        let is_close = matches!(action, PaneActionDto::Close | PaneActionDto::ClosePane(_));
         let (changed, last_closed) = self.execute_pane_action_inner(action, wake_tx)?;
         if changed && !is_broadcast_toggle && !is_close {
             self.mark_workspace_state_dirty(Instant::now());
@@ -766,7 +766,8 @@ impl ServerWorkspace {
                 Ok((removed, last_closed))
             }
             PaneActionDto::Next | PaneActionDto::Previous => {
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some((tab, _was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                else {
                     return Ok((false, false));
                 };
                 let cur = tab
@@ -803,16 +804,52 @@ impl ServerWorkspace {
                 tab.clear_broadcast_if_single_or_maximized();
                 Ok((true, false))
             }
+            PaneActionDto::MaximizePane(pane_id) => {
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if tab.panes.len() <= 1 || !tab.panes.iter().any(|p| p.id == pane_id) {
+                    return Ok((false, false));
+                }
+                if tab.maximized_pane == Some(pane_id) {
+                    tab.maximized_pane = None;
+                } else {
+                    tab.focused_pane = pane_id;
+                    tab.maximized_pane = Some(pane_id);
+                    if let Some(sid) = tab.focused_session_id()
+                        && let Some(session) = self.sessions.get_mut(&sid)
+                    {
+                        session.needs_attention = false;
+                    }
+                }
+                tab.clear_broadcast_if_single_or_maximized();
+                Ok((true, false))
+            }
+            PaneActionDto::ClosePane(pane_id) => {
+                let Some(session_id) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == active_id)
+                    .and_then(|t| t.panes.iter().find(|p| p.id == pane_id))
+                    .map(|p| p.session_id)
+                else {
+                    return Ok((false, false));
+                };
+                self.discard_resume_session(session_id);
+                let (removed, last_closed) = self.remove_session_pane(session_id);
+                Ok((removed, last_closed))
+            }
             PaneActionDto::FocusDirection(dir) => {
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some((tab, was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                else {
                     return Ok((false, false));
                 };
                 let Some(next_pane) = select_directional_pane(&tab.tree, tab.focused_pane, dir)
                 else {
-                    return Ok((false, false));
+                    return Ok((was_maximized, false));
                 };
                 if next_pane == tab.focused_pane {
-                    return Ok((false, false));
+                    return Ok((was_maximized, false));
                 }
                 tab.focused_pane = next_pane;
                 if let Some(sid) = tab.focused_session_id()
@@ -823,11 +860,12 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::ResizeDirection(dir) => {
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some((tab, was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                else {
                     return Ok((false, false));
                 };
                 let changed = resize_split_direction(&mut tab.tree, tab.focused_pane, dir);
-                Ok((changed, false))
+                Ok((changed || was_maximized, false))
             }
             PaneActionDto::SetSplitRatio { path, ratio } => {
                 let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
@@ -979,5 +1017,17 @@ impl ServerWorkspace {
     fn active_multi_pane_unmaximized_mut(&mut self, active_id: TabIdDto) -> Option<&mut ServerTab> {
         let tab = self.tabs.iter_mut().find(|t| t.id == active_id)?;
         (tab.panes.len() > 1 && tab.maximized_pane.is_none()).then_some(tab)
+    }
+
+    fn active_multi_pane_restoring_mut(
+        &mut self,
+        active_id: TabIdDto,
+    ) -> Option<(&mut ServerTab, bool)> {
+        let tab = self.tabs.iter_mut().find(|t| t.id == active_id)?;
+        if tab.panes.len() <= 1 {
+            return None;
+        }
+        let was_maximized = tab.maximized_pane.take().is_some();
+        Some((tab, was_maximized))
     }
 }

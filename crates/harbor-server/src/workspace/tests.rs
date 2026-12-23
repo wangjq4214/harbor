@@ -1801,7 +1801,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
     );
     assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
 
-    // Maximized pane makes directional focus a no-op.
+    // Maximized pane auto-restores when directional focus runs.
     ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
     assert_eq!(
         ws.execute_pane_action(
@@ -1809,9 +1809,10 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
             &wake_tx
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
 
     // Single-pane tab is a no-op.
     let mut single = workspace_with_tree(leaf(1), PaneIdDto(1));
@@ -2312,6 +2313,129 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     assert!(remaining.contains(&pane_2));
     assert!(remaining.contains(&pane_3));
     assert!(!remaining.contains(&pane_1));
+}
+
+#[test]
+fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_close() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto};
+    use std::sync::mpsc;
+
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.5,
+        first: Box::new(leaf(1)),
+        second: Box::new(leaf(2)),
+    };
+    let mut ws = workspace_with_tree(tree, PaneIdDto(1));
+
+    // ToggleBroadcastInput clears when entering maximize and stays rejected while maximized.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(ws.tabs[0].broadcast_input);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert!(!ws.tabs[0].broadcast_input);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+
+    // Next/Previous auto-restore maximized state first.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Next, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+
+    // Maximize pane 2 again, then Previous auto-restores and focuses pane 2.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Previous, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+
+    // ResizeDirection auto-restores maximized state and resizes the split.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    match &ws.tabs[0].tree {
+        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.55).abs() < 1e-5),
+        _ => panic!("expected split"),
+    }
+
+    // FocusDirection with no neighbor in that direction still exits maximized state.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+
+    // Invalid targeted MaximizePane / ClosePane are no-ops.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(99)), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ClosePane(PaneIdDto(99)), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].panes.len(), 2);
+
+    // Targeted MaximizePane on the already-maximized pane restores it.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+
+    // Targeted ClosePane closes the unfocused pane without touching focused_pane.
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ClosePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].panes.len(), 1);
+    assert_eq!(ws.tabs[0].panes[0].id, PaneIdDto(1));
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
 }
 
 #[test]
@@ -2845,7 +2969,7 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     assert!(!ws.notification_limiter.allow(s1, now));
     assert!(!ws.notification_limiter.allow(s2, now));
 
-    // Maximized pane blocks Next/Previous cycling just like explicit Focus.
+    // Next/Previous cycling auto-restores a maximized pane and moves focus.
     ws.tabs[0].maximized_pane = Some(p1);
     assert_eq!(
         ws.execute_pane_action(
@@ -2853,17 +2977,20 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
             &(std::sync::mpsc::channel().0),
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, p1);
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, p2);
+    ws.tabs[0].maximized_pane = Some(p2);
     assert_eq!(
         ws.execute_pane_action(
             harbor_ipc::protocol::PaneActionDto::Previous,
             &(std::sync::mpsc::channel().0),
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
     assert_eq!(ws.tabs[0].focused_pane, p1);
 
     // Closing a tab clears per-session notification limiter state for every retired session.
