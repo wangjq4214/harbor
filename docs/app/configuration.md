@@ -35,7 +35,8 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | Options | Accepted effect |
 | --- | --- |
 | `appearance.*`, `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
-| `shell.program`, `shell.args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
+| `shells.<id>.*` | Reusable catalog for `[shell]` and `[profiles.<id>]`; affects **new sessions only** after reload; not listed directly in the Profile Chooser |
+| `shell.shell`, `shell.program`, `shell.args`, `shell.extra_args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
 | `workspace.restore_session` | Cold-start restoration; enabling live marks the current workspace dirty for persistence, disabling cancels pending saves |
@@ -67,18 +68,45 @@ Exceeding either cap evicts the **oldest whole physical rows** until both hold; 
 
 Accepted manual or watched changes apply to active/hidden existing sessions, saved primary and future sessions without recreating terminals or PTYs. Shrink evicts immediately upon successful complete acceptance; later growth cannot restore discarded text. A rejected candidate never installs its smaller budget. If native geometry compensation itself fails, diagnostics identify recovery-needed sessions: old settings/budgets remain accepted, but ordinary bounded geometry recovery may still reflow/evict/clip content, not restore the previous geometry or text.
 
+## Reusable shell definitions
+
+Define shared executables once under `[shells.<id>]` and reference them by ID from `[shell]` or `[profiles.<id>]` via `shell = "<id>"`:
+
+```toml
+[shells.pwsh]
+program = "pwsh.exe"
+args = ["-NoLogo"]
+
+[shells.pwsh.environment]
+HARBOR_SHELL_BASE = "1"
+```
+
+The table key `<id>` follows the same identity grammar as profiles: nonempty ASCII letters, digits, `_`, and `-`.
+
+| Option | Type / accepted values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `shells.<id>.program` | Nonempty trimmed executable string without NUL (**required**) | — | Exclude shell definition with error diagnostic |
+| `shells.<id>.args` | Array of strings without NUL | `[]` | Exclude shell definition with error diagnostic |
+| `shells.<id>.environment` | String-to-string literal table following the environment rules below | Empty map | Exclude shell definition with error diagnostic |
+
+- `[shells.<id>]` forbids `directory` (directories belong to launch configurations), forbids shell-to-shell chaining (`shell`), and rejects any unknown key as an error.
+- An invalid `[shells.<id>]` entry is excluded at startup with a secret-free diagnostic and rejects the **entire** candidate atomically on manual or watched reload.
+- `[shells.<id>]` is a reusable definition catalog only and is **not** listed directly in the Profile Chooser. Define `[profiles.<id>]` entries referencing `shell = "<id>"` for user-facing quick-launch presets.
+
 ## Shell launch options
 
 | Option | Type / accepted values | Default | Startup invalid-value recovery |
 | --- | --- | --- | --- |
-| `shell.program` | Nonempty trimmed executable string | Omitted: platform shell fallback | Platform fallback |
-| `shell.args` | Array of strings, passed as individual arguments | `[]` | No arguments |
-| `shell.environment` | String-to-string table with rules below | Empty override map over inherited environment, with protected `TERM` | Discard the entire invalid map; inheritance/protected `TERM` remain |
+| `shell.shell` | Valid `<id>` referencing `[shells.<id>]`; mutually exclusive with `shell.program` | Omitted: use `shell.program` or platform fallback | Platform fallback (`program = None`, `args = []`); keep valid `directory` and `environment` |
+| `shell.program` | Nonempty trimmed executable string; mutually exclusive with `shell.shell` | Omitted: platform shell fallback | Platform fallback |
+| `shell.args` | Array of strings, passed as individual arguments; replaces `shells.<id>.args` when `shell` is set (`[]` clears) | `[]` (or `shells.<id>.args` when `shell` is set) | No arguments |
+| `shell.extra_args` | Array of strings appended after `shells.<id>.args`; requires `shell.shell` and is mutually exclusive with `shell.args` | Omitted | Ignore `extra_args` (or no arguments if conflicting with `args`) |
+| `shell.environment` | String-to-string table with rules below; overrides/extends `shells.<id>.environment` when `shell` is set | Empty override map over inherited environment (or shell base), with protected `TERM` | Discard the entire invalid map; inheritance/protected `TERM` remain |
 | `shell.directory` | Nonempty literal path without NUL (`~` / `~/...` / `~\...` expand to user home); must resolve to an accessible existing directory | Omitted: user home directory `~` (process directory fallback if unavailable) | Default directory (`~` or process fallback) |
 
-If a configured program fails to start, Harbor tries default shells without that program's arguments. With no configured program, arguments apply to the selected default. See [getting started](getting-started.md#1-launch-on-windows) for the order.
+If a configured program (standalone or resolved from `[shells.<id>]`) fails to start, Harbor tries default shells without that program's arguments (`LegacyFallback`). With no configured program, arguments apply to the selected default. See [getting started](getting-started.md#1-launch-on-windows) for the order.
 
-Environment overrides affect new shells only, never Harbor or already-running shells. Windows names are case-insensitive; conflicting spellings reject the whole map. Names must be nonempty, without `=` or NUL; values must not contain NUL. An empty string sets an empty value rather than deleting the variable. Removing an override restores inheritance in later children; deleting inherited variables is not supported. `$VAR`, `%VAR%`, and shell expressions remain literal. `TERM` must stay `xterm-256color`, regardless of name casing. Review logs before sharing: shell arguments and unrelated events may contain sensitive data.
+Environment overrides affect new shells only, never Harbor or already-running shells. Windows names are case-insensitive; conflicting spellings within the same table reject that map. When a launch configuration references `[shells.<id>]`, launch-level `environment` extends and overrides the shell's base `environment`: on Windows, cross-layer matching is case-insensitive so the launch-level key spelling and value replace the shell-level key without creating duplicates. Names must be nonempty, without `=` or NUL; values must not contain NUL. An empty string sets an empty value rather than deleting the variable. Removing an override restores inheritance in later children; deleting inherited variables is not supported. `$VAR`, `%VAR%`, and shell expressions remain literal. `TERM` must stay `xterm-256color`, regardless of name casing. Review logs before sharing: shell arguments and unrelated events may contain sensitive data.
 
 Leading `~`, `~/...`, and `~\...` expand to the current user's home directory (`~user` is not expanded). Other relative directories resolve against the selected **configuration file's parent**, not Harbor's launch directory, active-tab directory, or OSC 7 metadata. Paths are otherwise literal; no shell/environment expansion is provided. If a directory disappears, creating a new session fails rather than launching elsewhere. Restore it and retry; existing sessions remain intact.
 
@@ -97,7 +125,7 @@ directory = "projects" # existing directory, relative to this configuration file
 HARBOR_EXAMPLE = "literal value"
 ```
 
-The `work` table key is the stable identity: nonempty ASCII letters, digits, `_` and `-`. Editing `name` does not change it. Names are trimmed, nonempty, control-free and unique (case-sensitive). `name` and `program` are required. `args`, `directory` and `environment` follow the shell field types and literal/environment rules above (including `~` / `~/...` / `~\...` expansion on `directory`, NUL rejection, and protected `TERM`; project preset directories do not expand `~`). Omitted arguments/overrides are empty; an omitted directory uses the named-launch policy below. Profiles inherit neither `[shell]` nor other profiles. Unsupported profile fields are errors.
+The `work` table key is the stable identity: nonempty ASCII letters, digits, `_` and `-`. Editing `name` does not change it. Names are trimmed, nonempty, control-free and unique (case-sensitive). `name` is required, along with **exactly one** of `program` or `shell = "<id>"` (mutually exclusive). When `shell` is set, omitting `args` and `extra_args` reuses `shells.<id>.args`, `args = [...]` replaces them (`[]` clears), and `extra_args = [...]` appends to them (`args` and `extra_args` are mutually exclusive; `extra_args` without `shell` is an error). `directory` and `environment` follow the shell field types and literal/environment rules above (including cross-layer launch-over-shell `environment` merging, `~` / `~/...` / `~\...` expansion on `directory`, NUL rejection, and protected `TERM`; project preset directories do not expand `~`). Project presets (`[profiles.<id>.project]`) forbid `shell` and `extra_args`. Quick Save continues writing standalone profiles and preserves `[shells]` tables and comments. Profiles inherit neither `[shell]` nor other profiles. Unsupported profile fields are errors.
 
 An invalid profile is unavailable at startup, with a diagnostic; it never becomes a partially recovered alternative recipe. Any invalid profile rejects the **whole** live candidate, including otherwise valid live fields. Accepted add/edit/remove replaces the complete future catalog. Existing children and their recorded launch facts are not rewritten.
 

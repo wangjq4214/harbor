@@ -12,10 +12,12 @@ use crate::{
     AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings, Diagnostic,
     DiagnosticLevel, FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy,
     Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba,
-    Settings, SettingsLoad, ShellSettings, TrustedProgramRule, WorkspaceSettings,
+    Settings, SettingsLoad, ShellDefinition, ShellId, ShellSettings, TrustedProgramRule,
+    WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
     resume::is_path_like_program,
+    shells,
 };
 
 /// Loads startup settings from the portable directory when marked, otherwise
@@ -142,7 +144,14 @@ pub fn candidate_from_source(path: &Path, source: &str) -> Result<SettingsLoad, 
 }
 
 pub(crate) fn strip_recovery_suffix(message: &str) -> &str {
-    for suffix in ["; using", "; profile unavailable", "; profiles unavailable"] {
+    for suffix in [
+        "; using",
+        "; profile unavailable",
+        "; profiles unavailable",
+        "; shell unavailable",
+        "; shells unavailable",
+        "; ignoring",
+    ] {
         if let Some(pos) = message.find(suffix) {
             return &message[..pos];
         }
@@ -235,6 +244,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
         root,
         &[
             "font",
+            "shells",
             "shell",
             "profiles",
             "colors",
@@ -252,8 +262,14 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
     let mut settings = Settings::default();
     parse_font(root.get("font"), &mut settings.font, &mut diagnostics);
     parse_history(root.get("history"), &mut settings.history, &mut diagnostics);
-    parse_shell(root.get("shell"), &mut settings.shell, &mut diagnostics);
-    settings.profiles = profiles::parse(root.get("profiles"), &mut diagnostics);
+    settings.shells = shells::parse(root.get("shells"), &mut diagnostics);
+    parse_shell(
+        root.get("shell"),
+        &settings.shells,
+        &mut settings.shell,
+        &mut diagnostics,
+    );
+    settings.profiles = profiles::parse(root.get("profiles"), &settings.shells, &mut diagnostics);
     parse_clipboard(
         root.get("clipboard"),
         &mut settings.clipboard,
@@ -584,6 +600,7 @@ fn parse_font(
 
 fn parse_shell(
     value: Option<&Value>,
+    shells: &BTreeMap<ShellId, ShellDefinition>,
     settings: &mut ShellSettings,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -594,14 +611,131 @@ fn parse_shell(
     };
     warn_unknown(
         table,
-        &["program", "args", "environment", "directory"],
+        &[
+            "shell",
+            "program",
+            "args",
+            "extra_args",
+            "environment",
+            "directory",
+        ],
         "shell",
         diagnostics,
     );
-    parse_shell_table(table, "shell", true, settings, diagnostics);
+
+    let launch_env = parse_environment_field(table, "shell", true, diagnostics);
+    parse_directory_field(table, "shell", true, &mut settings.directory, diagnostics);
+
+    let has_shell = table.contains_key("shell");
+    let has_program = table.contains_key("program");
+    let has_args = table.contains_key("args");
+    let has_extra_args = table.contains_key("extra_args");
+
+    if has_shell && has_program {
+        diagnostics.push(error(
+            "shell cannot specify both `shell` and `program`; using platform fallback",
+        ));
+        if has_args && has_extra_args {
+            diagnostics.push(error(
+                "shell cannot specify both `args` and `extra_args`; using no arguments",
+            ));
+        }
+        settings.program = None;
+        settings.args = Vec::new();
+        settings.environment = launch_env;
+        return;
+    }
+
+    if has_shell {
+        if has_args && has_extra_args {
+            diagnostics.push(error(
+                "shell cannot specify both `args` and `extra_args`; using no arguments",
+            ));
+        }
+        let shell_id = table
+            .get("shell")
+            .and_then(Value::as_str)
+            .and_then(ShellId::new);
+        let Some(shell_id) = shell_id else {
+            diagnostics.push(error(
+                "shell.shell must be a valid shell identity (ASCII letters, digits, '-' or '_'); using platform fallback",
+            ));
+            settings.program = None;
+            settings.args = Vec::new();
+            settings.environment = launch_env;
+            return;
+        };
+        let Some(shell_def) = shells.get(shell_id.as_str()) else {
+            diagnostics.push(error(format!(
+                "shell.shell references unknown or unavailable shell '{}'; using platform fallback",
+                shell_id.as_str()
+            )));
+            settings.program = None;
+            settings.args = Vec::new();
+            settings.environment = launch_env;
+            return;
+        };
+        settings.program = Some(shell_def.program.clone());
+        settings.environment = merge_environment(&shell_def.environment, &launch_env);
+        if has_args && has_extra_args {
+            settings.args = Vec::new();
+        } else if let Some(value) = table.get("args") {
+            match parse_string_array_no_nul(value) {
+                Some(args) => settings.args = args,
+                None => {
+                    diagnostics.push(shell_diagnostic(
+                        "shell",
+                        "args",
+                        "must be an array of strings without NUL",
+                        Some("using no arguments"),
+                    ));
+                    settings.args = Vec::new();
+                }
+            }
+        } else if let Some(value) = table.get("extra_args") {
+            match parse_string_array_no_nul(value) {
+                Some(extra) => {
+                    let mut args = shell_def.args.clone();
+                    args.extend(extra);
+                    settings.args = args;
+                }
+                None => {
+                    diagnostics.push(shell_diagnostic(
+                        "shell",
+                        "extra_args",
+                        "must be an array of strings without NUL",
+                        Some("using no arguments"),
+                    ));
+                    settings.args = Vec::new();
+                }
+            }
+        } else {
+            settings.args = shell_def.args.clone();
+        }
+        return;
+    }
+
+    parse_program_field(table, "shell", true, &mut settings.program, diagnostics);
+    if let Some(value) = table.get("args") {
+        match parse_string_array_no_nul(value) {
+            Some(args) => settings.args = args,
+            None => diagnostics.push(shell_diagnostic(
+                "shell",
+                "args",
+                "must be an array of strings without NUL",
+                Some("using no arguments"),
+            )),
+        }
+    }
+    settings.environment = launch_env;
+    if has_extra_args {
+        diagnostics.push(error(
+            "shell.extra_args requires `shell.shell`; ignoring extra_args",
+        ));
+    }
 }
 
-fn shell_diagnostic(
+pub(crate) fn shell_diagnostic(
     section: &str,
     field: &str,
     reason: &str,
@@ -613,16 +747,65 @@ fn shell_diagnostic(
     }
 }
 
-pub(crate) fn parse_shell_table(
+pub(crate) fn parse_string_array_no_nul(value: &Value) -> Option<Vec<String>> {
+    value.as_array().and_then(|args| {
+        args.iter()
+            .map(|arg| arg.as_str().filter(|arg| !arg.contains('\0')))
+            .map(|arg| arg.map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+    })
+}
+
+pub(crate) fn parse_environment_table(
+    value: &Value,
+) -> Result<BTreeMap<String, String>, &'static str> {
+    let table = value.as_table().ok_or("must be a string-to-string table")?;
+    let mut environment = BTreeMap::<String, String>::new();
+    for (name, value) in table {
+        let value = value.as_str().ok_or("values must be literal strings")?;
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err("names must be non-empty and contain neither '=' nor NUL");
+        }
+        if value.contains('\0') {
+            return Err("values must not contain NUL");
+        }
+        if environment
+            .keys()
+            .any(|key| environment_names_equal(key, name))
+        {
+            return Err("contains conflicting case-insensitive names");
+        }
+        if environment_names_equal(name, "TERM") && value != "xterm-256color" {
+            return Err("TERM must remain xterm-256color");
+        }
+        environment.insert(name.clone(), value.to_owned());
+    }
+    Ok(environment)
+}
+
+pub(crate) fn merge_environment(
+    base: &BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut merged = base.clone();
+    for (key, value) in overrides {
+        #[cfg(windows)]
+        merged.retain(|existing, _| !environment_names_equal(existing, key));
+        merged.insert(key.clone(), value.clone());
+    }
+    merged
+}
+
+pub(crate) fn parse_program_field(
     table: &Table,
     section: &str,
     include_fallback: bool,
-    settings: &mut ShellSettings,
+    target: &mut Option<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if let Some(value) = table.get("program") {
         match non_empty_string(value).filter(|program| !program.contains('\0')) {
-            Some(program) => settings.program = Some(program.to_owned()),
+            Some(program) => *target = Some(program.to_owned()),
             None => diagnostics.push(shell_diagnostic(
                 section,
                 "program",
@@ -631,62 +814,43 @@ pub(crate) fn parse_shell_table(
             )),
         }
     }
-    if let Some(value) = table.get("args") {
-        match value.as_array().and_then(|args| {
-            args.iter()
-                .map(|arg| arg.as_str().filter(|arg| !arg.contains('\0')))
-                .map(|arg| arg.map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        }) {
-            Some(args) => settings.args = args,
-            None => diagnostics.push(shell_diagnostic(
-                section,
-                "args",
-                "must be an array of strings without NUL",
-                include_fallback.then_some("using no arguments"),
-            )),
-        }
-    }
-    if let Some(value) = table.get("environment") {
-        let parsed = (|| -> Result<BTreeMap<String, String>, &'static str> {
-            let table = value.as_table().ok_or("must be a string-to-string table")?;
-            let mut environment = BTreeMap::<String, String>::new();
-            for (name, value) in table {
-                let value = value.as_str().ok_or("values must be literal strings")?;
-                if name.is_empty() || name.contains(['=', '\0']) {
-                    return Err("names must be non-empty and contain neither '=' nor NUL");
-                }
-                if value.contains('\0') {
-                    return Err("values must not contain NUL");
-                }
-                if environment
-                    .keys()
-                    .any(|key| environment_names_equal(key, name))
-                {
-                    return Err("contains conflicting case-insensitive names");
-                }
-                if environment_names_equal(name, "TERM") && value != "xterm-256color" {
-                    return Err("TERM must remain xterm-256color");
-                }
-                environment.insert(name.clone(), value.to_owned());
-            }
-            Ok(environment)
-        })();
-        match parsed {
-            Ok(environment) => settings.environment = environment,
-            Err(reason) => diagnostics.push(error(if include_fallback {
+}
+
+pub(crate) fn parse_environment_field(
+    table: &Table,
+    section: &str,
+    include_fallback: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> BTreeMap<String, String> {
+    let Some(value) = table.get("environment") else {
+        return BTreeMap::new();
+    };
+    match parse_environment_table(value) {
+        Ok(environment) => environment,
+        Err(reason) => {
+            diagnostics.push(error(if include_fallback {
                 format!("{section}.environment: {reason}; using inherited environment")
             } else {
                 format!("{section}.environment: {reason}")
-            })),
+            }));
+            BTreeMap::new()
         }
     }
+}
+
+pub(crate) fn parse_directory_field(
+    table: &Table,
+    section: &str,
+    include_fallback: bool,
+    target: &mut Option<PathBuf>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if let Some(value) = table.get("directory") {
         match value
             .as_str()
             .filter(|path| !path.is_empty() && !path.contains('\0'))
         {
-            Some(directory) => settings.directory = Some(PathBuf::from(directory)),
+            Some(directory) => *target = Some(PathBuf::from(directory)),
             None => diagnostics.push(shell_diagnostic(
                 section,
                 "directory",
@@ -982,7 +1146,7 @@ fn parse_color(value: &Value) -> Result<Rgba, &'static str> {
     value.as_str().ok_or("must be a string")?.parse::<Rgba>()
 }
 
-fn non_empty_string(value: &Value) -> Option<&str> {
+pub(crate) fn non_empty_string(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(str::trim)

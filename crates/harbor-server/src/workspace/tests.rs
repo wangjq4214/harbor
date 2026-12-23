@@ -3057,3 +3057,152 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
     // Cleanly retire spawned PTY sessions.
     ws.retire_all();
 }
+
+#[test]
+fn server_resolves_reusable_shell_commands_env_dirs_and_policies() {
+    let dir = tempfile::tempdir().unwrap();
+    let default_dir = dir.path().join("default_dir");
+    let profile_dir = dir.path().join("profile_dir");
+    let group_dir = dir.path().join("group_dir");
+    let saved_dir = dir.path().join("saved_dir");
+    for p in [&default_dir, &profile_dir, &group_dir, &saved_dir] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let config_path = dir.path().join("config.toml");
+    let toml = format!(
+        r#"
+[shells.pwsh_base]
+program = "pwsh.exe"
+args = ["-NoLogo"]
+[shells.pwsh_base.environment]
+BASE = "from-shell"
+OVERRIDE = "shell"
+
+[shell]
+shell = "pwsh_base"
+extra_args = ["-NoProfile"]
+directory = {default_dir:?}
+[shell.environment]
+OVERRIDE = "default-shell"
+
+[profiles.inherit]
+name = "Inherit"
+shell = "pwsh_base"
+
+[profiles.append]
+name = "Append"
+shell = "pwsh_base"
+extra_args = ["-NoProfile"]
+directory = {profile_dir:?}
+[profiles.append.environment]
+OVERRIDE = "profile"
+EXTRA = "1"
+
+[profiles.replace]
+name = "Replace"
+shell = "pwsh_base"
+args = ["-Command", "echo hi"]
+
+[profiles.clear]
+name = "Clear"
+shell = "pwsh_base"
+args = []
+"#,
+        default_dir = default_dir,
+        profile_dir = profile_dir,
+    );
+    std::fs::write(&config_path, toml).unwrap();
+
+    let loaded = harbor_config::load_candidate_from_path(&config_path).unwrap();
+    assert!(loaded.diagnostics.is_empty(), "{loaded:?}");
+    let mut ws = ServerWorkspace::new(Some(config_path), loaded);
+    ws.groups.push(ServerTabGroup {
+        id: GroupIdDto(1),
+        name: "Work".to_owned(),
+        default_directory: Some(group_dir.to_string_lossy().into_owned()),
+        collapsed: false,
+        persistent: false,
+    });
+
+    // 1. Default [shell] resolves with LegacyFallback.
+    let default_cmd = ws.default_shell_command();
+    assert_eq!(
+        default_cmd.executable_policy,
+        harbor_pty::ExecutablePolicy::LegacyFallback
+    );
+    assert_eq!(default_cmd.program.as_deref(), Some("pwsh.exe"));
+    assert_eq!(default_cmd.args, ["-NoLogo", "-NoProfile"]);
+    assert_eq!(
+        default_cmd.directory.as_deref(),
+        Some(default_dir.as_path())
+    );
+    assert_eq!(default_cmd.environment["BASE"], "from-shell");
+    assert_eq!(default_cmd.environment["OVERRIDE"], "default-shell");
+
+    // 2. Named profiles resolve with Strict policy, args semantics, env merging, and dir precedence.
+    let (inherit_cmd, _) = ws
+        .resolve_profile_launch("inherit", None, Some(GroupIdDto(1)), None)
+        .unwrap();
+    assert_eq!(
+        inherit_cmd.executable_policy,
+        harbor_pty::ExecutablePolicy::Strict
+    );
+    assert_eq!(inherit_cmd.program.as_deref(), Some("pwsh.exe"));
+    assert_eq!(inherit_cmd.args, ["-NoLogo"]);
+    assert_eq!(inherit_cmd.directory.as_deref(), Some(group_dir.as_path()));
+    assert_eq!(inherit_cmd.environment["BASE"], "from-shell");
+    assert_eq!(inherit_cmd.environment["OVERRIDE"], "shell");
+
+    let (append_cmd, _) = ws
+        .resolve_profile_launch("append", None, Some(GroupIdDto(1)), None)
+        .unwrap();
+    assert_eq!(
+        append_cmd.executable_policy,
+        harbor_pty::ExecutablePolicy::Strict
+    );
+    assert_eq!(append_cmd.args, ["-NoLogo", "-NoProfile"]);
+    assert_eq!(append_cmd.directory.as_deref(), Some(profile_dir.as_path()));
+    assert_eq!(append_cmd.environment["BASE"], "from-shell");
+    assert_eq!(append_cmd.environment["OVERRIDE"], "profile");
+    assert_eq!(append_cmd.environment["EXTRA"], "1");
+
+    let (replace_cmd, _) = ws
+        .resolve_profile_launch("replace", None, None, None)
+        .unwrap();
+    assert_eq!(replace_cmd.args, ["-Command", "echo hi"]);
+
+    let (clear_cmd, _) = ws
+        .resolve_profile_launch("clear", None, None, None)
+        .unwrap();
+    assert!(clear_cmd.args.is_empty());
+
+    // 3. Cold-start restore resolves shell-backed profile with Strict policy and saved cwd.
+    let (restored_cmd, restored_pid) =
+        ws.resolve_restored_pane_command(Some("append"), saved_dir.to_str(), group_dir.to_str());
+    assert_eq!(restored_pid.as_ref().map(|p| p.as_str()), Some("append"));
+    assert_eq!(
+        restored_cmd.executable_policy,
+        harbor_pty::ExecutablePolicy::Strict
+    );
+    assert_eq!(restored_cmd.program.as_deref(), Some("pwsh.exe"));
+    assert_eq!(restored_cmd.args, ["-NoLogo", "-NoProfile"]);
+    assert_eq!(restored_cmd.environment["BASE"], "from-shell");
+    assert_eq!(restored_cmd.environment["OVERRIDE"], "profile");
+    assert_eq!(
+        restored_cmd.directory.as_deref(),
+        Some(
+            harbor_pty::inspect_local_directory(saved_dir.clone())
+                .unwrap()
+                .path()
+        )
+    );
+
+    // 4. ConfigUpdateDto.profiles exposes resolved profiles only (not [shells.<id>] directly).
+    let dto = ws.config_dto();
+    assert_eq!(dto.profiles.len(), 4);
+    assert!(!dto.profiles.contains_key("pwsh_base"));
+    assert_eq!(
+        dto.profiles["append"].launch.args,
+        ["-NoLogo", "-NoProfile"]
+    );
+}
