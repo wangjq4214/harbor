@@ -99,6 +99,7 @@ pub struct WorkspaceUiState {
     pub(crate) profiles_revision: u64,
     pub appearance_config: harbor_config::AppearanceSettings,
     pub appearance_override: AppearanceSessionOverride,
+    pub terminal_palette: harbor_config::Palette,
     pub system_appearance: SystemAppearanceSignals,
     pub window_active: bool,
     pub notices: ConfigurationNotices,
@@ -114,6 +115,7 @@ impl Default for WorkspaceUiState {
             profiles_revision: 0,
             appearance_config: harbor_config::AppearanceSettings::default(),
             appearance_override: AppearanceSessionOverride::default(),
+            terminal_palette: harbor_config::Palette::default(),
             system_appearance: SystemAppearanceSignals::default(),
             window_active: true,
             notices: ConfigurationNotices::default(),
@@ -530,6 +532,20 @@ impl WorkspaceUiController {
 
     pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
         self.store.state().read().appearance_config
+    }
+
+    pub fn publish_terminal_palette(&self, palette: harbor_config::Palette) {
+        self.update_state_if(
+            |state| state.terminal_palette != palette,
+            |state| {
+                state.terminal_palette = palette;
+                true
+            },
+        );
+    }
+
+    pub fn terminal_palette(&self) -> harbor_config::Palette {
+        self.store.state().read().terminal_palette
     }
 
     pub fn appearance_override(&self) -> AppearanceSessionOverride {

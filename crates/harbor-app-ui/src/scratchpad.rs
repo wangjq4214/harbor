@@ -12,13 +12,14 @@ use harbor_app::{
     },
     tab_view::TabFocusPolicy,
     terminal_view::terminal_widget,
-    workspace::{ResolvedAppearance, WorkspaceUiController},
+    workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, BoxDecoration, Column, ComponentExt as _, CrossAxisAlignment, CursorShape,
-    Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions, Icon, IconButton, Insets,
-    InteractiveRegion, LayoutObserver, LucideIcon, ModalBarrier, MouseRegion, PointerListener,
-    Portal, PositionAlignment, Row, Separator, SizedBox, Stack, Tooltip, TransitionSpec,
+    Align, Alignment2D, Border, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
+    CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions,
+    Icon, IconButton, Insets, InteractiveRegion, LayoutObserver, LucideIcon, ModalBarrier,
+    MouseRegion, PointerListener, Portal, PositionAlignment, Row, Separator, SizedBox, Stack,
+    Tooltip, TransitionSpec,
     decoration::BorderRadius,
     input::event::PointerPhase,
     input::event_ctx::EventHandled,
@@ -38,6 +39,10 @@ const PILL_HEIGHT_DP: f32 = 28.0;
 const PILL_MARGIN_DP: f32 = 8.0;
 const EDGE_HANDLE_THICKNESS_DP: f32 = 5.0;
 const CORNER_HANDLE_SIZE_DP: f32 = 10.0;
+const SCRATCHPAD_INNER_RADIUS_DP: f32 = 6.0;
+
+type DragAnchor = Rc<Cell<Option<(Point, ScratchpadRect)>>>;
+type ResizeAnchor = Rc<Cell<Option<(ScratchpadResizeEdge, Point, ScratchpadRect)>>>;
 
 pub(crate) fn scratchpad_portal(
     cx: &mut BuildCx,
@@ -83,6 +88,26 @@ pub(crate) fn scratchpad_portal(
 
     let is_dragging = cx.use_state(|| Signal::new(false)).read().clone();
     cx.track(&is_dragging);
+    let drag_anchor: DragAnchor = cx
+        .use_state(|| Rc::new(Cell::new(None::<(Point, ScratchpadRect)>)))
+        .read()
+        .clone();
+    let resize_anchor: ResizeAnchor = cx
+        .use_state(|| {
+            Rc::new(Cell::new(
+                None::<(ScratchpadResizeEdge, Point, ScratchpadRect)>,
+            ))
+        })
+        .read()
+        .clone();
+
+    if sp_state.visibility != ScratchpadVisibility::Expanded || sp_state.session.is_none() {
+        if *is_dragging.read() {
+            is_dragging.set(false);
+        }
+        drag_anchor.set(None);
+        resize_anchor.set(None);
+    }
 
     let Some(session) = sp_state.session else {
         return harbor_widget::view! {
@@ -113,6 +138,8 @@ pub(crate) fn scratchpad_portal(
             sp_state.bridge,
             portal_viewport,
             is_dragging,
+            drag_anchor,
+            resize_anchor,
             bindings,
             appearance,
         ),
@@ -245,6 +272,8 @@ fn expanded_floating_window(
     bridge: Option<harbor_app::terminal_view::TerminalWidgetBridge>,
     portal_viewport: Signal<Size>,
     is_dragging: Signal<bool>,
+    drag_anchor: DragAnchor,
+    resize_anchor: ResizeAnchor,
     bindings: &ResolvedKeybindings,
     appearance: ResolvedAppearance,
 ) -> View {
@@ -253,6 +282,7 @@ fn expanded_floating_window(
     let rect = sp.effective_rect(viewport.width, viewport.height);
     let tokens = ProductTokens::resolve(appearance);
     let glass = GlassAppearance::for_appearance(appearance, false);
+    let terminal_palette = controller.terminal_palette();
     let dispatcher = controller.dispatcher();
 
     let mut action_style = popup_icon_button_style(cx, appearance);
@@ -277,11 +307,10 @@ fn expanded_floating_window(
     let drag_start_flag = is_dragging.clone();
     let drag_end_flag = is_dragging.clone();
     let drag_cancel_flag = is_dragging.clone();
-    let drag_last_pos = Rc::new(Cell::new(None::<Point>));
-    let drag_pos_start = Rc::clone(&drag_last_pos);
-    let drag_pos_move = Rc::clone(&drag_last_pos);
-    let drag_pos_end = Rc::clone(&drag_last_pos);
-    let drag_pos_cancel = Rc::clone(&drag_last_pos);
+    let drag_anchor_start = Rc::clone(&drag_anchor);
+    let drag_anchor_move = Rc::clone(&drag_anchor);
+    let drag_anchor_end = Rc::clone(&drag_anchor);
+    let drag_anchor_cancel = Rc::clone(&drag_anchor);
     let drag_vp_start = portal_viewport.clone();
     let drag_vp_move = portal_viewport.clone();
 
@@ -302,43 +331,65 @@ fn expanded_floating_window(
                 .capture_on_unhandled_press(true)
                 .on_start(move |origin, pos| {
                     drag_start_flag.set(true);
-                    drag_pos_start.set(Some(pos));
                     let vp = *drag_vp_start.read();
-                    drag_sp_start.drag_by(pos.x - origin.x, pos.y - origin.y, vp.width, vp.height);
+                    let base = drag_sp_start.effective_rect(vp.width, vp.height);
+                    drag_anchor_start.set(Some((origin, base)));
+                    drag_sp_start.set_rect(
+                        base.translated(pos.x - origin.x, pos.y - origin.y, vp.width, vp.height),
+                        vp.width,
+                        vp.height,
+                    );
                 })
                 .on_move(move |pos| {
-                    if let Some(prev) = drag_pos_move.replace(Some(pos)) {
+                    if let Some((origin, base)) = drag_anchor_move.get() {
                         let vp = *drag_vp_move.read();
-                        drag_sp_move.drag_by(pos.x - prev.x, pos.y - prev.y, vp.width, vp.height);
+                        drag_sp_move.set_rect(
+                            base.translated(
+                                pos.x - origin.x,
+                                pos.y - origin.y,
+                                vp.width,
+                                vp.height,
+                            ),
+                            vp.width,
+                            vp.height,
+                        );
                     }
                 })
                 .on_end(move |_| {
                     drag_end_flag.set(false);
-                    drag_pos_end.set(None);
+                    drag_anchor_end.set(None);
                 })
                 .on_cancel(move || {
                     drag_cancel_flag.set(false);
-                    drag_pos_cancel.set(None);
+                    drag_anchor_cancel.set(None);
                 })
                 .keyed("scratchpad-drag-bar") => {
-                Row::with_options(FlexOptions {
-                    gap: 6.0,
-                    cross_axis_alignment: CrossAxisAlignment::Center,
-                    ..Default::default()
-                }) => {
-                    Icon::new(LucideIcon::Terminal)
-                        .size(14.0)
-                        .expect("valid scratchpad header icon size")
-                        .foreground(tokens.accent)
-                        .expect("valid scratchpad header icon color");
-                    Expanded::new() => {
-                        TextLabel::new(title_owned)
-                            .ellipsis()
-                            .scale(0.9)
-                            .expect("valid scratchpad title scale")
-                            .foreground(tokens.foreground)
-                            .expect("valid scratchpad title color")
-                            .keyed("scratchpad-header-title");
+                Padding::new(Insets {
+                    top: 6.0,
+                    right: 6.0,
+                    bottom: 4.0,
+                    left: 10.0,
+                })
+                .expect("valid scratchpad drag bar padding") => {
+                    Row::with_options(FlexOptions {
+                        gap: 6.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(LucideIcon::Terminal)
+                            .size(14.0)
+                            .expect("valid scratchpad header icon size")
+                            .foreground(tokens.accent)
+                            .expect("valid scratchpad header icon color");
+                        Expanded::new() => {
+                            TextLabel::new(title_owned)
+                                .ellipsis()
+                                .scale(0.9)
+                                .expect("valid scratchpad title scale")
+                                .foreground(tokens.foreground)
+                                .expect("valid scratchpad title color")
+                                .keyed("scratchpad-header-title");
+                        }
                     }
                 }
             }
@@ -346,21 +397,21 @@ fn expanded_floating_window(
     };
 
     let header = harbor_widget::view! {
-        Padding::new(Insets {
-            top: 6.0,
-            right: 10.0,
-            bottom: 4.0,
-            left: 10.0,
-        })
-        .expect("valid scratchpad header padding") => {
-            Row::with_options(FlexOptions {
-                gap: 6.0,
-                cross_axis_alignment: CrossAxisAlignment::Center,
-                ..Default::default()
-            }) => {
-                Expanded::new() => {
-                    drag_bar;
-                }
+        Row::with_options(FlexOptions {
+            gap: 0.0,
+            cross_axis_alignment: CrossAxisAlignment::Center,
+            ..Default::default()
+        }) => {
+            Expanded::new() => {
+                drag_bar;
+            }
+            Padding::new(Insets {
+                top: 6.0,
+                right: 10.0,
+                bottom: 4.0,
+                left: 0.0,
+            })
+            .expect("valid scratchpad header actions padding") => {
                 Row::with_options(FlexOptions {
                     gap: 2.0,
                     cross_axis_alignment: CrossAxisAlignment::Center,
@@ -420,6 +471,22 @@ fn expanded_floating_window(
     };
 
     let terminal_focus = controller.scratchpad_focus();
+    let [bg_r, bg_g, bg_b, _] = terminal_palette.background.components();
+    let terminal_bg = Color::from_srgb(bg_r, bg_g, bg_b, 1.0);
+    let mut terminal_card_decoration = BoxDecoration::new()
+        .try_color(terminal_bg)
+        .expect("valid scratchpad terminal backing color")
+        .border_radius(
+            BorderRadius::all(SCRATCHPAD_INNER_RADIUS_DP)
+                .expect("valid scratchpad inner corner radius"),
+        );
+    if appearance.preset == ResolvedAppearancePreset::HighContrast {
+        terminal_card_decoration = terminal_card_decoration.border(
+            Border::all(tokens.border_subtle, 1.0)
+                .expect("valid high-contrast scratchpad terminal border"),
+        );
+    }
+
     let terminal_body = match bridge {
         Some(bridge) => {
             let observer = sp.terminal_observer(bridge.draw_id()).keyed(format!(
@@ -434,10 +501,14 @@ fn expanded_floating_window(
                     left: 6.0,
                 })
                 .expect("valid scratchpad terminal padding") => {
-                    observer => {
-                        terminal_widget(bridge)
-                            .focus_handle(terminal_focus)
-                            .keyed("scratchpad-terminal-surface");
+                    DecoratedBox::new(terminal_card_decoration)
+                        .clip_behavior(ClipBehavior::AntiAlias)
+                        .keyed("scratchpad-terminal-card") => {
+                        observer => {
+                            terminal_widget(bridge)
+                                .focus_handle(terminal_focus)
+                                .keyed("scratchpad-terminal-surface");
+                        }
                     }
                 }
             }
@@ -476,7 +547,7 @@ fn expanded_floating_window(
         }
     };
 
-    let handles = resize_handles(sp, portal_viewport.clone(), rect);
+    let handles = resize_handles(sp, portal_viewport.clone(), rect, resize_anchor);
 
     let floating_window = harbor_widget::view! {
         Align::new(Alignment2D::new(
@@ -541,6 +612,7 @@ fn resize_handles(
     sp: &ScratchpadController,
     portal_viewport: Signal<Size>,
     rect: ScratchpadRect,
+    resize_anchor: ResizeAnchor,
 ) -> Vec<View> {
     let e = EDGE_HANDLE_THICKNESS_DP;
     let c = CORNER_HANDLE_SIZE_DP;
@@ -629,11 +701,10 @@ fn resize_handles(
             let sp_move = sp.clone();
             let vp_start = portal_viewport.clone();
             let vp_move = portal_viewport.clone();
-            let last_pos = Rc::new(Cell::new(None::<Point>));
-            let pos_start = Rc::clone(&last_pos);
-            let pos_move = Rc::clone(&last_pos);
-            let pos_end = Rc::clone(&last_pos);
-            let pos_cancel = Rc::clone(&last_pos);
+            let anchor_start = Rc::clone(&resize_anchor);
+            let anchor_move = Rc::clone(&resize_anchor);
+            let anchor_end = Rc::clone(&resize_anchor);
+            let anchor_cancel = Rc::clone(&resize_anchor);
 
             harbor_widget::view! {
                 Align::new(Alignment2D::new(
@@ -658,33 +729,44 @@ fn resize_handles(
                                 .expect("valid resize drag threshold")
                                 .capture_on_unhandled_press(true)
                                 .on_start(move |origin, pos| {
-                                    pos_start.set(Some(pos));
                                     let vp = *vp_start.read();
-                                    sp_start.resize_by(
-                                        edge,
-                                        pos.x - origin.x,
-                                        pos.y - origin.y,
+                                    let base = sp_start.effective_rect(vp.width, vp.height);
+                                    anchor_start.set(Some((edge, origin, base)));
+                                    sp_start.set_rect(
+                                        base.resized(
+                                            edge,
+                                            pos.x - origin.x,
+                                            pos.y - origin.y,
+                                            vp.width,
+                                            vp.height,
+                                        ),
                                         vp.width,
                                         vp.height,
                                     );
                                 })
                                 .on_move(move |pos| {
-                                    if let Some(prev) = pos_move.replace(Some(pos)) {
+                                    if let Some((active_edge, origin, base)) = anchor_move.get()
+                                        && active_edge == edge
+                                    {
                                         let vp = *vp_move.read();
-                                        sp_move.resize_by(
-                                            edge,
-                                            pos.x - prev.x,
-                                            pos.y - prev.y,
+                                        sp_move.set_rect(
+                                            base.resized(
+                                                edge,
+                                                pos.x - origin.x,
+                                                pos.y - origin.y,
+                                                vp.width,
+                                                vp.height,
+                                            ),
                                             vp.width,
                                             vp.height,
                                         );
                                     }
                                 })
                                 .on_end(move |_| {
-                                    pos_end.set(None);
+                                    anchor_end.set(None);
                                 })
                                 .on_cancel(move || {
-                                    pos_cancel.set(None);
+                                    anchor_cancel.set(None);
                                 })
                                 .keyed(format!("scratchpad-resize-drag-{tag}")) => {
                                 SizedBox::new(Size::new(width, height))

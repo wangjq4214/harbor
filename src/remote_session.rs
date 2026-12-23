@@ -402,6 +402,7 @@ impl RemoteSessionCoordinator {
         self.workspace_ui.publish_profiles(config.profiles.clone());
         self.workspace_ui
             .publish_appearance_config(config.appearance);
+        self.workspace_ui.publish_terminal_palette(config.palette);
         self.config_diagnostics = map_config_diagnostics(&config.diagnostics);
         if notify && !config.diagnostics.is_empty() {
             let text = config

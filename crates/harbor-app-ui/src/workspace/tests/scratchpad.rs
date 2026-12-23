@@ -443,6 +443,188 @@ fn minimized_bottom_right_pill_coexists_with_hidden_rail_fades_on_idle_and_resto
     );
 }
 
+#[test]
+fn multi_frame_rebuild_drag_and_resize_preserve_cumulative_delta() {
+    let (ui, mut runtime, _ws_bytes, _sp_bytes) = scratchpad_fixture(1000, 640);
+    let initial = ScratchpadRect {
+        x: 200.0,
+        y: 120.0,
+        width: 500.0,
+        height: 300.0,
+    };
+    ui.scratchpad().set_rect(initial, 1000.0, 640.0);
+    runtime.update(Instant::now());
+
+    // Drag from the expanded top header padding area (below the 5dp north resize strip and
+    // right of the 10dp north-west corner handle) across multiple Move frames with
+    // runtime.update() on every frame, simulating touchpad input.
+    let drag_rect = fiber_rect(&runtime, "scratchpad-drag-bar").expect("drag bar rect");
+    let drag_start = Point::new(drag_rect.min.x + 12.0, drag_rect.min.y + 5.5);
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        drag_start,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    for (dx, dy) in [(12.0, 8.0), (24.0, 16.0), (36.0, 24.0), (48.0, 32.0)] {
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(drag_start.x + dx, drag_start.y + dy),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.update(Instant::now());
+    }
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        Point::new(drag_start.x + 48.0, drag_start.y + 32.0),
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.update(Instant::now());
+
+    let moved = ui.scratchpad().effective_rect(1000.0, 640.0);
+    assert!(
+        (moved.x - (initial.x + 48.0)).abs() < 0.5 && (moved.y - (initial.y + 32.0)).abs() < 0.5,
+        "multi-frame rebuild drag lost delta: expected ({}, {}), got ({}, {})",
+        initial.x + 48.0,
+        initial.y + 32.0,
+        moved.x,
+        moved.y
+    );
+
+    // Resize SouthEast across multiple Move frames with runtime.update() after every move.
+    let se_rect = fiber_rect(&runtime, "scratchpad-resize-region-se").expect("se resize rect");
+    let se_start = Point::new(
+        (se_rect.min.x + se_rect.max.x) * 0.5,
+        (se_rect.min.y + se_rect.max.y) * 0.5,
+    );
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        se_start,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    for (dx, dy) in [(20.0, 10.0), (40.0, 20.0), (60.0, 30.0)] {
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(se_start.x + dx, se_start.y + dy),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.update(Instant::now());
+    }
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        Point::new(se_start.x + 60.0, se_start.y + 30.0),
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.update(Instant::now());
+
+    let resized = ui.scratchpad().effective_rect(1000.0, 640.0);
+    assert!(
+        (resized.width - (initial.width + 60.0)).abs() < 0.5
+            && (resized.height - (initial.height + 30.0)).abs() < 0.5,
+        "multi-frame rebuild resize lost delta: expected ({}, {}), got ({}, {})",
+        initial.width + 60.0,
+        initial.height + 30.0,
+        resized.width,
+        resized.height
+    );
+}
+
+#[test]
+fn inner_terminal_card_clips_concentric_rounded_corners_and_inherits_terminal_palette() {
+    use harbor_config::{Palette, Rgba};
+    use harbor_widget::{ClipBehavior, Paint, scene::primitive::Color};
+
+    let (ui, mut runtime, _ws_bytes, _sp_bytes) = scratchpad_fixture(1000, 640);
+    let card_rect = fiber_rect(&runtime, "scratchpad-terminal-card").expect("terminal card rect");
+    let init_delta = runtime.pending_delta().expect("initial scene delta");
+
+    // Verify concentric 6dp AntiAlias rounded clip around the scratchpad External surface.
+    let external = init_delta
+        .added
+        .iter()
+        .find(|item| matches!(item.primitive, Primitive::External { draw, .. } if draw == 99))
+        .expect("scratchpad External primitive");
+    let innermost_clip = external.clips.last().expect("terminal card clip");
+    assert_eq!(innermost_clip.behavior(), ClipBehavior::AntiAlias);
+    assert_eq!(innermost_clip.radii().as_array(), [6.0, 6.0, 6.0, 6.0]);
+    assert_eq!(innermost_clip.rect(), card_rect);
+
+    // Switch to Light appearance and publish a custom translucent terminal palette;
+    // the inner card must emit an opaque backing Quad matching the terminal RGB (not washed-out glass).
+    let palette_a = Palette {
+        background: Rgba::from_rgba8(0x12, 0x34, 0x56, 0xD9),
+        ..Palette::default()
+    };
+    ui.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Light,
+        reduced_transparency: AccessibilityOverride::Disabled,
+        reduced_motion: AccessibilityOverride::Disabled,
+    });
+    ui.publish_terminal_palette(palette_a);
+    runtime.update(Instant::now());
+
+    let expected_a = Color::from_srgb_u8(0x12, 0x34, 0x56, 0xFF);
+    let light_delta = runtime.pending_delta().expect("light palette scene delta");
+    assert!(
+        light_delta
+            .added
+            .iter()
+            .chain(&light_delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: Paint::Solid(color),
+                    corner_radii,
+                } if rect == card_rect
+                    && corner_radii == [6.0, 6.0, 6.0, 6.0]
+                    && (color.r - expected_a.r).abs() < 1e-5
+                    && (color.g - expected_a.g).abs() < 1e-5
+                    && (color.b - expected_a.b).abs() < 1e-5
+                    && (color.a - 1.0).abs() < 1e-5
+            )),
+        "expected opaque 6dp rounded backing Quad matching terminal palette_a under Light glass"
+    );
+
+    // Hot-reloading terminal palette updates the inner card backing immediately.
+    let palette_b = Palette {
+        background: Rgba::from_rgba8(0xAB, 0xCD, 0xEF, 0x80),
+        ..Palette::default()
+    };
+    ui.publish_terminal_palette(palette_b);
+    runtime.update(Instant::now());
+
+    let expected_b = Color::from_srgb_u8(0xAB, 0xCD, 0xEF, 0xFF);
+    let reload_delta = runtime
+        .pending_delta()
+        .expect("reloaded palette scene delta");
+    assert!(
+        reload_delta
+            .added
+            .iter()
+            .chain(&reload_delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: Paint::Solid(color),
+                    corner_radii,
+                } if rect == card_rect
+                    && corner_radii == [6.0, 6.0, 6.0, 6.0]
+                    && (color.r - expected_b.r).abs() < 1e-5
+                    && (color.g - expected_b.g).abs() < 1e-5
+                    && (color.b - expected_b.b).abs() < 1e-5
+                    && (color.a - 1.0).abs() < 1e-5
+            )),
+        "expected hot-reloaded terminal palette_b backing Quad"
+    );
+}
+
 mod gpu {
     use super::*;
     use harbor_widget::renderer::FrameTarget;

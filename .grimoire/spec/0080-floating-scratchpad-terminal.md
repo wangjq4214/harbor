@@ -13,9 +13,11 @@
    - Launch the scratchpad using the default `[shell]` configuration; initial working directory inherits the active pane's validated local CWD, falling back to `[shell].working_directory` and then `~`.
    - Exclude the scratchpad from opt-in cold-start `Workspace Session Persistence` (`workspace-state.json` under `[workspace].restore_session`); users promote the scratchpad to a regular tab when they want persistent workspace layout tracking.
 2. **Floating geometry, drag, and resize:**
-   - When opened for the first time in a session, present the scratchpad as a centered / lower-center floating window styled with `Native Glass Material` (`GlassAppearance`).
-   - Support dragging via a compact top bar/handle and resizing via edges and corners, clamped to the main window bounds.
+   - When opened for the first time in a session, present the scratchpad as a centered / lower-center floating window styled with `Native Glass Material` (`GlassAppearance`, `12dp` outer radius).
+   - Support dragging via a compact top bar/handle (covering the full header bar area outside the action buttons) and resizing via 8-way edges and corners, clamped to the main window bounds.
+   - Persist drag and resize anchor state (`origin` + `start_rect`) across UI rebuilds so continuous multi-frame pointer and touchpad drags update smoothly (`start_rect + (pos - origin)`) without dropped deltas or drift.
    - Remember the user's last size and position for the duration of the session across minimize/restore cycles, re-clamping if the main window shrinks.
+   - Wrap the inset terminal surface inside a concentric rounded `DecoratedBox` (`6dp` radius with `ClipBehavior::AntiAlias`) backed by an opaque fill matching `[colors].background` (`alpha = 1.0`), eliminating sharp inner corners and preventing `Light`/`Dark` glass backdrop tints from washing out translucent terminal backgrounds.
 3. **Overlay layering, outside-click collapse, `Esc` pass-through, and close:**
    - Render the scratchpad in a dedicated `Portal` layer **outside `PopupSlot`**: above the workspace and tab rail, and **below `PopupSlot` modals** (Command Palette, In-Window Confirmation Overlay, Quick Save, Search Bar, Group popups) so opening a modal above the scratchpad never collapses it.
    - **Collapse / Minimize:** Clicking directly on the underlying workspace or tab rail outside the floating window, clicking the header Minimize button, or pressing `Ctrl+Shift+J` collapses the floating window into a minimized corner pill while keeping the PTY alive. Clicking the corner pill or pressing `Ctrl+Shift+J` restores the floating window with full scrollback and terminal focus.
@@ -41,12 +43,13 @@
   - On Promote to Tab, transfer ownership of the `ServerSession` directly into a new `ServerTab` (appended to `tabs` / `rail_order` and activated), clear `Workspace.scratchpad`, push `WorkspaceTopologyChanged`, and call `mark_workspace_state_dirty`.
 - **Application & Host (`crates/harbor-app`, `src/`):**
   - Add a scratchpad controller/state in `crates/harbor-app` tracking client presentation state (`Closed`, `Expanded`, `Minimized`), session-remembered floating bounds (default centered/lower-center geometry + window-clamped drag/resize updates), and the `2500ms` idle-ghost timer matching `rail_hover.rs`.
+  - Publish `ConfigUpdateDto.palette` (`terminal_palette`) onto `WorkspaceUiController` in `src/remote_session.rs` so UI overlays render the opaque theme-matched inner terminal card and update on config reload.
   - Add `AppCommand` variants for `ToggleScratchpad` (`app.toggle-scratchpad`, default `Ctrl+Shift+J`), `PromoteScratchpadToTab`, and `CloseScratchpad`, with source-aware availability in `crates/harbor-app/src/command.rs`.
   - Route keyboard input and terminal focus in `crates/harbor-app` / `src/remote_session.rs` so an expanded, focused scratchpad receives `Esc` and all PTY keystrokes via its `TerminalWidgetBridge`, while `Ctrl+F` remains scoped to the main workspace in v1.
   - Reconcile live scratchpad session attachments on hot client reattach in `src/remote_session.rs` using `SharedTerminalRenderResources`.
 - **UI Presentation (`crates/harbor-app-ui`):**
   - Mount the scratchpad `Portal` inside `crates/harbor-app-ui/src/workspace.rs` **above** the workspace/tab rail tree and **below** `render_popup_with_appearance` (`PopupSlot`), so `PopupSlot` modals render over the scratchpad without triggering outside-click collapse.
-  - Build the floating window with `harbor_widget::view!` and `GlassAppearance`, featuring a compact top drag bar (title + Minimize, Promote to Tab, and Close icon buttons) and edge/corner resize handles, plus an `ExternalSurface`-backed `TerminalWidgetBridge`.
+  - Build the floating window with `harbor_widget::view!` and `GlassAppearance`, featuring a full-bar top drag handle (excluding action buttons), 8-way edge/corner resize handles with `cx.use_state`-persisted drag/resize anchors across rebuilds, and an inset concentric rounded terminal card (`6dp` radius, `ClipBehavior::AntiAlias`, opaque `[colors].background` backing) hosting the `ExternalSurface`-backed `TerminalWidgetBridge`.
   - When `Minimized` and a live scratchpad session exists, render the bottom-right (`End, End`, `8dp`) corner pill reusing `GlassAppearance::hidden_rail_button_for(appearance, ghost_progress)` and `220ms EaseInOut` ghost transition.
 
 ### Seams
@@ -66,8 +69,13 @@
 
 ### Drag, resize, bounds clamping, and session geometry memory
 - **Given:** An expanded floating scratchpad terminal.
-- **When:** Dragging its top bar to a new position, resizing via an edge/corner handle, collapsing to the corner pill, shrinking/restoring the main window, and reopening via `Ctrl+Shift+J`.
-- **Then:** Position and size update smoothly, stay clamped within the main window bounds, and reopen at the remembered clamped geometry.
+- **When:** Dragging its top bar continuously across multiple frames/rebuilds (including high-frequency touchpad moves), resizing via an edge/corner handle across multiple frames, collapsing to the corner pill, shrinking/restoring the main window, and reopening via `Ctrl+Shift+J`.
+- **Then:** Position and size update smoothly with zero lost delta across rebuilds, stay clamped within the main window bounds, and reopen at the remembered clamped geometry.
+
+### Concentric rounded terminal card and terminal theme inheritance
+- **Given:** An expanded floating scratchpad terminal under `Light` and `Dark` appearance modes with a configured `[colors]` terminal palette.
+- **When:** Inspecting the floating scratchpad's terminal area and hot-reloading `[colors].background`.
+- **Then:** The inset terminal surface is clipped to a concentric `6dp` rounded rect (`ClipBehavior::AntiAlias`) with an opaque backing matching `[colors].background` (`alpha = 1.0`) rather than sharp inner corners or washed-out glass, and updates immediately when `[colors]` reloads.
 
 ### Outside-click collapse vs. `PopupSlot` modal layering and `Esc` pass-through
 - **Given:** An expanded, focused floating scratchpad running a TUI program (e.g., Vim) or receiving multiline paste.
@@ -108,7 +116,7 @@
 - **Application & routing tests (`crates/harbor-app`):**
   - Keybinding registration (`Ctrl+Shift+J` default and TOML override), Command Palette availability for toggle/promote/close, clamped floating geometry persistence, `2500ms` idle-ghost state transitions, `Esc` routing to focused scratchpad, and `Ctrl+F` main-workspace scoping.
 - **UI & GPU render tests (`crates/harbor-app-ui`):**
-  - Portal layering (below `PopupSlot`, above workspace), drag/resize clamping, outside-click collapse vs. non-collapse on `PopupSlot` interaction, bottom-right corner pill visibility/fade/wake-up, coexistence with top-left `Hidden` Tab Rail button/popover, and GPU verification via `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`.
+  - Portal layering (below `PopupSlot`, above workspace), multi-frame rebuild drag/resize continuity and clamping, concentric inner rounded clip (`6dp`, `ClipBehavior::AntiAlias`) with opaque `[colors].background` backing under `Light`/`Dark` appearances, outside-click collapse vs. non-collapse on `PopupSlot` interaction, bottom-right corner pill visibility/fade/wake-up, coexistence with top-left `Hidden` Tab Rail button/popover, and GPU verification via `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`.
 - **Fast local gate:** `pwsh -NoProfile -File scripts/dev/check_quick.ps1`.
 
 ## Out of Scope
