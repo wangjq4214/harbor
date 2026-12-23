@@ -104,7 +104,7 @@ HARBOR_SHELL_BASE = "1"
 
 若指定的 `shell.program`（直接配置或从 `[shells.<id>]` 解析而来）启动失败，Harbor 会不带其 `shell.args` 回退尝试默认 Shell（`LegacyFallback`）。仅配置 `shell.args` 而未配置 `shell.program` 时，参数会传递给选中的默认 Shell。默认顺序见[快速入门](getting-started.md#1-在-windows-上启动)。
 
-环境变量覆盖仅作用于新建子 Shell，不影响 Harbor 自身或已运行会话。Windows 环境变量名不区分大小写，同一张映射表内存在大小写冲突的重复键会拒绝整张表。当启动配置引用 `[shells.<id>]` 时，启动层 `environment` 会扩展并覆盖基础 Shell 的 `environment`：在 Windows 上跨层按大小写不敏感匹配，并以启动层的键名与值替换基础层旧键，避免产生重复键。变量名不可为空或包含 `=`/NUL，值不可包含 NUL；空字符串表示设为空值而非删除继承变量。`$VAR`、`%VAR%` 与 Shell 表达式均按字面量传递。`TERM` 固定保持为 `xterm-256color`。
+环境变量覆盖仅作用于新建子 Shell，不影响 Harbor 自身或已运行会话。子进程默认注入 `TERM_PROGRAM=Harbor` 与 `TERM_PROGRAM_VERSION`（会覆盖从父终端继承的值），可通过 `[shells.<id>.environment]`、`[shell.environment]` 或 `[profiles.*.environment]` 显式覆盖；`TERM` 固定保持为 `xterm-256color`（不区分键名大小写）。Windows 环境变量名不区分大小写，同一张映射表内存在大小写冲突的重复键会拒绝整张表。当启动配置引用 `[shells.<id>]` 时，启动层 `environment` 会扩展并覆盖基础 Shell 的 `environment`：在 Windows 上跨层按大小写不敏感匹配，并以启动层的键名与值替换基础层旧键，避免产生重复键。变量名不可为空或包含 `=`/NUL，值不可包含 NUL；空字符串表示设为空值而非删除继承变量。`$VAR`、`%VAR%` 与 Shell 表达式均按字面量传递。
 
 `shell.directory` 支持前导 `~`、`~/...` 与 `~\...` 展开为当前用户主目录（不展开 `~user`）；其余相对路径相对于**当前选中配置文件的父目录**解析，而不是 Harbor 启动目录、活动标签页目录或 OSC 7 元数据。除此之外路径按字面量处理，不进行环境变量或 Shell 展开。如果目标目录不存在，新建会话将失败并保留现有会话不受影响。
 

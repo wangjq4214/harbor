@@ -195,7 +195,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - depends on Manual Configuration Reload
 
 ### New-Session Launch Settings
-- **Definition:** Default launch configuration (`[shell]`) specifying literal `env` overrides (`TERM=xterm-256color` protected) and `working_directory` (resolved relative to config file; no fallback on missing directory) for future spawned children only, optionally referencing a `Reusable Shell Definition` via `shell = "<id>"` (mutually exclusive with `program`) with `args` replacement, `extra_args` appending, and launch-over-shell `environment` merging ([ADR 0062](./adr/0062-watched-reload-and-new-session-launch-settings.md), [ADR 0134](./adr/0134-reusable-shell-definitions-and-launch-overrides.md)).
+- **Definition:** Default launch configuration (`[shell]`) specifying literal `env` overrides (`TERM=xterm-256color` and `OSC7577_TOKEN` protected; child PTY environments receive default `TERM_PROGRAM=Harbor` and `TERM_PROGRAM_VERSION`, overriding values inherited from parent terminals while allowing explicit `[shells.<id>.environment]` / `[shell.environment]` / `[profiles.*.environment]` overrides) and `working_directory` (resolved relative to config file; no fallback on missing directory) for future spawned children only, optionally referencing a `Reusable Shell Definition` via `shell = "<id>"` (mutually exclusive with `program`) with `args` replacement, `extra_args` appending, and launch-over-shell `environment` merging ([ADR 0062](./adr/0062-watched-reload-and-new-session-launch-settings.md), [ADR 0134](./adr/0134-reusable-shell-definitions-and-launch-overrides.md)).
 - **Relationships:**
   - references TOML User Settings
   - references Reusable Shell Definition
