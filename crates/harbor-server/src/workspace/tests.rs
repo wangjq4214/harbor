@@ -3888,3 +3888,23 @@ args = []
         ["-NoLogo", "-NoProfile"]
     );
 }
+
+#[test]
+fn split_focused_selects_new_pane_and_clears_maximized_in_topology() {
+    let mut ws = workspace_with_tree(leaf(1), PaneIdDto(1));
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+
+    assert!(ws.tabs[0].split_focused(PaneIdDto(2), SessionIdDto(2), SplitAxisDto::Horizontal));
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+
+    let topo = ws.topology();
+    assert_eq!(topo.tabs.len(), 1);
+    assert_eq!(topo.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(topo.tabs[0].maximized_pane, None);
+
+    assert!(ws.tabs[0].split_focused(PaneIdDto(3), SessionIdDto(3), SplitAxisDto::Vertical));
+    let topo = ws.topology();
+    assert_eq!(topo.tabs[0].focused_pane, PaneIdDto(3));
+    assert_eq!(topo.tabs[0].maximized_pane, None);
+}

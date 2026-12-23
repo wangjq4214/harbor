@@ -821,3 +821,115 @@ fn programmatic_pane_focus_forwards_tab_and_shift_tab_to_focused_pane_pty() {
     assert!(f.bytes[0].lock().unwrap().is_empty());
     assert!(f.bytes[2].lock().unwrap().is_empty());
 }
+
+#[test]
+fn split_pane_transfers_keyboard_focus_without_bouncing_to_previous_pane() {
+    use harbor_widget::input::event::FocusEvent;
+
+    // Counterexample: reproducing the buggy order (rebuild before request_focus)
+    // restores focus onto the unmounted previous pane and emits a bounce-back
+    // `PaneCommand::Focus(pane_0)` action.
+    {
+        let mut buggy = Fixture::new(1.0);
+        buggy.entries[1].closed = true;
+        buggy.entries[2].closed = true;
+        buggy.sync_ui();
+        buggy.rt.request_focus(&buggy.ui.terminal_focus());
+        buggy.geometry();
+        buggy.rt.dispatch(UiEvent::Focus(FocusEvent::Gained));
+        buggy.ui.drain_actions();
+
+        buggy.entries[1].closed = false;
+        buggy.active_index = 1;
+        buggy.sync_ui();
+        // Buggy order: rebuild tree before arming pending_focus_handle.
+        buggy.rt.update(Instant::now());
+        assert_eq!(
+            buggy.ui.drain_actions(),
+            [AppCommandRequest::shortcut(AppCommand::Pane(
+                PaneCommand::Focus(buggy.panes[0])
+            ))]
+        );
+    }
+
+    // Fixed order: request_focus before rebuild (`invalidate_external`).
+    let mut f = Fixture::new(1.0);
+    f.entries[1].closed = true;
+    f.entries[2].closed = true;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.terminal_focus());
+    f.geometry();
+    f.rt.dispatch(UiEvent::Focus(FocusEvent::Gained));
+    f.ui.drain_actions();
+    f.clear_bytes();
+
+    // Split 1 -> 2 panes (Pane 1 becomes active).
+    f.entries[1].closed = false;
+    f.active_index = 1;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.terminal_focus());
+    f.geometry();
+    assert!(
+        f.ui.drain_actions().is_empty(),
+        "focusing newly split pane 2 must not bounce focus back to pane 1"
+    );
+    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("NEW2".into())));
+    assert_eq!(*f.bytes[1].lock().unwrap(), b"NEW2");
+    assert!(f.bytes[0].lock().unwrap().is_empty());
+
+    // Split 2 -> 3 panes (Pane 2 becomes active).
+    f.clear_bytes();
+    f.entries[2].closed = false;
+    f.active_index = 2;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.terminal_focus());
+    f.geometry();
+    assert!(
+        f.ui.drain_actions().is_empty(),
+        "focusing newly split pane 3 must not bounce focus back to pane 2"
+    );
+    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("NEW3".into())));
+    assert_eq!(*f.bytes[2].lock().unwrap(), b"NEW3");
+    assert!(f.bytes[0].lock().unwrap().is_empty());
+    assert!(f.bytes[1].lock().unwrap().is_empty());
+}
+
+#[test]
+fn command_palette_split_transfers_keyboard_focus_to_new_pane() {
+    use harbor_widget::input::event::FocusEvent;
+
+    let mut f = Fixture::new(1.0);
+    f.entries[1].closed = true;
+    f.entries[2].closed = true;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.terminal_focus());
+    f.geometry();
+    f.rt.dispatch(UiEvent::Focus(FocusEvent::Gained));
+    f.ui.drain_actions();
+    f.clear_bytes();
+
+    // Open Command Palette and move focus into it.
+    let palette_focus = f.ui.open_palette();
+    f.rt.request_focus(&palette_focus);
+    f.geometry();
+
+    // Simulate palette command admission closing palette and clearing palette focus
+    // before `WorkspaceTopologyChanged` arrives with the newly split pane.
+    let palette_gen = f.ui.store.state().read().popups.generation().unwrap();
+    assert!(f.ui.close_palette(palette_gen));
+    f.rt.clear_focus();
+
+    f.entries[1].closed = false;
+    f.active_index = 1;
+    f.sync_ui();
+    f.rt.request_focus(&f.ui.terminal_focus());
+    f.geometry();
+
+    assert!(
+        f.ui.drain_actions().is_empty(),
+        "palette-driven split must not emit a bounce-back focus command"
+    );
+    f.rt.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("PALETTE".into())));
+    assert_eq!(*f.bytes[1].lock().unwrap(), b"PALETTE");
+    assert!(f.bytes[0].lock().unwrap().is_empty());
+}
