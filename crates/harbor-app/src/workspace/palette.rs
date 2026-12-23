@@ -1,4 +1,5 @@
 //! Application-owned command discovery and the reusable editor's palette consumer.
+use super::fuzzy;
 use super::*;
 use crate::command::{
     CommandCompletion, CommandContext, CommandDescriptor, CommandSource, command_availability,
@@ -8,6 +9,7 @@ use crate::tab_manager::{SessionId, TabSnapshot};
 use harbor_config::{ProfileId, SessionProfile};
 use harbor_widget::ScrollController;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 #[derive(Clone)]
 pub struct PaletteState {
@@ -35,36 +37,151 @@ pub struct PaletteEntry {
     pub label: String,
     pub command: AppCommand,
     pub profile: Option<(ProfileId, SessionProfile)>,
+    pub label_match_spans: Vec<Range<usize>>,
+    pub id_match_spans: Vec<Range<usize>>,
+}
+
+struct RankedMatch {
+    index: usize,
+    score: i32,
+    matched_primary: bool,
+    target_len: usize,
+    label_spans: Vec<Range<usize>>,
+    id_spans: Vec<Range<usize>>,
+}
+
+fn rank_pair(query: &str, index: usize, label: &str, id: &str) -> Option<RankedMatch> {
+    let label_match = fuzzy::fuzzy_match(query, label);
+    let id_match = fuzzy::fuzzy_match(query, id);
+    if label_match.is_none() && id_match.is_none() {
+        return None;
+    }
+    let score = label_match
+        .as_ref()
+        .map(|m| m.score)
+        .into_iter()
+        .chain(id_match.as_ref().map(|m| m.score))
+        .max()
+        .expect("at least one field matched");
+    let matched_primary = label_match.is_some();
+    let target_len = if label_match.as_ref().is_some_and(|m| m.score == score) {
+        label.chars().count()
+    } else {
+        id.chars().count()
+    };
+    Some(RankedMatch {
+        index,
+        score,
+        matched_primary,
+        target_len,
+        label_spans: label_match.map(|m| m.spans).unwrap_or_default(),
+        id_spans: id_match.map(|m| m.spans).unwrap_or_default(),
+    })
+}
+
+fn sort_ranked(matches: &mut [RankedMatch]) {
+    matches.sort_by_key(|m| {
+        (
+            std::cmp::Reverse(m.score),
+            !m.matched_primary,
+            m.target_len,
+            m.index,
+        )
+    });
+}
+
+struct RankedCommand {
+    descriptor: &'static CommandDescriptor,
+    label_spans: Vec<Range<usize>>,
+    id_spans: Vec<Range<usize>>,
+}
+
+fn ranked_command_candidates(query: &str) -> Vec<RankedCommand> {
+    let visible: Vec<&'static CommandDescriptor> = command_registry_slice()
+        .iter()
+        .filter(|entry| entry.palette_visible)
+        .collect();
+    if fuzzy::is_empty_query(query) {
+        return visible
+            .into_iter()
+            .map(|descriptor| RankedCommand {
+                descriptor,
+                label_spans: Vec::new(),
+                id_spans: Vec::new(),
+            })
+            .collect();
+    }
+    let mut ranked: Vec<RankedMatch> = visible
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| rank_pair(query, index, entry.label, entry.id))
+        .collect();
+    sort_ranked(&mut ranked);
+    ranked
+        .into_iter()
+        .map(|m| RankedCommand {
+            descriptor: visible[m.index],
+            label_spans: m.label_spans,
+            id_spans: m.id_spans,
+        })
+        .collect()
 }
 
 fn entries(
     palette: &PaletteState,
     profiles: &BTreeMap<ProfileId, SessionProfile>,
 ) -> Vec<PaletteEntry> {
-    let query = palette.input.text().to_lowercase();
+    let query = palette.input.text();
     match palette.level {
-        PaletteLevel::Commands => candidates(&query)
+        PaletteLevel::Commands => ranked_command_candidates(&query)
             .into_iter()
             .map(|entry| PaletteEntry {
-                id: entry.id.into(),
-                label: entry.label.into(),
-                command: entry.command,
+                id: entry.descriptor.id.into(),
+                label: entry.descriptor.label.into(),
+                command: entry.descriptor.command,
                 profile: None,
+                label_match_spans: entry.label_spans,
+                id_match_spans: entry.id_spans,
             })
             .collect(),
-        PaletteLevel::Profiles => profiles
-            .iter()
-            .filter(|(id, profile)| {
-                id.as_str().to_lowercase().contains(&query)
-                    || profile.name.to_lowercase().contains(&query)
-            })
-            .map(|(id, profile)| PaletteEntry {
-                id: id.as_str().into(),
-                label: profile.name.clone(),
-                command: AppCommand::LaunchProfile,
-                profile: Some((id.clone(), profile.clone())),
-            })
-            .collect(),
+        PaletteLevel::Profiles => {
+            if fuzzy::is_empty_query(&query) {
+                return profiles
+                    .iter()
+                    .map(|(id, profile)| PaletteEntry {
+                        id: id.as_str().into(),
+                        label: profile.name.clone(),
+                        command: AppCommand::LaunchProfile,
+                        profile: Some((id.clone(), profile.clone())),
+                        label_match_spans: Vec::new(),
+                        id_match_spans: Vec::new(),
+                    })
+                    .collect();
+            }
+            let items: Vec<(&ProfileId, &SessionProfile)> = profiles.iter().collect();
+            let mut ranked: Vec<RankedMatch> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (id, profile))| {
+                    rank_pair(&query, index, &profile.name, id.as_str())
+                })
+                .collect();
+            sort_ranked(&mut ranked);
+            ranked
+                .into_iter()
+                .map(|m| {
+                    let (id, profile) = items[m.index];
+                    PaletteEntry {
+                        id: id.as_str().into(),
+                        label: profile.name.clone(),
+                        command: AppCommand::LaunchProfile,
+                        profile: Some((id.clone(), profile.clone())),
+                        label_match_spans: m.label_spans,
+                        id_match_spans: m.id_spans,
+                    }
+                })
+                .collect()
+        }
     }
 }
 
@@ -94,14 +211,9 @@ impl Drop for PaletteEditorLifetime {
 }
 
 pub fn candidates(query: &str) -> Vec<&'static CommandDescriptor> {
-    let query = query.to_lowercase();
-    command_registry_slice()
-        .iter()
-        .filter(|entry| {
-            entry.palette_visible
-                && (entry.id.to_lowercase().contains(&query)
-                    || entry.label.to_lowercase().contains(&query))
-        })
+    ranked_command_candidates(query)
+        .into_iter()
+        .map(|entry| entry.descriptor)
         .collect()
 }
 
@@ -545,5 +657,103 @@ impl crate::popups::Popup for PaletteState {
     }
     fn blocks_shortcuts(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_whitespace_queries_preserve_catalog_order_without_highlights() {
+        let baseline: Vec<_> = command_registry_slice()
+            .iter()
+            .filter(|entry| entry.palette_visible)
+            .map(|entry| entry.id)
+            .collect();
+        for query in ["", "   \t\n"] {
+            let ranked = ranked_command_candidates(query);
+            let ids: Vec<_> = ranked.iter().map(|entry| entry.descriptor.id).collect();
+            assert_eq!(ids, baseline, "query={query:?}");
+            assert!(
+                ranked
+                    .iter()
+                    .all(|entry| entry.label_spans.is_empty() && entry.id_spans.is_empty())
+            );
+            let cand_ids: Vec<_> = candidates(query).into_iter().map(|e| e.id).collect();
+            assert_eq!(cand_ids, baseline);
+        }
+    }
+
+    #[test]
+    fn command_candidates_rank_fuzzy_matches_and_preserve_id_only_semantics() {
+        let nt = ranked_command_candidates("nt");
+        assert!(!nt.is_empty());
+        assert_eq!(nt[0].descriptor.id, "app.new-tab");
+        assert_eq!(
+            nt[0]
+                .label_spans
+                .iter()
+                .map(|r| &nt[0].descriptor.label[r.clone()])
+                .collect::<Vec<_>>(),
+            ["N", "t"]
+        );
+
+        let sp_lr = ranked_command_candidates("sp lr");
+        assert!(!sp_lr.is_empty());
+        assert_eq!(sp_lr[0].descriptor.id, "app.split-horizontal");
+
+        // ID-only query (dot + prefix not present in label "New tab") includes command
+        // without highlighting unrelated characters in label.
+        let id_only = ranked_command_candidates("app.new-tab");
+        assert_eq!(id_only[0].descriptor.id, "app.new-tab");
+        assert!(
+            id_only[0].label_spans.is_empty(),
+            "ID-only query leaves label spans empty"
+        );
+        assert!(
+            !id_only[0].id_spans.is_empty(),
+            "ID spans recorded for ranking"
+        );
+
+        // Tie-breaker: primary display match beats ID-only match, shorter target beats longer,
+        // and original catalog order breaks remaining ties.
+        let mut ties = vec![
+            RankedMatch {
+                index: 2,
+                score: 50,
+                matched_primary: false,
+                target_len: 5,
+                label_spans: vec![],
+                id_spans: vec![],
+            },
+            RankedMatch {
+                index: 3,
+                score: 50,
+                matched_primary: true,
+                target_len: 10,
+                label_spans: vec![],
+                id_spans: vec![],
+            },
+            RankedMatch {
+                index: 1,
+                score: 50,
+                matched_primary: true,
+                target_len: 6,
+                label_spans: vec![],
+                id_spans: vec![],
+            },
+            RankedMatch {
+                index: 0,
+                score: 50,
+                matched_primary: true,
+                target_len: 6,
+                label_spans: vec![],
+                id_spans: vec![],
+            },
+        ];
+        sort_ranked(&mut ties);
+        let order: Vec<_> = ties.into_iter().map(|m| m.index).collect();
+        assert_eq!(order, [0, 1, 3, 2]);
     }
 }

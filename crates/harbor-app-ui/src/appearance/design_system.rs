@@ -67,6 +67,7 @@ pub(crate) struct ProductTokens {
     pub accent: Color,
     pub accent_hover: Color,
     pub accent_pressed: Color,
+    pub match_highlight: Color,
     pub focus_ring: Color,
     pub border_subtle: Color,
     pub border_strong: Color,
@@ -130,6 +131,7 @@ impl ProductTokens {
                     accent: rgb(0.08, 0.55, 1.0),
                     accent_hover: rgb(0.16, 0.64, 1.0),
                     accent_pressed: rgb(0.04, 0.42, 0.90),
+                    match_highlight: rgba(0.18, 0.64, 1.0, 1.0 * inactive_dim),
                     focus_ring: rgba(1.0, 1.0, 1.0, if opaque { 0.75 } else { 0.42 }),
                     border_subtle,
                     border_strong,
@@ -199,6 +201,12 @@ impl ProductTokens {
                     accent: rgb(0.01, 0.26, 0.78),
                     accent_hover: rgb(0.02, 0.34, 0.88),
                     accent_pressed: rgb(0.01, 0.18, 0.62),
+                    match_highlight: rgba(
+                        0.01,
+                        0.26,
+                        0.78,
+                        if appearance.window_active { 1.0 } else { 0.72 },
+                    ),
                     focus_ring: rgba(0.01, 0.26, 0.78, if opaque { 0.88 } else { 0.68 }),
                     border_subtle,
                     border_strong,
@@ -263,6 +271,11 @@ impl ProductTokens {
                     accent,
                     accent_hover: rgb(0.10, 0.54, 1.0),
                     accent_pressed: rgb(0.02, 0.32, 0.76),
+                    match_highlight: if appearance.window_active {
+                        rgb(1.0, 0.86, 0.12)
+                    } else {
+                        rgb(0.84, 0.72, 0.12)
+                    },
                     focus_ring: rgb(1.0, 0.86, 0.12),
                     border_subtle,
                     border_strong,

@@ -575,3 +575,54 @@ fn profile_input_controls_share_edges_across_text_metrics_without_a_header() {
         );
     }
 }
+
+#[test]
+fn profile_chooser_supports_fuzzy_ranking_dual_field_highlights_and_whitespace_reset() {
+    let (_tabs, ui, mut runtime, bytes) = fixture();
+    profiles(&ui, &mut runtime);
+    let tokens = crate::appearance::design_system::ProductTokens::resolve(ui.resolved_appearance());
+
+    // Subsequence matching both "Alpha shell" and "alpha".
+    replace(&mut runtime, "a sh");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    let highlighted: Vec<_> = runs
+        .iter()
+        .filter(|(_, _, color)| *color == tokens.match_highlight)
+        .map(|(text, ..)| text.as_str())
+        .collect();
+    assert_eq!(highlighted, ["A", "sh"]);
+
+    // Query matching both visible name ("工作 shell") and visible ID ("work").
+    replace(&mut runtime, "w");
+    let work_row = keyed_rect(&runtime, &format!("palette-row-{}-work", generation(&ui)));
+    let runs = row_text_runs(&runtime, work_row);
+    assert!(
+        runs.iter()
+            .any(|(text, _, color)| text == "w" && *color == tokens.match_highlight),
+        "profile ID match should highlight: {runs:?}"
+    );
+
+    // Query matching CJK name + ASCII suffix.
+    replace(&mut runtime, "工sh");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    let highlighted: Vec<_> = runs
+        .iter()
+        .filter(|(_, _, color)| *color == tokens.match_highlight)
+        .map(|(text, ..)| text.as_str())
+        .collect();
+    assert_eq!(highlighted, ["工", "sh"]);
+
+    // Whitespace-only query restores BTreeMap order ("alpha" first) without highlights.
+    replace(&mut runtime, "   ");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    assert_eq!(runs[0].0, "Alpha shell");
+    assert!(
+        runs.iter()
+            .all(|(_, _, color)| *color != tokens.match_highlight),
+        "whitespace-only profile query must not highlight: {runs:?}"
+    );
+    assert!(bytes.lock().unwrap().is_empty());
+}

@@ -373,6 +373,35 @@ pub(super) fn row_pointer(runtime: &mut Runtime, position: Point, phase: Pointer
     runtime.update(Instant::now());
 }
 
+pub(super) fn row_text_runs(runtime: &Runtime, row: Rect) -> Vec<(String, Point, Color)> {
+    let (panel, _) = palette_geometry(runtime);
+    let delta = runtime.pending_delta().unwrap();
+    let mut runs: Vec<(String, Point, Color)> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter(|item| item.clips.iter().any(|clip| clip.rect() == panel))
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if origin.y >= row.min.y && origin.y < row.max.y => {
+                Some((text.to_string(), *origin, *color))
+            }
+            _ => None,
+        })
+        .collect();
+    runs.sort_by(|a, b| {
+        a.1.y
+            .total_cmp(&b.1.y)
+            .then_with(|| a.1.x.total_cmp(&b.1.x))
+    });
+    assert!(!runs.is_empty(), "palette row text runs are painted");
+    runs
+}
+
 pub(super) fn row_text(runtime: &Runtime, row: Rect, expected_color: Color) -> Vec<String> {
     let (panel, _) = palette_geometry(runtime);
     let delta = runtime.pending_delta().unwrap();

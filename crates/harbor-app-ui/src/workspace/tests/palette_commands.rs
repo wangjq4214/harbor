@@ -110,7 +110,39 @@ fn palette_filters_navigates_and_executes_one_real_tab_reduction_without_pty_inp
     );
     tap(&mut runtime, Key::ArrowUp);
     replace(&mut runtime, "NeW TaB");
-    assert!(painted(&runtime).contains("New tab"));
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    let highlight =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance())
+            .match_highlight;
+    let base =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance())
+            .foreground;
+    let label_runs: Vec<_> = runs
+        .iter()
+        .filter(|(_, _, color)| *color == highlight || *color == base)
+        .take_while(|(text, _, _)| text != "Ctrl")
+        .collect();
+    let joined: String = label_runs.iter().map(|(text, ..)| text.as_str()).collect();
+    assert_eq!(joined, "New tab");
+    assert!(
+        label_runs
+            .iter()
+            .any(|(text, _, color)| text == "New" && *color == highlight),
+        "matched chars should be highlighted: {label_runs:?}"
+    );
+    assert!(
+        label_runs
+            .iter()
+            .any(|(text, _, color)| text == " " && *color == base),
+        "unmatched separator should use base foreground: {label_runs:?}"
+    );
+    assert!(
+        label_runs
+            .iter()
+            .any(|(text, _, color)| text == "tab" && *color == highlight),
+        "matched chars should be highlighted: {label_runs:?}"
+    );
     replace(&mut runtime, "APP.NEW-TAB");
     down(&mut runtime, Key::Enter, Modifiers::default());
     down(&mut runtime, Key::Enter, Modifiers::default()); // repeat while Host has not drained
@@ -439,4 +471,175 @@ fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overr
         req.command,
         AppCommand::Pane(harbor_app::command::PaneCommand::FocusLeft)
     );
+}
+
+#[test]
+fn palette_fuzzy_ranking_id_only_fallback_disabled_muting_and_whitespace_reset() {
+    let (_tabs, controller, mut runtime, bytes) = fixture();
+    open(&controller, &mut runtime);
+    let tokens =
+        crate::appearance::design_system::ProductTokens::resolve(controller.resolved_appearance());
+    let theme = harbor_widget::Theme::default().button;
+
+    // Fuzzy subsequence "nt" ranks "New tab" first and highlights 'N' and 't'.
+    replace(&mut runtime, "nt");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    let label_runs: Vec<_> = runs
+        .iter()
+        .take_while(|(text, _, _)| text != "Ctrl")
+        .collect();
+    assert_eq!(
+        label_runs
+            .iter()
+            .map(|(text, ..)| text.as_str())
+            .collect::<String>(),
+        "New tab"
+    );
+    assert_eq!(
+        label_runs
+            .iter()
+            .filter(|(_, _, color)| *color == tokens.match_highlight)
+            .map(|(text, ..)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["N", "t"]
+    );
+
+    // Query with whitespace ("sp lr") ranks "Split left/right" first.
+    replace(&mut runtime, "sp lr");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    let label_runs: Vec<_> = runs
+        .iter()
+        .take_while(|(text, _, _)| text != "Ctrl")
+        .collect();
+    assert_eq!(
+        label_runs
+            .iter()
+            .map(|(text, ..)| text.as_str())
+            .collect::<String>(),
+        "Split left/right"
+    );
+    assert_eq!(
+        label_runs
+            .iter()
+            .filter(|(_, _, color)| *color == tokens.match_highlight)
+            .map(|(text, ..)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["Sp", "l", "r"]
+    );
+
+    // ID-only query ("app.new-tab") keeps raw IDs hidden in result rows and leaves label unhighlighted.
+    replace(&mut runtime, "app.new-tab");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    assert!(
+        runs.iter().all(|(text, _, _)| !text.contains("app.")),
+        "ID-only row must not expose raw command ID: {runs:?}"
+    );
+    assert!(
+        runs.iter()
+            .all(|(_, _, color)| *color != tokens.match_highlight),
+        "ID-only match must not highlight unrelated label chars: {runs:?}"
+    );
+    assert_eq!(
+        row_text(&runtime, row, tokens.foreground),
+        ["New tab", "Ctrl", "T"]
+    );
+
+    // Disabled row queried by label ("next tab") stays muted with zero accent highlights.
+    replace(&mut runtime, "next tab");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    assert!(
+        runs.iter()
+            .all(|(_, _, color)| *color == theme.disabled.foreground),
+        "disabled row must stay entirely muted: {runs:?}"
+    );
+    assert!(
+        !painted(&runtime).contains("No other tab"),
+        "disabled reasons remain hidden"
+    );
+
+    // Whitespace-only query restores original order ("Reload configuration" first) without highlights.
+    replace(&mut runtime, "   ");
+    let (_, row) = palette_geometry(&runtime);
+    let runs = row_text_runs(&runtime, row);
+    assert_eq!(runs[0].0, "Reload configuration");
+    assert!(
+        runs.iter()
+            .all(|(_, _, color)| *color != tokens.match_highlight),
+        "whitespace-only query must not highlight: {runs:?}"
+    );
+    assert!(bytes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn palette_match_highlight_adapts_to_appearance_presets() {
+    for mode in [
+        harbor_config::AppearanceMode::Dark,
+        harbor_config::AppearanceMode::Light,
+        harbor_config::AppearanceMode::HighContrast,
+    ] {
+        let (_tabs, controller, mut runtime, bytes) = fixture();
+        controller.publish_appearance_config(harbor_config::AppearanceSettings {
+            mode,
+            ..Default::default()
+        });
+        open(&controller, &mut runtime);
+        let appearance = controller.resolved_appearance();
+        let tokens = crate::appearance::design_system::ProductTokens::resolve(appearance);
+        replace(&mut runtime, "nt");
+        let generation = controller
+            .store
+            .state()
+            .read()
+            .popups
+            .get::<palette::PaletteState>()
+            .unwrap()
+            .generation;
+        let row_key = format!("palette-row-{generation}-app.new-tab");
+        let row = fiber_ids(&runtime)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = runtime.arena().get(id)?;
+                (fiber.key().is_some_and(|k| k.text() == row_key))
+                    .then(|| fiber.layout_rect().unwrap())
+            })
+            .expect("app.new-tab row");
+        let delta = runtime.pending_delta().unwrap();
+        let matched: Vec<_> = delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .filter_map(|item| match &item.primitive {
+                Primitive::Text {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if origin.y >= row.min.y
+                    && origin.y < row.max.y
+                    && origin.x >= row.min.x
+                    && origin.x < row.max.x
+                    && *color == tokens.match_highlight =>
+                {
+                    Some((*origin, text.to_string()))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut matched = matched;
+        matched.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let texts: Vec<_> = matched.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(texts, ["N", "t"], "mode={mode:?}");
+        assert_ne!(tokens.match_highlight, tokens.foreground, "mode={mode:?}");
+        if appearance.preset == harbor_app::workspace::ResolvedAppearancePreset::HighContrast {
+            assert_ne!(
+                tokens.match_highlight, tokens.accent,
+                "HighContrast highlight must remain distinct from solid accent selection background"
+            );
+        }
+        assert!(bytes.lock().unwrap().is_empty());
+    }
 }
