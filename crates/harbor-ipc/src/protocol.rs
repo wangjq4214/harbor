@@ -136,6 +136,18 @@ pub struct TabSummaryDto {
     pub tree: PaneNodeDto,
 }
 
+/// Wire summary of the optional window-level floating scratchpad session.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct ScratchpadSummaryDto {
+    pub session_id: SessionIdDto,
+    pub title: String,
+    pub unread: bool,
+    pub command_status: Option<CommandStatus>,
+    pub progress: ProgressState,
+    pub program_status: Option<ProgramStatusKind>,
+    pub needs_attention: bool,
+}
+
 /// Full workspace topology snapshot.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct WorkspaceTopologyDto {
@@ -143,6 +155,7 @@ pub struct WorkspaceTopologyDto {
     pub rail_order: Vec<RailItemDto>,
     pub tabs: Vec<TabSummaryDto>,
     pub active_tab: Option<TabIdDto>,
+    pub scratchpad: Option<ScratchpadSummaryDto>,
 }
 
 /// Wire representation of one terminal grid cell.
@@ -521,6 +534,15 @@ pub enum PaneActionDto {
     },
 }
 
+/// Floating scratchpad lifecycle actions sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ScratchpadActionDto {
+    EnsureOpen,
+    Close,
+    PromoteToTab,
+    ClearAttention,
+}
+
 /// Scrollback commands sent by the frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ScrollActionDto {
@@ -630,6 +652,7 @@ pub enum ClientMessage {
     },
     TabAction(TabActionDto),
     PaneAction(PaneActionDto),
+    ScratchpadAction(ScratchpadActionDto),
     LaunchProfile {
         profile_id: String,
         in_new_tab: bool,
@@ -810,7 +833,7 @@ mod resume_tests {
 
     #[test]
     fn ipc_v16_resume_and_targeted_pane_messages_round_trip() {
-        assert_eq!(crate::PROTOCOL_VERSION, 16);
+        assert_eq!(crate::PROTOCOL_VERSION, 17);
         let targeted = [
             ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
             ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
@@ -871,5 +894,44 @@ mod resume_tests {
         write_message(&mut buf, &server_msg).expect("encode server");
         let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode server");
         assert_eq!(decoded, server_msg);
+    }
+
+    #[test]
+    fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
+        assert_eq!(crate::PROTOCOL_VERSION, 17);
+        for action in [
+            ScratchpadActionDto::EnsureOpen,
+            ScratchpadActionDto::Close,
+            ScratchpadActionDto::PromoteToTab,
+            ScratchpadActionDto::ClearAttention,
+        ] {
+            let msg = ClientMessage::ScratchpadAction(action);
+            let mut buf = Vec::new();
+            write_message(&mut buf, &msg).expect("encode scratchpad action");
+            let decoded: ClientMessage =
+                read_message(&mut buf.as_slice()).expect("decode scratchpad action");
+            assert_eq!(decoded, msg);
+        }
+
+        let topology_msg = ServerMessage::WorkspaceTopologyChanged(WorkspaceTopologyDto {
+            groups: Vec::new(),
+            rail_order: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: None,
+            scratchpad: Some(ScratchpadSummaryDto {
+                session_id: SessionIdDto(99),
+                title: "pwsh".to_owned(),
+                unread: true,
+                command_status: Some(CommandStatus::Finished(Some(0))),
+                progress: ProgressState::Normal(Some(50)),
+                program_status: Some(ProgramStatusKind::WaitingInput),
+                needs_attention: true,
+            }),
+        });
+        let mut buf = Vec::new();
+        write_message(&mut buf, &topology_msg).expect("encode scratchpad topology");
+        let decoded: ServerMessage =
+            read_message(&mut buf.as_slice()).expect("decode scratchpad topology");
+        assert_eq!(decoded, topology_msg);
     }
 }

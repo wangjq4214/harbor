@@ -6,10 +6,11 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
-    GroupActionDto, GroupIdDto, PaneActionDto, PaneNodeDto, RailItemDto, SessionIdDto,
-    SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    GroupActionDto, GroupIdDto, PaneActionDto, PaneNodeDto, RailItemDto, ScratchpadActionDto,
+    ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto,
+    TabSummaryDto, WorkspaceTopologyDto,
 };
-use harbor_pty::ShellCommand;
+use harbor_pty::{LocalDirectory, ShellCommand};
 use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
 
 use super::pane_tree::{
@@ -1133,7 +1134,117 @@ impl ServerWorkspace {
         }
     }
 
+    pub(super) fn resolve_scratchpad_command(&self) -> (ShellCommand, Option<LocalDirectory>) {
+        let mut cmd = self.default_shell_command();
+        let pinned = self.active_session_id().and_then(|active_sid| {
+            let local = self.validated_session_local_directory_for_program(
+                active_sid,
+                cmd.program.as_deref(),
+            )?;
+            cmd.directory = Some(local.path().to_path_buf());
+            Some(local)
+        });
+        (cmd, pinned)
+    }
+
+    pub fn execute_scratchpad_action(
+        &mut self,
+        action: ScratchpadActionDto,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(bool, Option<SessionIdDto>)> {
+        match action {
+            ScratchpadActionDto::EnsureOpen => {
+                if let Some(sid) = self.scratchpad_session {
+                    let mut changed = false;
+                    if let Some(session) = self.sessions.get_mut(&sid) {
+                        if session.unread {
+                            session.unread = false;
+                            changed = true;
+                        }
+                        if session.needs_attention {
+                            session.needs_attention = false;
+                            changed = true;
+                        }
+                    }
+                    return Ok((changed, None));
+                }
+
+                let size = self.active_tab_session_size().unwrap_or(TerminalSize {
+                    rows: DEFAULT_ROWS,
+                    cols: DEFAULT_COLS,
+                });
+                let (cmd, _pinned) = self.resolve_scratchpad_command();
+
+                let session_id = self.spawn_session_with_profile(size, &cmd, None, wake_tx)?;
+                self.scratchpad_session = Some(session_id);
+                Ok((true, Some(session_id)))
+            }
+            ScratchpadActionDto::Close => {
+                let Some(sid) = self.scratchpad_session.take() else {
+                    return Ok((false, None));
+                };
+                self.discard_resume_session(sid);
+                self.retire_session(sid);
+                Ok((true, None))
+            }
+            ScratchpadActionDto::PromoteToTab => {
+                let Some(sid) = self.scratchpad_session.take() else {
+                    return Ok((false, None));
+                };
+                let tab_id = self.alloc_tab_id();
+                let pane_id = self.alloc_pane_id();
+                self.rail_order.push(RailItemDto::Tab(tab_id));
+                self.tabs.push(ServerTab {
+                    id: tab_id,
+                    group_id: None,
+                    focused_pane: pane_id,
+                    maximized_pane: None,
+                    broadcast_input: false,
+                    tree: PaneNodeDto::Leaf {
+                        pane_id,
+                        session_id: sid,
+                    },
+                    panes: vec![ServerPane {
+                        id: pane_id,
+                        session_id: sid,
+                    }],
+                });
+                self.normalize_tab_order();
+                self.active_tab = Some(tab_id);
+                if let Some(session) = self.sessions.get_mut(&sid) {
+                    session.unread = false;
+                    session.needs_attention = false;
+                }
+                self.mark_workspace_state_dirty(Instant::now());
+                Ok((true, None))
+            }
+            ScratchpadActionDto::ClearAttention => {
+                let Some(sid) = self.scratchpad_session else {
+                    return Ok((false, None));
+                };
+                let mut changed = false;
+                if let Some(session) = self.sessions.get_mut(&sid) {
+                    if session.unread {
+                        session.unread = false;
+                        changed = true;
+                    }
+                    if session.needs_attention {
+                        session.needs_attention = false;
+                        changed = true;
+                    }
+                }
+                Ok((changed, None))
+            }
+        }
+    }
+
     pub fn remove_session_pane(&mut self, session_id: SessionIdDto) -> (bool, bool) {
+        if self.scratchpad_session == Some(session_id) {
+            self.scratchpad_session = None;
+            self.discard_resume_session(session_id);
+            self.retire_session(session_id);
+            return (true, false);
+        }
         let Some(tab_idx) = self
             .tabs
             .iter()
@@ -1225,11 +1336,27 @@ impl ServerWorkspace {
                 }
             })
             .collect();
+        let scratchpad = self
+            .scratchpad_session
+            .and_then(|sid| self.sessions.get(&sid))
+            .map(|session| ScratchpadSummaryDto {
+                session_id: session.id,
+                title: session.title.clone(),
+                unread: session.unread,
+                command_status: session
+                    .terminal
+                    .latest_command_status()
+                    .or(session.command_status),
+                progress: session.progress,
+                program_status: session.program_status,
+                needs_attention: session.needs_attention,
+            });
         WorkspaceTopologyDto {
             groups,
             rail_order,
             tabs,
             active_tab: self.active_tab,
+            scratchpad,
         }
     }
 

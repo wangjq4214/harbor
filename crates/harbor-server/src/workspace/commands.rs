@@ -401,6 +401,7 @@ impl ServerWorkspace {
         self.rail_order.clear();
         self.tabs.clear();
         self.active_tab = None;
+        self.scratchpad_session = None;
         let session_ids: Vec<_> = self.sessions.keys().copied().collect();
         for sid in session_ids {
             self.retire_session(sid);

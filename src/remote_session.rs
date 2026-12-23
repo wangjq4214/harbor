@@ -855,6 +855,7 @@ mod tests {
                 rail_order: Vec::new(),
                 tabs: Vec::new(),
                 active_tab: None,
+                scratchpad: None,
             },
             Default::default(),
             Default::default(),
@@ -942,6 +943,7 @@ mod tests {
                 rail_order: Vec::new(),
                 tabs: Vec::new(),
                 active_tab: None,
+                scratchpad: None,
             },
             Default::default(),
             Default::default(),
@@ -1073,6 +1075,7 @@ mod tests {
                     tab(3, 6, split(leaf(6, 6), split(leaf(7, 7), leaf(8, 8)))),
                 ],
                 active_tab: Some(TabIdDto(1)),
+                scratchpad: None,
             };
             let mut registry = RemotePaneRegistry::from_device_queue(
                 device,
@@ -1155,6 +1158,7 @@ mod tests {
                     tab(2, 3, leaf(3, 3)),
                 ],
                 active_tab: Some(TabIdDto(1)),
+                scratchpad: None,
             };
             let mut registry = RemotePaneRegistry::from_device_queue(
                 device,

@@ -494,11 +494,13 @@ impl ServerWorkspace {
         client_window_focused: bool,
         now: Instant,
     ) -> DrainOutcome {
-        let is_active_tab = self
-            .active_tab
-            .and_then(|active| self.tabs.iter().find(|t| t.id == active))
-            .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
-        let is_focused_pane = self.active_session_id() == Some(session_id);
+        let is_scratchpad = self.scratchpad_session == Some(session_id);
+        let is_active_tab = !is_scratchpad
+            && self
+                .active_tab
+                .and_then(|active| self.tabs.iter().find(|t| t.id == active))
+                .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
+        let is_focused_pane = !is_scratchpad && self.active_session_id() == Some(session_id);
         let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;
         let osc52_policy = self.settings.clipboard.osc52_write;
 
@@ -722,7 +724,7 @@ impl ServerWorkspace {
             None
         };
 
-        if local_cwd_changed {
+        if local_cwd_changed && !is_scratchpad {
             self.mark_workspace_state_dirty(now);
         }
 

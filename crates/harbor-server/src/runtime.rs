@@ -468,6 +468,27 @@ impl ServerState {
                     }
                 }
             }
+            ClientMessage::ScratchpadAction(action) => {
+                match self
+                    .workspace
+                    .execute_scratchpad_action(action, &self.control_tx)
+                {
+                    Ok((changed, spawned_session)) => {
+                        self.broadcast_topology_or_close(changed, false);
+                        if let Some(sid) = spawned_session {
+                            let images = self.workspace.collect_session_image_sync_messages(sid);
+                            if self.send_all(&images)
+                                && let Some(msg) = self.workspace.request_full_sync(sid, now)
+                            {
+                                self.send(&msg);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.send_error_notice(format!("Scratchpad action failed: {err:#}"));
+                    }
+                }
+            }
             ClientMessage::LaunchProfile {
                 profile_id,
                 in_new_tab,

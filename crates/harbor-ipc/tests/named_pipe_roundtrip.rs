@@ -135,6 +135,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 },
             }],
             active_tab: Some(TabIdDto(1)),
+            scratchpad: None,
         };
 
         write_message(
