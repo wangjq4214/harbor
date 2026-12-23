@@ -603,6 +603,920 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     assert_eq!(actions[0].source, CommandSource::Direct);
 }
 
+#[test]
+fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximized_chrome() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+
+    // 1. Single-pane tab renders no indicator bar and no maximized status pill.
+    let single_snap = snapshot(1, true, false);
+    let b1 = bridge(1);
+    let single_layout = PaneLayout::Leaf {
+        binding: PaneBinding {
+            workspace: TabId(1),
+            pane: PaneId(1),
+            session: SessionId(1),
+        },
+        bridge: b1.clone(),
+    };
+    let ui = WorkspaceUiController::new(vec![single_snap.clone()], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![single_snap],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1.clone()),
+        Some(single_layout),
+        &[SessionId(1)],
+        1000.0,
+    );
+    let rt = mount(ui.clone(), 1000, 700);
+    assert!(!has_keyed(&rt, "pane-indicator-bar-1"));
+    assert!(!has_keyed(&rt, "pane-hover-pill-1"));
+    assert!(!has_keyed(&rt, "maximized-status-pill"));
+    assert!(!has_keyed(&rt, "tab-maximized-indicator-1"));
+
+    // 2. Resolved shortcut formatting reflects default and overridden `app.maximize-pane`.
+    let defaults =
+        harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
+            .keybindings;
+    assert_eq!(
+        defaults.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize)),
+        Some("Ctrl+Shift+M".to_owned())
+    );
+    let mut raw_override = harbor_config::RawKeybindings::default();
+    raw_override.entries.insert(
+        "app.maximize-pane".to_owned(),
+        vec![harbor_config::RawKeybinding {
+            modifiers: vec!["alt".to_owned()],
+            key: "z".to_owned(),
+        }],
+    );
+    let overridden = harbor_app::command::validate_keybindings(&raw_override).unwrap();
+    assert_eq!(
+        overridden.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize)),
+        Some("Alt+Z".to_owned())
+    );
+
+    // 3. Multi-pane unmaximized tab renders top-center indicator bars for each pane.
+    let mut multi_snap = snapshot(1, true, false);
+    multi_snap.pane_count = 2;
+    let b2 = bridge(2);
+    let binding_1 = PaneBinding {
+        workspace: TabId(1),
+        pane: PaneId(1),
+        session: SessionId(1),
+    };
+    let binding_2 = PaneBinding {
+        workspace: TabId(1),
+        pane: PaneId(2),
+        session: SessionId(2),
+    };
+    let multi_layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: binding_1,
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: binding_2,
+            bridge: b2,
+        }),
+    };
+    let ui = WorkspaceUiController::new(vec![multi_snap.clone()], Some(b1.clone()), 1000.0);
+    ui.publish_keybindings(overridden);
+    ui.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::System,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ui.sync_remote_panes(
+        vec![multi_snap.clone()],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1.clone()),
+        Some(multi_layout.clone()),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(has_keyed(&rt, "pane-indicator-bar-1"));
+    assert!(has_keyed(&rt, "pane-indicator-bar-2"));
+    assert!(!has_keyed(&rt, "pane-maximize-button-2"));
+    let rest_bar_2 = keyed_rect(&rt, "pane-indicator-bar-2");
+    let rest_delta = rt.pending_delta().expect("initial delta with rest bars");
+    assert!(
+        rest_delta
+            .added
+            .iter()
+            .chain(&rest_delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Backdrop { rect, .. }
+                    if rect.min.x >= rest_bar_2.min.x - 1.0
+                        && rect.max.x <= rest_bar_2.max.x + 1.0
+                        && rect.min.y >= rest_bar_2.min.y - 1.0
+                        && rect.max.y <= rest_bar_2.max.y + 1.0
+            )),
+        "expected resting indicator bar to emit Primitive::Backdrop inside {rest_bar_2:?}"
+    );
+
+    // Hovering unfocused pane 2's region snaps immediately under reduced_motion and exposes targeted controls.
+    let hover_rect = keyed_rect(&rt, "pane-hover-region-2");
+    let hover_center = Point::new(
+        (hover_rect.min.x + hover_rect.max.x) * 0.5,
+        (hover_rect.min.y + hover_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        hover_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "pane-maximize-button-2"));
+    assert!(has_keyed(&rt, "pane-close-button-2"));
+
+    let pill_rect = keyed_rect(&rt, "pane-indicator-bar-2");
+    let max_rect = keyed_rect(&rt, "pane-maximize-button-2");
+    let close_rect = keyed_rect(&rt, "pane-close-button-2");
+    let pill_center_x = (pill_rect.min.x + pill_rect.max.x) * 0.5;
+    let pill_center_y = (pill_rect.min.y + pill_rect.max.y) * 0.5;
+    let buttons_center_x =
+        (max_rect.min.x.min(close_rect.min.x) + max_rect.max.x.max(close_rect.max.x)) * 0.5;
+    let max_center_y = (max_rect.min.y + max_rect.max.y) * 0.5;
+    let close_center_y = (close_rect.min.y + close_rect.max.y) * 0.5;
+    assert!(
+        (buttons_center_x - pill_center_x).abs() <= 1.0,
+        "expected expanded pill buttons horizontally centered: buttons={buttons_center_x}, pill={pill_center_x}, max={max_rect:?}, close={close_rect:?}, pill={pill_rect:?}"
+    );
+    assert!(
+        (max_center_y - pill_center_y).abs() <= 1.0
+            && (close_center_y - pill_center_y).abs() <= 1.0,
+        "expected expanded pill buttons vertically centered: max_y={max_center_y}, close_y={close_center_y}, pill_y={pill_center_y}"
+    );
+    let max_center = Point::new(
+        (max_rect.min.x + max_rect.max.x) * 0.5,
+        (max_rect.min.y + max_rect.max.y) * 0.5,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            max_center,
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::MaximizePane(binding_2))
+    );
+
+    let close_rect = keyed_rect(&rt, "pane-close-button-2");
+    let close_center = Point::new(
+        (close_rect.min.x + close_rect.max.x) * 0.5,
+        (close_rect.min.y + close_rect.max.y) * 0.5,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            close_center,
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::ClosePane(binding_2))
+    );
+
+    // 4. Maximized tab renders persistent status pill, tab-rail badge, and hides per-pane hover pills.
+    multi_snap.maximized = true;
+    ui.sync_remote_panes(
+        vec![multi_snap.clone()],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1.clone()),
+        Some(multi_layout.clone()),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "maximized-status-pill"));
+    assert!(has_keyed(&rt, "maximized-restore-button"));
+    assert!(has_keyed(&rt, "tab-maximized-indicator-1"));
+    assert!(!has_keyed(&rt, "pane-hover-pill-1"));
+    assert!(!has_keyed(&rt, "pane-hover-pill-2"));
+
+    let delta = rt.pending_delta().unwrap();
+    let texts: String = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match &item.primitive {
+            Primitive::Text { text, .. } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        texts.contains("Maximized (1/2)"),
+        "expected Maximized (1/2) text, got {texts:?}"
+    );
+    assert!(
+        !texts.contains("Restore"),
+        "expected maximized status pill text not to contain 'Restore', got {texts:?}"
+    );
+
+    let restore_rect = keyed_rect(&rt, "maximized-restore-button");
+    let restore_center = Point::new(
+        (restore_rect.min.x + restore_rect.max.x) * 0.5,
+        (restore_rect.min.y + restore_rect.max.y) * 0.5,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            restore_center,
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, AppCommand::Pane(PaneCommand::Maximize));
+
+    // Compact rail also renders the maximized badge.
+    assert!(ui.tabs().toggle_compact());
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "tab-maximized-indicator-1"));
+}
+
+#[test]
+fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_and_merge() {
+    use harbor_app::pane_drag::PaneDockSide;
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+
+    let mut tab1 = snapshot(1, true, false);
+    tab1.pane_count = 2;
+    let tab2 = snapshot(2, false, false);
+    let b1 = bridge(1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+    let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![tab1.clone(), tab2.clone()],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        Some(b1.clone()),
+        Some(layout.clone()),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(has_keyed(&rt, "pane-drag-handle-1"));
+    assert!(has_keyed(&rt, "pane-drag-handle-2"));
+
+    let handle_1 = keyed_rect(&rt, "pane-drag-handle-1");
+    let start = Point::new(
+        (handle_1.min.x + handle_1.max.x) * 0.5,
+        (handle_1.min.y + handle_1.max.y) * 0.5,
+    );
+    let pane_2_key = format!("pane-2-{}", ui.pane_allocations.generation());
+    let pane_2_rect = keyed_rect(&rt, &pane_2_key);
+    let pane_2_center = Point::new(
+        (pane_2_rect.min.x + pane_2_rect.max.x) * 0.5,
+        (pane_2_rect.min.y + pane_2_rect.max.y) * 0.5,
+    );
+    let pane_2_left = Point::new(pane_2_rect.min.x + 12.0, pane_2_center.y);
+    let tab_2_rect = keyed_rect(&rt, "terminal-tab-2");
+    let tab_2_center = Point::new(
+        (tab_2_rect.min.x + tab_2_rect.max.x) * 0.5,
+        (tab_2_rect.min.y + tab_2_rect.max.y) * 0.5,
+    );
+
+    let drag_step = |rt: &mut Runtime, from: Point, to: Point| {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            from,
+            PointerPhase::Move,
+            PointerButton::Left,
+            0,
+        )));
+        rt.update(Instant::now());
+        let mid = Point::new(from.x + 8.0, from.y);
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            from,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            mid,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            to,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        rt.update(Instant::now());
+    };
+
+    // Drag over pane 2 center -> swap preview, then Esc cancels cleanly.
+    drag_step(&mut rt, start, pane_2_center);
+    assert!(ui.pane_drag().is_dragging());
+    assert!(has_keyed(&rt, "pane-drop-swap-2"));
+
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert!(!ui.pane_drag().is_dragging());
+    assert!(ui.drain_actions().is_empty());
+
+    // Drag over pane 2 center and release -> SwapPanes.
+    drag_step(&mut rt, start, pane_2_center);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::SwapPanes {
+            source: PaneId(1),
+            target: PaneId(2),
+        })
+    );
+
+    // Drag over pane 2 left edge -> dock preview + DockPane.
+    drag_step(&mut rt, start, pane_2_left);
+    assert!(has_keyed(&rt, "pane-drop-dock-2"));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_left,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::DockPane {
+            source: PaneId(1),
+            target: PaneId(2),
+            side: PaneDockSide::Left,
+        })
+    );
+
+    // Drag onto tab 2 in tab_rail -> MergeIntoTab.
+    drag_step(&mut rt, start, tab_2_center);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        tab_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert_eq!(
+        ui.drain_actions()[0].command,
+        AppCommand::Pane(PaneCommand::MergeIntoTab {
+            pane: PaneId(1),
+            target_tab: TabId(2),
+        })
+    );
+
+    // Maximized tab disables pane drag handles.
+    tab1.maximized = true;
+    ui.sync_remote_panes(
+        vec![tab1, tab2],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    rt.update(Instant::now());
+    assert!(!has_keyed(&rt, "pane-drag-handle-1"));
+    assert!(!has_keyed(&rt, "pane-drag-handle-2"));
+}
+
+#[test]
+fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+
+    let mut tab1 = snapshot(1, true, false);
+    tab1.pane_count = 2;
+    let b1 = bridge(1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+    let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1000.0);
+    ui.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::System,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ui.sync_remote_panes(
+        vec![tab1],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    let pane_2_key = format!("pane-2-{}", ui.pane_allocations.generation());
+    let pane_2_rect = keyed_rect(&rt, &pane_2_key);
+    let pane_2_center = Point::new(
+        (pane_2_rect.min.x + pane_2_rect.max.x) * 0.5,
+        (pane_2_rect.min.y + pane_2_rect.max.y) * 0.5,
+    );
+
+    // 1. Hover pill until expanded, press directly on Maximize button, and jump straight to pane 2 in one Move.
+    let hover_rect = keyed_rect(&rt, "pane-hover-region-1");
+    let hover_center = Point::new(
+        (hover_rect.min.x + hover_rect.max.x) * 0.5,
+        (hover_rect.min.y + hover_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        hover_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "pane-maximize-button-1"));
+
+    let max_rect = keyed_rect(&rt, "pane-maximize-button-1");
+    let max_center = Point::new(
+        (max_rect.min.x + max_rect.max.x) * 0.5,
+        (max_rect.min.y + max_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        max_center,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert!(ui.pane_drag().is_dragging());
+    assert!(has_keyed(&rt, "pane-drop-swap-2"));
+
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::SwapPanes {
+            source: PaneId(1),
+            target: PaneId(2),
+        })
+    );
+
+    // 2. Hover pill again, press on outer padding (outside buttons), and jump straight to pane 2 in one Move.
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        hover_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "pane-maximize-button-1"));
+
+    let pill_rect = keyed_rect(&rt, "pane-indicator-bar-1");
+    let drag_handle_rect = keyed_rect(&rt, "pane-drag-handle-1");
+    let padding_pt = Point::new(
+        drag_handle_rect.min.x + 2.0,
+        (pill_rect.min.y + pill_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        padding_pt,
+        PointerPhase::Down,
+        PointerButton::Left,
+        2,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        2,
+    )));
+    rt.update(Instant::now());
+    assert!(ui.pane_drag().is_dragging());
+    assert!(has_keyed(&rt, "pane-drop-swap-2"));
+
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        2,
+    )));
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::SwapPanes {
+            source: PaneId(1),
+            target: PaneId(2),
+        })
+    );
+}
+
+#[test]
+fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_widget::{CursorEffect, CursorShape, SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+    let collect_texts = |rt: &mut Runtime| {
+        let Some(delta) = rt.pending_delta() else {
+            return String::new();
+        };
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .filter_map(|item| match &item.primitive {
+                Primitive::Text { text, .. } => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+
+    let mut tab1 = snapshot(1, true, false);
+    tab1.pane_count = 2;
+    let tab2 = snapshot(2, false, false);
+    let mut term1 = Terminal::new_headless(8, 40);
+    term1.put_str("cargo test --workspace\r\nhello harbor");
+    let term1 = Arc::new(Mutex::new(term1));
+    let (b1, _h1) = remote_bridge_with_terminal(1, term1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+    let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![tab1, tab2],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1), SessionId(2)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(!has_keyed(&rt, "pane-drag-ghost-card"));
+    assert!(!has_keyed(&rt, "pane-drag-source-dim-1"));
+
+    // 1. Hovering pane 1's pill shows Grab cursor.
+    let hover_rect = keyed_rect(&rt, "pane-hover-region-1");
+    let hover_center = Point::new(
+        (hover_rect.min.x + hover_rect.max.x) * 0.5,
+        (hover_rect.min.y + hover_rect.max.y) * 0.5,
+    );
+    let effects = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        hover_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    assert_eq!(effects.cursor, Some(CursorEffect::Set(CursorShape::Grab)));
+    rt.update(Instant::now());
+
+    // 2. Dragging past threshold while STILL inside source pane 1 shows dim veil, ghost card, preview text, and Grabbing cursor.
+    let pane_1_key = format!("pane-1-{}", ui.pane_allocations.generation());
+    let pane_1_rect = keyed_rect(&rt, &pane_1_key);
+    let inside_pane_1 = Point::new(
+        (pane_1_rect.min.x + pane_1_rect.max.x) * 0.5,
+        pane_1_rect.min.y + 120.0,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        hover_center,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        inside_pane_1,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    assert!(ui.pane_drag().is_dragging());
+    assert!(has_keyed(&rt, "pane-drag-source-dim-1"));
+    assert!(has_keyed(&rt, "pane-drag-ghost-card"));
+    assert!(has_keyed(&rt, "pane-drag-grabbing-cursor"));
+    let card_rect_1 = keyed_rect(&rt, "pane-drag-ghost-card");
+    assert!(
+        (card_rect_1.min.x - (inside_pane_1.x + PANE_DRAG_GHOST_OFFSET)).abs() <= 1.0
+            && (card_rect_1.min.y - (inside_pane_1.y + PANE_DRAG_GHOST_OFFSET)).abs() <= 1.0,
+        "expected ghost card anchored near pointer {inside_pane_1:?}, got {card_rect_1:?}"
+    );
+    let texts = collect_texts(&mut rt);
+    assert!(
+        texts.contains("Move pane"),
+        "expected 'Move pane' intent, got {texts:?}"
+    );
+    assert!(
+        texts.contains("cargo test --workspace") && texts.contains("hello harbor"),
+        "expected miniature terminal preview text, got {texts:?}"
+    );
+
+    // Moving once while overlay is mounted switches cursor to Grabbing.
+    let effects = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        Point::new(inside_pane_1.x + 2.0, inside_pane_1.y + 2.0),
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    assert_eq!(
+        effects.cursor,
+        Some(CursorEffect::Set(CursorShape::Grabbing))
+    );
+    rt.update(Instant::now());
+
+    // 3. Move over pane 2 center -> card follows pointer and intent becomes "Swap panes".
+    let pane_2_key = format!("pane-2-{}", ui.pane_allocations.generation());
+    let pane_2_rect = keyed_rect(&rt, &pane_2_key);
+    let pane_2_center = Point::new(
+        (pane_2_rect.min.x + pane_2_rect.max.x) * 0.5,
+        (pane_2_rect.min.y + pane_2_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let card_rect_2 = keyed_rect(&rt, "pane-drag-ghost-card");
+    let expected_x = (pane_2_center.x + PANE_DRAG_GHOST_OFFSET).clamp(
+        PANE_DRAG_GHOST_MARGIN,
+        1000.0 - PANE_DRAG_GHOST_WIDTH - PANE_DRAG_GHOST_MARGIN,
+    );
+    let expected_y = (pane_2_center.y + PANE_DRAG_GHOST_OFFSET).clamp(
+        PANE_DRAG_GHOST_MARGIN,
+        700.0 - PANE_DRAG_GHOST_HEIGHT - PANE_DRAG_GHOST_MARGIN,
+    );
+    assert!(
+        card_rect_2.min.x > card_rect_1.min.x + 100.0
+            && (card_rect_2.min.x - expected_x).abs() <= 1.0
+            && (card_rect_2.min.y - expected_y).abs() <= 1.0,
+        "expected ghost card to follow pointer to pane 2 (expected ({expected_x}, {expected_y})): {card_rect_1:?} -> {card_rect_2:?}"
+    );
+    let texts = collect_texts(&mut rt);
+    assert!(
+        texts.contains("Swap panes"),
+        "expected 'Swap panes' intent, got {texts:?}"
+    );
+
+    // 4. Move over pane 2 left edge -> "Dock left".
+    let pane_2_left = Point::new(pane_2_rect.min.x + 12.0, pane_2_center.y);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        pane_2_left,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let texts = collect_texts(&mut rt);
+    assert!(
+        texts.contains("Dock left"),
+        "expected 'Dock left' intent, got {texts:?}"
+    );
+
+    // 5. Move over tab 2 in tab rail -> "Merge into Terminal 2".
+    let tab_2_rect = keyed_rect(&rt, "terminal-tab-2");
+    let tab_2_center = Point::new(
+        (tab_2_rect.min.x + tab_2_rect.max.x) * 0.5,
+        (tab_2_rect.min.y + tab_2_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        tab_2_center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let texts = collect_texts(&mut rt);
+    assert!(
+        texts.contains("Merge into Terminal 2"),
+        "expected 'Merge into Terminal 2' intent, got {texts:?}"
+    );
+
+    // 6. Viewport clamping near bottom-right corner keeps card inside bounds.
+    let corner = Point::new(995.0, 695.0);
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        corner,
+        PointerPhase::Move,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let clamped = keyed_rect(&rt, "pane-drag-ghost-card");
+    assert!(
+        clamped.max.x <= 1000.0 && clamped.max.y <= 700.0,
+        "expected ghost card clamped within viewport, got {clamped:?}"
+    );
+
+    // 7. Escape cancels drag and unmounts ghost card and source dim veil.
+    rt.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    rt.update(Instant::now());
+    assert!(!ui.pane_drag().is_dragging());
+    assert!(!has_keyed(&rt, "pane-drag-ghost-card"));
+    assert!(!has_keyed(&rt, "pane-drag-source-dim-1"));
+}
+
 #[cfg(test)]
 mod gpu {
     use super::*;
@@ -738,6 +1652,133 @@ mod gpu {
             assert!(
                 has_variance,
                 "expected visible broadcast warning banner pixels in {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn pane_maximize_pills_and_badge_render_across_appearance_presets() {
+        let (device, queue) = crate::test_gpu::device();
+        let viewport = Viewport::new(1000, 700, 1.0);
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+
+        for (mode, reduced_transparency) in [
+            (AppearanceMode::Dark, AccessibilityOverride::Disabled),
+            (AppearanceMode::Light, AccessibilityOverride::Disabled),
+            (AppearanceMode::HighContrast, AccessibilityOverride::Enabled),
+            (AppearanceMode::Dark, AccessibilityOverride::Enabled),
+        ] {
+            let mut snap = snapshot(1, true, false);
+            snap.pane_count = 2;
+            snap.maximized = true;
+            let b1 = bridge(1);
+            let b2 = bridge(2);
+            let layout = PaneLayout::Split {
+                path: Vec::new(),
+                axis: SplitAxis::Horizontal,
+                ratio: SplitController::new(0.5),
+                first: Box::new(PaneLayout::Leaf {
+                    binding: PaneBinding {
+                        workspace: TabId(1),
+                        pane: PaneId(1),
+                        session: SessionId(1),
+                    },
+                    bridge: b1.clone(),
+                }),
+                second: Box::new(PaneLayout::Leaf {
+                    binding: PaneBinding {
+                        workspace: TabId(1),
+                        pane: PaneId(2),
+                        session: SessionId(2),
+                    },
+                    bridge: b2,
+                }),
+            };
+
+            let ui = WorkspaceUiController::new(vec![snap.clone()], Some(b1.clone()), 1000.0);
+            ui.publish_appearance_config(AppearanceSettings {
+                mode,
+                reduced_transparency,
+                reduced_motion: AccessibilityOverride::Enabled,
+            });
+            ui.set_window_active(true);
+            ui.sync_remote_panes(
+                vec![snap],
+                Vec::new(),
+                vec![RailItem::Tab(TabId(1))],
+                Some(b1),
+                Some(layout),
+                &[SessionId(1), SessionId(2)],
+                1000.0,
+            );
+
+            let mut rt = Runtime::new();
+            rt.set_viewport(viewport.clone());
+            rt.init_renderer(&device, format);
+            rt.set_root(tab_workspace(ui.clone(), false));
+            rt.update(Instant::now());
+
+            let pill_rect = fiber_ids(&rt)
+                .into_iter()
+                .find_map(|id| {
+                    let f = rt.arena().get(id)?;
+                    f.key()
+                        .is_some_and(|k| k.text() == "maximized-status-pill")
+                        .then(|| f.layout_rect())
+                        .flatten()
+                })
+                .expect("maximized-status-pill rect");
+
+            let target = crate::test_gpu::readback::target(
+                &device,
+                "maximized status pill",
+                1000,
+                700,
+                format,
+            );
+            let view = target.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            rt.prepare_text(&queue);
+            rt.encode_frame(
+                ExternalDrawGpu::new(&device, &queue, format),
+                &mut encoder,
+                FrameTarget {
+                    view: &view,
+                    clear_color: wgpu::Color::BLACK,
+                },
+                viewport.clone(),
+                false,
+            );
+            let pixels = crate::test_gpu::readback::read(
+                &device,
+                &queue,
+                encoder,
+                &target,
+                crate::test_gpu::readback::Rows::Tight,
+            );
+
+            let min_x = (pill_rect.min.x.max(0.0) as u32) + 4;
+            let max_x = (pill_rect.max.x as u32).min(996);
+            let min_y = (pill_rect.min.y.max(0.0) as u32) + 4;
+            let max_y = (pill_rect.max.y as u32).min(696);
+            let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+                let idx = ((y * 1000 + x) * 4) as usize;
+                [
+                    pixels[idx],
+                    pixels[idx + 1],
+                    pixels[idx + 2],
+                    pixels[idx + 3],
+                ]
+            };
+            let first = pixel_at(min_x, min_y);
+            let has_variance = (min_y..=max_y)
+                .step_by(2)
+                .any(|y| (min_x..=max_x).step_by(3).any(|x| pixel_at(x, y) != first));
+            assert!(
+                has_variance,
+                "expected visible maximized status pill pixels in {mode:?} / reduced_transparency={reduced_transparency:?}"
             );
         }
     }

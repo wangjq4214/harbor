@@ -465,6 +465,20 @@ impl GlassAppearance {
         }
     }
 
+    /// Liquid-glass surface for per-pane hover pills and the maximized status pill.
+    pub fn pane_pill_for(appearance: ResolvedAppearance) -> Self {
+        let mut surface = Self::for_appearance(appearance, false);
+        surface.radius = BorderRadius::all(14.0).unwrap();
+        surface
+    }
+
+    /// Subtle resting translucent top-center glass bar shown on panes in multi-pane tabs.
+    pub fn pane_indicator_bar_for(appearance: ResolvedAppearance) -> Self {
+        let mut surface = Self::hidden_rail_button_for(appearance, 0.85);
+        surface.radius = BorderRadius::all(3.5).unwrap();
+        surface
+    }
+
     /// Floating `Hidden` rail button interpolating between active glass and idle ghost.
     pub fn hidden_rail_button_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
         let mut surface = Self::for_appearance(appearance, false);
@@ -969,6 +983,49 @@ mod tests {
         assert!(items.iter().any(|item| matches!(item.primitive,
             Primitive::Border { paint: Paint::Solid(Color::WHITE), width: 2.0, corner_radii, .. }
                 if corner_radii == [20.0; 4])));
+    }
+
+    #[test]
+    fn pane_pill_and_indicator_bar_match_floating_rail_glass_and_opaque_fallbacks() {
+        for preset in [
+            ResolvedAppearancePreset::Dark,
+            ResolvedAppearancePreset::Light,
+            ResolvedAppearancePreset::HighContrast,
+        ] {
+            for reduced_transparency in [false, true] {
+                let appearance = ResolvedAppearance {
+                    preset,
+                    reduced_transparency,
+                    ..ResolvedAppearance::default()
+                };
+                let base = GlassAppearance::for_appearance(appearance, false);
+                let pill = GlassAppearance::pane_pill_for(appearance);
+                assert_eq!(
+                    pill,
+                    GlassAppearance {
+                        radius: BorderRadius::all(14.0).unwrap(),
+                        ..base
+                    }
+                );
+
+                let bar = GlassAppearance::pane_indicator_bar_for(appearance);
+                let expected_bar = GlassAppearance::hidden_rail_button_for(appearance, 0.85);
+                assert_eq!(
+                    bar,
+                    GlassAppearance {
+                        radius: BorderRadius::all(3.5).unwrap(),
+                        ..expected_bar
+                    }
+                );
+                if appearance.opaque_surfaces() {
+                    assert_eq!(bar.blur_sigma, 0.0);
+                    assert!(bar.material.is_none());
+                } else {
+                    assert!(bar.blur_sigma > 0.0);
+                    assert!(bar.material.is_some());
+                }
+            }
+        }
     }
 
     #[test]

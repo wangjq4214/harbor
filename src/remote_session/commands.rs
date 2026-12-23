@@ -515,9 +515,13 @@ impl RemoteSessionCoordinator {
             PaneCommand::SplitHorizontal => PaneActionDto::SplitHorizontal,
             PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
             PaneCommand::Close => PaneActionDto::Close,
+            PaneCommand::ClosePane(binding) => PaneActionDto::ClosePane(PaneIdDto(binding.pane.0)),
             PaneCommand::Next => PaneActionDto::Next,
             PaneCommand::Previous => PaneActionDto::Previous,
             PaneCommand::Maximize => PaneActionDto::Maximize,
+            PaneCommand::MaximizePane(binding) => {
+                PaneActionDto::MaximizePane(PaneIdDto(binding.pane.0))
+            }
             PaneCommand::Focus(binding) => PaneActionDto::Focus(PaneIdDto(binding.pane.0)),
             PaneCommand::FocusLeft => PaneActionDto::FocusDirection(PaneDirectionDto::Left),
             PaneCommand::FocusRight => PaneActionDto::FocusDirection(PaneDirectionDto::Right),
@@ -528,6 +532,37 @@ impl RemoteSessionCoordinator {
             PaneCommand::ResizeUp => PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
             PaneCommand::ResizeDown => PaneActionDto::ResizeDirection(PaneDirectionDto::Down),
             PaneCommand::ToggleBroadcastInput => PaneActionDto::ToggleBroadcastInput,
+            PaneCommand::SwapPanes { source, target } => PaneActionDto::SwapPanes {
+                source: PaneIdDto(source.0),
+                target: PaneIdDto(target.0),
+            },
+            PaneCommand::DockPane {
+                source,
+                target,
+                side,
+            } => PaneActionDto::DockPane {
+                source: PaneIdDto(source.0),
+                target: PaneIdDto(target.0),
+                side: match side {
+                    harbor_app::pane_drag::PaneDockSide::Left => PaneDirectionDto::Left,
+                    harbor_app::pane_drag::PaneDockSide::Right => PaneDirectionDto::Right,
+                    harbor_app::pane_drag::PaneDockSide::Up => PaneDirectionDto::Up,
+                    harbor_app::pane_drag::PaneDockSide::Down => PaneDirectionDto::Down,
+                },
+            },
+            PaneCommand::DetachToNewTab {
+                pane,
+                group_id,
+                index,
+            } => PaneActionDto::DetachPaneToNewTab {
+                pane: PaneIdDto(pane.0),
+                group_id: group_id.map(|g| GroupIdDto(g.0)),
+                index,
+            },
+            PaneCommand::MergeIntoTab { pane, target_tab } => PaneActionDto::MergePaneIntoTab {
+                pane: PaneIdDto(pane.0),
+                target_tab: TabIdDto(target_tab.0),
+            },
         };
         let always_focus_and_frame = matches!(cmd, PaneCommand::ToggleBroadcastInput);
         let focus_on_palette = matches!(

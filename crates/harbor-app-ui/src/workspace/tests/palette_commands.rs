@@ -401,7 +401,7 @@ fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overr
         ["Toggle broadcast input", "Ctrl", "Alt", "B"]
     );
 
-    // Maximized snapshot disables directional focus/resize/broadcast in the Command Palette.
+    // Maximized snapshot disables broadcast, while directional focus/resize stay enabled.
     multi_snap[0].maximized = true;
     controller
         .tabs()
@@ -416,22 +416,18 @@ fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overr
     replace(&mut runtime, "app.focus-pane-left");
     let (_, row) = palette_geometry(&runtime);
     assert_eq!(
-        row_text(&runtime, row, theme.disabled.foreground),
+        row_text(&runtime, row, theme.normal.foreground),
         ["Focus pane left", "Alt", "ArrowLeft"]
     );
 
     replace(&mut runtime, "app.resize-pane-right");
     let (_, row) = palette_geometry(&runtime);
     assert_eq!(
-        row_text(&runtime, row, theme.disabled.foreground),
+        row_text(&runtime, row, theme.normal.foreground),
         ["Resize pane right", "Shift", "Alt", "ArrowRight"]
     );
 
-    // Unmaximize and invoke `app.focus-pane-left` via palette -> succeeds without notice.
-    let mut unmax = tabs.snapshots();
-    unmax[0].pane_count = 2;
-    unmax[0].maximized = false;
-    controller.tabs().sync(unmax, tabs.active_bridge(), 1000.0);
+    // Invoke `app.focus-pane-left` directly while maximized -> allowed (auto-restores on server).
     replace(&mut runtime, "app.focus-pane-left");
     tap(&mut runtime, Key::Enter);
     let req = take_one(&controller);

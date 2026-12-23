@@ -92,6 +92,119 @@ pub(super) fn split_tree(
     }
 }
 
+/// Swaps two leaf panes in-place, preserving the split tree structure and ratios.
+pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) -> bool {
+    if a == b {
+        return false;
+    }
+    fn find_session(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdDto> {
+        match node {
+            PaneNodeDto::Leaf {
+                pane_id,
+                session_id,
+            } => (*pane_id == target).then_some(*session_id),
+            PaneNodeDto::Split { first, second, .. } => {
+                find_session(first, target).or_else(|| find_session(second, target))
+            }
+        }
+    }
+    fn rewrite(
+        node: &mut PaneNodeDto,
+        a: PaneIdDto,
+        sa: SessionIdDto,
+        b: PaneIdDto,
+        sb: SessionIdDto,
+    ) {
+        match node {
+            PaneNodeDto::Leaf {
+                pane_id,
+                session_id,
+            } => {
+                if *pane_id == a {
+                    *pane_id = b;
+                    *session_id = sb;
+                } else if *pane_id == b {
+                    *pane_id = a;
+                    *session_id = sa;
+                }
+            }
+            PaneNodeDto::Split { first, second, .. } => {
+                rewrite(first, a, sa, b, sb);
+                rewrite(second, a, sa, b, sb);
+            }
+        }
+    }
+    let (Some(sa), Some(sb)) = (find_session(node, a), find_session(node, b)) else {
+        return false;
+    };
+    rewrite(node, a, sa, b, sb);
+    true
+}
+
+/// Detaches `source` from `tree` and inserts it as a split on `side` of `target`.
+pub(super) fn dock_pane(
+    tree: PaneNodeDto,
+    source: PaneIdDto,
+    source_session: SessionIdDto,
+    target: PaneIdDto,
+    side: PaneDirectionDto,
+) -> Option<PaneNodeDto> {
+    if source == target {
+        return None;
+    }
+    let mut reduced = remove_from_tree(tree, source)?;
+    let (axis, source_first) = match side {
+        PaneDirectionDto::Left => (SplitAxisDto::Horizontal, true),
+        PaneDirectionDto::Right => (SplitAxisDto::Horizontal, false),
+        PaneDirectionDto::Up => (SplitAxisDto::Vertical, true),
+        PaneDirectionDto::Down => (SplitAxisDto::Vertical, false),
+    };
+    fn insert_on_side(
+        node: &mut PaneNodeDto,
+        source: PaneIdDto,
+        source_session: SessionIdDto,
+        target: PaneIdDto,
+        axis: SplitAxisDto,
+        source_first: bool,
+    ) -> bool {
+        match node {
+            PaneNodeDto::Leaf { pane_id, .. } if *pane_id == target => {
+                let target_leaf = Box::new(node.clone());
+                let source_leaf = Box::new(PaneNodeDto::Leaf {
+                    pane_id: source,
+                    session_id: source_session,
+                });
+                let (first, second) = if source_first {
+                    (source_leaf, target_leaf)
+                } else {
+                    (target_leaf, source_leaf)
+                };
+                *node = PaneNodeDto::Split {
+                    axis,
+                    ratio: 0.5,
+                    first,
+                    second,
+                };
+                true
+            }
+            PaneNodeDto::Leaf { .. } => false,
+            PaneNodeDto::Split { first, second, .. } => {
+                insert_on_side(first, source, source_session, target, axis, source_first)
+                    || insert_on_side(second, source, source_session, target, axis, source_first)
+            }
+        }
+    }
+    insert_on_side(
+        &mut reduced,
+        source,
+        source_session,
+        target,
+        axis,
+        source_first,
+    )
+    .then_some(reduced)
+}
+
 pub(super) fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto> {
     match node {
         PaneNodeDto::Leaf { pane_id, .. } => (pane_id != target).then_some(node),

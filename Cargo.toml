@@ -10,61 +10,63 @@ exclude = ["fuzz"]
 
 [workspace.dependencies]
 # ── workspace crates ──────────────────────────────────────────────────────────
+harbor-app = { path = "crates/harbor-app" }
+harbor-app-ui = { path = "crates/harbor-app-ui" }
 harbor-config = { path = "crates/harbor-config" }
+harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-diagnostics = { path = "crates/harbor-diagnostics" }
+harbor-ipc = { path = "crates/harbor-ipc" }
+harbor-ipc-macros = { path = "crates/harbor-ipc-macros" }
 harbor-parser = { path = "crates/harbor-parser" }
 harbor-pty = { path = "crates/harbor-pty" }
 harbor-terminal = { path = "crates/harbor-terminal", default-features = false }
 harbor-text = { path = "crates/harbor-text" }
 harbor-widget = { path = "crates/harbor-widget", default-features = false }
-harbor-app = { path = "crates/harbor-app" }
-harbor-app-ui = { path = "crates/harbor-app-ui" }
-harbor-ipc = { path = "crates/harbor-ipc" }
-harbor-ipc-macros = { path = "crates/harbor-ipc-macros" }
-harbor-dev-dylib = { path = "crates/harbor-dev-dylib" }
 harbor-widget-macros = { path = "crates/harbor-widget-macros" }
 
 # ── shared external deps (used by 2+ crates) ─────────────────────────────────
 anyhow = "1.0"
 arboard = "3.6"
+bytemuck = { version = "1.21", features = ["derive"] }
+dirs = "6.0"
 hashbrown = "0.17"
+hot-lib-reloader = "0.8.2"
+ico = "0.5"
+icu_properties = "2.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "1.0"
+proc-macro2 = "1"
+proptest = "1.6"
+quote = "1"
+syn = { version = "2", features = ["full", "extra-traits"] }
+tempfile = "3.27"
+thiserror = "2.0"
 tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 unicode-width = "0.2"
-unicode-segmentation = "1.12"
+# The window host selects native backends. Standalone renderers retain wgpu defaults.
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 windows = { version = "0.62", features = ["Foundation", "System", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_DirectWrite", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "UI", "UI_Core", "UI_Composition", "UI_Composition_Desktop"] }
 windows-core = "0.62"
-windows-numerics = "0.3"
+winit = { version = "0.30", features = ["rwh_06"] }
+winresource = "0.1"
 
 # ── single-crate deps (centralized version management) ────────────────────────
 bitvec = "1.0"
-bytemuck = { version = "1.21", features = ["derive"] }
 dhat = "0.3.3"
-dirs = "6.0"
 flate2 = "1.1"
-icu_properties = "2.3"
+libloading = "0.8.9"
 png = "0.18"
-pollster = "1.0"
-proptest = "1.6"
+proc-macro-crate = "3"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "unicode-gencat", "perf"] }
 slotmap = "1"
-tempfile = "3.27"
-thiserror = "2.0"
 toml = "0.9"
 toml_edit = "0.25"
-tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-# The window host selects native backends. Standalone renderers retain wgpu defaults.
-wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
-libloading = "0.8.9"
-winit = { version = "0.30", features = ["rwh_06"] }
-proc-macro2 = "1"
-proc-macro-crate = "3"
-quote = "1"
-syn = { version = "2", features = ["full", "extra-traits"] }
 trybuild = "1"
+unicode-segmentation = "1.12"
+windows-numerics = "0.3"
 
-hot-lib-reloader = "0.8.2"
 [dependencies]
 # workspace crates
 harbor-config = { workspace = true }
@@ -82,7 +84,6 @@ arboard = { workspace = true }
 image = { workspace = true }
 dhat = { workspace = true, optional = true }
 pollster = { workspace = true }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -98,9 +99,9 @@ windows = { workspace = true }
 tempfile = { workspace = true }
 
 [build-dependencies]
-ico = "0.5"
+ico = { workspace = true }
 image = { workspace = true }
-winresource = "0.1"
+winresource = { workspace = true }
 
 [features]
 default = ["backend-dx12"]

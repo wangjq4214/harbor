@@ -42,6 +42,7 @@ pub struct DragRecognizer {
     threshold: f32,
     button: PointerButton,
     capture_phase: bool,
+    capture_on_unhandled_press: bool,
     on_press: Option<CanStartFn>,
     on_start: Option<StartFn>,
     on_move: Option<MoveFn>,
@@ -63,6 +64,7 @@ impl DragRecognizer {
             threshold: DEFAULT_DRAG_THRESHOLD_DP,
             button: PointerButton::Left,
             capture_phase: true,
+            capture_on_unhandled_press: false,
             on_press: None,
             on_start: None,
             on_move: None,
@@ -86,6 +88,13 @@ impl DragRecognizer {
 
     pub fn capture_phase(mut self, capture_phase: bool) -> Self {
         self.capture_phase = capture_phase;
+        self
+    }
+
+    /// Captures the pointer on an unhandled `Down` so dragging off a small handle in a
+    /// single `Move` still activates the gesture, while sub-threshold `Up` releases capture.
+    pub fn capture_on_unhandled_press(mut self, enabled: bool) -> Self {
+        self.capture_on_unhandled_press = enabled;
         self
     }
 
@@ -147,6 +156,7 @@ impl Component for DragRecognizer {
         let threshold = self.threshold;
         let button = self.button;
         let capture_phase = self.capture_phase;
+        let capture_on_unhandled_press = self.capture_on_unhandled_press;
         let on_press = self.on_press.clone();
         let on_start = self.on_start.clone();
         let on_move = self.on_move.clone();
@@ -158,12 +168,56 @@ impl Component for DragRecognizer {
                 PointerPhase::Down
                     if pointer.button == button && ctx.is_capture_phase() != capture_phase =>
                 {
-                    let mut st = state.borrow_mut();
-                    if st.captured_pointer == Some(pointer.pointer_id) {
-                        st.captured_pointer = None;
-                        ctx.release_pointer(pointer.pointer_id);
+                    if capture_on_unhandled_press {
+                        let existing_matches = {
+                            let mut st = state.borrow_mut();
+                            let matches = st
+                                .session
+                                .is_some_and(|session| session.pointer_id == pointer.pointer_id);
+                            if !matches && let Some(prev) = st.session.take() {
+                                if prev.active
+                                    && let Some(on_cancel) = &on_cancel
+                                {
+                                    drop(st);
+                                    on_cancel();
+                                    st = state.borrow_mut();
+                                }
+                                if st.captured_pointer == Some(prev.pointer_id) {
+                                    st.captured_pointer = None;
+                                    ctx.release_pointer(prev.pointer_id);
+                                }
+                            }
+                            matches
+                        };
+                        let should_capture = if existing_matches {
+                            true
+                        } else {
+                            let allow = on_press
+                                .as_ref()
+                                .is_none_or(|predicate| predicate(pointer.position));
+                            if allow {
+                                state.borrow_mut().session = Some(DragSession {
+                                    pointer_id: pointer.pointer_id,
+                                    origin: pointer.position,
+                                    active: false,
+                                });
+                            }
+                            allow
+                        };
+                        if should_capture {
+                            state.borrow_mut().captured_pointer = Some(pointer.pointer_id);
+                            ctx.capture_pointer(pointer.pointer_id);
+                            return EventHandled::Handled;
+                        }
+                        EventHandled::Ignored
+                    } else {
+                        let mut st = state.borrow_mut();
+                        if st.captured_pointer == Some(pointer.pointer_id) {
+                            st.captured_pointer = None;
+                            ctx.release_pointer(pointer.pointer_id);
+                        }
+                        EventHandled::Ignored
                     }
-                    EventHandled::Ignored
                 }
                 PointerPhase::Down
                     if pointer.button == button && ctx.is_capture_phase() == capture_phase =>
@@ -442,5 +496,88 @@ mod tests {
         )));
         assert!(runtime.input().captor(8).is_none());
         assert_eq!(cancels.get(), 1);
+    }
+
+    #[test]
+    fn capture_on_unhandled_press_drags_outside_small_handle_and_releases_on_short_click() {
+        let starts = Rc::new(Cell::new(0));
+        let moves = Rc::new(Cell::new(0));
+        let ends = Rc::new(Cell::new(0));
+
+        let s = starts.clone();
+        let m = moves.clone();
+        let e = ends.clone();
+
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(200, 200, 1.0));
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            let s = s.clone();
+            let m = m.clone();
+            let e = e.clone();
+            crate::view! {
+                crate::Align::new(crate::Alignment2D::new(
+                    crate::PositionAlignment::Center,
+                    crate::PositionAlignment::Start,
+                ))
+                .loose() => {
+                    DragRecognizer::new()
+                        .threshold(6.0)
+                        .unwrap()
+                        .capture_on_unhandled_press(true)
+                        .on_start(move |_, _| s.set(s.get() + 1))
+                        .on_move(move |_| m.set(m.get() + 1))
+                        .on_end(move |_| e.set(e.get() + 1)) => {
+                        SizedBox::new(Size::new(40.0, 10.0)).unwrap();
+                    }
+                }
+            }
+        });
+        runtime.update(Instant::now());
+
+        // Press inside the top-center handle (x=100, y=5) and release without crossing threshold.
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(100.0, 5.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        assert!(runtime.input().captor(1).is_some());
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(102.0, 6.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(102.0, 6.0),
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )));
+        assert!(runtime.input().captor(1).is_none());
+        assert_eq!((starts.get(), moves.get(), ends.get()), (0, 0, 0));
+
+        // Press inside the handle and jump straight outside its bounds in one Move event.
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(100.0, 5.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            2,
+        )));
+        assert!(runtime.input().captor(2).is_some());
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(160.0, 150.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            2,
+        )));
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(160.0, 150.0),
+            PointerPhase::Up,
+            PointerButton::Left,
+            2,
+        )));
+        assert!(runtime.input().captor(2).is_none());
+        assert_eq!((starts.get(), moves.get(), ends.get()), (1, 1, 1));
     }
 }

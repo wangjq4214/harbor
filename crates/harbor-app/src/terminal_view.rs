@@ -661,6 +661,43 @@ impl TerminalWidgetBridge {
         }
         self.backend.handle.is_alt_screen()
     }
+
+    /// Extracts up to the last `max_lines` non-empty visible terminal rows for lightweight previews.
+    pub fn preview_lines(&self, max_lines: usize, max_chars: usize) -> Vec<String> {
+        if self.retired.load(Ordering::Acquire) || max_lines == 0 || max_chars == 0 {
+            return Vec::new();
+        }
+        let Some(snapshot) = self.backend.handle.latest_snapshot() else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        for row in 0..snapshot.rows {
+            let line: String = snapshot
+                .row(row)
+                .iter()
+                .map(|cell| cell.ch)
+                .filter(|ch| *ch != '\0' && !ch.is_control())
+                .collect();
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let truncated = if trimmed.chars().count() > max_chars {
+                if max_chars <= 1 {
+                    trimmed.chars().take(max_chars).collect()
+                } else {
+                    let mut s: String = trimmed.chars().take(max_chars - 1).collect();
+                    s.push('…');
+                    s
+                }
+            } else {
+                trimmed.to_owned()
+            };
+            lines.push(truncated);
+        }
+        let start = lines.len().saturating_sub(max_lines);
+        lines.split_off(start)
+    }
 }
 
 /// Creates the leaf widget that renders a terminal bridge without an extra component wrapper.

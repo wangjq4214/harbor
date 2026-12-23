@@ -54,6 +54,7 @@ pub(super) fn tab_row(
     let unread = snapshot.unread;
     let needs_attention = snapshot.needs_attention;
     let broadcast_input = snapshot.broadcast_input;
+    let maximized = snapshot.maximized;
     let command_status = snapshot.command_status;
     let program_status = snapshot
         .program_status
@@ -65,8 +66,11 @@ pub(super) fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
-    let is_merge_target =
-        drag_visual.is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id });
+    let is_merge_target = drag_visual
+        .is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id })
+        || rctx.pane_drag_visual.is_some_and(|v| {
+            v.target == Some(harbor_app::pane_drag::PaneDropTarget::MergeIntoTab { target_tab: id })
+        });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
     if is_merge_target {
@@ -123,6 +127,15 @@ pub(super) fn tab_row(
                                     Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
                                         status_dot(12.0, tokens_copy.warning).keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
                                     }
+                                } else if maximized {
+                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
+                                        Icon::new(LucideIcon::Square)
+                                            .size(9.0)
+                                            .expect("valid maximized icon size")
+                                            .foreground(tokens_copy.accent)
+                                            .expect("valid maximized icon color")
+                                            .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
+                                    }
                                 }
                                 if needs_attention {
                                     Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
@@ -167,6 +180,10 @@ pub(super) fn tab_row(
                                 if broadcast_input {
                                     broadcast_tab_badge(&tokens_copy)
                                         .keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
+                                }
+                                if maximized {
+                                    maximized_tab_badge(&tokens_copy)
+                                        .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
                                 }
                                 if let Some(kind) = program_status {
                                     program_status_badge(kind, &tokens_copy)
@@ -301,6 +318,14 @@ fn group_header_row(
                 group_id,
                 index: None
             } if group_id == gid
+        )
+    }) || rctx.pane_drag_visual.is_some_and(|v| {
+        matches!(
+            v.target,
+            Some(harbor_app::pane_drag::PaneDropTarget::DetachToNewTab {
+                group_id: Some(group_id),
+                index: None,
+            }) if group_id == gid
         )
     });
     let mut style = group_header_style(cx, compact, tokens);
@@ -646,6 +671,10 @@ fn command_status_badge(
 
 fn broadcast_tab_badge(tokens: &ProductTokens) -> Badge {
     rail_icon_badge(LucideIcon::Radio, tokens.warning, tokens)
+}
+
+fn maximized_tab_badge(tokens: &ProductTokens) -> Badge {
+    rail_icon_badge(LucideIcon::Square, tokens.accent, tokens)
 }
 
 fn program_status_color(kind: ProgramStatusKind, tokens: &ProductTokens) -> Color {

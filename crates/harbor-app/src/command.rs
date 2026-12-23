@@ -112,6 +112,7 @@ enum AvailabilityPolicy {
     ActiveTerminal,
     PrimaryScreen(&'static str),
     SearchOpen,
+    MultiPane,
     MultiPaneUnmaximized,
     TabExists(TabId),
     TabNumeric(TabIndex),
@@ -168,15 +169,21 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | PaneCommand::ResizeLeft
             | PaneCommand::ResizeRight
             | PaneCommand::ResizeUp
-            | PaneCommand::ResizeDown
-            | PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
+            | PaneCommand::ResizeDown => AvailabilityPolicy::MultiPane,
+            PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
             PaneCommand::SplitHorizontal
             | PaneCommand::SplitVertical
             | PaneCommand::Next
             | PaneCommand::Previous
             | PaneCommand::Maximize
+            | PaneCommand::MaximizePane(_)
             | PaneCommand::Close
-            | PaneCommand::Focus(_) => AvailabilityPolicy::ActiveTerminal,
+            | PaneCommand::ClosePane(_)
+            | PaneCommand::Focus(_)
+            | PaneCommand::SwapPanes { .. }
+            | PaneCommand::DockPane { .. }
+            | PaneCommand::DetachToNewTab { .. }
+            | PaneCommand::MergeIntoTab { .. } => AvailabilityPolicy::ActiveTerminal,
         },
         AppCommand::Group(group_cmd) => match group_cmd {
             TabGroupCommand::OpenCreateEditor
@@ -230,7 +237,9 @@ pub enum PaneCommand {
     Next,
     Previous,
     Maximize,
+    MaximizePane(crate::tab_manager::PaneBinding),
     Close,
+    ClosePane(crate::tab_manager::PaneBinding),
     Focus(crate::tab_manager::PaneBinding),
     FocusLeft,
     FocusRight,
@@ -241,6 +250,24 @@ pub enum PaneCommand {
     ResizeUp,
     ResizeDown,
     ToggleBroadcastInput,
+    SwapPanes {
+        source: crate::tab_manager::PaneId,
+        target: crate::tab_manager::PaneId,
+    },
+    DockPane {
+        source: crate::tab_manager::PaneId,
+        target: crate::tab_manager::PaneId,
+        side: crate::pane_drag::PaneDockSide,
+    },
+    DetachToNewTab {
+        pane: crate::tab_manager::PaneId,
+        group_id: Option<crate::tab_manager::TabGroupId>,
+        index: Option<usize>,
+    },
+    MergeIntoTab {
+        pane: crate::tab_manager::PaneId,
+        target_tab: crate::tab_manager::TabId,
+    },
 }
 
 /// Vertical tab group management commands from rail headers, context menu, or palette.
@@ -346,6 +373,15 @@ pub struct ResolvedKeybindings {
 impl ResolvedKeybindings {
     pub fn bindings(&self) -> impl Iterator<Item = (KeyChord, AppCommand)> + '_ {
         self.bindings.iter().copied()
+    }
+
+    /// Formats the first resolved chord bound to `command` (for example `"Ctrl+Shift+M"`),
+    /// or returns `None` when the command is unbound.
+    pub fn format_first_shortcut(&self, command: AppCommand) -> Option<String> {
+        self.bindings
+            .iter()
+            .find(|(_, bound)| *bound == command)
+            .map(|(chord, _)| chord.display_parts().join("+"))
     }
 }
 
@@ -1104,6 +1140,14 @@ pub fn command_availability(
         AvailabilityPolicy::SearchOpen => {
             active.ok_or("No active terminal")?;
             context.search_open.then_some(()).ok_or("Search is closed")
+        }
+        AvailabilityPolicy::MultiPane => {
+            let tab = active.ok_or("No active terminal")?;
+            if tab.pane_count <= 1 {
+                Err("Requires multiple panes")
+            } else {
+                Ok(())
+            }
         }
         AvailabilityPolicy::MultiPaneUnmaximized => {
             let tab = active.ok_or("No active terminal")?;
@@ -1868,7 +1912,14 @@ mod tests {
             let app_cmd = AppCommand::Pane(cmd);
             assert!(command_availability(app_cmd, &[], ctx).is_err());
             assert!(command_availability(app_cmd, &[make_snap(1, false)], ctx).is_err());
-            assert!(command_availability(app_cmd, &[make_snap(2, true)], ctx).is_err());
+            if cmd == PaneCommand::ToggleBroadcastInput {
+                assert!(command_availability(app_cmd, &[make_snap(2, true)], ctx).is_err());
+            } else {
+                assert_eq!(
+                    command_availability(app_cmd, &[make_snap(2, true)], ctx),
+                    Ok(())
+                );
+            }
             assert_eq!(
                 command_availability(app_cmd, &[make_snap(2, false)], ctx),
                 Ok(())

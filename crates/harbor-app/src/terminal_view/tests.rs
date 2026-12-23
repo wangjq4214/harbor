@@ -958,3 +958,30 @@ fn ime_anchor_position_tracks_cursor_without_preedit_and_clamps() {
         (112.0, (8.0 + pad + 2.0 * 20.0).min(68.0))
     );
 }
+
+#[test]
+fn preview_lines_extracts_last_non_empty_rows_and_truncates_with_ellipsis() {
+    let (bridge, handle) = test_remote_bridge(42u64);
+    assert!(bridge.preview_lines(4, 28).is_empty());
+
+    let mut term = Terminal::new_headless(8, 40);
+    term.put_str("line one\r\n");
+    term.put_str("\r\n");
+    term.put_str("line two\r\n");
+    term.put_str("line three\r\n");
+    term.put_str("line four\r\n");
+    term.put_str("abcdefghijklmnopqrstuvwxyz123456");
+    let update = term.read_update(std::time::Instant::now());
+    handle.apply_projection(1, update.projection().clone(), true);
+
+    assert_eq!(
+        bridge.preview_lines(4, 10),
+        vec!["line two", "line three", "line four", "abcdefghi…",]
+    );
+    assert_eq!(bridge.preview_lines(0, 10), Vec::<String>::new());
+    assert_eq!(bridge.preview_lines(2, 0), Vec::<String>::new());
+    assert_eq!(bridge.preview_lines(1, 1), vec!["a"]);
+
+    bridge.retire();
+    assert!(bridge.preview_lines(4, 28).is_empty());
+}

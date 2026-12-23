@@ -14,6 +14,7 @@ use crate::appearance::{
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
+    pane_drag::PaneDragVisual,
     tab_drag::TabDragVisual,
     tab_manager::RailItem,
     tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
@@ -21,8 +22,9 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Axis, Column, ComponentExt as _, ControlStyle, CrossAxisAlignment, Curve,
-    Dispatcher, Expanded, Flex, FlexOptions, Insets, LucideIcon, MouseRegion, Portal,
-    PositionAlignment, ScrollController, ScrollView, Separator, SizedBox, Stack, TransitionSpec,
+    Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver, LucideIcon, MouseRegion,
+    Portal, PositionAlignment, ScrollController, ScrollView, Separator, SizedBox, Stack,
+    TransitionSpec,
     layout::Size,
     signal::Signal,
     view::{BuildCx, View},
@@ -58,8 +60,10 @@ pub(super) struct RailCtx<'a> {
     pub(super) surface: RailSurface,
     pub(super) presentation: RailPresentation,
     pub(super) drag_visual: Option<TabDragVisual>,
+    pub(super) pane_drag_visual: Option<PaneDragVisual>,
     pub(super) write_drag_rects: bool,
     pub(super) controller: &'a TabUiController,
+    pub(super) pane_drag: harbor_app::pane_drag::PaneDragController,
     pub(super) dispatcher: Dispatcher<AppCommandRequest>,
     pub(super) tokens: &'a ProductTokens,
 }
@@ -81,7 +85,10 @@ pub(crate) fn tab_rail(
     cx.track(controller.hover().visible_signal());
     cx.track(controller.hover().idle_signal());
     cx.track(controller.drag().visual());
+    cx.track(ui.pane_drag().visual());
     let drag_visual = *controller.drag().visual().read();
+    let pane_drag_visual = *ui.pane_drag().visual().read();
+    let pane_drag = ui.pane_drag().clone();
     let tokens = ProductTokens::resolve(appearance);
     let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
     // Keep hook order invariant across Expanded / Compact / Hidden; snap if the
@@ -129,6 +136,7 @@ pub(crate) fn tab_rail(
                 state,
                 ui,
                 drag_visual,
+                pane_drag_visual,
                 dispatcher,
                 appearance,
                 tokens: &tokens,
@@ -150,8 +158,10 @@ pub(crate) fn tab_rail(
             surface: RailSurface::Docked,
             presentation: state.presentation,
             drag_visual,
+            pane_drag_visual,
             write_drag_rects: !flyout_mounted,
             controller,
+            pane_drag: pane_drag.clone(),
             dispatcher: dispatcher.clone(),
             tokens: &tokens,
         },
@@ -172,8 +182,10 @@ pub(crate) fn tab_rail(
                 surface: RailSurface::CompactFlyout,
                 presentation: RailPresentation::Expanded,
                 drag_visual,
+                pane_drag_visual,
                 write_drag_rects: true,
                 controller,
+                pane_drag,
                 dispatcher,
                 tokens: &tokens,
             },
@@ -299,14 +311,22 @@ pub(super) fn rail_contents(
     };
     let drag_listener = drag::rail_drag_listener(
         rail_ctx.controller.clone(),
+        rail_ctx.pane_drag.clone(),
         rail_ctx.dispatcher.clone(),
         rail_ctx.tokens.accent,
         rail_ctx.presentation,
     );
+    let pane_drag_for_rail_rect = rail_ctx.pane_drag.clone();
+    let write_rail_rect = rail_ctx.write_drag_rects;
     harbor_widget::view! { SizedBox::width(rail_ctx.presentation.width()) => {
         Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
             Expanded::new() => {
-                drag_listener => {
+                LayoutObserver::new(move |rect| {
+                    if write_rail_rect {
+                        pane_drag_for_rail_rect.set_rail_rect(rect);
+                    }
+                }) => {
+                    drag_listener => {
                     ScrollView::new().controller(scroll) => {
                         Padding::new(Insets { top: if rail_ctx.surface == RailSurface::CompactFlyout { 6.0 } else { 0.0 }, right: 6.0, bottom: 4.0, left: 6.0 }) => {
                             Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
@@ -325,6 +345,7 @@ pub(super) fn rail_contents(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

@@ -1664,6 +1664,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
         });
     }
     let tab_id = TabIdDto(1);
+    ws.next_tab_id = ws.next_tab_id.max(2);
     ws.tabs.push(ServerTab {
         id: tab_id,
         group_id: None,
@@ -1801,7 +1802,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
     );
     assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
 
-    // Maximized pane makes directional focus a no-op.
+    // Maximized pane auto-restores when directional focus runs.
     ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
     assert_eq!(
         ws.execute_pane_action(
@@ -1809,9 +1810,10 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
             &wake_tx
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
 
     // Single-pane tab is a no-op.
     let mut single = workspace_with_tree(leaf(1), PaneIdDto(1));
@@ -2312,6 +2314,418 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     assert!(remaining.contains(&pane_2));
     assert!(remaining.contains(&pane_3));
     assert!(!remaining.contains(&pane_1));
+}
+
+#[test]
+fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_close() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto};
+    use std::sync::mpsc;
+
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.5,
+        first: Box::new(leaf(1)),
+        second: Box::new(leaf(2)),
+    };
+    let mut ws = workspace_with_tree(tree, PaneIdDto(1));
+
+    // ToggleBroadcastInput clears when entering maximize and stays rejected while maximized.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(ws.tabs[0].broadcast_input);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert!(!ws.tabs[0].broadcast_input);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+
+    // Next/Previous auto-restore maximized state first.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Next, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+
+    // Maximize pane 2 again, then Previous auto-restores and focuses pane 2.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Previous, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+
+    // ResizeDirection auto-restores maximized state and resizes the split.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    match &ws.tabs[0].tree {
+        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.55).abs() < 1e-5),
+        _ => panic!("expected split"),
+    }
+
+    // FocusDirection with no neighbor in that direction still exits maximized state.
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::FocusDirection(PaneDirectionDto::Left),
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+
+    // Invalid targeted MaximizePane / ClosePane are no-ops.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(99)), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ClosePane(PaneIdDto(99)), &wake_tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(ws.tabs[0].panes.len(), 2);
+
+    // Targeted MaximizePane on the already-maximized pane restores it.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+
+    // Targeted ClosePane closes the unfocused pane without touching focused_pane.
+    ws.tabs[0].focused_pane = PaneIdDto(1);
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ClosePane(PaneIdDto(2)), &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert_eq!(ws.tabs[0].panes.len(), 1);
+    assert_eq!(ws.tabs[0].panes[0].id, PaneIdDto(1));
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+}
+
+#[test]
+fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
+    use harbor_ipc::protocol::{GroupActionDto, PaneActionDto, PaneDirectionDto};
+    use std::sync::mpsc;
+
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.30,
+        first: Box::new(leaf(1)),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Vertical,
+            ratio: 0.65,
+            first: Box::new(leaf(2)),
+            second: Box::new(leaf(3)),
+        }),
+    };
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let mut ws = workspace_with_tree(tree, PaneIdDto(1));
+    ws.settings.workspace.restore_session = true;
+    ws.workspace_state_path = Some(tmp_dir.path().join("workspace.json"));
+
+    // Self-swap / invalid / maximized are no-ops.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SwapPanes {
+                source: PaneIdDto(1),
+                target: PaneIdDto(1),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SwapPanes {
+                source: PaneIdDto(1),
+                target: PaneIdDto(99),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SwapPanes {
+                source: PaneIdDto(1),
+                target: PaneIdDto(2),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (false, false)
+    );
+    ws.tabs[0].maximized_pane = None;
+
+    // Swap P1 and P3 preserves tree structure and non-default ratios (0.30 / 0.65).
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::SwapPanes {
+                source: PaneIdDto(1),
+                target: PaneIdDto(3),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        ws.tabs[0].tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.30,
+            first: Box::new(leaf(3)),
+            second: Box::new(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.65,
+                first: Box::new(leaf(2)),
+                second: Box::new(leaf(1)),
+            }),
+        }
+    );
+
+    // Dock P3 onto top edge of P1 -> removes P3 from root, splits P1 vertically with P3 first.
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::DockPane {
+                source: PaneIdDto(3),
+                target: PaneIdDto(1),
+                side: PaneDirectionDto::Up,
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        ws.tabs[0].tree,
+        PaneNodeDto::Split {
+            axis: SplitAxisDto::Vertical,
+            ratio: 0.65,
+            first: Box::new(leaf(2)),
+            second: Box::new(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(leaf(3)),
+                second: Box::new(leaf(1)),
+            }),
+        }
+    );
+
+    // Create a collapsed tab group and detach P3 into it -> expands group, preserves live session.
+    assert!(
+        ws.execute_group_action(GroupActionDto::Create {
+            name: "Detached".into(),
+            default_directory: None,
+            persistent: false,
+        })
+        .unwrap()
+    );
+    let gid = ws.groups[0].id;
+    assert!(
+        ws.execute_group_action(GroupActionDto::SetCollapsed {
+            group_id: gid,
+            collapsed: true,
+        })
+        .unwrap()
+    );
+    ws.workspace_state_deadline = None;
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::DetachPaneToNewTab {
+                pane: PaneIdDto(3),
+                group_id: Some(gid),
+                index: Some(0),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert!(!ws.groups[0].collapsed);
+    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.sessions.contains_key(&SessionIdDto(3)));
+    let new_tab_id = ws.active_tab.unwrap();
+    let new_tab = ws.tabs.iter().find(|t| t.id == new_tab_id).unwrap();
+    assert_eq!(new_tab.group_id, Some(gid));
+    assert_eq!(new_tab.panes[0].session_id, SessionIdDto(3));
+
+    // Switch back to source tab (now 2 panes: P2 and P1), enable broadcast, detach P2 ungrouped at index 0.
+    ws.active_tab = Some(TabIdDto(1));
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(
+        ws.tabs
+            .iter()
+            .find(|t| t.id == TabIdDto(1))
+            .unwrap()
+            .broadcast_input
+    );
+    ws.workspace_state_deadline = None;
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::DetachPaneToNewTab {
+                pane: PaneIdDto(2),
+                group_id: None,
+                index: Some(0),
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert!(ws.workspace_state_deadline.is_some());
+    let source_after = ws.tabs.iter().find(|t| t.id == TabIdDto(1)).unwrap();
+    assert_eq!(source_after.panes.len(), 1);
+    assert!(!source_after.broadcast_input);
+    let detached_p2_tab = ws.active_tab.unwrap();
+    assert_eq!(ws.rail_order[0], RailItemDto::Tab(detached_p2_tab));
+
+    // Merge into a maximized target tab: auto-restores target, splits horizontally beside focused pane,
+    // preserves live session, clears source broadcast, and marks workspace state dirty.
+    let target_tab_id = TabIdDto(1);
+    let extra_pane = PaneIdDto(10);
+    let extra_sid = SessionIdDto(10);
+    ws.sessions.insert(
+        extra_sid,
+        ServerSession {
+            id: extra_sid,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: Terminal::new_headless(8, 20),
+            title: "pwsh".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    let target_tab = ws.tabs.iter_mut().find(|t| t.id == target_tab_id).unwrap();
+    assert!(target_tab.split_focused(extra_pane, extra_sid, SplitAxisDto::Vertical));
+    target_tab.focused_pane = PaneIdDto(1);
+    target_tab.maximized_pane = Some(PaneIdDto(1));
+    target_tab.broadcast_input = false;
+    // Also add a second pane to detached_p2_tab so we can drag one out with broadcast enabled.
+    let extra_pane_2 = PaneIdDto(11);
+    let extra_sid_2 = SessionIdDto(11);
+    ws.sessions.insert(
+        extra_sid_2,
+        ServerSession {
+            id: extra_sid_2,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: Terminal::new_headless(8, 20),
+            title: "pwsh".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    let drag_tab = ws
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == detached_p2_tab)
+        .unwrap();
+    assert!(drag_tab.split_focused(extra_pane_2, extra_sid_2, SplitAxisDto::Horizontal));
+    drag_tab.broadcast_input = true;
+    ws.active_tab = Some(detached_p2_tab);
+    ws.workspace_state_deadline = None;
+
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::MergePaneIntoTab {
+                pane: extra_pane_2,
+                target_tab: target_tab_id,
+            },
+            &wake_tx
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.sessions.contains_key(&extra_sid_2));
+    let drag_tab_after = ws.tabs.iter().find(|t| t.id == detached_p2_tab).unwrap();
+    assert_eq!(drag_tab_after.panes.len(), 1);
+    assert!(!drag_tab_after.broadcast_input);
+    assert_eq!(ws.active_tab, Some(target_tab_id));
+    let target_after = ws.tabs.iter().find(|t| t.id == target_tab_id).unwrap();
+    assert_eq!(target_after.maximized_pane, None);
+    assert_eq!(target_after.focused_pane, extra_pane_2);
+    assert!(matches!(
+        &target_after.tree,
+        PaneNodeDto::Split {
+            first,
+            ..
+        } if matches!(
+            &**first,
+            PaneNodeDto::Split {
+                axis: SplitAxisDto::Horizontal,
+                first: left,
+                second: right,
+                ..
+            } if matches!(&**left, PaneNodeDto::Leaf { pane_id: PaneIdDto(1), .. })
+                && matches!(&**right, PaneNodeDto::Leaf { pane_id: PaneIdDto(11), .. })
+        )
+    ));
 }
 
 #[test]
@@ -2845,7 +3259,7 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     assert!(!ws.notification_limiter.allow(s1, now));
     assert!(!ws.notification_limiter.allow(s2, now));
 
-    // Maximized pane blocks Next/Previous cycling just like explicit Focus.
+    // Next/Previous cycling auto-restores a maximized pane and moves focus.
     ws.tabs[0].maximized_pane = Some(p1);
     assert_eq!(
         ws.execute_pane_action(
@@ -2853,17 +3267,20 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
             &(std::sync::mpsc::channel().0),
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, p1);
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.tabs[0].focused_pane, p2);
+    ws.tabs[0].maximized_pane = Some(p2);
     assert_eq!(
         ws.execute_pane_action(
             harbor_ipc::protocol::PaneActionDto::Previous,
             &(std::sync::mpsc::channel().0),
         )
         .unwrap(),
-        (false, false)
+        (true, false)
     );
+    assert_eq!(ws.tabs[0].maximized_pane, None);
     assert_eq!(ws.tabs[0].focused_pane, p1);
 
     // Closing a tab clears per-session notification limiter state for every retired session.

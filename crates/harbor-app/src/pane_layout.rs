@@ -1,5 +1,8 @@
 //! Application split-tree projection and identity-qualified allocation exchange.
-use crate::{tab_manager::PaneBinding, terminal_view::TerminalWidgetBridge};
+use crate::{
+    tab_manager::{PaneBinding, PaneId},
+    terminal_view::TerminalWidgetBridge,
+};
 use harbor_widget::{
     LayoutObserver, SplitAxis, SplitController, layout::Rect, scene::primitive::ExternalDrawId,
 };
@@ -29,6 +32,15 @@ impl PaneLayout {
                 leaves.extend(second.leaves());
                 leaves
             }
+        }
+    }
+
+    pub fn bridge_for_pane(&self, pane_id: PaneId) -> Option<TerminalWidgetBridge> {
+        match self {
+            Self::Leaf { binding, bridge } => (binding.pane == pane_id).then(|| bridge.clone()),
+            Self::Split { first, second, .. } => first
+                .bridge_for_pane(pane_id)
+                .or_else(|| second.bridge_for_pane(pane_id)),
         }
     }
 }
