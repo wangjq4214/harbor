@@ -725,6 +725,13 @@ fn build_environment_block_from(
     for (name, value) in inherited
         .into_iter()
         .filter(|(name, _)| compare_environment_names(name, OsStr::new("OSC7577_TOKEN")) != Equal)
+        .chain([
+            (OsString::from("TERM_PROGRAM"), OsString::from("Harbor")),
+            (
+                OsString::from("TERM_PROGRAM_VERSION"),
+                OsString::from(env!("CARGO_PKG_VERSION")),
+            ),
+        ])
         .chain(
             overrides
                 .iter()

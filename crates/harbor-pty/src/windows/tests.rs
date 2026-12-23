@@ -265,12 +265,15 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
         .filter(|e| !e.is_empty())
         .map(|e| String::from_utf16(e).unwrap())
         .collect();
+    let term_program_version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
     assert_eq!(
         entries,
         [
             r"=C:=C:\drive",
             "PATH=",
             "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            term_program_version.as_str(),
             "UNCHANGED=inherited",
             "ä=$VAR %VAR% $(echo synthetic)",
         ]
@@ -308,7 +311,16 @@ fn environment_block_strips_inherited_osc7577_token_and_injects_fresh_token() {
         .filter(|e| !e.is_empty())
         .map(|e| String::from_utf16(e).unwrap())
         .collect();
-    assert_eq!(omitted_entries, ["OTHER=kept", "TERM=xterm-256color"]);
+    let term_program_version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        omitted_entries,
+        [
+            "OTHER=kept",
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            term_program_version.as_str(),
+        ]
+    );
 
     let fresh = crate::Osc7577Token::generate().unwrap();
     let injected = build_environment_block_from(inherited, &overrides, Some(&fresh)).unwrap();
@@ -323,6 +335,52 @@ fn environment_block_strips_inherited_osc7577_token_and_injects_fresh_token() {
             format!("OSC7577_TOKEN={}", fresh.as_str()),
             "OTHER=kept".to_owned(),
             "TERM=xterm-256color".to_owned(),
+            "TERM_PROGRAM=Harbor".to_owned(),
+            term_program_version,
+        ]
+    );
+}
+
+#[test]
+fn term_program_overrides_inherited_terminal_and_allows_user_override() {
+    let inherited = [
+        ("TERM_PROGRAM", "vscode"),
+        ("TERM_PROGRAM_VERSION", "1.99.0"),
+    ]
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    let block = build_environment_block_from(inherited.clone(), &Default::default(), None).unwrap();
+    let entries: Vec<_> = block
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            &format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION")),
+        ]
+    );
+
+    let custom = [
+        ("term_program", "Custom"),
+        ("TERM_PROGRAM_VERSION", "9.9.9"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .into();
+    let block = build_environment_block_from(inherited, &custom, None).unwrap();
+    let entries: Vec<_> = block
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "TERM=xterm-256color",
+            "term_program=Custom",
+            "TERM_PROGRAM_VERSION=9.9.9",
         ]
     );
 }
