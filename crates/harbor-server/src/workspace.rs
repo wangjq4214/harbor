@@ -371,7 +371,7 @@ impl ServerWorkspace {
                         let cwd = session
                             .and_then(|s| s.working_directory.as_ref())
                             .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
-                            .and_then(|local| local.path().to_str().map(str::to_owned));
+                            .and_then(|local| local.logical_path().to_str().map(str::to_owned));
                         PersistedPane {
                             id: pane.id,
                             profile_id,

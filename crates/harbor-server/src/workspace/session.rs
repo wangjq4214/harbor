@@ -482,7 +482,7 @@ impl ServerWorkspace {
             .working_directory
             .as_ref()
             .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
-            .map(|local| local.path().to_path_buf());
+            .map(|local| local.logical_path().to_path_buf());
         for event in session.terminal.drain_output_events() {
             match event {
                 TerminalOutputEvent::TitleChanged(title) => {
@@ -512,7 +512,7 @@ impl ServerWorkspace {
                         let next_local_cwd = next
                             .as_ref()
                             .and_then(|m| harbor_pty::local_directory(m.host(), m.path()))
-                            .map(|local| local.path().to_path_buf());
+                            .map(|local| local.logical_path().to_path_buf());
                         if next_local_cwd != prev_local_cwd {
                             prev_local_cwd = next_local_cwd;
                             local_cwd_changed = true;

@@ -5,6 +5,12 @@ use harbor_terminal::TerminalOutputEvent;
 
 use super::*;
 
+fn canonical_dos_path(path: &std::path::Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).expect("canonicalize test path");
+    let raw = canonical.to_string_lossy();
+    PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(&raw))
+}
+
 fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
     let mut ws = ServerWorkspace::new(
         None,
@@ -211,7 +217,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
     // while ungrouped NewTab (default_shell_command / shell_command_for_group(None)) uses ~.
     let default_dir = harbor_config::default_launch_directory().unwrap();
     let (split_cmd, pinned) = ws.resolve_split_command(sid).unwrap();
-    assert_eq!(split_cmd.directory.as_deref(), Some(osc7_dir.as_path()));
+    assert_eq!(split_cmd.directory, Some(canonical_dos_path(&osc7_dir)));
     assert!(pinned.is_some());
     assert_eq!(
         ws.default_shell_command().directory.as_deref(),
@@ -234,7 +240,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
     })
     .unwrap();
     let (override_cmd, override_pinned) = ws.resolve_split_command(sid).unwrap();
-    assert_eq!(override_cmd.directory.as_deref(), Some(osc7_dir.as_path()));
+    assert_eq!(override_cmd.directory, Some(canonical_dos_path(&osc7_dir)));
     assert!(override_pinned.is_some());
 
     // Quoted OSC 9;9 with space and semicolon overrides prior OSC 7 and still beats config/group.
@@ -251,7 +257,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
         }
     }
     let (osc99_cmd, osc99_pinned) = ws.resolve_split_command(sid).unwrap();
-    assert_eq!(osc99_cmd.directory.as_deref(), Some(osc99_dir.as_path()));
+    assert_eq!(osc99_cmd.directory, Some(canonical_dos_path(&osc99_dir)));
     assert!(osc99_pinned.is_some());
 
     // Ungrouped NewTab still ignores active CWD and keeps [shell].directory.
@@ -487,7 +493,7 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
     let (cmd, pinned) = ws
         .resolve_profile_launch("plain", Some(sid), None, None)
         .unwrap();
-    assert_eq!(cmd.directory.as_deref(), Some(osc7_dir.as_path()));
+    assert_eq!(cmd.directory, Some(canonical_dos_path(&osc7_dir)));
     assert!(pinned.is_some());
     assert!(!cmd.environment.contains_key("SHELL_ONLY"));
     assert_eq!(cmd.environment.get("PROF").map(String::as_str), Some("yes"));
@@ -830,7 +836,7 @@ fn in_group_new_tab_prioritizes_active_pane_cwd_only_for_active_group() {
 
     // Active tab belongs to GroupA: new tab in GroupA prioritizes active pane CWD over GroupA default and [shell].directory.
     let (same_cmd, same_pinned) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
-    assert_eq!(same_cmd.directory.as_deref(), Some(active_cwd.as_path()));
+    assert_eq!(same_cmd.directory, Some(canonical_dos_path(&active_cwd)));
     assert!(same_pinned.is_some());
 
     // GroupB is inactive/empty: ignores GroupA's active pane CWD and uses GroupB default_directory.
@@ -904,7 +910,7 @@ fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
     let (cmd, pinned) = ws
         .resolve_profile_launch("no_dir", Some(s2), None, None)
         .unwrap();
-    assert_eq!(cmd.directory.as_deref(), Some(osc99_dir.as_path()));
+    assert_eq!(cmd.directory, Some(canonical_dos_path(&osc99_dir)));
     assert!(pinned.is_some());
 
     // Hover-merge infers group name and default_directory from OSC 9;9.
@@ -936,6 +942,63 @@ fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
         .resolve_profile_launch("no_dir", Some(s2), None, None)
         .unwrap();
     assert_eq!(grouped_cmd.directory.as_deref(), Some(group_dir.as_path()));
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_uses_logical_path_for_hover_merge_and_canonical_path_for_split_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("physical_target");
+    let junction = temp.path().join("logical_project");
+    std::fs::create_dir_all(&target).unwrap();
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .status()
+        .expect("invoke mklink /J");
+    assert!(status.success(), "mklink /J failed: {status}");
+
+    let (mut ws, _sid1) = test_workspace_with_headless_session();
+    ws.next_tab_id = 2;
+    ws.next_pane_id = 2;
+    ws.next_session_id = 100;
+    let (t2, s2) = add_headless_tab(&mut ws, None);
+    {
+        let session = ws.sessions.get_mut(&s2).unwrap();
+        let raw = junction.to_string_lossy();
+        session.terminal.put_str(&format!("\x1b]9;9;{raw}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    let (split_cmd, pinned) = ws.resolve_split_command(s2).unwrap();
+    assert_eq!(split_cmd.directory, Some(canonical_dos_path(&target)));
+    assert!(pinned.is_some());
+
+    ws.execute_group_action(GroupActionDto::CreateFromTabs {
+        dragged_tab: TabIdDto(1),
+        target_tab: t2,
+    })
+    .unwrap();
+    let topo = ws.topology();
+    assert_eq!(topo.groups[0].name, "logical_project");
+    assert_eq!(
+        topo.groups[0]
+            .default_directory
+            .as_deref()
+            .map(std::path::Path::new),
+        Some(junction.as_path())
+    );
+
+    let _ = std::fs::remove_dir(&junction);
 }
 
 #[test]
