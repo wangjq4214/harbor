@@ -189,6 +189,8 @@ fn cursor_icon(effect: CursorEffect) -> CursorIcon {
         CursorEffect::Set(CursorShape::NotAllowed) => CursorIcon::NotAllowed,
         CursorEffect::Set(CursorShape::ResizeHorizontal) => CursorIcon::EwResize,
         CursorEffect::Set(CursorShape::ResizeVertical) => CursorIcon::NsResize,
+        CursorEffect::Set(CursorShape::ResizeNesw) => CursorIcon::NeswResize,
+        CursorEffect::Set(CursorShape::ResizeNwse) => CursorIcon::NwseResize,
     }
 }
 
@@ -383,6 +385,14 @@ mod tests {
             (
                 CursorEffect::Set(CursorShape::ResizeVertical),
                 CursorIcon::NsResize,
+            ),
+            (
+                CursorEffect::Set(CursorShape::ResizeNesw),
+                CursorIcon::NeswResize,
+            ),
+            (
+                CursorEffect::Set(CursorShape::ResizeNwse),
+                CursorIcon::NwseResize,
             ),
         ];
 

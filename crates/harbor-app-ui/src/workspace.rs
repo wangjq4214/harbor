@@ -84,6 +84,8 @@ pub fn main_window_root(inputs: MainWindowRootInputs) -> impl Component {
 fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View {
     let state = props.controller.watch_state(cx);
     cx.track(props.controller.tabs().state());
+    cx.track(props.controller.scratchpad().state());
+    cx.track(props.controller.scratchpad().idle_signal());
     let tab_state = props.controller.tabs().state().read().clone();
     let resolved_appearance = state.resolved_appearance();
     let tokens = ProductTokens::resolve(resolved_appearance);
@@ -117,7 +119,15 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
         shortcuts(bindings)
     };
     let search_open = matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)));
-    let command_bridge = active_bridge.clone();
+    let command_bridge = if props.controller.scratchpad().is_expanded() {
+        props
+            .controller
+            .scratchpad()
+            .bridge()
+            .or_else(|| active_bridge.clone())
+    } else {
+        active_bridge.clone()
+    };
     let actions = ActionHandler::new(move |command| {
         let outcome = command_bridge
             .as_ref()
@@ -1016,7 +1026,8 @@ fn terminal_panel(
                         );
                     } else if let Some(active_bridge) = active_bridge {
                         TerminalDecorationPreset::container_for(appearance) => {
-                            terminal_widget(active_bridge).focus_handle(controller.terminal_focus());
+                            terminal_widget(active_bridge)
+                                .focus_handle(controller.workspace_terminal_focus());
                         }
                     } else {
                         harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
@@ -1039,6 +1050,7 @@ fn terminal_panel(
                     .keyed("pane-drag-ghost-overlay");
                 }
             }
+            crate::scratchpad::scratchpad_portal(cx, controller, bindings, appearance);
             if let Some(popup) = popups.active_ref() {
                 render_popup_with_appearance(
                     cx,
