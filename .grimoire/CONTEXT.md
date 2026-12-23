@@ -298,3 +298,12 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Tab Group
   - references Application Keybindings
   - references Harbor Server
+
+### Floating Scratchpad Terminal
+- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0137](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
+- **Relationships:**
+  - belongs to Harbor Server
+  - depends on Portal
+  - references Native Glass Material
+  - references Workspace Session Persistence
+  - references Application Keybindings
