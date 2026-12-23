@@ -26,7 +26,7 @@ impl LocalDirectory {
     }
 }
 
-fn is_local_host(host: &str) -> bool {
+pub fn is_local_host(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -394,6 +394,11 @@ mod tests {
         assert_eq!(native_local_path(None, "//server/share"), None);
         assert_eq!(native_local_path(None, "/C:/a/../b"), None);
         assert_eq!(native_local_path(None, "/C:/a\\b"), None);
+        assert!(local_directory(Some("wsl.localhost"), "/Ubuntu/home/alice").is_none());
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("LOCALHOST"));
+        assert!(!is_local_host("remote-host"));
+        assert!(!is_local_host("wsl.localhost"));
     }
 
     #[cfg(windows)]

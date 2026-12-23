@@ -27,6 +27,7 @@ mod restore;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
+mod shell_inherit;
 mod topology;
 
 pub use search::SearchQueryOutcome;
@@ -101,6 +102,7 @@ impl ServerTab {
 struct ServerSession {
     id: SessionIdDto,
     profile_id: Option<ProfileId>,
+    is_resumed_session: bool,
     terminal: Terminal,
     title: String,
     shell_fallback: String,
@@ -597,6 +599,9 @@ impl ServerWorkspace {
         };
         match self.create_tab(Some(&cmd), wake_tx) {
             Ok(created) => {
+                if let Some(session) = self.sessions.get_mut(&created.1) {
+                    session.is_resumed_session = true;
+                }
                 self.resume_store.take_pending_by_id(record_id);
                 Ok(Some(created))
             }
@@ -659,12 +664,47 @@ impl ServerWorkspace {
         resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
     }
 
+    pub(super) fn session_program_hint(&self, session_id: SessionIdDto) -> Option<String> {
+        let session = self.sessions.get(&session_id)?;
+        session
+            .terminal
+            .launch_provenance()
+            .map(|p| p.program.to_string_lossy().into_owned())
+            .or_else(|| {
+                session
+                    .profile_id
+                    .as_ref()
+                    .and_then(|id| self.settings.profiles.get(id.as_str()))
+                    .and_then(|p| p.launch.program.clone())
+            })
+            .or_else(|| self.settings.shell.program.clone())
+    }
+
     pub(super) fn validated_session_local_directory(
         &self,
         session_id: SessionIdDto,
     ) -> Option<LocalDirectory> {
         let meta = self.sessions.get(&session_id)?.working_directory.as_ref()?;
         harbor_pty::local_directory(meta.host(), meta.path())
+    }
+
+    pub(super) fn validated_session_local_directory_for_program(
+        &self,
+        session_id: SessionIdDto,
+        program_override: Option<&str>,
+    ) -> Option<LocalDirectory> {
+        if let Some(local) = self.validated_session_local_directory(session_id) {
+            return Some(local);
+        }
+        let program = program_override
+            .map(str::to_owned)
+            .or_else(|| self.session_program_hint(session_id));
+        if !shell_inherit::is_posix_windows_shell(program.as_deref()) {
+            return None;
+        }
+        let meta = self.sessions.get(&session_id)?.working_directory.as_ref()?;
+        let win_path = shell_inherit::translate_msys_drive_path(meta.path())?;
+        harbor_pty::local_directory(meta.host(), &win_path)
     }
 
     pub(super) fn session_group_id(&self, session_id: SessionIdDto) -> Option<GroupIdDto> {
@@ -709,7 +749,8 @@ impl ServerWorkspace {
                 return Err(anyhow::anyhow!("tab group {} does not exist", gid.0));
             }
             if let Some(active_sid) = self.active_session_in_group(gid)
-                && let Some(local) = self.validated_session_local_directory(active_sid)
+                && let Some(local) =
+                    self.validated_session_local_directory_for_program(active_sid, None)
             {
                 let mut cmd = self.default_shell_command();
                 cmd.directory = Some(local.path().to_path_buf());

@@ -10,7 +10,7 @@ mod unix;
 mod windows;
 
 pub use local_directory::{
-    LocalDirectory, inspect_local_directory, local_directory, native_local_path,
+    LocalDirectory, inspect_local_directory, is_local_host, local_directory, native_local_path,
     normalize_windows_drive_path,
 };
 
