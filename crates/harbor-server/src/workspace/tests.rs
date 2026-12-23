@@ -28,6 +28,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         ServerSession {
             id: sid,
             profile_id: None,
+            is_resumed_session: false,
             terminal: term,
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -216,7 +217,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
     // With [shell].directory unset, SplitPane inherits validated local OSC 7 directory,
     // while ungrouped NewTab (default_shell_command / shell_command_for_group(None)) uses ~.
     let default_dir = harbor_config::default_launch_directory().unwrap();
-    let (split_cmd, pinned) = ws.resolve_split_command(sid).unwrap();
+    let (split_cmd, pinned, _) = ws.resolve_split_command(sid).unwrap();
     assert_eq!(split_cmd.directory, Some(canonical_dos_path(&osc7_dir)));
     assert!(pinned.is_some());
     assert_eq!(
@@ -239,7 +240,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
         index: None,
     })
     .unwrap();
-    let (override_cmd, override_pinned) = ws.resolve_split_command(sid).unwrap();
+    let (override_cmd, override_pinned, _) = ws.resolve_split_command(sid).unwrap();
     assert_eq!(override_cmd.directory, Some(canonical_dos_path(&osc7_dir)));
     assert!(override_pinned.is_some());
 
@@ -256,7 +257,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
             }
         }
     }
-    let (osc99_cmd, osc99_pinned) = ws.resolve_split_command(sid).unwrap();
+    let (osc99_cmd, osc99_pinned, _) = ws.resolve_split_command(sid).unwrap();
     assert_eq!(osc99_cmd.directory, Some(canonical_dos_path(&osc99_dir)));
     assert!(osc99_pinned.is_some());
 
@@ -288,7 +289,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
                 session.working_directory = Some(meta);
             }
         }
-        let (fallback_cmd, fallback_pinned) = ws.resolve_split_command(sid).unwrap();
+        let (fallback_cmd, fallback_pinned, _) = ws.resolve_split_command(sid).unwrap();
         assert_eq!(
             fallback_cmd.directory.as_deref(),
             Some(group_dir.as_path()),
@@ -308,7 +309,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
     })
     .unwrap();
     ws.sessions.get_mut(&sid).unwrap().working_directory = None;
-    let (shell_fb, shell_fb_pinned) = ws.resolve_split_command(sid).unwrap();
+    let (shell_fb, shell_fb_pinned, _) = ws.resolve_split_command(sid).unwrap();
     assert_eq!(
         shell_fb.directory.as_deref(),
         Some(configured_dir.as_path())
@@ -316,7 +317,7 @@ fn split_command_prioritizes_active_pane_cwd_over_shell_and_group_directory_and_
     assert!(shell_fb_pinned.is_none());
 
     ws.settings.shell.directory = None;
-    let (home_fb, home_fb_pinned) = ws.resolve_split_command(sid).unwrap();
+    let (home_fb, home_fb_pinned, _) = ws.resolve_split_command(sid).unwrap();
     assert_eq!(home_fb.directory.as_deref(), Some(default_dir.as_path()));
     assert!(home_fb_pinned.is_none());
 
@@ -589,6 +590,7 @@ fn add_headless_tab(
         ServerSession {
             id: sid,
             profile_id: None,
+            is_resumed_session: false,
             terminal: Terminal::new_headless(8, 20),
             title: format!("tab-{}", tab_id.0),
             shell_fallback: "pwsh".to_owned(),
@@ -979,7 +981,7 @@ fn junction_uses_logical_path_for_hover_merge_and_canonical_path_for_split_spawn
         }
     }
 
-    let (split_cmd, pinned) = ws.resolve_split_command(s2).unwrap();
+    let (split_cmd, pinned, _) = ws.resolve_split_command(s2).unwrap();
     assert_eq!(split_cmd.directory, Some(canonical_dos_path(&target)));
     assert!(pinned.is_some());
 
@@ -999,6 +1001,201 @@ fn junction_uses_logical_path_for_hover_merge_and_canonical_path_for_split_spawn
     );
 
     let _ = std::fs::remove_dir(&junction);
+}
+
+#[test]
+fn cwd_output_event_updates_session_without_marking_topology_changed_and_marks_workspace_dirty() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("quiet_cwd");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    ws.settings.workspace.restore_session = true;
+    ws.workspace_state_path = Some(temp.path().join("workspace-state.json"));
+
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_str(&format!("\x1b]9;9;{}\x07", dir.to_string_lossy()));
+    }
+    let outcome = ws.drain_session_output(sid, false, false, Instant::now());
+    assert!(!outcome.topology_changed);
+    assert!(ws.sessions.get(&sid).unwrap().working_directory.is_some());
+    assert!(ws.workspace_state_deadline.is_some());
+
+    ws.workspace_state_deadline = None;
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.terminal.put_str("\x1b]9;9;\x07");
+    }
+    let reset = ws.drain_session_output(sid, false, false, Instant::now());
+    assert!(!reset.topology_changed);
+    assert!(ws.sessions.get(&sid).unwrap().working_directory.is_none());
+    assert!(ws.workspace_state_deadline.is_some());
+}
+
+#[test]
+fn split_profile_strictness_hot_reload_and_group_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let group_dir = temp.path().join("group_dir");
+    let shell_v1 = temp.path().join("shell_v1");
+    let shell_v2 = temp.path().join("shell_v2");
+    std::fs::create_dir_all(&group_dir).unwrap();
+    std::fs::create_dir_all(&shell_v1).unwrap();
+    std::fs::create_dir_all(&shell_v2).unwrap();
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let work_id = harbor_config::ProfileId::new("work").unwrap();
+    ws.settings.profiles.insert(
+        work_id.clone(),
+        harbor_config::SessionProfile {
+            name: "Work".into(),
+            launch: harbor_config::ShellSettings {
+                program: Some("pwsh.exe".into()),
+                args: vec!["-NoLogo".into()],
+                environment: BTreeMap::new(),
+                directory: None,
+            },
+            project: None,
+        },
+    );
+    ws.settings.shell.directory = Some(shell_v1);
+    ws.execute_group_action(GroupActionDto::Create {
+        name: "G".into(),
+        default_directory: Some(group_dir.to_string_lossy().into_owned()),
+        persistent: false,
+    })
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(GroupIdDto(1)),
+        index: None,
+    })
+    .unwrap();
+
+    // Named profile preserves Strict policy, propagates profile_id, and obeys group.default_directory.
+    ws.sessions.get_mut(&sid).unwrap().profile_id = Some(work_id.clone());
+    let (cmd, _, propagated_id) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(cmd.executable_policy, harbor_pty::ExecutablePolicy::Strict);
+    assert_eq!(propagated_id, Some(work_id.clone()));
+    assert_eq!(cmd.directory.as_deref(), Some(group_dir.as_path()));
+
+    // Removing the profile falls back cleanly to latest accepted [shell].
+    ws.settings.profiles.remove(&work_id);
+    ws.settings.shell.program = Some("cmd.exe".into());
+    ws.settings.shell.directory = Some(shell_v2.clone());
+    ws.execute_group_action(GroupActionDto::Update {
+        group_id: GroupIdDto(1),
+        name: "G".into(),
+        default_directory: None,
+    })
+    .unwrap();
+    let (fb_cmd, _, fb_pid) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(fb_cmd.program.as_deref(), Some("cmd.exe"));
+    assert_eq!(fb_cmd.directory.as_deref(), Some(shell_v2.as_path()));
+    assert_eq!(fb_pid, None);
+
+    // Resumed OSC 7577 session falls back to default [shell] and recomputes token flag.
+    ws.settings.resume.policy = harbor_config::ResumePolicy::Deny;
+    ws.sessions.get_mut(&sid).unwrap().is_resumed_session = true;
+    let (resumed_split, _, resumed_pid) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(resumed_split.program.as_deref(), Some("cmd.exe"));
+    assert!(!resumed_split.inject_osc7577_token);
+    assert_eq!(resumed_pid, None);
+}
+
+#[test]
+fn git_bash_msys_translation_is_symmetric_and_wsl_handles_direct_commands_and_local_hosts() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("msys_target");
+    std::fs::create_dir_all(&target).unwrap();
+    let raw = target.to_string_lossy().replace('\\', "/");
+    let drive = raw.chars().next().unwrap().to_ascii_lowercase();
+    let msys_path = format!("/{drive}{}", &raw[2..]);
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    ws.next_tab_id = 2;
+    ws.next_pane_id = 2;
+    ws.next_session_id = 100;
+    let (t2, s2) = add_headless_tab(&mut ws, None);
+    ws.settings.shell.program = Some(r"C:\Program Files\Git\bin\bash.exe".to_owned());
+    {
+        let session = ws.sessions.get_mut(&s2).unwrap();
+        session
+            .terminal
+            .put_str(&format!("\x1b]9;9;{msys_path}\x07"));
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+
+    // 1. Split pane
+    let (bash_cmd, bash_pinned, _) = ws.resolve_split_command(s2).unwrap();
+    assert_eq!(bash_cmd.directory, Some(canonical_dos_path(&target)));
+    assert!(bash_pinned.is_some());
+
+    // 2. Hover-merge (CreateFromTabs)
+    ws.execute_group_action(GroupActionDto::CreateFromTabs {
+        dragged_tab: TabIdDto(1),
+        target_tab: t2,
+    })
+    .unwrap();
+    let topo = ws.topology();
+    assert_eq!(topo.groups[0].name, "msys_target");
+    assert_eq!(
+        topo.groups[0]
+            .default_directory
+            .as_deref()
+            .map(std::path::Path::new),
+        Some(target.as_path())
+    );
+
+    // 3. Same-group new tab
+    ws.active_tab = Some(t2);
+    let (group_cmd, group_pinned) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
+    assert_eq!(group_cmd.directory, Some(canonical_dos_path(&target)));
+    assert!(group_pinned.is_some());
+
+    // WSL direct command without --exec + OSC 7 file://localhost/... + OSC 9;9 WSL UNC
+    ws.settings.shell.program = Some("wsl.exe".to_owned());
+    ws.settings.shell.args = vec!["-d".to_owned(), "Ubuntu".to_owned(), "bash".to_owned()];
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_str("\x1b]7;file://localhost/home/alice/repo\x07");
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+    let (wsl_local_cmd, wsl_local_pinned, _) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(
+        wsl_local_cmd.args,
+        vec!["-d", "Ubuntu", "--cd", "/home/alice/repo", "bash"]
+    );
+    assert!(wsl_local_pinned.is_none());
+    assert!(!wsl_local_cmd.inject_osc7577_token);
+
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_str("\x1b]9;9;\\\\wsl.localhost\\Ubuntu\\home\\alice\x07");
+        for event in session.terminal.drain_output_events() {
+            if let TerminalOutputEvent::WorkingDirectoryChanged(meta) = event {
+                session.working_directory = Some(meta);
+            }
+        }
+    }
+    let (wsl_unc_cmd, _, _) = ws.resolve_split_command(sid).unwrap();
+    assert_eq!(
+        wsl_unc_cmd.args,
+        vec!["-d", "Ubuntu", "--cd", "/home/alice", "bash"]
+    );
 }
 
 #[test]
@@ -1445,6 +1642,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
             ServerSession {
                 id: sid,
                 profile_id: None,
+                is_resumed_session: false,
                 terminal: Terminal::new_headless(8, 20),
                 title: format!("pane-{}", pane_id.0),
                 shell_fallback: "pwsh".to_owned(),
@@ -1774,6 +1972,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
         ServerSession {
             id: sid,
             profile_id: None,
+            is_resumed_session: false,
             terminal,
             title: format!("s-{}", sid.0),
             shell_fallback: "pwsh".to_owned(),
@@ -2005,6 +2204,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             ServerSession {
                 id: sid,
                 profile_id: None,
+                is_resumed_session: false,
                 terminal: Terminal::new_headless(8, 20),
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
@@ -2225,6 +2425,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         ServerSession {
             id: s3,
             profile_id: None,
+            is_resumed_session: false,
             terminal: Terminal::new_headless(8, 20),
             title: "s3".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -2316,6 +2517,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         ServerSession {
             id: s1b,
             profile_id: None,
+            is_resumed_session: false,
             terminal: Terminal::new_headless(4, 24),
             title: "s1b".to_owned(),
             shell_fallback: "pwsh".to_owned(),

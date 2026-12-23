@@ -74,7 +74,54 @@ fn parse_working_directory(rest: &[u8]) -> Option<super::osc7::Action> {
         }));
     }
 
-    None
+    parse_wsl_unc_path(raw).map(super::osc7::Action::Change)
+}
+
+fn parse_wsl_unc_path(raw: &str) -> Option<WorkingDirectoryMetadata> {
+    let bytes = raw.as_bytes();
+    let rest = if bytes.len() >= 16 && bytes[..16].eq_ignore_ascii_case(br"\\wsl.localhost\") {
+        &raw[16..]
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(br"\\wsl$\") {
+        &raw[7..]
+    } else {
+        return None;
+    };
+
+    let (distro, tail) = match rest.find(['\\', '/']) {
+        Some(idx) => (&rest[..idx], &rest[idx + 1..]),
+        None => (rest, ""),
+    };
+
+    if distro.is_empty()
+        || distro == "."
+        || distro == ".."
+        || distro.contains([':', '?', '*', '<', '>', '|', '"'])
+    {
+        return None;
+    }
+
+    let mut path = format!("/{distro}");
+    if !tail.is_empty() {
+        let mut segments = Vec::new();
+        for seg in tail.split(['\\', '/']) {
+            if seg.is_empty() {
+                continue;
+            }
+            if seg == "." || seg == ".." {
+                return None;
+            }
+            segments.push(seg);
+        }
+        if !segments.is_empty() {
+            path.push('/');
+            path.push_str(&segments.join("/"));
+        }
+    }
+
+    Some(WorkingDirectoryMetadata {
+        host: Some("wsl.localhost".to_owned()),
+        path,
+    })
 }
 
 fn parse_progress(rest: &[u8]) -> Option<ProgressState> {
@@ -299,6 +346,11 @@ mod tests {
             b"9;C:",
             br"9;\\server\share",
             b"9;//server/share",
+            br"9;\\127.0.0.1\c$",
+            br"9;\\wsl.localhost\",
+            br"9;\\wsl.localhost\..\evil",
+            br"9;\\wsl.localhost\Ubuntu\..\etc",
+            br"9;\\wsl.localhost\bad:distro\home",
             br"9;\\?\C:\Windows",
             br"9;\\.\pipe\x",
             b"9;file:///C:/Users",
@@ -306,5 +358,30 @@ mod tests {
         ] {
             assert_eq!(parse(invalid), None, "must reject {invalid:?}");
         }
+    }
+
+    #[test]
+    fn parses_allowlisted_wsl_unc_paths_only() {
+        let wsl_change = |path: &str| {
+            Some(Action::WorkingDirectory(
+                super::super::osc7::Action::Change(WorkingDirectoryMetadata {
+                    host: Some("wsl.localhost".to_owned()),
+                    path: path.to_owned(),
+                }),
+            ))
+        };
+        assert_eq!(
+            parse(br"9;\\wsl.localhost\Ubuntu\home\alice"),
+            wsl_change("/Ubuntu/home/alice")
+        );
+        assert_eq!(
+            parse(br"9;\\WSL.LOCALHOST\Ubuntu-24.04"),
+            wsl_change("/Ubuntu-24.04")
+        );
+        assert_eq!(parse(br"9;\\wsl$\Debian\tmp\"), wsl_change("/Debian/tmp"));
+        assert_eq!(
+            parse(br#"9;"\\wsl.localhost\Ubuntu\home\my dir""#),
+            wsl_change("/Ubuntu/home/my dir")
+        );
     }
 }

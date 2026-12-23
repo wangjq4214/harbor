@@ -181,17 +181,6 @@ impl ServerWorkspace {
         }
     }
 
-    pub(super) fn split_active_pane(
-        &mut self,
-        active_id: TabIdDto,
-        axis: SplitAxisDto,
-        cmd: &ShellCommand,
-        size: TerminalSize,
-        wake_tx: &mpsc::Sender<ServerControl>,
-    ) -> Result<()> {
-        self.split_active_pane_with_profile(active_id, axis, cmd, None, size, wake_tx)
-    }
-
     pub(super) fn split_active_pane_with_profile(
         &mut self,
         active_id: TabIdDto,
@@ -644,9 +633,9 @@ impl ServerWorkspace {
                     .panes
                     .iter()
                     .find(|p| p.id == target.focused_pane)
-                    .and_then(|p| self.sessions.get(&p.session_id))
-                    .and_then(|s| s.working_directory.as_ref())
-                    .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
+                    .and_then(|p| {
+                        self.validated_session_local_directory_for_program(p.session_id, None)
+                    })
                     .and_then(|local| {
                         let normalized: std::path::PathBuf =
                             local.logical_path().components().collect();
@@ -756,8 +745,11 @@ impl ServerWorkspace {
                         });
                     (source_session_id, size)
                 };
-                let (cmd, _pinned_dir) = self.resolve_split_command(source_session_id)?;
-                self.split_active_pane(active_id, axis, &cmd, size, wake_tx)?;
+                let (cmd, _pinned_dir, profile_id) =
+                    self.resolve_split_command(source_session_id)?;
+                self.split_active_pane_with_profile(
+                    active_id, axis, &cmd, profile_id, size, wake_tx,
+                )?;
                 Ok((true, false))
             }
             PaneActionDto::Close => {
