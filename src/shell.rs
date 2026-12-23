@@ -389,6 +389,14 @@ impl ActiveSession {
             self.remote.workspace_ui.advance_rail_hover(now);
         self.arbitrate_timed_work(&mut combined_flow, rail_hover_changed, rail_hover_deadline);
 
+        let (scratchpad_idle_changed, scratchpad_idle_deadline) =
+            self.remote.workspace_ui.advance_scratchpad_idle(now);
+        self.arbitrate_timed_work(
+            &mut combined_flow,
+            scratchpad_idle_changed,
+            scratchpad_idle_deadline,
+        );
+
         if let Some(deadline) = self.startup_retry_deadline {
             let due = now >= deadline;
             if due {

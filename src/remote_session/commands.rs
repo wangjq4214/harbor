@@ -1,5 +1,7 @@
 //! Application command admission and IPC/host dispatch for `RemoteSessionCoordinator`.
 
+use std::time::Instant;
+
 use harbor_app::command::{
     AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
@@ -9,8 +11,8 @@ use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::GroupEditorSubmission;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionIdDto, SplitBranchDto,
-    TabActionDto, TabIdDto,
+    ScratchpadActionDto, ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto,
+    SessionIdDto, SplitBranchDto, TabActionDto, TabIdDto,
 };
 use harbor_terminal::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -199,6 +201,75 @@ impl RemoteSessionCoordinator {
                     request_frame: true,
                 }
             }
+            AppCommand::ToggleScratchpad => {
+                if self.workspace_ui.scratchpad().is_expanded() {
+                    self.workspace_ui.scratchpad().minimize(Instant::now());
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+                } else if self.workspace_ui.scratchpad().has_live_session() {
+                    self.workspace_ui.scratchpad().expand();
+                    self.ipc.send(&ClientMessage::ScratchpadAction(
+                        ScratchpadActionDto::ClearAttention,
+                    ));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad_focus())
+                } else {
+                    self.workspace_ui.scratchpad().request_open_on_attach();
+                    self.ipc.send(&ClientMessage::ScratchpadAction(
+                        ScratchpadActionDto::EnsureOpen,
+                    ));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    CommandEffect::default()
+                }
+            }
+            AppCommand::MinimizeScratchpad => {
+                if self.workspace_ui.scratchpad().minimize(Instant::now()) {
+                    CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+                } else {
+                    CommandEffect::default()
+                }
+            }
+            AppCommand::PromoteScratchpadToTab => {
+                if self.workspace_ui.scratchpad().has_live_session() {
+                    self.ipc.send(&ClientMessage::ScratchpadAction(
+                        ScratchpadActionDto::PromoteToTab,
+                    ));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    CommandEffect::frame()
+                } else {
+                    CommandEffect::default()
+                }
+            }
+            AppCommand::CloseScratchpad => {
+                if self.workspace_ui.scratchpad().has_live_session() {
+                    self.ipc
+                        .send(&ClientMessage::ScratchpadAction(ScratchpadActionDto::Close));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    CommandEffect::frame()
+                } else {
+                    CommandEffect::default()
+                }
+            }
             AppCommand::Pane(cmd) => self.dispatch_pane_command(cmd, request.command, from_palette),
             AppCommand::Group(cmd) => self.dispatch_group_command(cmd, request, from_palette),
             AppCommand::OpenCommandPalette => CommandEffect {
@@ -304,7 +375,7 @@ impl RemoteSessionCoordinator {
                 self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::Reset)
             }
             AppCommand::ClearScrollback => {
-                if let Some(sid) = self.panes.active_session_id() {
+                if let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) {
                     self.ipc
                         .send(&ClientMessage::ClearScrollback { session_id: sid });
                     if from_palette {
@@ -321,11 +392,13 @@ impl RemoteSessionCoordinator {
                 CommandEffect::default()
             }
             AppCommand::ResetTerminal => {
-                let Some(sid) = self.panes.active_session_id() else {
+                let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
                     return CommandEffect::default();
                 };
-                self.clear_all_search_highlights();
-                self.workspace_ui.close_search();
+                if !self.workspace_ui.scratchpad().is_expanded() {
+                    self.clear_all_search_highlights();
+                    self.workspace_ui.close_search();
+                }
                 self.ipc
                     .send(&ClientMessage::ResetTerminal { session_id: sid });
                 if from_palette {
@@ -744,7 +817,7 @@ impl RemoteSessionCoordinator {
     }
 
     fn dispatch_copy_command(&self, command: AppCommand, from_palette: bool) -> CommandEffect {
-        let Some(sid) = self.panes.active_session_id() else {
+        let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
             return CommandEffect::default();
         };
         let has_sel = self
@@ -807,7 +880,7 @@ impl RemoteSessionCoordinator {
     }
 
     fn dispatch_scroll_command(&self, action: ScrollActionDto) -> CommandEffect {
-        if let Some(sid) = self.panes.active_session_id() {
+        if let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) {
             self.ipc.send(&ClientMessage::ScrollAction {
                 session_id: sid,
                 action,
@@ -822,7 +895,7 @@ impl RemoteSessionCoordinator {
         from_palette: bool,
         build: fn(SessionIdDto) -> ClientMessage,
     ) -> CommandEffect {
-        if let Some(sid) = self.panes.active_session_id() {
+        if let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) {
             self.ipc.send(&build(sid));
             self.complete_palette(command, from_palette, CommandCompletion::Applied);
         }
@@ -853,7 +926,7 @@ impl RemoteSessionCoordinator {
     }
 
     fn handle_paste_command(&mut self, from_palette: bool, command: AppCommand) -> CommandEffect {
-        let Some(sid) = self.panes.active_session_id() else {
+        let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
             return CommandEffect::default();
         };
         match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {

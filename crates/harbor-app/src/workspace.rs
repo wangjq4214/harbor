@@ -193,6 +193,7 @@ pub struct WorkspaceUiController {
     pub pane_allocations: crate::pane_layout::PaneAllocations,
     pane_drag: crate::pane_drag::PaneDragController,
     pending_split_ratios: SplitRatioQueue,
+    scratchpad: crate::scratchpad::ScratchpadController,
 }
 
 impl WorkspaceUiController {
@@ -212,7 +213,23 @@ impl WorkspaceUiController {
             pane_allocations: Default::default(),
             pane_drag: crate::pane_drag::PaneDragController::new(),
             pending_split_ratios: Default::default(),
+            scratchpad: crate::scratchpad::ScratchpadController::new(),
         }
+    }
+
+    pub fn scratchpad(&self) -> &crate::scratchpad::ScratchpadController {
+        &self.scratchpad
+    }
+
+    pub fn scratchpad_focus(&self) -> FocusHandle {
+        self.scratchpad.focus_handle()
+    }
+
+    pub fn advance_scratchpad_idle(
+        &self,
+        now: std::time::Instant,
+    ) -> (bool, Option<std::time::Instant>) {
+        self.scratchpad.advance_idle(now)
     }
 
     pub fn pane_drag(&self) -> &crate::pane_drag::PaneDragController {
@@ -399,6 +416,13 @@ impl WorkspaceUiController {
         self.store.drain_actions()
     }
     pub fn terminal_focus(&self) -> FocusHandle {
+        if self.scratchpad.is_expanded() {
+            return self.scratchpad.focus_handle();
+        }
+        self.workspace_terminal_focus()
+    }
+
+    pub fn workspace_terminal_focus(&self) -> FocusHandle {
         self.tabs
             .state
             .read()

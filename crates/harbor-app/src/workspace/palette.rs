@@ -224,6 +224,7 @@ fn command_context(
     state: &WorkspaceUiState,
     active_bridge: Option<&TerminalWidgetBridge>,
     target: Option<SessionId>,
+    has_scratchpad: bool,
 ) -> CommandContext {
     CommandContext {
         alternate_screen: active_bridge.is_some_and(TerminalWidgetBridge::is_alt_screen),
@@ -231,6 +232,7 @@ fn command_context(
             .popups
             .get::<SearchUiState>()
             .is_some_and(|search| Some(search.source) == target),
+        has_scratchpad,
     }
 }
 
@@ -243,7 +245,17 @@ impl WorkspaceUiController {
             .iter()
             .find(|tab| tab.active)
             .map(|tab| tab.binding.session);
-        command_context(&state, tabs.active_bridge.as_ref(), target)
+        let scratchpad_bridge = self
+            .scratchpad
+            .is_expanded()
+            .then(|| self.scratchpad.bridge())
+            .flatten();
+        command_context(
+            &state,
+            scratchpad_bridge.as_ref().or(tabs.active_bridge.as_ref()),
+            target,
+            self.scratchpad.has_live_session(),
+        )
     }
 
     /// A focus loss invalidates queued selections as well as the editor's transient input.
@@ -423,11 +435,21 @@ impl WorkspaceUiController {
         {
             return Err("Palette command changed");
         }
+        let scratchpad_bridge = self
+            .scratchpad
+            .is_expanded()
+            .then(|| self.scratchpad.bridge())
+            .flatten();
         availability(
             request.command,
             target,
             snapshots,
-            command_context(&state, active_bridge, target),
+            command_context(
+                &state,
+                scratchpad_bridge.as_ref().or(active_bridge),
+                target,
+                self.scratchpad.has_live_session(),
+            ),
         )
     }
 
@@ -617,7 +639,17 @@ impl WorkspaceUiController {
                 .iter()
                 .find(|tab| tab.active)
                 .map(|tab| tab.binding.session);
-            command_context(&state, tabs.active_bridge.as_ref(), target)
+            let scratchpad_bridge = self
+                .scratchpad
+                .is_expanded()
+                .then(|| self.scratchpad.bridge())
+                .flatten();
+            command_context(
+                &state,
+                scratchpad_bridge.as_ref().or(tabs.active_bridge.as_ref()),
+                target,
+                self.scratchpad.has_live_session(),
+            )
         });
         (
             entries,
@@ -717,6 +749,38 @@ mod tests {
 
         let exact_id = candidates("terminal.search");
         assert_eq!(exact_id[0].id, "terminal.search");
+    }
+
+    #[test]
+    fn palette_context_reflects_live_scratchpad_for_promote_and_close() {
+        let controller = WorkspaceUiController::new(vec![], None, 1000.0);
+        let t0 = std::time::Instant::now();
+        let closed_ctx = controller.palette_context();
+        assert!(!closed_ctx.has_scratchpad);
+        assert!(availability(AppCommand::PromoteScratchpadToTab, None, &[], closed_ctx).is_err());
+        assert!(availability(AppCommand::CloseScratchpad, None, &[], closed_ctx).is_err());
+
+        controller.scratchpad().request_open_on_attach();
+        controller.scratchpad().sync_session(
+            Some(crate::scratchpad::ScratchpadMetadata {
+                session_id: SessionId(55),
+                title: "pwsh".to_owned(),
+                unread: false,
+                needs_attention: false,
+            }),
+            None,
+            t0,
+        );
+        let live_ctx = controller.palette_context();
+        assert!(live_ctx.has_scratchpad);
+        assert_eq!(
+            availability(AppCommand::PromoteScratchpadToTab, None, &[], live_ctx),
+            Ok(())
+        );
+        assert_eq!(
+            availability(AppCommand::CloseScratchpad, None, &[], live_ctx),
+            Ok(())
+        );
     }
 
     #[test]

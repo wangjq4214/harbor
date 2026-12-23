@@ -14,6 +14,7 @@ pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};
 pub mod pane_drag;
 pub mod pane_layout;
 pub mod rail_hover;
+pub mod scratchpad;
 pub mod tab_drag;
 pub mod tab_manager;
 pub mod tab_view;

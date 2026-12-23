@@ -371,10 +371,10 @@ impl RemoteSessionCoordinator {
         config: ConfigUpdateDto,
         surface_size: (u32, u32),
         logical_width: f64,
-    ) -> Result<()> {
+    ) -> Result<harbor_app::scratchpad::ScratchpadSyncOutcome> {
         self.paste_confirmation.clear(&self.workspace_ui);
         self.apply_config_dto(&config, false);
-        self.panes.apply_workspace_snapshot(
+        let sync_outcome = self.panes.apply_workspace_snapshot(
             topology,
             sessions,
             surface_size,
@@ -388,7 +388,7 @@ impl RemoteSessionCoordinator {
                 image_revision,
             });
         }
-        Ok(())
+        Ok(sync_outcome)
     }
 
     fn apply_config_dto(&mut self, config: &ConfigUpdateDto, notify: bool) {
@@ -558,15 +558,28 @@ impl RemoteSessionCoordinator {
                 let preserve_search =
                     self.search.pending_navigation && self.workspace_ui.search_query().is_some();
                 self.search.pending_navigation = false;
-                self.panes
-                    .apply_topology_changed(topology, surface, logical_w, &self.workspace_ui);
+                let sp_sync = self.panes.apply_topology_changed(
+                    topology,
+                    surface,
+                    logical_w,
+                    &self.workspace_ui,
+                );
                 if preserve_search && let Some(active) = self.panes.active_session_id() {
                     self.workspace_ui
                         .retarget_search_source(SessionId(active.0));
                 }
                 host.window().set_title(&self.active_window_title());
+                let focus = if sp_sync.became_expanded {
+                    Some(self.workspace_ui.scratchpad_focus())
+                } else if sp_sync.closed_or_lost {
+                    Some(self.workspace_ui.terminal_focus())
+                } else if self.workspace_ui.scratchpad().is_expanded() || preserve_search {
+                    None
+                } else {
+                    Some(self.workspace_ui.terminal_focus())
+                };
                 effects = HostEffects {
-                    focus: (!preserve_search).then(|| self.workspace_ui.terminal_focus()),
+                    focus,
                     invalidate_external: true,
                     request_frame: true,
                 };
@@ -1252,6 +1265,85 @@ mod tests {
             );
             assert_eq!(label, "1 / 2");
             assert_eq!(search.busy, SearchBusyState::Idle);
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_retains_scratchpad_bridge_across_tab_switch_and_promote() {
+            use harbor_ipc::protocol::ScratchpadSummaryDto;
+
+            let (device, queue) = crate::test_gpu::device();
+            let base_topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![tab(1, 1, leaf(1, 1)), tab(2, 2, leaf(2, 2))],
+                active_tab: Some(TabIdDto(1)),
+                scratchpad: Some(ScratchpadSummaryDto {
+                    session_id: SessionIdDto(90),
+                    title: "scratch".to_owned(),
+                    unread: false,
+                    command_status: None,
+                    progress: harbor_terminal::ProgressState::Hidden,
+                    program_status: None,
+                    needs_attention: false,
+                }),
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                base_topology.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = vec![
+                session_snapshot(1, "tab-1"),
+                session_snapshot(2, "tab-2"),
+                session_snapshot(90, "scratchpad"),
+            ];
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            // Hot reattach with existing server scratchpad starts minimized with live bridge/renderer.
+            let sync = registry
+                .apply_workspace_snapshot(base_topology.clone(), sessions, (800, 600), 800.0, &ui)
+                .expect("apply snapshot");
+            assert!(!sync.became_expanded);
+            assert!(ui.scratchpad().is_minimized());
+            assert!(registry.has_renderer(SessionIdDto(90)));
+            let original_draw_id = registry.get(&SessionIdDto(90)).unwrap().draw_id;
+
+            // Expand scratchpad, switch tabs, and verify draw_id and bridge survive.
+            assert!(ui.scratchpad().expand());
+            let mut tab2_active = base_topology.clone();
+            tab2_active.active_tab = Some(TabIdDto(2));
+            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
+            assert!(ui.scratchpad().is_expanded());
+            assert_eq!(
+                registry.get(&SessionIdDto(90)).unwrap().draw_id,
+                original_draw_id
+            );
+            assert!(registry.has_renderer(SessionIdDto(90)));
+
+            // Promote to tab 3: exact draw_id & renderer stay attached without recreating bridge,
+            // and controller transitions to Closed.
+            let mut promoted = tab2_active;
+            promoted.scratchpad = None;
+            promoted.tabs.push(tab(3, 3, leaf(3, 90)));
+            promoted.active_tab = Some(TabIdDto(3));
+            let promo_sync = registry.apply_topology_changed(promoted, (800, 600), 800.0, &ui);
+            assert!(promo_sync.closed_or_lost);
+            assert!(!ui.scratchpad().has_live_session());
+            assert_eq!(
+                registry.get(&SessionIdDto(90)).unwrap().draw_id,
+                original_draw_id
+            );
+            assert!(registry.has_renderer(SessionIdDto(90)));
         }
     }
 }
