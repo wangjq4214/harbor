@@ -11,17 +11,13 @@ harbor-ipc = { workspace = true }
 harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true, default-features = false }
 tempfile = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [target."cfg(windows)".dependencies]
 windows = { workspace = true }
 
 [build-dependencies]
-ico = "0.5"
+ico = { workspace = true }
 image = { workspace = true }
-winresource = "0.1"
-
-[dev-dependencies]
+winresource = { workspace = true }

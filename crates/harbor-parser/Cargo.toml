@@ -3,7 +3,5 @@ name = "harbor-parser"
 version = "0.1.5"
 edition = "2024"
 
-[dependencies]
-
 [dev-dependencies]
 proptest = { workspace = true }

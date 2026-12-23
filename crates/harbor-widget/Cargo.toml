@@ -9,7 +9,6 @@ bytemuck = { workspace = true }
 hashbrown = { workspace = true }
 slotmap = { workspace = true }
 harbor-text = { workspace = true }
-unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }
 wgpu = { workspace = true }
 tracing = { workspace = true }
@@ -34,4 +33,3 @@ backend-vulkan = ["wgpu/vulkan"]
 
 [dev-dependencies]
 pollster = { workspace = true }
-harbor-text = { workspace = true }

@@ -867,7 +867,6 @@ dependencies = [
  "pollster",
  "tracing",
  "wgpu",
- "winit",
 ]
 
 [[package]]
@@ -930,7 +929,6 @@ dependencies = [
  "harbor-ipc-macros",
  "harbor-terminal",
  "thiserror 2.0.20",
- "tracing",
  "windows",
 ]
 
@@ -973,10 +971,8 @@ dependencies = [
  "ico",
  "image",
  "tempfile",
- "thiserror 2.0.20",
  "tracing",
  "tracing-appender",
- "tracing-subscriber",
  "windows",
  "winresource",
 ]
@@ -1014,7 +1010,6 @@ dependencies = [
  "icu_properties",
  "image",
  "tracing",
- "tracing-subscriber",
  "unicode-width",
  "windows",
  "windows-core",
@@ -1036,7 +1031,6 @@ dependencies = [
  "slotmap",
  "tracing",
  "unicode-segmentation",
- "unicode-width",
  "wgpu",
  "windows",
  "winit",

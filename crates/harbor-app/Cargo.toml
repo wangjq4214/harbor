@@ -17,4 +17,3 @@ wgpu = { workspace = true }
 [dev-dependencies]
 wgpu = { workspace = true, features = ["default"] }
 pollster = { workspace = true }
-winit = { workspace = true }
