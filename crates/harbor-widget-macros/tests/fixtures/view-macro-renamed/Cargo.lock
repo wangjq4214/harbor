@@ -347,7 +347,6 @@ dependencies = [
  "slotmap",
  "tracing",
  "unicode-segmentation",
- "unicode-width",
  "wgpu",
 ]
 
