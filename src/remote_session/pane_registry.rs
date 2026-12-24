@@ -7,26 +7,25 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use harbor_app::pane_layout::PaneLayout;
-use harbor_app::tab_manager::{
-    PaneBinding, PaneId, RailItem, SessionId, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot,
-};
+use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabGroupId, TabId, TabSnapshot};
 use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
 use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::{FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings};
 use harbor_ipc::protocol::{
-    ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, RailItemDto,
-    SessionIdDto, SessionSnapshotDto, SplitAxisDto, WorkspaceTopologyDto,
+    ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, SessionIdDto,
+    SessionSnapshotDto, WorkspaceTopologyDto,
 };
 use harbor_terminal::{
     SharedTerminalRenderResources, Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection,
     TerminalRenderPipeline, TerminalSize, TextMetrics, load_system_fonts, read_model::CellSpan,
 };
+use harbor_widget::SplitController;
 use harbor_widget::scene::primitive::ExternalDrawId;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
-use harbor_widget::{SplitAxis, SplitController};
 
+use super::convert;
 use super::ipc_slot::{IpcSessionSlot, send_via_slot};
 use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
@@ -101,15 +100,9 @@ struct TerminalFontState {
 }
 
 impl TerminalFontState {
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        font_settings: FontSettings,
-    ) -> Result<Self> {
+    fn new(gpu: TerminalGpuAccess<'_>, font_settings: FontSettings) -> Result<Self> {
         let fonts = load_system_fonts(&font_settings)?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
-        let gpu = TerminalGpuAccess::new(device, queue, format);
         let shared_resources = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
         Ok(Self {
             configured: font_settings.clone(),
@@ -123,25 +116,13 @@ impl TerminalFontState {
         self.shared_resources.metrics()
     }
 
-    fn apply_config(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        next_fonts: FontSettings,
-    ) -> bool {
+    fn apply_config(&mut self, gpu: TerminalGpuAccess<'_>, next_fonts: FontSettings) -> bool {
         self.configured = next_fonts.clone();
         self.runtime_size = None;
-        self.apply_effective(device, queue, format, next_fonts)
+        self.apply_effective(gpu, next_fonts)
     }
 
-    fn apply_zoom(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        action: FontZoomAction,
-    ) -> bool {
+    fn apply_zoom(&mut self, gpu: TerminalGpuAccess<'_>, action: FontZoomAction) -> bool {
         let Some(target_size) =
             next_zoom_font_size(self.effective.size, self.configured.size, action)
         else {
@@ -154,7 +135,7 @@ impl TerminalFontState {
             family: self.configured.family.clone(),
             size: target_size,
         };
-        if !self.apply_effective(device, queue, format, next_fonts) {
+        if !self.apply_effective(gpu, next_fonts) {
             return false;
         }
         self.runtime_size = match action {
@@ -164,13 +145,7 @@ impl TerminalFontState {
         true
     }
 
-    fn apply_effective(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        next_fonts: FontSettings,
-    ) -> bool {
+    fn apply_effective(&mut self, gpu: TerminalGpuAccess<'_>, next_fonts: FontSettings) -> bool {
         if next_fonts == self.effective {
             return false;
         }
@@ -181,7 +156,6 @@ impl TerminalFontState {
                 return false;
             }
         };
-        let gpu = TerminalGpuAccess::new(device, queue, format);
         let candidate = match self.shared_resources.prepare_font_swap(gpu, fonts) {
             Ok(candidate) => candidate,
             Err(err) => {
@@ -209,13 +183,11 @@ pub(super) struct RemotePaneRegistry {
 }
 
 impl RemotePaneRegistry {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         gpu: &SharedGpu,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
         backdrop_available: bool,
-        topology: WorkspaceTopologyDto,
         writer: Arc<Mutex<Option<IpcClient>>>,
         input_gate: Arc<AtomicBool>,
     ) -> Result<Self> {
@@ -225,31 +197,35 @@ impl RemotePaneRegistry {
             format,
             font_settings,
             backdrop_available,
-            topology,
             writer,
             input_gate,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn from_device_queue(
+    fn from_device_queue(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
         backdrop_available: bool,
-        topology: WorkspaceTopologyDto,
         writer: Arc<Mutex<Option<IpcClient>>>,
         input_gate: Arc<AtomicBool>,
     ) -> Result<Self> {
-        let fonts = TerminalFontState::new(&device, &queue, format, font_settings)?;
+        let gpu = TerminalGpuAccess::new(&device, &queue, format);
+        let fonts = TerminalFontState::new(gpu, font_settings)?;
         Ok(Self {
             device,
             queue,
             format,
             fonts,
             backdrop_available,
-            topology,
+            topology: WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: Vec::new(),
+                active_tab: None,
+                scratchpad: None,
+            },
             panes: HashMap::new(),
             next_draw_id: 1,
             writer,
@@ -257,39 +233,27 @@ impl RemotePaneRegistry {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn metrics(&self) -> TextMetrics {
-        self.fonts.metrics()
+    fn gpu_access(&self) -> TerminalGpuAccess<'_> {
+        TerminalGpuAccess::new(&self.device, &self.queue, self.format)
     }
 
-    #[cfg(test)]
-    pub(super) fn font_size(&self) -> f32 {
-        self.fonts.effective.size
-    }
-
-    #[cfg(test)]
-    pub(super) fn runtime_font_size(&self) -> Option<f32> {
-        self.fonts.runtime_size
-    }
-
-    #[cfg(test)]
-    pub(super) fn attached_renderer_count(&self) -> usize {
-        self.panes
-            .values()
-            .filter(|entry| entry.bridge.has_renderer())
-            .count()
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_renderer(&self, session_id: SessionIdDto) -> bool {
-        self.panes
-            .get(&session_id)
-            .is_some_and(|entry| entry.bridge.has_renderer())
-    }
-
-    #[cfg(test)]
-    pub(super) fn shared_resources(&self) -> &SharedTerminalRenderResources {
-        &self.fonts.shared_resources
+    pub(super) fn is_remote_ssh_session(&self, session_id: SessionIdDto) -> bool {
+        fn walk(node: &PaneNodeDto, target: SessionIdDto) -> bool {
+            match node {
+                PaneNodeDto::Leaf {
+                    session_id,
+                    is_remote_ssh,
+                    ..
+                } => *session_id == target && *is_remote_ssh,
+                PaneNodeDto::Split { first, second, .. } => {
+                    walk(first, target) || walk(second, target)
+                }
+            }
+        }
+        self.topology
+            .tabs
+            .iter()
+            .any(|tab| walk(&tab.tree, session_id))
     }
 
     pub(super) fn backdrop_available(&self) -> bool {
@@ -322,18 +286,15 @@ impl RemotePaneRegistry {
     }
 
     pub(super) fn apply_config(&mut self, next_fonts: FontSettings) {
-        if self
-            .fonts
-            .apply_config(&self.device, &self.queue, self.format, next_fonts)
-        {
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        if self.fonts.apply_config(gpu, next_fonts) {
             self.invalidate_panes_for_font_change();
         }
     }
 
     pub(super) fn apply_font_zoom(&mut self, action: FontZoomAction) -> bool {
-        let changed = self
-            .fonts
-            .apply_zoom(&self.device, &self.queue, self.format, action);
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let changed = self.fonts.apply_zoom(gpu, action);
         if changed {
             self.invalidate_panes_for_font_change();
         }
@@ -347,29 +308,26 @@ impl RemotePaneRegistry {
         surface_size: (u32, u32),
         logical_width: f64,
         workspace_ui: &WorkspaceUiController,
-    ) -> Result<harbor_app::scratchpad::ScratchpadSyncOutcome> {
+    ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
         let now = Instant::now();
         let mut session_map: HashMap<SessionIdDto, SessionSnapshotDto> =
             sessions.into_iter().map(|s| (s.session_id, s)).collect();
-
-        let live_ids = collect_topology_session_ids(&topology);
-        self.retain_live_panes(&live_ids);
-
-        for sid in &live_ids {
-            let initial = session_map.remove(sid).and_then(|s| {
-                let update_id = s.update_id;
-                s.projection
-                    .into_projection(None, now)
-                    .ok()
-                    .map(|(p, blink)| (update_id, p, blink))
-            });
-            self.ensure_pane_entry(*sid, initial);
-        }
-
-        self.topology = topology;
-        self.sync_active_tab_renderers(surface_size);
-        let sync_outcome = self.sync_ui_from_topology(workspace_ui, logical_width, now);
-        Ok(sync_outcome)
+        self.apply_topology_update(
+            topology,
+            |sid| {
+                session_map.remove(&sid).and_then(|s| {
+                    let update_id = s.update_id;
+                    s.projection
+                        .into_projection(None, now)
+                        .ok()
+                        .map(|(p, blink)| (update_id, p, blink))
+                })
+            },
+            surface_size,
+            logical_width,
+            workspace_ui,
+            now,
+        )
     }
 
     pub(super) fn apply_topology_changed(
@@ -379,14 +337,33 @@ impl RemotePaneRegistry {
         logical_width: f64,
         workspace_ui: &WorkspaceUiController,
     ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
+        self.apply_topology_update(
+            topology,
+            |_| None,
+            surface_size,
+            logical_width,
+            workspace_ui,
+            Instant::now(),
+        )
+    }
+
+    fn apply_topology_update(
+        &mut self,
+        topology: WorkspaceTopologyDto,
+        mut initial_for: impl FnMut(SessionIdDto) -> Option<(u64, TerminalProjection, bool)>,
+        surface_size: (u32, u32),
+        logical_width: f64,
+        workspace_ui: &WorkspaceUiController,
+        now: Instant,
+    ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
         let live_ids = collect_topology_session_ids(&topology);
         self.retain_live_panes(&live_ids);
         for sid in &live_ids {
-            self.ensure_pane_entry(*sid, None);
+            self.ensure_pane_entry(*sid, initial_for(*sid));
         }
         self.topology = topology;
         self.sync_active_tab_renderers(surface_size);
-        self.sync_ui_from_topology(workspace_ui, logical_width, Instant::now())
+        self.sync_ui_from_topology(workspace_ui, logical_width, now)
     }
 
     fn retain_live_panes(&mut self, live_ids: &[SessionIdDto]) {
@@ -411,7 +388,7 @@ impl RemotePaneRegistry {
             }
         }
 
-        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let gpu = self.gpu_access();
         let init_size = (surface_size.0.max(1), surface_size.1.max(1));
         for sid in active_ids {
             let Some(entry) = self.panes.get(&sid) else {
@@ -496,10 +473,8 @@ impl RemotePaneRegistry {
             on_ack,
             on_sync,
         );
-        if init_update_id > 0 {
-            remote.apply_projection(init_update_id, init_proj, init_blink);
-        } else {
-            remote.apply_projection(0, init_proj, init_blink);
+        remote.apply_projection(init_update_id, init_proj, init_blink);
+        if init_update_id == 0 {
             send_via_slot(&self.writer, &ClientMessage::RequestFullSync { session_id });
         }
 
@@ -579,23 +554,14 @@ impl RemotePaneRegistry {
             .topology
             .groups
             .iter()
-            .map(|group| TabGroupSnapshot {
-                id: TabGroupId(group.id.0),
-                name: group.name.clone(),
-                default_directory: group.default_directory.clone(),
-                collapsed: group.collapsed,
-                persistent: group.persistent,
-            })
+            .map(convert::group_snapshot_from_dto)
             .collect();
 
         let rail_order = self
             .topology
             .rail_order
             .iter()
-            .map(|item| match item {
-                RailItemDto::Tab(id) => RailItem::Tab(TabId(id.0)),
-                RailItemDto::Group(id) => RailItem::Group(TabGroupId(id.0)),
-            })
+            .map(convert::rail_item_from_dto)
             .collect();
 
         workspace_ui.sync_remote_panes(
@@ -938,10 +904,7 @@ fn build_pane_layout(
             second_path.push(true);
             let first = build_pane_layout(tab_id, first, None, panes, first_path)?;
             let second = build_pane_layout(tab_id, second, None, panes, second_path)?;
-            let axis = match axis {
-                SplitAxisDto::Horizontal => SplitAxis::Horizontal,
-                SplitAxisDto::Vertical => SplitAxis::Vertical,
-            };
+            let axis = convert::split_axis_from_dto(*axis);
             Some(PaneLayout::Split {
                 path,
                 axis,
@@ -1044,5 +1007,404 @@ mod tests {
             (false, None)
         );
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn next_zoom_font_size_steps_clamps_and_resets() {
+        assert_eq!(
+            next_zoom_font_size(24.0, 24.0, FontZoomAction::In),
+            Some(26.0)
+        );
+        assert_eq!(
+            next_zoom_font_size(24.0, 24.0, FontZoomAction::Out),
+            Some(22.0)
+        );
+        assert_eq!(
+            next_zoom_font_size(143.0, 24.0, FontZoomAction::In),
+            Some(144.0)
+        );
+        assert_eq!(next_zoom_font_size(144.0, 24.0, FontZoomAction::In), None);
+        assert_eq!(
+            next_zoom_font_size(7.0, 24.0, FontZoomAction::Out),
+            Some(6.0)
+        );
+        assert_eq!(next_zoom_font_size(6.0, 24.0, FontZoomAction::Out), None);
+        assert_eq!(
+            next_zoom_font_size(30.0, 24.0, FontZoomAction::Reset),
+            Some(24.0)
+        );
+        assert_eq!(next_zoom_font_size(24.0, 24.0, FontZoomAction::Reset), None);
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_remote_pane_registry_apply_config_reloads_metrics_on_font_change() {
+        let (device, queue) = crate::test_gpu::device();
+        let mut registry = RemotePaneRegistry::from_device_queue(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            FontSettings {
+                family: None,
+                size: 14.0,
+            },
+            false,
+            Default::default(),
+            Default::default(),
+        )
+        .expect("init remote pane registry");
+
+        let before = registry.fonts.metrics();
+        registry.apply_config(FontSettings {
+            family: None,
+            size: 24.0,
+        });
+        let after = registry.fonts.metrics();
+        assert!(
+            after.line_height > before.line_height,
+            "font reload must update text metrics: before={}, after={}",
+            before.line_height,
+            after.line_height
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_remote_pane_registry_runtime_zoom_updates_metrics_and_clears_on_config_reload() {
+        let (device, queue) = crate::test_gpu::device();
+        let baseline = FontSettings {
+            family: None,
+            size: 24.0,
+        };
+        let mut registry = RemotePaneRegistry::from_device_queue(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            baseline.clone(),
+            false,
+            Default::default(),
+            Default::default(),
+        )
+        .expect("init remote pane registry");
+
+        let base_metrics = registry.fonts.metrics();
+        assert!(registry.apply_font_zoom(FontZoomAction::In));
+        assert_eq!(registry.fonts.effective.size, 26.0);
+        assert_eq!(registry.fonts.runtime_size, Some(26.0));
+        assert!(registry.fonts.metrics().line_height > base_metrics.line_height);
+
+        // Reloading config (even with identical baseline font.size) clears runtime zoom override.
+        registry.apply_config(baseline.clone());
+        assert_eq!(registry.fonts.effective.size, 24.0);
+        assert_eq!(registry.fonts.runtime_size, None);
+        assert_eq!(
+            registry.fonts.metrics().line_height,
+            base_metrics.line_height
+        );
+
+        // Zoom out and explicit reset also restore baseline.
+        assert!(registry.apply_font_zoom(FontZoomAction::Out));
+        assert_eq!(registry.fonts.effective.size, 22.0);
+        assert!(registry.apply_font_zoom(FontZoomAction::Reset));
+        assert_eq!(registry.fonts.effective.size, 24.0);
+        assert_eq!(registry.fonts.runtime_size, None);
+        assert!(!registry.apply_font_zoom(FontZoomAction::Reset));
+    }
+
+    mod gpu {
+        use super::*;
+        use harbor_ipc::protocol::{
+            PaneIdDto, PaneNodeDto, ScratchpadSummaryDto, SessionSnapshotDto, SplitAxisDto,
+            TabIdDto, TabSummaryDto, TerminalProjectionDto, WorkspaceTopologyDto,
+        };
+        use harbor_terminal::Terminal;
+
+        fn attached_renderer_count(registry: &RemotePaneRegistry) -> usize {
+            registry
+                .panes
+                .values()
+                .filter(|entry| entry.bridge.has_renderer())
+                .count()
+        }
+
+        fn has_renderer(registry: &RemotePaneRegistry, session_id: SessionIdDto) -> bool {
+            registry
+                .panes
+                .get(&session_id)
+                .is_some_and(|entry| entry.bridge.has_renderer())
+        }
+
+        fn leaf(pane: u64, session: u64) -> PaneNodeDto {
+            PaneNodeDto::Leaf {
+                pane_id: PaneIdDto(pane),
+                session_id: SessionIdDto(session),
+                is_remote_ssh: false,
+            }
+        }
+
+        fn split(first: PaneNodeDto, second: PaneNodeDto) -> PaneNodeDto {
+            PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        }
+
+        fn tab(id: u64, focused: u64, tree: PaneNodeDto) -> TabSummaryDto {
+            TabSummaryDto {
+                id: TabIdDto(id),
+                group_id: None,
+                title: format!("Tab {id}"),
+                focused_pane: PaneIdDto(focused),
+                maximized_pane: None,
+                unread: false,
+                command_status: None,
+                progress: harbor_terminal::ProgressState::Hidden,
+                program_status: None,
+                needs_attention: false,
+                broadcast_input: false,
+                tree,
+            }
+        }
+
+        fn session_snapshot(id: u64, text: &str) -> SessionSnapshotDto {
+            let mut term = Terminal::new_headless(8, 24);
+            term.put_str(text);
+            let now = Instant::now();
+            let update = term.read_update(now);
+            SessionSnapshotDto {
+                session_id: SessionIdDto(id),
+                update_id: 1,
+                projection: TerminalProjectionDto::from_projection(update.projection(), true, now),
+            }
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_lazy_attaches_only_active_tab_and_detaches_on_switch() {
+            let (device, queue) = crate::test_gpu::device();
+            let topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![
+                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
+                    tab(2, 3, split(leaf(3, 3), split(leaf(4, 4), leaf(5, 5)))),
+                    tab(3, 6, split(leaf(6, 6), split(leaf(7, 7), leaf(8, 8)))),
+                ],
+                active_tab: Some(TabIdDto(1)),
+                scratchpad: None,
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = (1..=8)
+                .map(|id| session_snapshot(id, &format!("pane-{id}")))
+                .collect();
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            registry.apply_workspace_snapshot(topology.clone(), sessions, (800, 600), 800.0, &ui);
+
+            // Only active tab (Tab 1: sessions 1, 2) gets GPU render pipelines.
+            assert_eq!(attached_renderer_count(&registry), 2);
+            for sid in [1, 2] {
+                assert!(has_renderer(&registry, SessionIdDto(sid)));
+            }
+            for sid in 3..=8 {
+                assert!(!has_renderer(&registry, SessionIdDto(sid)));
+            }
+
+            // Adding a pane to an inactive tab must not instantiate a GPU pipeline.
+            let mut with_extra_inactive = topology.clone();
+            with_extra_inactive.tabs[2].tree =
+                split(split(leaf(6, 6), leaf(7, 7)), split(leaf(8, 8), leaf(9, 9)));
+            registry.apply_topology_changed(with_extra_inactive.clone(), (800, 600), 800.0, &ui);
+            assert_eq!(attached_renderer_count(&registry), 2);
+            assert!(!has_renderer(&registry, SessionIdDto(9)));
+
+            // Switching to Tab 2 detaches Tab 1 pipelines and lazily attaches Tab 2's 3 panes.
+            let mut tab2_active = with_extra_inactive;
+            tab2_active.active_tab = Some(TabIdDto(2));
+            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
+            assert_eq!(attached_renderer_count(&registry), 3);
+            for sid in [1, 2, 6, 7, 8, 9] {
+                assert!(!has_renderer(&registry, SessionIdDto(sid)));
+            }
+            for sid in [3, 4, 5] {
+                assert!(has_renderer(&registry, SessionIdDto(sid)));
+            }
+
+            // Switching back to Tab 1 re-attaches cleanly while preserving cached projections.
+            let mut tab1_active = tab2_active;
+            tab1_active.active_tab = Some(TabIdDto(1));
+            registry.apply_topology_changed(tab1_active, (800, 600), 800.0, &ui);
+            assert_eq!(attached_renderer_count(&registry), 2);
+            for sid in [1, 2] {
+                assert!(has_renderer(&registry, SessionIdDto(sid)));
+                let entry = registry.get(&SessionIdDto(sid)).expect("pane exists");
+                assert!(entry.remote.latest_projection().is_some());
+            }
+            for sid in 3..=9 {
+                assert!(!has_renderer(&registry, SessionIdDto(sid)));
+            }
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_single_swap_font_zoom_and_reload_updates_active_panes() {
+            let (device, queue) = crate::test_gpu::device();
+            let topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![
+                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
+                    tab(2, 3, leaf(3, 3)),
+                ],
+                active_tab: Some(TabIdDto(1)),
+                scratchpad: None,
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = vec![
+                session_snapshot(1, "active-1"),
+                session_snapshot(2, "active-2"),
+                session_snapshot(3, "inactive-3"),
+            ];
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            registry.apply_workspace_snapshot(topology, sessions, (800, 600), 800.0, &ui);
+
+            let rev0 = registry.fonts.shared_resources.font_revision();
+            let m0 = registry.fonts.metrics();
+
+            // Font zoom performs a single atomic swap on shared resources.
+            assert!(registry.apply_font_zoom(FontZoomAction::In));
+            assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 1);
+            assert!(registry.fonts.metrics().line_height > m0.line_height);
+            assert_eq!(attached_renderer_count(&registry), 2);
+            assert!(!has_renderer(&registry, SessionIdDto(3)));
+
+            // Config reload also performs a single atomic swap and clears zoom override.
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 20.0,
+            });
+            assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 2);
+            assert_eq!(registry.fonts.effective.size, 20.0);
+            assert_eq!(registry.fonts.runtime_size, None);
+            assert_eq!(attached_renderer_count(&registry), 2);
+            assert!(!has_renderer(&registry, SessionIdDto(3)));
+
+            // Invalid font reload preserves prior shared resources, metrics, and active font size.
+            let metrics_20 = registry.fonts.metrics();
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 0.0,
+            });
+            assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 2);
+            assert_eq!(registry.fonts.effective.size, 20.0);
+            assert_eq!(registry.fonts.metrics().line_height, metrics_20.line_height);
+        }
+
+        #[test]
+        #[ignore = "gpu: run the matching explicit test recipe"]
+        fn remote_pane_registry_retains_scratchpad_bridge_across_tab_switch_and_promote() {
+            let (device, queue) = crate::test_gpu::device();
+            let base_topology = WorkspaceTopologyDto {
+                groups: Vec::new(),
+                rail_order: Vec::new(),
+                tabs: vec![tab(1, 1, leaf(1, 1)), tab(2, 2, leaf(2, 2))],
+                active_tab: Some(TabIdDto(1)),
+                scratchpad: Some(ScratchpadSummaryDto {
+                    session_id: SessionIdDto(90),
+                    title: "scratch".to_owned(),
+                    unread: false,
+                    command_status: None,
+                    progress: harbor_terminal::ProgressState::Hidden,
+                    program_status: None,
+                    needs_attention: false,
+                }),
+            };
+            let mut registry = RemotePaneRegistry::from_device_queue(
+                device,
+                queue,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                FontSettings {
+                    family: None,
+                    size: 14.0,
+                },
+                false,
+                Default::default(),
+                Default::default(),
+            )
+            .expect("init remote pane registry");
+
+            let sessions = vec![
+                session_snapshot(1, "tab-1"),
+                session_snapshot(2, "tab-2"),
+                session_snapshot(90, "scratchpad"),
+            ];
+            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
+            // Hot reattach with existing server scratchpad starts minimized with live bridge/renderer.
+            let sync = registry.apply_workspace_snapshot(
+                base_topology.clone(),
+                sessions,
+                (800, 600),
+                800.0,
+                &ui,
+            );
+            assert!(!sync.became_expanded);
+            assert!(ui.scratchpad().is_minimized());
+            assert!(has_renderer(&registry, SessionIdDto(90)));
+            let original_draw_id = registry.get(&SessionIdDto(90)).unwrap().draw_id;
+
+            // Expand scratchpad, switch tabs, and verify draw_id and bridge survive.
+            assert!(ui.scratchpad().expand());
+            let mut tab2_active = base_topology.clone();
+            tab2_active.active_tab = Some(TabIdDto(2));
+            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
+            assert!(ui.scratchpad().is_expanded());
+            assert_eq!(
+                registry.get(&SessionIdDto(90)).unwrap().draw_id,
+                original_draw_id
+            );
+            assert!(has_renderer(&registry, SessionIdDto(90)));
+
+            // Promote to tab 3: exact draw_id & renderer stay attached without recreating bridge,
+            // and controller transitions to Closed.
+            let mut promoted = tab2_active;
+            promoted.scratchpad = None;
+            promoted.tabs.push(tab(3, 3, leaf(3, 90)));
+            promoted.active_tab = Some(TabIdDto(3));
+            let promo_sync = registry.apply_topology_changed(promoted, (800, 600), 800.0, &ui);
+            assert!(promo_sync.closed_or_lost);
+            assert!(!ui.scratchpad().has_live_session());
+            assert_eq!(
+                registry.get(&SessionIdDto(90)).unwrap().draw_id,
+                original_draw_id
+            );
+            assert!(has_renderer(&registry, SessionIdDto(90)));
+        }
     }
 }
