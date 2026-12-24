@@ -9,7 +9,7 @@ mod content_anchor;
 #[path = "terminal/core_tests.rs"]
 mod core_tests;
 #[path = "render/cursor_blink.rs"]
-pub mod cursor_blink;
+mod cursor_blink;
 mod damage;
 
 #[cfg(test)]
@@ -17,12 +17,9 @@ mod damage;
 mod engine_tests;
 pub mod graphics;
 mod implicit_link;
-mod input;
-pub use configuration::{
-    ConfigurationResize, ResizeGroupError, resize_configuration_group,
-    resize_configuration_group_with_check,
-};
+pub mod input;
 mod io;
+// Transitional module path (removed in Unit 3; canonical home is `render`).
 #[path = "render/layout.rs"]
 pub mod layout;
 pub mod literal_search;
@@ -33,73 +30,169 @@ mod parser;
 mod pointer;
 mod primary_reflow;
 pub mod read_model;
-#[cfg(feature = "render-pipeline")]
 pub mod render;
+mod resize;
+mod revision;
 mod screen;
 mod scrollbar_geometry;
-pub mod selection_model;
+mod selection_model;
+pub mod snapshot;
 #[cfg(all(test, feature = "render-pipeline"))]
 #[path = "terminal/tests.rs"]
 mod terminal_tests;
 mod types;
 mod update;
 
-// Re-exports for the main crate.
-pub use cursor_blink::CursorBlinkState;
-pub use harbor_config::Color;
+/// Terminal output side effects and semantic protocol status types.
+pub mod events {
+    pub use crate::types::{
+        ClipboardDelivery, ClipboardWrite, CommandStatus, Osc7577Event, ProgramStatus,
+        ProgramStatusKind, ProgressState, ShellIntegrationMarker, TerminalNotification,
+        TerminalOutputEvent, WorkingDirectoryMetadata,
+    };
+}
+
+/// Multi-session resize scheduling and atomic configuration transaction APIs.
+pub mod host {
+    pub use crate::configuration::{
+        ConfigurationResize, ResizeGroupError, resize_configuration_group,
+        resize_configuration_group_with_check,
+    };
+    pub use crate::io::ConfigurationBarrier;
+    pub use crate::resize::{ResizeOutcome, ResizeStatus};
+}
+
+/// Low-level engine, parser, and link-inspection helpers for advanced embedders.
+pub mod ext {
+    pub use crate::implicit_link::{
+        ImplicitUrlMatch, implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
+    };
+    pub use crate::model::{
+        IMPLEMENTED_KITTY_KEYBOARD_FLAGS, KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
+        KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS, KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,
+        KITTY_KEYBOARD_FLAG_REPORT_EVENTS, KITTY_KEYBOARD_FLAG_REPORT_TEXT,
+        KITTY_KEYBOARD_FLAGS_MASK, safe_preview_line,
+    };
+    pub use crate::parser::TerminalParser;
+    pub use crate::screen::{AltScreenAction, CharacterProtection, CursorStyleArg, Screen};
+}
+
+/// Canonical facade for cooperative headless retained-content search.
+pub mod search {
+    pub use crate::literal_search::*;
+}
+
+/// Concise everyday imports for standalone, non-widget embedding.
+pub mod prelude {
+    pub use crate::events::TerminalOutputEvent;
+    pub use crate::input::{
+        Preedit, TerminalEvent, TerminalEventOutcome, TerminalFocusEvent, TerminalKey,
+        TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+        TerminalPointerPhase,
+    };
+    #[cfg(feature = "render-pipeline")]
+    pub use crate::render::{
+        RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline,
+    };
+    pub use crate::{
+        FrameDemand, Terminal, TerminalAppearance, TerminalOptions, TerminalSize, TerminalUpdate,
+    };
+}
+
+// Layer 0 core root exports.
+use events::ProgramStatus;
 use harbor_pty::PtyEndpoints;
-pub use harbor_text::{AtlasGlyph, FontBook, TextMetrics, load_system_fonts, load_system_ui_fonts};
-pub use implicit_link::{
-    ImplicitUrlMatch, implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
-};
+use host::ConfigurationBarrier;
 use io::TerminalIo;
+pub use model::{TerminalSize, TerminalSnapshot, UpdateDamage};
+use pointer::PointerInteraction;
+use revision::Revisioned;
+use screen::Screen;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::Instant;
+pub use types::{FrameDemand, TerminalAppearance};
+pub use update::{TerminalProjection, TerminalUpdate};
+
+// Transitional root re-exports (removed in Unit 3 after workspace crates migrate).
+pub use harbor_config::Color;
+pub use harbor_text::{FontBook, TextMetrics, load_system_fonts};
+pub use implicit_link::{implicit_url_at, osc8_hyperlink_at, visible_cell_at_position};
 pub use layout::RenderViewport;
-pub use model::should_confirm_multiline;
-pub use model::{CellExtra, DirtyRange, HyperlinkId, TextUnitOverflow, UnderlineStyle};
 pub use model::{
-    IMPLEMENTED_KITTY_KEYBOARD_FLAGS, InputModes, KITTY_KEYBOARD_FLAG_DISAMBIGUATE,
-    KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS, KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES,
-    KITTY_KEYBOARD_FLAG_REPORT_EVENTS, KITTY_KEYBOARD_FLAG_REPORT_TEXT, KITTY_KEYBOARD_FLAGS_MASK,
-    MouseEncoding, MouseTrackingMode, PasteDisposition, TerminalSize, TerminalSnapshot,
-    UpdateDamage, safe_preview_line,
+    CellExtra, DirtyRange, HyperlinkId, InputModes, MouseTrackingMode, PasteDisposition,
+    TextUnitOverflow, safe_preview_line,
 };
-pub use normal_buf::NormalBuf;
 pub use parser::TerminalParser;
-pub use pointer::PointerInteraction;
+pub use render::CursorBlinkState;
 #[cfg(feature = "render-pipeline")]
 pub use render::{
-    Background, Cursor, Decoration, ImageLayer, MAX_GPU_IMAGE_VRAM_BYTES, PreparedFontSwap,
-    Scrollbar, Selection, SharedTerminalRenderResources, TerminalGpuAccess, TerminalRenderPipeline,
-    Text, UploadMode, UploadPlan, UploadPolicy, alpha_mode_supports_transparency,
+    SharedTerminalRenderResources, TerminalGpuAccess, TerminalRenderPipeline,
+    alpha_mode_supports_transparency,
 };
-pub use screen::{
-    AltScreenAction, Cell, CellAttrs, CharacterProtection, CursorShape, CursorStyleArg, Screen,
-    SelectionBounds,
-};
-pub use selection_model::{
-    AutoScroll, GenPos, SelectionGranularity, SelectionModel, SelectionOutcome, SelectionRange,
-};
-use std::io::{Read, Write};
-use std::time::Instant;
-pub use types::{ClipboardDelivery, ClipboardWrite};
-pub use types::{
-    CommandStatus, FrameDemand, Osc7577Event, Preedit, ProgramStatus, ProgramStatusKind,
-    ProgressState, RenderTarget, ShellIntegrationMarker, TerminalAppearance, TerminalEvent,
-    TerminalEventOutcome, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
-    TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalNotification,
-    TerminalOutputEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    WorkingDirectoryMetadata,
-};
-pub use update::{TerminalProjection, TerminalUpdate};
-mod resize;
-pub use resize::{ResizeOutcome, ResizeStatus};
-mod revision;
-mod snapshot;
-use revision::Revisioned;
+pub use screen::{Cell, CellAttrs, CursorShape, SelectionBounds};
 pub use snapshot::SnapshotCells;
-use std::sync::Arc;
+pub use types::{
+    ClipboardDelivery, ClipboardWrite, CommandStatus, Osc7577Event, Preedit, ProgramStatusKind,
+    ProgressState, RenderTarget, ShellIntegrationMarker, TerminalEvent, TerminalEventOutcome,
+    TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalNotification, TerminalOutputEvent,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
+};
 
-pub use io::ConfigurationBarrier;
+/// Builder-style configuration for constructing a [`Terminal`] without post-creation ordering traps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalOptions {
+    appearance: TerminalAppearance,
+    history: harbor_config::HistoryLimits,
+    clipboard_delivery: events::ClipboardDelivery,
+    backdrop_available: bool,
+    host_driven_resize: bool,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalOptions {
+    /// Creates default terminal options matching [`Terminal::new_headless`].
+    pub fn new() -> Self {
+        Self {
+            appearance: TerminalAppearance::from_palette(harbor_config::Palette::default()),
+            history: harbor_config::HistoryLimits::default(),
+            clipboard_delivery: events::ClipboardDelivery::Latest,
+            backdrop_available: false,
+            host_driven_resize: false,
+        }
+    }
+
+    pub const fn appearance(mut self, appearance: TerminalAppearance) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
+    pub const fn history(mut self, history: harbor_config::HistoryLimits) -> Self {
+        self.history = history;
+        self
+    }
+
+    pub const fn clipboard_delivery(mut self, delivery: events::ClipboardDelivery) -> Self {
+        self.clipboard_delivery = delivery;
+        self
+    }
+
+    pub const fn backdrop_available(mut self, available: bool) -> Self {
+        self.backdrop_available = available;
+        self
+    }
+
+    pub const fn host_driven_resize(mut self, enabled: bool) -> Self {
+        self.host_driven_resize = enabled;
+        self
+    }
+}
 /// GPU-independent terminal state, input, and PTY session.
 pub struct Terminal {
     /// Screen (primary buffer; alt screen handled via `saved_primary`).
@@ -194,48 +287,65 @@ impl Terminal {
         .compute_grid_size()
     }
 
+    /// Creates a headless Terminal without GPU or PTY resources using [`TerminalOptions`].
+    pub fn with_options(rows: usize, cols: usize, options: TerminalOptions) -> Self {
+        let mut io = TerminalIo::new_headless();
+        io.set_clipboard_delivery(options.clipboard_delivery);
+        Self {
+            screen: Screen::with_palette_and_history(
+                rows,
+                cols,
+                options.appearance.palette(),
+                options.history,
+            ),
+            read_session: read_model::SessionId(read_model::fresh_identity()),
+            io,
+            launch_provenance: None,
+            project_recognition: Default::default(),
+            pointer: PointerInteraction::new(),
+            appearance: options.appearance,
+            backdrop_available: options.backdrop_available,
+            preedit: None,
+            focused: false,
+            blink: CursorBlinkState::new(Instant::now()).into(),
+            presentation: update::PresentationState::default(),
+            pending_resize: None,
+            host_driven_resize: options.host_driven_resize,
+        }
+    }
+
     /// Creates a headless Terminal without GPU or PTY resources (for parser tests).
     pub fn new_headless(rows: usize, cols: usize) -> Self {
-        Self::new_headless_with_appearance(rows, cols, TerminalAppearance::default())
+        Self::with_options(rows, cols, TerminalOptions::default())
     }
 
     /// Creates a GPU-free engine with the requested appearance, before attaching a PTY session.
+    ///
+    /// Prefer [`Terminal::with_options`] when configuring multiple startup policies at once.
     pub fn new_headless_with_appearance(
         rows: usize,
         cols: usize,
         appearance: TerminalAppearance,
     ) -> Self {
-        Self::new_headless_with_history(
-            rows,
-            cols,
-            appearance,
-            harbor_config::HistoryLimits::default(),
-        )
+        Self::with_options(rows, cols, TerminalOptions::new().appearance(appearance))
     }
 
     /// GPU/PTY-free construction with independently validated per-session history bounds.
+    ///
+    /// Prefer [`Terminal::with_options`] when configuring multiple startup policies at once.
     pub fn new_headless_with_history(
         rows: usize,
         cols: usize,
         appearance: TerminalAppearance,
         history: harbor_config::HistoryLimits,
     ) -> Self {
-        Self {
-            screen: Screen::with_palette_and_history(rows, cols, appearance.palette(), history),
-            read_session: read_model::SessionId(read_model::fresh_identity()),
-            io: TerminalIo::new_headless(),
-            launch_provenance: None,
-            project_recognition: Default::default(),
-            pointer: PointerInteraction::new(),
-            appearance,
-            backdrop_available: false,
-            preedit: None,
-            focused: false,
-            blink: CursorBlinkState::new(Instant::now()).into(),
-            presentation: update::PresentationState::default(),
-            pending_resize: None,
-            host_driven_resize: false,
-        }
+        Self::with_options(
+            rows,
+            cols,
+            TerminalOptions::new()
+                .appearance(appearance)
+                .history(history),
+        )
     }
 
     /// Creates a headless Terminal with test PTY endpoints (no GPU).
@@ -1110,5 +1220,30 @@ mod retain_geometry_tests {
         assert!(retain_geometry_changed(
             viewport, stale_grid, target, &metrics
         ));
+    }
+
+    #[test]
+    fn terminal_options_applies_all_startup_policies() {
+        let appearance = TerminalAppearance::new([0.1, 0.2, 0.3, 0.4]);
+        let history = harbor_config::HistoryLimits {
+            max_rows: 16,
+            max_bytes: 512,
+        };
+        let options = TerminalOptions::new()
+            .appearance(appearance)
+            .history(history)
+            .clipboard_delivery(events::ClipboardDelivery::Discard)
+            .backdrop_available(true)
+            .host_driven_resize(true);
+        let terminal = Terminal::with_options(4, 12, options);
+
+        assert_eq!(terminal.appearance_rgba(), appearance.rgba());
+        assert_eq!(terminal.screen().history_limits(), history);
+        assert_eq!(
+            terminal.io.clipboard_delivery(),
+            events::ClipboardDelivery::Discard
+        );
+        assert!(terminal.backdrop_available);
+        assert!(terminal.host_driven_resize);
     }
 }

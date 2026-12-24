@@ -3,8 +3,9 @@
 #![cfg(windows)]
 
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};

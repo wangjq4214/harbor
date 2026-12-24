@@ -84,7 +84,7 @@ fn fs_main_srgb(in: Varyings) -> @location(0) vec4<f32> {
 
 // ── Helper functions (testable without GPU handles) ──────────────────────────
 // Geometry lives with the GPU-free pointer interaction boundary.
-pub use crate::scrollbar_geometry::{ScrollbarHit, compute_thumb_rect, hit_test, offset_for_thumb};
+pub use crate::scrollbar_geometry::compute_thumb_rect;
 
 /// Builds quad vertices for the scrollbar thumb.
 fn build_vertices(rect: Option<[f32; 4]>, viewport: &RenderViewport) -> [ColoredVertex; 6] {
@@ -341,6 +341,7 @@ mod tests {
     use super::*;
     use crate::Terminal;
     use crate::render::RenderViewport;
+    use crate::scrollbar_geometry::{ScrollbarHit, hit_test, offset_for_thumb};
     use harbor_config::{SCROLLBAR_MARGIN, SCROLLBAR_WIDTH};
 
     fn full_surface_viewport(width: u32, height: u32) -> RenderViewport {

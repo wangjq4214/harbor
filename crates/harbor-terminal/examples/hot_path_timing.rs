@@ -1,10 +1,12 @@
 //! Release CPU timings, not UI/frame latency.
 //! cargo run --release -p harbor-terminal --example hot_path_timing -- engine
 //! cargo run --release -p harbor-terminal --example hot_path_timing -- sequence 24
-use harbor_terminal::{
-    Cell, RenderViewport, Terminal, TerminalAppearance, TerminalGpuAccess, TerminalRenderPipeline,
-    Text, TextMetrics,
+use harbor_terminal::render::layers::Text;
+use harbor_terminal::render::{
+    RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
 };
+use harbor_terminal::snapshot::Cell;
+use harbor_terminal::{Terminal, TerminalAppearance};
 use std::hint::black_box;
 use std::time::Instant;
 

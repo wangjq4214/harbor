@@ -339,6 +339,7 @@ impl NormalBuf {
         Some(self.pages[page_idx].meta.row_versions[row_in_page])
     }
 
+    #[cfg(test)]
     pub fn new(rows: usize, cols: usize) -> Self {
         Self::with_history_limits(rows, cols, HistoryLimits::default())
     }
@@ -390,10 +391,6 @@ impl NormalBuf {
 
     pub fn scroll_count(&self) -> usize {
         self.scroll_count
-    }
-
-    pub fn is_scrolled_back(&self) -> bool {
-        self.view_offset > 0
     }
 
     #[cfg(test)]
@@ -478,6 +475,7 @@ impl NormalBuf {
         self.view_offset = self.view_offset.min(self.scroll_count);
     }
 
+    #[cfg(test)]
     fn enforce_history_limits(&mut self) {
         let mut none = None;
         self.enforce_history_limits_with_recycle(&mut none);
@@ -1059,6 +1057,7 @@ impl NormalBuf {
     /// Maps a live display row to its logical ring index at the configured
     /// history limit, independent of physical allocation and scrollback view.
     #[inline]
+    #[cfg(test)]
     pub fn display_to_ring(&self, display_row: usize) -> usize {
         (self.logical_visible_start + display_row) % (self.max_scrollback + self.visible_rows)
     }
@@ -1095,6 +1094,7 @@ impl NormalBuf {
     ///
     /// Safe to call only when `view_offset == 0` (writing to live view).
     #[inline]
+    #[cfg(test)]
     pub fn cell_mut(&mut self, display_row: usize, col: usize) -> &mut Cell {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
@@ -1413,6 +1413,7 @@ impl NormalBuf {
     /// Rebuilds the paged buffer for a new viewport size while retaining available scrollback.
     ///
     /// Rows are copied without reflow. Cells, meaning, and row metadata move together.
+    #[cfg(test)]
     pub fn resize(&mut self, rows: usize, cols: usize) {
         let rows = rows.max(1);
         let cols = cols.max(1);

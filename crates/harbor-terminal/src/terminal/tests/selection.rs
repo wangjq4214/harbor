@@ -1215,8 +1215,8 @@ fn read_only_capture_modes_preserve_selection_and_view_offset() {
         - 1;
     assert!(terminal.pointer.select_range(
         &terminal.screen,
-        crate::GenPos::new(last_gen, 0),
-        crate::GenPos::new(last_gen, 3),
+        crate::selection_model::GenPos::new(last_gen, 0),
+        crate::selection_model::GenPos::new(last_gen, 3),
     ));
     let expected_bounds = terminal.pointer.bounds();
     assert_eq!(terminal.selection_text(), "tail");

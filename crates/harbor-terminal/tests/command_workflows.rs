@@ -4,10 +4,12 @@
 use std::time::Instant;
 
 use harbor_config::HistoryLimits;
-use harbor_terminal::{
-    CommandStatus, RenderTarget, Terminal, TerminalAppearance, TerminalEvent,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, TerminalSize, TextMetrics,
+use harbor_terminal::events::CommandStatus;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
+use harbor_terminal::render::{RenderTarget, TextMetrics};
+use harbor_terminal::{Terminal, TerminalAppearance, TerminalSize};
 
 fn emit_command(term: &mut Terminal, prompt: &str, cmd: &str, out: &str, exit: Option<i32>) {
     term.put_str("\x1b]133;A\x07");

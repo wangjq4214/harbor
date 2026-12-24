@@ -263,7 +263,7 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[>255u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.kitty_keyboard_stack_len(), 2);
 
@@ -276,7 +276,7 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[<u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.kitty_keyboard_stack_len(), 2);
 
@@ -303,14 +303,14 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[=65535u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 
     // Invalid set modes leave the stack untouched.
     parser.put_bytes(&mut screen, b"\x1b[=1;0u\x1b[=1;4u\x1b[=1;99u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 }
 
@@ -323,16 +323,16 @@ fn kitty_keyboard_query_and_input_modes_mask_to_implemented_flags() {
     assert_eq!(screen.kitty_keyboard_raw_flags(), 31);
     assert_eq!(
         screen.kitty_keyboard_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(
         screen.input_modes().kitty_keyboard_flags,
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.drain_replies(), b"\x1b[?31u");
     assert_eq!(
-        crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 
     parser.put_bytes(&mut screen, b"\x1b[>1u\x1b[?u");

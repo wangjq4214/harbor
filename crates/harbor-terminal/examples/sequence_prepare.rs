@@ -1,6 +1,8 @@
 //! Text preparation only, with explicit bounded engine damage (no scroll-to-bottom snap).
 //! cargo run --release -p harbor-terminal --example sequence_prepare -- 24
-use harbor_terminal::{RenderViewport, Terminal, TerminalGpuAccess, Text, TextMetrics};
+use harbor_terminal::Terminal;
+use harbor_terminal::render::layers::Text;
+use harbor_terminal::render::{RenderViewport, TerminalGpuAccess, TextMetrics};
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {

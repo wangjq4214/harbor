@@ -634,7 +634,7 @@ fn structural_and_failed_updates_converge_without_consuming_pending_damage() {
         assert!(pipeline.prepare(gpu, &current, false));
         let f = fonts();
         let metrics = harbor_text::TextMetrics::from_font_metrics(f.font_metrics());
-        let fresh = crate::Text::new(
+        let fresh = crate::render::layers::Text::new(
             gpu,
             f,
             metrics,

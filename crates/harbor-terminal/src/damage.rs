@@ -33,6 +33,7 @@ impl DamageTracker {
         }
     }
 
+    #[cfg(test)]
     pub fn resize(&mut self, new_rows: usize, new_cols: usize) {
         self.rows = new_rows;
         self.cols = new_cols;

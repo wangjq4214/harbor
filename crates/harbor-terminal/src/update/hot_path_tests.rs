@@ -1,5 +1,6 @@
 //! Allocation measurements use the real connected paths, with setup outside probes.
 use super::super::*;
+use crate::normal_buf::NormalBuf;
 use crate::primary_reflow::allocation_probe::measure;
 use std::hint::black_box;
 

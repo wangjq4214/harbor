@@ -3,7 +3,7 @@ use super::*;
 use crate::Terminal;
 #[test]
 fn explicit_resize_request_progress_and_coalescing_are_distinct() {
-    use crate::{ResizeOutcome, ResizeStatus};
+    use crate::host::{ResizeOutcome, ResizeStatus};
     let f = Fixture::new();
     let first = TerminalSize { rows: 4, cols: 10 };
     let latest = TerminalSize { rows: 5, cols: 8 };
@@ -47,7 +47,7 @@ fn explicit_resize_request_progress_and_coalescing_are_distinct() {
 
 #[test]
 fn explicit_resize_failure_cleanup_and_configuration_ownership_are_not_readiness() {
-    use crate::{ResizeOutcome, ResizeStatus};
+    use crate::host::{ResizeOutcome, ResizeStatus};
     let f = Fixture::new();
     let target = TerminalSize { rows: 4, cols: 8 };
     let mut terminal = f.terminal.lock().unwrap();

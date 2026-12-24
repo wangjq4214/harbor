@@ -1,4 +1,5 @@
 //! Byte-exact mouse protocol tests through the encoder and recording PTY path.
+use crate::model::MouseEncoding;
 use crate::*;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, mpsc};

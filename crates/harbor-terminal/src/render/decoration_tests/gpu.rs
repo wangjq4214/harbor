@@ -679,7 +679,7 @@ fn gpu_decoration_drawability_survives_invalidation_and_recovers_from_rejection(
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_reference() {
-    use crate::render::Background;
+    use crate::render::layers::Background;
 
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
@@ -794,7 +794,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn gpu_background_oversize_initialized_buffer_has_distinct_scoped_failure() {
-    use crate::render::Background;
+    use crate::render::layers::Background;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());

@@ -1,7 +1,8 @@
 //! Diagnostic ingestion-only comparison. No PTY, fonts, GPU or presentation.
 //! cargo run --release -p harbor-terminal --example output_ingest_probe -- INPUT row 3
 use anyhow::{Context, ensure};
-use harbor_terminal::{Screen, Terminal, TerminalParser};
+use harbor_terminal::Terminal;
+use harbor_terminal::ext::{Screen, TerminalParser};
 use std::hint::black_box;
 use std::io::Read;
 use std::time::Instant;

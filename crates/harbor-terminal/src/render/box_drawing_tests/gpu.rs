@@ -363,7 +363,8 @@ fn gpu_retained_updates_resize_stride_palette_and_skipped_projection_match_rebui
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
-    use crate::{TerminalRenderPipeline, Text};
+    use crate::render::TerminalRenderPipeline;
+    use crate::render::layers::Text;
     use harbor_text::TextMetrics;
     let (device, queue) = test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);

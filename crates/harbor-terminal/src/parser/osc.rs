@@ -13,7 +13,7 @@ pub(super) enum Action {
     ShellIntegration(osc133::Action),
     Progress(crate::ProgressState),
     Notification(crate::TerminalNotification),
-    ProgramStatus(crate::ProgramStatus),
+    ProgramStatus(crate::types::ProgramStatus),
     Project(harbor_config::project::ProjectEvent),
 }
 

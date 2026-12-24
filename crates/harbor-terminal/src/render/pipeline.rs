@@ -6,9 +6,8 @@ use crate::TerminalProjection;
 use crate::damage::DirtyRange;
 use crate::graphics::{DecodedImage, ImagePlacementDescriptor};
 use crate::model::UpdateDamage;
-use crate::render::{
-    Background, Cursor, Decoration, RenderViewport, Scrollbar, Selection, TerminalGpuAccess, Text,
-};
+use crate::render::layers::{Background, Cursor, Decoration, Scrollbar, Selection, Text};
+use crate::render::{RenderViewport, TerminalGpuAccess};
 use harbor_config::Palette;
 use harbor_text::{FontBook, TextMetrics};
 use std::sync::Arc;

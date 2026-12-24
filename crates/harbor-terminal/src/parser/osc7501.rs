@@ -1,6 +1,6 @@
 //! Strict-allowlist bounded parser for `OSC 7501;<state>[;<message>]`.
 
-use crate::{ProgramStatus, ProgramStatusKind};
+use crate::types::{ProgramStatus, ProgramStatusKind};
 
 const MAX_MESSAGE_BYTES: usize = 256;
 

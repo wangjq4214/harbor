@@ -6,8 +6,9 @@ use std::sync::Arc;
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
 use super::selection::VisibleSelection;
 use super::text::effective_glyph_color;
+use crate::model::UnderlineStyle;
 use crate::render::RenderViewport;
-use crate::{CellAttrs, Color, DirtyRange, UnderlineStyle};
+use crate::{CellAttrs, Color, DirtyRange};
 
 // ── Vertex builders (free fn, testable without GPU handles) ───────────────────
 
@@ -136,6 +137,7 @@ fn effective_underline_with_hover(
 
 /// One non-overlapping slot per occupied cell, including wide continuations.
 /// Pattern phase is grid-relative, so incremental updates cannot introduce seams.
+#[cfg(test)]
 fn underline_cell_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -147,6 +149,7 @@ fn underline_cell_vertices(
     underline_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
 }
 
+#[cfg(test)]
 fn underline_cell_vertices_with_selection(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -262,6 +265,7 @@ fn is_strikethrough_active(cell: &crate::model::Cell) -> bool {
         && cell.ch != ' '
 }
 
+#[cfg(test)]
 fn strikethrough_cell_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -298,6 +302,7 @@ fn strikethrough_cell_vertices_with_selection(
     [ColoredVertex::default(); 6]
 }
 
+#[cfg(test)]
 fn append_strikethrough_range(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -314,6 +319,7 @@ fn append_strikethrough_range(
 }
 
 /// Builds fixed-size underline slots for every occupied grid cell.
+#[cfg(test)]
 pub fn build_underline_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -335,6 +341,7 @@ pub fn build_underline_vertices(
 }
 
 /// Top-of-row overline, one non-overlapping slot per occupied cell.
+#[cfg(test)]
 fn overline_cell_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -369,6 +376,7 @@ fn overline_cell_vertices_with_selection(
 }
 
 /// Builds fixed-size overline slots for the occupied grid, including spaces.
+#[cfg(test)]
 pub fn build_overline_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
@@ -391,6 +399,7 @@ pub fn build_overline_vertices(
 
 /// Builds strikethrough vertices for every row.
 /// Returns six `ColoredVertex` values per grid cell (degenerate for cells without decoration).
+#[cfg(test)]
 pub fn build_strikethrough_vertices(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,

@@ -11,7 +11,8 @@ use crate::screen::PreparedScreenResize;
 use crate::scrollbar_geometry::{
     ScrollbarHit, ScrollbarMetrics, hit_test_metrics, offset_for_thumb_metrics,
 };
-use crate::{AutoScroll, GenPos, Screen, SelectionBounds, SelectionModel, SelectionOutcome};
+use crate::selection_model::{AutoScroll, GenPos, SelectionModel, SelectionOutcome};
+use crate::{Screen, SelectionBounds};
 use crate::{
     TerminalEventOutcome, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
@@ -404,6 +405,7 @@ impl PointerInteraction {
     /// Projects using the snapshot's encoding units, retaining pixel precision.
     /// Negative pixels clamp to the origin; the encoder rejects non-finite and
     /// unrepresentable upper coordinates rather than wrapping or upper-clamping.
+    #[cfg(test)]
     pub fn report_position(
         &self,
         position: (f32, f32),

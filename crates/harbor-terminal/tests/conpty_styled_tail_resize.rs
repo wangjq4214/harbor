@@ -7,7 +7,8 @@
 mod pty;
 
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{Cell, CellAttrs, Color, SelectionBounds, Terminal, TerminalSize};
+use harbor_terminal::snapshot::{Cell, CellAttrs, Color, SelectionBounds};
+use harbor_terminal::{Terminal, TerminalSize};
 use std::io::Write;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};

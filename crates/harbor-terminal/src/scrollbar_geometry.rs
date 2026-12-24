@@ -1,5 +1,6 @@
 //! Renderer-independent scrollbar hit testing shared by pointer input and the GPU layer.
 use crate::layout::RenderViewport;
+#[cfg(any(test, feature = "render-pipeline"))]
 use crate::model::TerminalSnapshot;
 use harbor_config::{SCROLLBAR_MARGIN, SCROLLBAR_MIN_THUMB_HEIGHT, SCROLLBAR_WIDTH};
 
@@ -20,6 +21,7 @@ pub(crate) struct ScrollbarMetrics {
 }
 
 impl ScrollbarMetrics {
+    #[cfg(any(test, feature = "render-pipeline"))]
     pub(crate) fn from_snapshot(snap: &TerminalSnapshot) -> Self {
         Self {
             is_alt: snap.is_alt,
@@ -110,6 +112,7 @@ pub(crate) fn hit_test_metrics(
     }
 }
 
+#[cfg(test)]
 pub fn hit_test(
     snap: &TerminalSnapshot,
     viewport: &RenderViewport,
@@ -138,6 +141,7 @@ pub(crate) fn offset_for_thumb_metrics(
     Some((fraction_from_bottom * metrics.scroll_count as f32).round() as usize)
 }
 
+#[cfg(test)]
 pub fn offset_for_thumb(
     snap: &TerminalSnapshot,
     viewport: &RenderViewport,

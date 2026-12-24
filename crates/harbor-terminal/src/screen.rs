@@ -35,11 +35,12 @@ use crate::content_anchor::{AnchorMutation, AnchorMutationBatch, ContentAnchor};
 use crate::graphics::ImageStore;
 use crate::graphics::placement::PlacementModel;
 use crate::logical_content::LogicalAtomOffset;
+use crate::normal_buf::NormalBuf;
 #[cfg(test)]
 use crate::primary_reflow::{PreparationError, PreparedPrimaryResize, ReflowViewport};
 use crate::revision::{Revision, Revisioned};
 use crate::selection_model::GenPos;
-use crate::{DirtyRange, InputModes, NormalBuf};
+use crate::{DirtyRange, InputModes};
 use harbor_parser::Params;
 
 use self::cursor::CursorEngine;
@@ -130,7 +131,7 @@ pub struct Screen {
     /// Session-owned `OSC 9;4` progress state.
     progress_state: crate::ProgressState,
     /// Session-owned `OSC 7501` program status.
-    program_status: Option<crate::ProgramStatus>,
+    program_status: Option<crate::types::ProgramStatus>,
 }
 
 impl Screen {
@@ -178,11 +179,11 @@ impl Screen {
         self.progress_state = state;
     }
 
-    pub fn program_status(&self) -> Option<&crate::ProgramStatus> {
+    pub fn program_status(&self) -> Option<&crate::types::ProgramStatus> {
         self.program_status.as_ref()
     }
 
-    pub(crate) fn set_program_status(&mut self, status: Option<crate::ProgramStatus>) {
+    pub(crate) fn set_program_status(&mut self, status: Option<crate::types::ProgramStatus>) {
         self.program_status = status;
     }
 

@@ -30,6 +30,7 @@ mod sgr;
 #[path = "tests/text.rs"]
 mod text;
 
+use crate::input::should_confirm_multiline;
 use crate::io::PTY_QUEUE_CAPACITY;
 use crate::screen::CellAttrs;
 use crate::screen::Color;
@@ -37,7 +38,7 @@ use crate::{
     InputModes, PasteDisposition, Preedit, ShellIntegrationMarker, Terminal, TerminalAppearance,
     TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
     TerminalOutputEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    TerminalSize, WorkingDirectoryMetadata, safe_preview_line, should_confirm_multiline,
+    TerminalSize, WorkingDirectoryMetadata, safe_preview_line,
 };
 use harbor_config::{Palette, Rgba};
 use std::borrow::Cow;

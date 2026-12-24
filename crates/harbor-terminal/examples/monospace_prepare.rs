@@ -1,6 +1,7 @@
 //! Reproducible prepare-only microbenchmark; not end-to-end frame latency.
 //! cargo run --release -p harbor-terminal --example monospace_prepare
-use harbor_terminal::{Terminal, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics};
+use harbor_terminal::Terminal;
+use harbor_terminal::render::{TerminalGpuAccess, TerminalRenderPipeline, TextMetrics};
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {

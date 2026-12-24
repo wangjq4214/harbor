@@ -1,5 +1,6 @@
 //! GPU-free tests of the public terminal-to-host clipboard request boundary.
-use harbor_terminal::{ClipboardDelivery, ClipboardWrite, Terminal, TerminalOutputEvent};
+use harbor_terminal::Terminal;
+use harbor_terminal::events::{ClipboardDelivery, ClipboardWrite, TerminalOutputEvent};
 
 #[test]
 fn public_delivery_api_forwards_through_io_and_keeps_unrelated_fifo_events() {

@@ -57,6 +57,7 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
 "#;
 
 /// Computes glyph color using the built-in palette.
+#[cfg(test)]
 pub fn glyph_color(fg: Color, bg: Color, attrs: CellAttrs) -> [f32; 4] {
     glyph_color_with_palette(&Palette::default(), fg, bg, attrs)
 }
