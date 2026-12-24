@@ -1205,6 +1205,7 @@ impl ServerWorkspace {
                     tree: PaneNodeDto::Leaf {
                         pane_id,
                         session_id: sid,
+                        is_remote_ssh: false,
                     },
                     panes: vec![ServerPane {
                         id: pane_id,
