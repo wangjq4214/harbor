@@ -4,9 +4,9 @@ use harbor_widget::layout::{Point, Size};
 use harbor_widget::renderer::Viewport;
 use harbor_widget::runtime::Runtime;
 use harbor_widget::scene::primitive::Primitive;
-use harbor_widget::view::{Component, SizedBox};
+use harbor_widget::view::Component;
 use harbor_widget::{
-    Button, IconButton, InteractiveRegion, LucideIcon, MouseRegion, NotificationCard,
+    Button, IconButton, InteractiveRegion, LucideIcon, MouseRegion, NotificationCard, SizedBox,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

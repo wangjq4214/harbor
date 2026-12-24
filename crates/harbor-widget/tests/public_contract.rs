@@ -174,3 +174,37 @@ fn mixed_result_nodes_and_content_hooks_mount_equally_and_teardown_on_both_publi
     }
     assert_eq!(initial_scenes[0], initial_scenes[1]);
 }
+
+#[test]
+fn layered_api_facades_expose_coherent_authoring_and_extension_surfaces() {
+    use harbor_widget::prelude::*;
+
+    // Layer 1: prelude exports view::Key (not input::event::Key), styling, state, and widgets.
+    let key: Key = Key::new("row-1");
+    assert_eq!(key.text(), "row-1");
+
+    let signal = Signal::new(1_u32);
+    assert_eq!(*signal.read(), 1);
+    let _store = Store::<u32, ()>::new(0);
+    let _color: Color = Color::TRANSPARENT;
+    let _insets = Insets::all(4.0);
+    let _radius = BorderRadius::all(4.0).unwrap();
+    let _icon = LucideIcon::Plus;
+    let _curve = Curve::EaseOut;
+
+    // Style & state canonical facades match prelude.
+    let _: harbor_widget::style::Color = _color;
+    let _: harbor_widget::state::Signal<u32> = signal;
+
+    // Categorized widget namespaces.
+    let _col = harbor_widget::widgets::layout::Column::new();
+    let _lbl = harbor_widget::widgets::display::TextLabel::new("ok");
+    let _btn = harbor_widget::widgets::controls::Button::text("go");
+    let _focus = harbor_widget::widgets::input::Focus::new();
+    let _portal = harbor_widget::widgets::overlay::Portal::new();
+
+    // Layer 2: ext facade exposes keyboard Key, PrimitiveLeaf, ExternalSurface, Viewport.
+    let _ext_key = harbor_widget::ext::Key::Enter;
+    let _surface = harbor_widget::ext::ExternalSurface::new(1);
+    let _vp = harbor_widget::ext::Viewport::new(100, 100, 1.0);
+}

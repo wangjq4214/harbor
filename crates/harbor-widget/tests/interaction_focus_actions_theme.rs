@@ -5,11 +5,11 @@ use harbor_widget::input::event::{
 use harbor_widget::layout::{Point, Size};
 use harbor_widget::runtime::Runtime;
 use harbor_widget::scene::primitive::{Color, Primitive};
-use harbor_widget::view::{Component, SizedBox};
+use harbor_widget::view::Component;
 use harbor_widget::widgets::external_surface::ExternalSurface;
 use harbor_widget::{
     ActionHandler, ActionOutcome, Button, Focus, FocusHandle, FocusScope, KeyChord, MouseRegion,
-    ShortcutMap, Theme, ThemeProvider, widgets::stack::Stack,
+    ShortcutMap, SizedBox, Theme, ThemeProvider, widgets::stack::Stack,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

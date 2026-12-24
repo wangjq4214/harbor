@@ -1,0 +1,40 @@
+//! Convenience prelude for everyday UI authoring (Layer 1).
+//!
+//! Brings in component/macro primitives, styling and state facades, layout
+//! geometry and options, animation specs, common input/effect types, and
+//! user-facing widgets without exposing engine internals.
+//!
+//! Note: [`Key`] here is the reconciliation key ([`crate::view::Key`]), not the
+//! keyboard key enum (`crate::input::event::Key` / `crate::ext::Key`).
+
+pub use crate::animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
+pub use crate::construction::{ComponentExt, IntoChildView, Keyed, WithChildren};
+pub use crate::effects::{CursorEffect, CursorShape};
+pub use crate::input::event::Modifiers;
+pub use crate::input::event_ctx::{EventCtx, EventHandled};
+pub use crate::layout::{
+    Alignment2D, CrossAxisAlignment, FlexFit, Insets, Point, PositionAlignment, Rect, Size,
+};
+pub use crate::state::{
+    Dispatcher, Signal, Store, TextEditingController, TextEditingValue, TextSelection,
+};
+pub use crate::style::{
+    AppearanceError, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
+    BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ControlBackdrop,
+    ControlColors, ControlStyle, ControlVisualState, DecorationError, EdgeRefraction,
+    GradientError, GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme,
+};
+pub use crate::view::{BuildCx, Component, Key, View};
+pub use crate::widgets::{
+    ActionHandler, ActionOutcome, Align, AnchoredOverlay, Axis, BackdropFilter, Badge, Button,
+    Checkbox, Column, ConstrainedBox, DecoratedBox, Disclosure, DragRecognizer, EditableText,
+    Expanded, Flex, FlexOptions, Flexible, Focus, FocusHandle, FocusScope, FormField, Icon,
+    IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback,
+    LayoutObserver, LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem,
+    ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, Padding,
+    PointerListener, Portal, Row, ScrollController, ScrollMetrics, ScrollView, SegmentedControl,
+    SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer, SplitAxis,
+    SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip,
+    VerticalDirection, VirtualList,
+};
+pub use harbor_widget_macros::view;

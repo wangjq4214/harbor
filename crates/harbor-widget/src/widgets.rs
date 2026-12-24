@@ -53,12 +53,14 @@ pub use text_field::TextField;
 pub mod theme;
 
 pub use action_handler::{ActionHandler, ActionOutcome};
+pub use align::Align;
 pub use anchored_overlay::{AnchoredOverlay, OverlayAnchor};
 pub use badge::Badge;
 pub use button::Button;
 pub use checkbox::Checkbox;
 pub use column::Column;
 pub use constrained_box::ConstrainedBox;
+pub use decorated_box::DecoratedBox;
 pub use disclosure::Disclosure;
 pub use drag_recognizer::{DEFAULT_DRAG_THRESHOLD_DP, DragRecognizer};
 pub use flex::{Axis, Flex, FlexOptions, MainAxisAlignment};
@@ -77,6 +79,7 @@ pub use modal_barrier::ModalBarrier;
 pub use modal_overlay::ModalOverlay;
 pub use mouse_region::MouseRegion;
 pub use notification_card::NotificationCard;
+pub use padding::Padding;
 pub use pointer_listener::PointerListener;
 pub use portal::Portal;
 pub use row::Row;
@@ -85,9 +88,80 @@ pub use segmented_control::SegmentedControl;
 pub use selectable_text::SelectableText;
 pub use separator::Separator;
 pub use shortcut_map::{KeyChord, ShortcutMap};
+pub use sized_box::SizedBox;
 pub use split_pane::{SplitAxis, SplitController, SplitPane};
 pub use stack::Stack;
 pub use text_label::TextLabel;
 pub use theme::ThemeProvider;
 pub use tooltip::Tooltip;
 pub use virtual_list::VirtualList;
+
+/// Layout containers, sizing wrappers, flex primitives, split panes, and layout observation.
+pub mod layout {
+    pub use super::align::Align;
+    pub use super::column::Column;
+    pub use super::constrained_box::ConstrainedBox;
+    pub use super::flex::{Axis, Flex, FlexOptions, MainAxisAlignment};
+    pub use super::flexible::{Expanded, Flexible, Spacer};
+    pub use super::layout_observer::{LayoutChangedCallback, LayoutObserver};
+    pub use super::padding::Padding;
+    pub use super::row::Row;
+    pub use super::sized_box::SizedBox;
+    pub use super::split_pane::{SplitAxis, SplitController, SplitPane};
+    pub use super::stack::Stack;
+}
+
+/// Visual presentation, decoration, backdrop material, text display, and theme scoping.
+pub mod display {
+    pub use super::backdrop_filter::{
+        BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
+    };
+    pub use super::badge::Badge;
+    pub use super::decorated_box::DecoratedBox;
+    pub use super::icon::Icon;
+    pub use super::keycap::{Keycap, ShortcutBadge};
+    pub use super::line_numbered_text_view::LineNumberedTextView;
+    pub use super::selectable_text::SelectableText;
+    pub use super::separator::Separator;
+    pub use super::text_label::TextLabel;
+    pub use super::theme::ThemeProvider;
+}
+
+/// Interactive controls, text inputs, menus, and form composition.
+pub mod controls {
+    pub use super::button::Button;
+    pub use super::checkbox::Checkbox;
+    pub use super::disclosure::Disclosure;
+    pub use super::editable_text::{EditableText, VerticalDirection};
+    pub use super::form_field::FormField;
+    pub use super::icon_button::IconButton;
+    pub use super::menu::{Menu, MenuEntry, MenuItem};
+    pub use super::segmented_control::SegmentedControl;
+    pub use super::text_field::TextField;
+}
+
+/// Focus management, pointer/gesture regions, shortcuts, and action dispatch.
+pub mod input {
+    pub use super::action_handler::{ActionHandler, ActionOutcome};
+    pub use super::drag_recognizer::{DEFAULT_DRAG_THRESHOLD_DP, DragRecognizer};
+    pub use super::focus::{Focus, FocusHandle};
+    pub use super::focus_scope::FocusScope;
+    pub use super::interactive_region::{CONTENT_SLOT_KEY, InteractionState, InteractiveRegion};
+    pub use super::mouse_region::MouseRegion;
+    pub use super::pointer_listener::PointerListener;
+    pub use super::shortcut_map::{KeyChord, ShortcutMap};
+}
+
+/// Portals, modal/anchored overlays, tooltips, notifications, scrolling, and virtualization.
+pub mod overlay {
+    pub use super::anchored_overlay::{AnchoredOverlay, OverlayAnchor};
+    pub use super::modal_barrier::ModalBarrier;
+    pub use super::modal_overlay::ModalOverlay;
+    pub use super::notification_card::NotificationCard;
+    pub use super::portal::Portal;
+    pub use super::scroll_view::{
+        DEFAULT_SCROLL_LINE_STEP, ScrollController, ScrollMetrics, ScrollView,
+    };
+    pub use super::tooltip::Tooltip;
+    pub use super::virtual_list::VirtualList;
+}
