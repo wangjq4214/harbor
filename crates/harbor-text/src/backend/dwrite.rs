@@ -212,6 +212,7 @@ struct DirectWriteSession {
     fallback: IDWriteFontFallback,
     descriptor: PrimaryDescriptor,
     faces: Rc<RefCell<NativeFaceRegistry>>,
+    configured_fallbacks: Vec<FaceId>,
     locale: Vec<u16>,
     lifecycle: Rc<dyn FontLifecycleSink>,
 }
@@ -238,12 +239,16 @@ pub(crate) struct DwriteState {
     rasterizer: GlyphRasterizer,
     sequence: RefCell<sequence::SequencePresenter>,
     primary_metrics: FontMetrics,
-    primary_warning: Option<String>,
+    selection_warnings: Vec<String>,
 }
 
 impl DwriteState {
     pub(crate) fn primary_warning(&self) -> Option<&str> {
-        self.primary_warning.as_deref()
+        self.selection_warnings.first().map(String::as_str)
+    }
+
+    pub(crate) fn selection_warnings(&self) -> &[String] {
+        &self.selection_warnings
     }
     pub(crate) fn present_sequence(
         &self,
@@ -284,43 +289,52 @@ impl DwriteState {
             rasterizer,
             sequence: RefCell::new(sequence::SequencePresenter::new()),
             primary_metrics,
-            primary_warning: None,
+            selection_warnings: Vec::new(),
         }
     }
 
     fn from_primary(
         (factory, fallback, locale): (IDWriteFactory2, IDWriteFontFallback, Vec<u16>),
         (primary_face, descriptor): (IDWriteFontFace, PrimaryDescriptor),
+        fallback_families: &[String],
         size: f32,
         lifecycle: Rc<dyn FontLifecycleSink>,
         context_label: &str,
+        mut warnings: Vec<String>,
     ) -> Result<Self> {
         let primary_metrics = font_metrics_from_face(&primary_face, size)
             .with_context(|| format!("measure {context_label}"))?;
-        let faces = NativeFaceRegistry::with_primary(primary_face)
+        let mut faces = NativeFaceRegistry::with_primary(primary_face)
             .with_context(|| format!("register {context_label}"))?;
-        Ok(Self::from_session(
+        let configured_fallbacks =
+            register_configured_fallbacks(&factory, &mut faces, fallback_families, &mut warnings);
+        let mut state = Self::from_session(
             DirectWriteSession {
                 factory,
                 fallback,
                 descriptor,
                 faces: Rc::new(RefCell::new(faces)),
+                configured_fallbacks,
                 locale,
                 lifecycle,
             },
             primary_metrics,
-        ))
+        );
+        state.selection_warnings = warnings;
+        Ok(state)
     }
 
-    /// Opens a configured family when usable, otherwise warns and falls back to
-    /// the existing system monospace selection policy.
+    /// Opens a configured terminal family when usable, otherwise warns and falls back to
+    /// the existing system monospace selection policy. Also registers any available
+    /// configured fallback families in order.
     pub(crate) fn open_primary_with_sink(
         family: Option<&str>,
+        fallback_families: &[String],
         size: f32,
         lifecycle: Rc<dyn FontLifecycleSink>,
     ) -> Result<Self> {
         let env = open_factory_fallback_locale()?;
-        let mut warning = None;
+        let mut warnings = Vec::new();
         let selected = family
             .map(|family| select_family_primary(&env.0, family))
             .transpose();
@@ -328,33 +342,59 @@ impl DwriteState {
             Ok(Some(primary)) => primary,
             Ok(None) => select_system_primary(&env.0)?,
             Err(error) => {
-                tracing::warn!(family, %error, "configured font family unavailable; using system primary");
-                warning = Some(format!(
-                    "configured font family {} unavailable; using system primary: {error}",
-                    family.unwrap_or_default()
+                let requested = family.unwrap_or_default();
+                tracing::warn!(family = requested, %error, "configured font family unavailable; using system primary");
+                warnings.push(format!(
+                    "configured font family `{requested}` unavailable; using system primary: {error}"
                 ));
                 select_system_primary(&env.0)?
             }
         };
-        let mut state =
-            Self::from_primary(env, primary, size, lifecycle, "DirectWrite primary face")?;
-        state.primary_warning = warning;
-        Ok(state)
+        Self::from_primary(
+            env,
+            primary,
+            fallback_families,
+            size,
+            lifecycle,
+            "DirectWrite primary face",
+            warnings,
+        )
     }
 
-    /// Open the system default UI primary face (e.g. Segoe UI) at the requested size.
-    pub(crate) fn open_system_ui_primary_with_sink(
+    /// Opens a configured UI family when usable, otherwise falls back to the OS
+    /// default UI primary face (e.g. Segoe UI). Also registers any available
+    /// configured UI fallback families in order.
+    pub(crate) fn open_ui_primary_with_sink(
+        family: Option<&str>,
+        fallback_families: &[String],
         size: f32,
         lifecycle: Rc<dyn FontLifecycleSink>,
     ) -> Result<Self> {
         let env = open_factory_fallback_locale()?;
-        let primary = select_system_ui_primary(&env.0)?;
+        let mut warnings = Vec::new();
+        let selected = family
+            .map(|family| select_family_primary_inner(&env.0, family, false))
+            .transpose();
+        let primary = match selected {
+            Ok(Some(primary)) => primary,
+            Ok(None) => select_system_ui_primary(&env.0)?,
+            Err(error) => {
+                let requested = family.unwrap_or_default();
+                tracing::warn!(family = requested, %error, "configured UI font family unavailable; using system UI primary");
+                warnings.push(format!(
+                    "configured UI font family `{requested}` unavailable; using system UI primary: {error}"
+                ));
+                select_system_ui_primary(&env.0)?
+            }
+        };
         Self::from_primary(
             env,
             primary,
+            fallback_families,
             size,
             lifecycle,
-            "DirectWrite system UI primary face",
+            "DirectWrite UI primary face",
+            warnings,
         )
     }
 
@@ -373,9 +413,11 @@ impl DwriteState {
         Self::from_primary(
             env,
             primary,
+            &[],
             harbor_config::FONT_SIZE,
             lifecycle,
             "DirectWrite system primary face",
+            Vec::new(),
         )
     }
 
@@ -407,9 +449,11 @@ impl DwriteState {
         Self::from_primary(
             env,
             (primary_face, descriptor),
+            &[],
             harbor_config::FONT_SIZE,
             lifecycle,
             &format!("configured font {}", path.display()),
+            Vec::new(),
         )
     }
 
@@ -477,7 +521,40 @@ impl GlyphResolver {
                 style,
             });
         }
+        if let Some(hit) = self.resolve_configured_fallback(ch, size, style) {
+            return hit;
+        }
         self.map_fallback(ch, size, style)
+    }
+
+    fn resolve_configured_fallback(
+        &self,
+        ch: char,
+        size: FontSize,
+        style: FontStyle,
+    ) -> Option<GlyphResolution> {
+        if self.session.configured_fallbacks.is_empty() {
+            return None;
+        }
+        let faces = self.session.faces.borrow();
+        for &face_id in &self.session.configured_fallbacks {
+            let Some(face) = faces.get(face_id) else {
+                continue;
+            };
+            if let Ok(glyph) = glyph_index_on_face(face, ch)
+                && glyph != 0
+            {
+                drop(faces);
+                self.emit_first_fallback(ch, face_id);
+                return Some(GlyphResolution::Available(GlyphKey::new(
+                    face_id,
+                    GlyphId::new(u32::from(glyph)),
+                    size,
+                    style,
+                )));
+            }
+        }
+        None
     }
 
     fn map_fallback(&self, ch: char, size: FontSize, style: FontStyle) -> GlyphResolution {
@@ -853,6 +930,71 @@ fn select_first_usable_system_primary(
             anyhow!("no usable system UI face")
         }
     })
+}
+
+fn register_configured_fallbacks(
+    factory: &IDWriteFactory2,
+    faces: &mut NativeFaceRegistry,
+    fallback_families: &[String],
+    warnings: &mut Vec<String>,
+) -> Vec<FaceId> {
+    let mut ids = Vec::new();
+    for family in fallback_families {
+        let face = match select_fallback_family(factory, family) {
+            Ok(face) => face,
+            Err(error) => {
+                tracing::warn!(family, %error, "configured fallback font family unavailable; skipping");
+                warnings.push(format!(
+                    "configured fallback font family `{family}` unavailable; skipping: {error}"
+                ));
+                continue;
+            }
+        };
+        match faces.register(face) {
+            Ok(face_id) if face_id != PRIMARY_FACE_ID && !ids.contains(&face_id) => {
+                ids.push(face_id);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(family, %error, "failed to register configured fallback font family; skipping");
+                warnings.push(format!(
+                    "configured fallback font family `{family}` could not be registered; skipping: {error}"
+                ));
+            }
+        }
+    }
+    ids
+}
+
+fn select_fallback_family(factory: &IDWriteFactory2, requested: &str) -> Result<IDWriteFontFace> {
+    let collection = system_font_collection(factory)?;
+    let wide = requested
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut family_index = 0;
+    let mut exists = BOOL::default();
+    unsafe {
+        collection
+            .FindFamilyName(
+                windows::core::PCWSTR(wide.as_ptr()),
+                &mut family_index,
+                &mut exists,
+            )
+            .context("FindFamilyName")?;
+    }
+    if !exists.as_bool() {
+        bail!("font family `{requested}` was not found");
+    }
+    let family = unsafe { collection.GetFontFamily(family_index) }?;
+    let font = unsafe {
+        family.GetFirstMatchingFont(
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+        )
+    }?;
+    unsafe { font.CreateFontFace() }.context("CreateFontFace")
 }
 
 fn select_family_primary(

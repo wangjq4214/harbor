@@ -604,19 +604,22 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 if actual == idle {
                     continue;
                 }
+                // GPU fragment shading evaluates at the physical pixel center (+0.5 px).
                 let point = Point::new(
-                    (index % width) as f32 / scale,
-                    (index / width) as f32 / scale,
+                    ((index % width) as f32 + 0.5) / scale,
+                    ((index / width) as f32 + 0.5) / scale,
                 );
-                if wsl.contains(point) {
-                    if actual != idle {
-                        hover_changed = true;
-                        rim_changed |= point.y < wsl.min.y + 4.0 || point.y > wsl.max.y - 4.0;
-                    }
+                let on_wsl = point.x >= wsl.min.x
+                    && point.x <= wsl.max.x
+                    && point.y >= wsl.min.y
+                    && point.y <= wsl.max.y;
+                if on_wsl {
+                    hover_changed = true;
+                    rim_changed |= point.y < wsl.min.y + 4.0 || point.y > wsl.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, idle,
-                        "hover must not alter selection, gaps or other segments"
+                        "hover must not alter selection, gaps or other segments (scale={scale}, format={format:?}, point={point:?}, wsl={wsl:?})"
                     );
                 }
             }
@@ -655,13 +658,16 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 if actual == reference {
                     continue;
                 }
-                let x = (index % width) as f32 / scale;
-                let y = (index / width) as f32 / scale;
-                if selection.contains(Point::new(x, y)) {
-                    if actual != reference {
-                        changed_inside = true;
-                        changed_edge |= y < selection.min.y + 4.0 || y > selection.max.y - 4.0;
-                    }
+                // GPU fragment shading evaluates at the physical pixel center (+0.5 px).
+                let x = ((index % width) as f32 + 0.5) / scale;
+                let y = ((index / width) as f32 + 0.5) / scale;
+                let on_selection = x >= selection.min.x
+                    && x <= selection.max.x
+                    && y >= selection.min.y
+                    && y <= selection.max.y;
+                if on_selection {
+                    changed_inside = true;
+                    changed_edge |= y < selection.min.y + 4.0 || y > selection.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, reference,

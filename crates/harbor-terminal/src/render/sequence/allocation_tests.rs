@@ -10,6 +10,7 @@ fn hot_path_sequence_allocation_measurements() {
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let palette = Palette::default();

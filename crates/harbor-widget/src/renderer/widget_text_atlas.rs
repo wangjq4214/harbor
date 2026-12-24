@@ -200,6 +200,25 @@ impl WidgetTextAtlas {
         self.revision
     }
 
+    /// Replaces the backing `FontBook`, clears cached glyphs/advances, allocates a
+    /// fresh atlas texture/bind group, and bumps the revision so all runtimes rebind.
+    pub(crate) fn replace_fonts(&mut self, fonts: FontBook) {
+        self.fonts = fonts;
+        self.atlas = GlyphAtlas::new();
+        self.texture_side = self.atlas.side();
+        self.active_glyphs.clear();
+        self.measured_advances.clear();
+        let (texture, bind_group) = create_texture_and_bind_group(
+            &self.device,
+            &self.bind_group_layout,
+            &self.sampler,
+            self.texture_side,
+        );
+        self.texture = texture;
+        self.bind_group = bind_group;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     fn upload_full(&self, queue: &wgpu::Queue) {
         let side = self.atlas.side();
         queue.write_texture(

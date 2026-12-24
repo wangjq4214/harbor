@@ -371,6 +371,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -445,6 +446,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -458,6 +460,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 23.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     renderer.replace_fonts(gpu, fonts, &current).unwrap();

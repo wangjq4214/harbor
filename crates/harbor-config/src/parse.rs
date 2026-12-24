@@ -9,10 +9,11 @@ use std::{
 use toml::{Table, Value};
 
 use crate::{
-    AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings, Diagnostic,
-    DiagnosticLevel, FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy,
-    Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba,
-    Settings, SettingsLoad, ShellDefinition, ShellId, ShellSettings, TrustedProgramRule,
+    AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings,
+    DEFAULT_UI_FONT_SIZE, Diagnostic, DiagnosticLevel, FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN,
+    FontSettings, HistoryLimits, Osc52WritePolicy, Palette, ProjectEnvironment, RawKeybinding,
+    RawKeybindings, ResumePolicy, ResumeSettings, Rgba, Settings, SettingsLoad, ShellDefinition,
+    ShellId, ShellSettings, TrustedProgramRule, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFontSettings,
     WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
@@ -586,13 +587,18 @@ fn parse_font(
         diagnostics.push(error("font must be a table; using font defaults"));
         return;
     };
-    warn_unknown(table, &["family", "size"], "font", diagnostics);
+    warn_unknown(
+        table,
+        &["family", "size", "fallback", "ui"],
+        "font",
+        diagnostics,
+    );
 
     if let Some(value) = table.get("family") {
-        match non_empty_string(value) {
+        match non_empty_string(value).filter(|family| !family.contains('\0')) {
             Some(family) => settings.family = Some(family.to_owned()),
             None => diagnostics.push(error(
-                "font.family must be a non-empty string; using system selection",
+                "font.family must be a non-empty string without NUL; using system selection",
             )),
         }
     }
@@ -604,11 +610,81 @@ fn parse_font(
         match size.filter(|size| size.is_finite() && range.contains(size)) {
             Some(size) => settings.size = size as f32,
             None => diagnostics.push(error(format!(
-                "font.size must be a finite number from {} to {}; using 24",
-                FONT_SIZE_MIN as u32, FONT_SIZE_MAX as u32
+                "font.size must be a finite number from {} to {}; using {}",
+                FONT_SIZE_MIN as u32, FONT_SIZE_MAX as u32, FONT_SIZE as u32
             ))),
         }
     }
+    if let Some(value) = table.get("fallback") {
+        match parse_font_fallback(value, "font.fallback") {
+            Ok(fallback) => settings.fallback = fallback,
+            Err(message) => diagnostics.push(error(format!("{message}; using empty fallback"))),
+        }
+    }
+    parse_ui_font(table.get("ui"), &mut settings.ui, diagnostics);
+}
+
+fn parse_ui_font(
+    value: Option<&Value>,
+    settings: &mut UiFontSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("font.ui must be a table; using UI font defaults"));
+        return;
+    };
+    warn_unknown(
+        table,
+        &["family", "size", "fallback"],
+        "font.ui",
+        diagnostics,
+    );
+
+    if let Some(value) = table.get("family") {
+        match non_empty_string(value).filter(|family| !family.contains('\0')) {
+            Some(family) => settings.family = Some(family.to_owned()),
+            None => diagnostics.push(error(
+                "font.ui.family must be a non-empty string without NUL; using system UI selection",
+            )),
+        }
+    }
+    if let Some(value) = table.get("size") {
+        let size = value
+            .as_float()
+            .or_else(|| value.as_integer().map(|value| value as f64));
+        let range = f64::from(UI_FONT_SIZE_MIN)..=f64::from(UI_FONT_SIZE_MAX);
+        match size.filter(|size| size.is_finite() && range.contains(size)) {
+            Some(size) => settings.size = size as f32,
+            None => diagnostics.push(error(format!(
+                "font.ui.size must be a finite number from {} to {}; using {}",
+                UI_FONT_SIZE_MIN as u32, UI_FONT_SIZE_MAX as u32, DEFAULT_UI_FONT_SIZE as u32
+            ))),
+        }
+    }
+    if let Some(value) = table.get("fallback") {
+        match parse_font_fallback(value, "font.ui.fallback") {
+            Ok(fallback) => settings.fallback = fallback,
+            Err(message) => diagnostics.push(error(format!("{message}; using empty fallback"))),
+        }
+    }
+}
+
+fn parse_font_fallback(value: &Value, path: &str) -> Result<Vec<String>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("{path} must be an array of non-empty strings"))?;
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut result = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let family = non_empty_string(item)
+            .filter(|family| !family.contains('\0'))
+            .ok_or_else(|| format!("{path}[{index}] must be a non-empty string without NUL"))?;
+        if seen.insert(family.to_lowercase()) {
+            result.push(family.to_owned());
+        }
+    }
+    Ok(result)
 }
 
 fn parse_shell(

@@ -43,16 +43,24 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | `workspace.restore_session` | Cold-start restoration; enabling live marks the current workspace dirty for persistence, disabling cancels pending saves |
 | Portable marker/path choice | **Restart required**; not a TOML setting |
 
-Live terminal-font changes do not change UI fonts or restart shells. Resizing can reflow primary-buffer text or clip alternate-screen content; retained history is bounded. If a font or resize change fails, inspect the diagnostic before continuing.
+Live `[font]` and `[font.ui]` changes apply independently without restarting shells. Terminal font changes rebuild terminal rendering resources and grid metrics (resizing can reflow primary-buffer text or clip alternate-screen content; retained history is bounded). UI font changes update widget/chrome rendering and layout independently; the terminal viewport resizes only if chrome bounds change. If a font or resize change fails, inspect the diagnostic before continuing.
 
 ## Font options
 
+Terminal content uses top-level `[font]`; application UI / chrome (tab rail, command palette, search bar, notifications, popups) uses `[font.ui]`:
+
 | Option | Type / accepted values | Default | Startup invalid-value recovery |
 | --- | --- | --- | --- |
-| `font.family` | Nonempty string after trimming; requested system family, not a font-file path | Omitted: Windows primary-font selection | System selection |
+| `font.family` | Nonempty trimmed string without NUL; requested system family, not a font-file path | Omitted: Windows monospace primary selection | System selection |
 | `font.size` | Finite integer/float, inclusive **6–144** | `24.0` | `24.0` |
+| `font.fallback` | Array of nonempty trimmed strings without NUL; ordered fallback families | `[]` | `[]` |
+| `font.ui.family` | Nonempty trimmed string without NUL; requested system UI family | Omitted: OS default UI primary font | System UI selection |
+| `font.ui.size` | Finite integer/float, inclusive **8–32** (logical dp) | `14.0` | `14.0` |
+| `font.ui.fallback` | Array of nonempty trimmed strings without NUL; ordered fallback families | `[]` | `[]` |
 
-An unavailable font family can fall back to a system font with a warning. Missing-character fallback is separate from primary grid metrics. There is no UI-font or font-file setting; session profiles do not override font policy.
+Both surfaces resolve missing glyphs in order: configured primary family (or OS default when omitted) → configured `fallback` list in order (duplicates are deduplicated preserving first-seen order) → DirectWrite system fallback. Omitting `font.ui.family` while setting `font.ui.fallback` keeps the OS default UI primary font while adding fallback glyphs (for example, Nerd Font icons in tab titles).
+
+Syntax, type, shape, or range errors recover per field at startup and reject the entire reload candidate atomically. Unavailable/uninstalled font family names in `family` or `fallback` emit a warning diagnostic and are skipped cleanly so startup and live reload still succeed across machines with different installed fonts. Missing-character fallback is separate from primary grid metrics. Direct font-file loading and per-profile font overrides are not supported.
 
 ## History limits
 

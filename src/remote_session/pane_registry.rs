@@ -95,6 +95,10 @@ fn plan_pane_resize(
     (false, Some(deadline))
 }
 
+fn same_terminal_fonts(a: &FontSettings, b: &FontSettings) -> bool {
+    a.family == b.family && a.size == b.size && a.fallback == b.fallback
+}
+
 struct TerminalFontState {
     configured: FontSettings,
     effective: FontSettings,
@@ -137,6 +141,8 @@ impl TerminalFontState {
         let next_fonts = FontSettings {
             family: self.configured.family.clone(),
             size: target_size,
+            fallback: self.configured.fallback.clone(),
+            ui: self.configured.ui.clone(),
         };
         if !self.apply_effective(gpu, next_fonts) {
             return false;
@@ -149,7 +155,8 @@ impl TerminalFontState {
     }
 
     fn apply_effective(&mut self, gpu: TerminalGpuAccess<'_>, next_fonts: FontSettings) -> bool {
-        if next_fonts == self.effective {
+        if same_terminal_fonts(&next_fonts, &self.effective) {
+            self.effective.ui = next_fonts.ui;
             return false;
         }
         let fonts = match load_system_fonts(&next_fonts) {
@@ -1050,6 +1057,7 @@ mod tests {
             FontSettings {
                 family: None,
                 size: 14.0,
+                ..FontSettings::default()
             },
             false,
             Default::default(),
@@ -1061,6 +1069,7 @@ mod tests {
         registry.apply_config(FontSettings {
             family: None,
             size: 24.0,
+            ..FontSettings::default()
         });
         let after = registry.fonts.metrics();
         assert!(
@@ -1078,6 +1087,7 @@ mod tests {
         let baseline = FontSettings {
             family: None,
             size: 24.0,
+            ..FontSettings::default()
         };
         let mut registry = RemotePaneRegistry::from_device_queue(
             device,
@@ -1205,6 +1215,7 @@ mod tests {
                 FontSettings {
                     family: None,
                     size: 14.0,
+                    ..FontSettings::default()
                 },
                 false,
                 Default::default(),
@@ -1283,6 +1294,7 @@ mod tests {
                 FontSettings {
                     family: None,
                     size: 14.0,
+                    ..FontSettings::default()
                 },
                 false,
                 Default::default(),
@@ -1312,6 +1324,7 @@ mod tests {
             registry.apply_config(FontSettings {
                 family: None,
                 size: 20.0,
+                ..FontSettings::default()
             });
             assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 2);
             assert_eq!(registry.fonts.effective.size, 20.0);
@@ -1324,10 +1337,41 @@ mod tests {
             registry.apply_config(FontSettings {
                 family: None,
                 size: 0.0,
+                ..FontSettings::default()
             });
             assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 2);
             assert_eq!(registry.fonts.effective.size, 20.0);
             assert_eq!(registry.fonts.metrics().line_height, metrics_20.line_height);
+
+            // UI-only font changes do not rebuild terminal FontBook or bump font_revision.
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 20.0,
+                fallback: Vec::new(),
+                ui: harbor_config::UiFontSettings {
+                    family: Some("Segoe UI".to_owned()),
+                    size: 18.0,
+                    fallback: vec!["Microsoft YaHei".to_owned()],
+                },
+            });
+            assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 2);
+            assert_eq!(registry.fonts.effective.ui.size, 18.0);
+
+            // Terminal fallback and UI font settings survive font zoom.
+            registry.apply_config(FontSettings {
+                family: None,
+                size: 20.0,
+                fallback: vec!["Microsoft YaHei".to_owned()],
+                ui: harbor_config::UiFontSettings {
+                    family: None,
+                    size: 16.0,
+                    fallback: vec!["Microsoft YaHei".to_owned()],
+                },
+            });
+            assert_eq!(registry.fonts.shared_resources.font_revision(), rev0 + 3);
+            assert!(registry.apply_font_zoom(FontZoomAction::In));
+            assert_eq!(registry.fonts.effective.fallback, vec!["Microsoft YaHei"]);
+            assert_eq!(registry.fonts.effective.ui.size, 16.0);
         }
 
         #[test]
@@ -1356,6 +1400,7 @@ mod tests {
                 FontSettings {
                     family: None,
                     size: 14.0,
+                    ..FontSettings::default()
                 },
                 false,
                 Default::default(),

@@ -81,6 +81,7 @@ fn sequence(rows: usize) -> anyhow::Result<()> {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let viewport = RenderViewport::with_surface(
@@ -230,6 +231,7 @@ fn suite_scroll_frame() -> anyhow::Result<()> {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let surf_w = (cols as f32 * metrics.cell_width).ceil() as u32 + 32;

@@ -158,6 +158,7 @@ fn gpu_snapped_output_uploads_follow_engine_damage() {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap();
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -253,6 +254,7 @@ fn gpu_snapped_local_edits_match_fresh_full_projection() {
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap()
     };
@@ -299,6 +301,7 @@ fn gpu_vertex_staging_payloads() {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap();
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -398,6 +401,7 @@ fn gpu_sparse_slots_clear_hidden_tail_after_shrink_and_regrow() {
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap()
     };
@@ -460,6 +464,7 @@ fn gpu_srgb_target_preserves_default_background_and_ansi_colors_without_double_g
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap()
     };
@@ -614,6 +619,7 @@ fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_over
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
@@ -798,6 +804,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap()
     };
@@ -867,6 +874,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
     let swapped_fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 20.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let swapped_metrics = TextMetrics::from_font_metrics(swapped_fonts.font_metrics());
@@ -881,6 +889,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
     let swapped_fonts_fresh = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 20.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     let mut fresh_swapped = TerminalRenderPipeline::new(

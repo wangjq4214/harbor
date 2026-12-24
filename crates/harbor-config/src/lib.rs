@@ -44,7 +44,7 @@ pub use theme_defaults::{
     BACKGROUND, BLINK_INTERVAL_MS, DEFAULT_UI_FONT_SIZE, FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN,
     SCROLLBAR_BORDER_RADIUS, SCROLLBAR_COLOR, SCROLLBAR_HIDE_DELAY_MS, SCROLLBAR_MARGIN,
     SCROLLBAR_MIN_THUMB_HEIGHT, SCROLLBAR_WIDTH, SELECTION_COLOR, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN,
-    TEXT_PADDING, WindowBackdropStyle,
+    TEXT_PADDING, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, WindowBackdropStyle,
 };
 
 pub(crate) use parse::error;
@@ -181,11 +181,35 @@ impl Default for RawKeybindings {
     }
 }
 
+/// Independent font configuration for application UI / chrome (`[font.ui]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiFontSettings {
+    /// Requested DirectWrite family for UI chrome. `None` uses the OS default UI font.
+    pub family: Option<String>,
+    pub size: f32,
+    /// Ordered fallback family names checked before DirectWrite system fallback.
+    pub fallback: Vec<String>,
+}
+
+impl Default for UiFontSettings {
+    fn default() -> Self {
+        Self {
+            family: None,
+            size: DEFAULT_UI_FONT_SIZE,
+            fallback: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
     /// Requested DirectWrite family. `None` delegates primary selection to Windows.
     pub family: Option<String>,
     pub size: f32,
+    /// Ordered fallback family names checked before DirectWrite system fallback.
+    pub fallback: Vec<String>,
+    /// Independent UI / chrome font settings (`[font.ui]`).
+    pub ui: UiFontSettings,
 }
 
 impl Default for FontSettings {
@@ -193,6 +217,8 @@ impl Default for FontSettings {
         Self {
             family: None,
             size: FONT_SIZE,
+            fallback: Vec::new(),
+            ui: UiFontSettings::default(),
         }
     }
 }

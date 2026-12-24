@@ -255,6 +255,17 @@ impl FrameEncoder {
         }
     }
 
+    /// Replaces the shared UI `FontBook` on the widget atlas and invalidates cached
+    /// text runs so the next prepare pass rebinds the new atlas and re-lays out runs.
+    pub(crate) fn replace_text_fonts(&mut self, fonts: harbor_text::FontBook) {
+        if let Some(atlas) = &self.text_atlas {
+            atlas.borrow_mut().replace_fonts(fonts);
+        }
+        self.prepared_atlas_revision = None;
+        self.text_run_cache.clear();
+        self.text_instances_dirty = true;
+    }
+
     pub(crate) fn cached_text_run_count(&self) -> usize {
         self.text_run_cache.len()
     }

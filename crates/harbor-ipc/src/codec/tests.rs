@@ -162,6 +162,10 @@ fn client_and_server_messages_round_trip_all_variants() {
     let config = ConfigUpdateDto {
         font_family: Some("Cascadia Mono".to_owned()),
         font_size: 16.0,
+        font_fallback: vec!["Symbols Nerd Font".to_owned(), "Microsoft YaHei".to_owned()],
+        ui_font_family: Some("Segoe UI Variable Text".to_owned()),
+        ui_font_size: 15.0,
+        ui_font_fallback: vec!["Symbols Nerd Font".to_owned()],
         palette: Palette::default(),
         appearance: AppearanceSettings {
             mode: AppearanceMode::Light,
@@ -515,7 +519,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 19);
+    assert_eq!(crate::PROTOCOL_VERSION, 20);
 
     for progress in [
         ProgressState::Hidden,

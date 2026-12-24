@@ -1340,3 +1340,121 @@ trusted_programs = ["pi", "-bad-flag"]
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn font_and_ui_font_defaults_backward_compat_and_deduplication() {
+    let defaults = parse("").settings.font;
+    assert_eq!(defaults.family, None);
+    assert_eq!(defaults.size, FONT_SIZE);
+    assert!(defaults.fallback.is_empty());
+    assert_eq!(defaults.ui.family, None);
+    assert_eq!(defaults.ui.size, 14.0);
+    assert_eq!(defaults.ui.size, DEFAULT_UI_FONT_SIZE);
+    assert!(defaults.ui.fallback.is_empty());
+
+    // Existing [font] configs remain 100% compatible with [font.ui] defaults.
+    let legacy = parse("[font]\nfamily = \"Consolas\"\nsize = 16\n");
+    assert!(legacy.diagnostics.is_empty());
+    assert_eq!(legacy.settings.font.family.as_deref(), Some("Consolas"));
+    assert_eq!(legacy.settings.font.size, 16.0);
+    assert!(legacy.settings.font.fallback.is_empty());
+    assert_eq!(legacy.settings.font.ui, UiFontSettings::default());
+
+    // Independent [font.ui] with omitted family keeps OS UI primary and parses fallback.
+    let ui_only = parse(
+        "[font.ui]\nfallback = [\" Symbols Nerd Font \", \"symbols nerd font\", \"Microsoft YaHei\", \"Microsoft YaHei\"]\nsize = 8\n",
+    );
+    assert!(ui_only.diagnostics.is_empty());
+    assert_eq!(ui_only.settings.font.family, None);
+    assert_eq!(ui_only.settings.font.size, FONT_SIZE);
+    assert!(ui_only.settings.font.fallback.is_empty());
+    assert_eq!(ui_only.settings.font.ui.family, None);
+    assert_eq!(ui_only.settings.font.ui.size, 8.0);
+    assert_eq!(
+        ui_only.settings.font.ui.fallback,
+        vec!["Symbols Nerd Font", "Microsoft YaHei"]
+    );
+
+    // Upper UI size bound and custom terminal + UI families/fallbacks.
+    let full = parse(
+        "[font]\nfamily = \"Cascadia Mono\"\nsize = 18\nfallback = [\"Symbols Nerd Font Mono\", \"Sarasa Mono SC\", \"sarasa mono sc\"]\n\n[font.ui]\nfamily = \"Segoe UI Variable Text\"\nsize = 32\nfallback = [\"Symbols Nerd Font\"]\n",
+    );
+    assert!(full.diagnostics.is_empty());
+    assert_eq!(full.settings.font.family.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(full.settings.font.size, 18.0);
+    assert_eq!(
+        full.settings.font.fallback,
+        vec!["Symbols Nerd Font Mono", "Sarasa Mono SC"]
+    );
+    assert_eq!(
+        full.settings.font.ui.family.as_deref(),
+        Some("Segoe UI Variable Text")
+    );
+    assert_eq!(full.settings.font.ui.size, 32.0);
+    assert_eq!(full.settings.font.ui.fallback, vec!["Symbols Nerd Font"]);
+
+    // Unknown keys inside [font] and [font.ui] warn without errors.
+    let unknown = parse("[font]\nextra = true\n[font.ui]\nweight = 500\n");
+    assert_eq!(unknown.diagnostics.len(), 2);
+    assert!(
+        unknown
+            .diagnostics
+            .iter()
+            .all(|d| d.level == DiagnosticLevel::Warning)
+    );
+}
+
+#[test]
+fn font_and_ui_font_invalid_shapes_recover_at_startup_and_reject_on_reload() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    for invalid in [
+        "[font]\nfallback = \"Consolas\"",
+        "[font]\nfallback = [1]",
+        "[font]\nfallback = [\"\"]",
+        "[font]\nfallback = [\"   \"]",
+        "[font]\nfallback = [\"Bad\\u0000Font\"]",
+        "[font]\nfamily = \"Bad\\u0000Font\"",
+        "[font]\nui = \"Segoe UI\"",
+        "[font.ui]\nfamily = \"\"",
+        "[font.ui]\nfamily = \"Bad\\u0000Font\"",
+        "[font.ui]\nsize = 7.9",
+        "[font.ui]\nsize = 32.1",
+        "[font.ui]\nsize = \"14\"",
+        "[font.ui]\nfallback = \"Symbols Nerd Font\"",
+        "[font.ui]\nfallback = [\" \"]",
+        "[font.ui]\nfallback = [\"Ok\", \"Bad\\u0000Name\"]",
+    ] {
+        let startup = parse(invalid);
+        assert!(
+            startup
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "expected startup error for: {invalid}"
+        );
+        assert_eq!(startup.settings.font, FontSettings::default(), "{invalid}");
+        let err = candidate_from_source(&config_path, invalid)
+            .expect_err(&format!("expected live rejection for: {invalid}"));
+        assert!(!err.to_string().contains("using"), "{invalid}: {err}");
+    }
+
+    // Valid sibling fields survive per-field startup recovery.
+    let mixed = "[font]\nfamily = \"Consolas\"\nfallback = [123]\n[font.ui]\nfamily = \"Segoe UI\"\nsize = 99\n";
+    let loaded = parse(mixed);
+    assert_eq!(loaded.settings.font.family.as_deref(), Some("Consolas"));
+    assert!(loaded.settings.font.fallback.is_empty());
+    assert_eq!(loaded.settings.font.ui.family.as_deref(), Some("Segoe UI"));
+    assert_eq!(loaded.settings.font.ui.size, DEFAULT_UI_FONT_SIZE);
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .count()
+            == 2
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}

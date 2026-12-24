@@ -8,6 +8,7 @@ fn fonts() -> FontBook {
     load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 32.0,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap()
 }

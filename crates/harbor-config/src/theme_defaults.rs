@@ -5,7 +5,9 @@ pub const FONT_SIZE_MIN: f32 = 6.0;
 pub const FONT_SIZE_MAX: f32 = 144.0;
 pub const SPLIT_RATIO_MIN: f32 = 0.05;
 pub const SPLIT_RATIO_MAX: f32 = 0.95;
-pub const DEFAULT_UI_FONT_SIZE: f32 = 12.0;
+pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
+pub const UI_FONT_SIZE_MIN: f32 = 8.0;
+pub const UI_FONT_SIZE_MAX: f32 = 32.0;
 pub const TEXT_PADDING: f32 = 16.0;
 /// Built-in terminal background (Catppuccin Mocha Base), not the window backdrop tint.
 pub const BACKGROUND: [f32; 4] = [30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0, 0.85];

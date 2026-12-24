@@ -19,6 +19,7 @@ fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
     let fonts_14 = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
         family: None,
         size: 14.0,
+        ..harbor_config::FontSettings::default()
     })
     .expect("14pt fonts");
     let metrics_14 = TextMetrics::from_font_metrics(fonts_14.font_metrics());
@@ -119,6 +120,7 @@ fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
     let fonts_22 = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
         family: None,
         size: 22.0,
+        ..harbor_config::FontSettings::default()
     })
     .expect("22pt fonts");
     let candidate = shared

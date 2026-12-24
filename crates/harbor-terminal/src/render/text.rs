@@ -1357,6 +1357,7 @@ mod tests {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: None,
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })
         .unwrap();
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());

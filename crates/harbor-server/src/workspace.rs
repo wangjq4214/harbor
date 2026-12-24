@@ -336,6 +336,10 @@ impl ServerWorkspace {
         ConfigUpdateDto {
             font_family: self.settings.font.family.clone(),
             font_size: self.settings.font.size,
+            font_fallback: self.settings.font.fallback.clone(),
+            ui_font_family: self.settings.font.ui.family.clone(),
+            ui_font_size: self.settings.font.ui.size,
+            ui_font_fallback: self.settings.font.ui.fallback.clone(),
             palette: self.settings.colors,
             appearance: self.settings.appearance,
             raw_keybindings: self.settings.keybindings.clone(),
