@@ -1,0 +1,762 @@
+//! Static command registry and co-located availability policy.
+
+use std::sync::OnceLock;
+
+use harbor_widget::{
+    KeyChord,
+    input::event::{Key, Modifiers},
+};
+
+use super::{
+    AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, TabGroupCommand, chord,
+};
+use crate::tab_manager::{TabId, TabIndex};
+use crate::tab_view::TabCommand;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AvailabilityPolicy {
+    Always,
+    ActiveTerminal,
+    PrimaryScreen(&'static str),
+    SearchOpen,
+    MultiPane,
+    MultiPaneUnmaximized,
+    TabExists(TabId),
+    TabNumeric(TabIndex),
+    TabMultiple,
+    ActiveTabGroup,
+    ScratchpadAlive,
+    Internal,
+}
+
+struct RegistryEntry {
+    descriptor: CommandDescriptor,
+    availability: AvailabilityPolicy,
+}
+
+fn registry_entries() -> &'static [RegistryEntry] {
+    static ENTRIES: OnceLock<Vec<RegistryEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(build_registry_entries)
+}
+
+/// Returns a cached slice of the fixed initial registry in stable presentation order.
+pub(crate) fn command_registry_slice() -> &'static [CommandDescriptor] {
+    static REGISTRY: OnceLock<Vec<CommandDescriptor>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        registry_entries()
+            .iter()
+            .map(|entry| entry.descriptor.clone())
+            .collect()
+    })
+}
+
+/// Returns the fixed initial registry in stable presentation order.
+pub fn command_registry() -> Vec<CommandDescriptor> {
+    command_registry_slice().to_vec()
+}
+
+/// Whether a command is discoverable; internal and hidden intents are never admitted.
+pub fn palette_command_supported(command: AppCommand) -> bool {
+    registry_entries()
+        .iter()
+        .any(|entry| entry.descriptor.palette_visible && entry.descriptor.command == command)
+}
+
+pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
+    if let Some(entry) = registry_entries()
+        .iter()
+        .find(|entry| entry.descriptor.command == command)
+    {
+        return entry.availability;
+    }
+
+    // Fallback for parameterized non-registry commands and internal intents.
+    match command {
+        AppCommand::Tab(tab_cmd) => match tab_cmd {
+            TabCommand::New | TabCommand::NewInGroup(_) => AvailabilityPolicy::Always,
+            TabCommand::Numeric(index) => AvailabilityPolicy::TabNumeric(index),
+            TabCommand::Activate(id) | TabCommand::Close(id) => AvailabilityPolicy::TabExists(id),
+            TabCommand::Next | TabCommand::Previous => AvailabilityPolicy::TabMultiple,
+            TabCommand::CloseActive => AvailabilityPolicy::ActiveTerminal,
+        },
+        AppCommand::Pane(pane_cmd) => match pane_cmd {
+            PaneCommand::FocusLeft
+            | PaneCommand::FocusRight
+            | PaneCommand::FocusUp
+            | PaneCommand::FocusDown
+            | PaneCommand::ResizeLeft
+            | PaneCommand::ResizeRight
+            | PaneCommand::ResizeUp
+            | PaneCommand::ResizeDown => AvailabilityPolicy::MultiPane,
+            PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
+            PaneCommand::SplitHorizontal
+            | PaneCommand::SplitVertical
+            | PaneCommand::Next
+            | PaneCommand::Previous
+            | PaneCommand::Maximize
+            | PaneCommand::MaximizePane(_)
+            | PaneCommand::Close
+            | PaneCommand::ClosePane(_)
+            | PaneCommand::Focus(_)
+            | PaneCommand::SwapPanes { .. }
+            | PaneCommand::DockPane { .. }
+            | PaneCommand::DetachToNewTab { .. }
+            | PaneCommand::MergeIntoTab { .. } => AvailabilityPolicy::ActiveTerminal,
+        },
+        AppCommand::Group(group_cmd) => match group_cmd {
+            TabGroupCommand::OpenCreateEditor
+            | TabGroupCommand::OpenContextMenu { .. }
+            | TabGroupCommand::MoveTab { .. }
+            | TabGroupCommand::CreateFromTabs { .. }
+            | TabGroupCommand::CommitEditor
+            | TabGroupCommand::ClosePopup
+            | TabGroupCommand::OpenEditEditor(Some(_))
+            | TabGroupCommand::ToggleCollapse(Some(_))
+            | TabGroupCommand::TogglePersistent(Some(_))
+            | TabGroupCommand::Delete(Some(_)) => AvailabilityPolicy::Always,
+            TabGroupCommand::OpenEditEditor(None)
+            | TabGroupCommand::ToggleCollapse(None)
+            | TabGroupCommand::TogglePersistent(None)
+            | TabGroupCommand::Delete(None) => AvailabilityPolicy::ActiveTabGroup,
+        },
+        _ => AvailabilityPolicy::Internal,
+    }
+}
+
+fn build_registry_entries() -> Vec<RegistryEntry> {
+    let spec = |id: &'static str,
+                label: &'static str,
+                command: AppCommand,
+                default_chord: Option<KeyChord>,
+                palette_visible: bool,
+                availability: AvailabilityPolicy| {
+        debug_assert!(
+            !palette_visible || availability != AvailabilityPolicy::Internal,
+            "palette-visible command {id} must declare a non-Internal availability policy"
+        );
+        RegistryEntry {
+            descriptor: CommandDescriptor {
+                id,
+                label,
+                command,
+                default_chords: default_chord.into_iter().collect(),
+                palette_visible,
+            },
+            availability,
+        }
+    };
+    let alt = |key: Key, shift: bool| {
+        KeyChord::new(
+            key,
+            Modifiers {
+                alt: true,
+                shift,
+                ..Modifiers::default()
+            },
+        )
+    };
+    let cs = |c: char| Some(chord(Key::Character(c), true, true));
+    let ctrl = |c: char| Some(chord(Key::Character(c), true, false));
+    let scroll_alt =
+        AvailabilityPolicy::PrimaryScreen("Scrolling is unavailable in the alternate screen");
+    let shell_alt = AvailabilityPolicy::PrimaryScreen(
+        "Shell integration workflows are unavailable in the alternate screen",
+    );
+
+    vec![
+        spec(
+            "app.command-palette",
+            "Open command palette",
+            AppCommand::OpenCommandPalette,
+            cs('p'),
+            false,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.reload-configuration",
+            "Reload configuration",
+            AppCommand::ReloadConfiguration,
+            cs('r'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.new-tab",
+            "New tab",
+            AppCommand::Tab(TabCommand::New),
+            ctrl('t'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.close-active-tab",
+            "Close active tab",
+            AppCommand::Tab(TabCommand::CloseActive),
+            cs('w'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.next-tab",
+            "Next tab",
+            AppCommand::Tab(TabCommand::Next),
+            Some(chord(Key::Tab, true, false)),
+            true,
+            AvailabilityPolicy::TabMultiple,
+        ),
+        spec(
+            "app.previous-tab",
+            "Previous tab",
+            AppCommand::Tab(TabCommand::Previous),
+            Some(chord(Key::Tab, true, true)),
+            true,
+            AvailabilityPolicy::TabMultiple,
+        ),
+        spec(
+            "app.toggle-tab-rail-compact",
+            "Toggle compact tab rail",
+            AppCommand::ToggleTabRailCompact,
+            cs('\\'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.toggle-tab-rail-hidden",
+            "Toggle hide tab rail",
+            AppCommand::ToggleTabRailHidden,
+            cs('b'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.toggle-scratchpad",
+            "Toggle scratchpad",
+            AppCommand::ToggleScratchpad,
+            cs('j'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.promote-scratchpad-to-tab",
+            "Promote scratchpad to tab",
+            AppCommand::PromoteScratchpadToTab,
+            None,
+            true,
+            AvailabilityPolicy::ScratchpadAlive,
+        ),
+        spec(
+            "app.close-scratchpad",
+            "Close scratchpad",
+            AppCommand::CloseScratchpad,
+            None,
+            true,
+            AvailabilityPolicy::ScratchpadAlive,
+        ),
+        spec(
+            "app.split-horizontal",
+            "Split left/right",
+            AppCommand::Pane(PaneCommand::SplitHorizontal),
+            cs('d'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.split-vertical",
+            "Split top/bottom",
+            AppCommand::Pane(PaneCommand::SplitVertical),
+            cs('e'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.next-pane",
+            "Focus next pane",
+            AppCommand::Pane(PaneCommand::Next),
+            cs('}'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.previous-pane",
+            "Focus previous pane",
+            AppCommand::Pane(PaneCommand::Previous),
+            cs('{'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.maximize-pane",
+            "Maximize/restore pane",
+            AppCommand::Pane(PaneCommand::Maximize),
+            cs('m'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.close-pane",
+            "Close focused pane",
+            AppCommand::Pane(PaneCommand::Close),
+            ctrl('w'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.focus-pane-left",
+            "Focus pane left",
+            AppCommand::Pane(PaneCommand::FocusLeft),
+            Some(alt(Key::ArrowLeft, false)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.focus-pane-right",
+            "Focus pane right",
+            AppCommand::Pane(PaneCommand::FocusRight),
+            Some(alt(Key::ArrowRight, false)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.focus-pane-up",
+            "Focus pane up",
+            AppCommand::Pane(PaneCommand::FocusUp),
+            Some(alt(Key::ArrowUp, false)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.focus-pane-down",
+            "Focus pane down",
+            AppCommand::Pane(PaneCommand::FocusDown),
+            Some(alt(Key::ArrowDown, false)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.resize-pane-left",
+            "Resize pane left",
+            AppCommand::Pane(PaneCommand::ResizeLeft),
+            Some(alt(Key::ArrowLeft, true)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.resize-pane-right",
+            "Resize pane right",
+            AppCommand::Pane(PaneCommand::ResizeRight),
+            Some(alt(Key::ArrowRight, true)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.resize-pane-up",
+            "Resize pane up",
+            AppCommand::Pane(PaneCommand::ResizeUp),
+            Some(alt(Key::ArrowUp, true)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.resize-pane-down",
+            "Resize pane down",
+            AppCommand::Pane(PaneCommand::ResizeDown),
+            Some(alt(Key::ArrowDown, true)),
+            true,
+            AvailabilityPolicy::MultiPane,
+        ),
+        spec(
+            "app.toggle-broadcast-input",
+            "Toggle broadcast input",
+            AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
+            None,
+            true,
+            AvailabilityPolicy::MultiPaneUnmaximized,
+        ),
+        spec(
+            "app.select-tab-1",
+            "Select tab 1",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(1))),
+            ctrl('1'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(1)),
+        ),
+        spec(
+            "app.select-tab-2",
+            "Select tab 2",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(2))),
+            ctrl('2'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(2)),
+        ),
+        spec(
+            "app.select-tab-3",
+            "Select tab 3",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(3))),
+            ctrl('3'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(3)),
+        ),
+        spec(
+            "app.select-tab-4",
+            "Select tab 4",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(4))),
+            ctrl('4'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(4)),
+        ),
+        spec(
+            "app.select-tab-5",
+            "Select tab 5",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(5))),
+            ctrl('5'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(5)),
+        ),
+        spec(
+            "app.select-tab-6",
+            "Select tab 6",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(6))),
+            ctrl('6'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(6)),
+        ),
+        spec(
+            "app.select-tab-7",
+            "Select tab 7",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(7))),
+            ctrl('7'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(7)),
+        ),
+        spec(
+            "app.select-tab-8",
+            "Select tab 8",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(8))),
+            ctrl('8'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(8)),
+        ),
+        spec(
+            "app.select-tab-9",
+            "Select tab 9",
+            AppCommand::Tab(TabCommand::Numeric(TabIndex::from_valid_u8(9))),
+            ctrl('9'),
+            true,
+            AvailabilityPolicy::TabNumeric(TabIndex::from_valid_u8(9)),
+        ),
+        spec(
+            "app.open-profile",
+            "New session from profile…",
+            AppCommand::OpenProfileChooser,
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.tab-group-new",
+            "New tab group…",
+            AppCommand::Group(TabGroupCommand::OpenCreateEditor),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.tab-group-edit",
+            "Edit active tab group…",
+            AppCommand::Group(TabGroupCommand::OpenEditEditor(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-toggle-collapse",
+            "Toggle active tab group collapse",
+            AppCommand::Group(TabGroupCommand::ToggleCollapse(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-toggle-persistence",
+            "Toggle active tab group persistence",
+            AppCommand::Group(TabGroupCommand::TogglePersistent(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-delete",
+            "Delete active tab group (ungroup tabs)",
+            AppCommand::Group(TabGroupCommand::Delete(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.save-current-session",
+            "Save current session as preset…",
+            AppCommand::SaveCurrentSession,
+            None,
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.export-diagnostics",
+            "Export diagnostics",
+            AppCommand::ExportDiagnostics,
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "terminal.copy",
+            "Copy",
+            AppCommand::Copy,
+            cs('c'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "terminal.copy-or-interrupt",
+            "Copy or interrupt",
+            AppCommand::CopyOrInterrupt,
+            ctrl('c'),
+            false,
+            AvailabilityPolicy::Internal,
+        ),
+        spec(
+            "terminal.paste",
+            "Paste",
+            AppCommand::Paste,
+            ctrl('v'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "terminal.page-up",
+            "Page up",
+            AppCommand::PageUp,
+            Some(chord(Key::PageUp, false, false)),
+            true,
+            scroll_alt,
+        ),
+        spec(
+            "terminal.page-down",
+            "Page down",
+            AppCommand::PageDown,
+            Some(chord(Key::PageDown, false, false)),
+            true,
+            scroll_alt,
+        ),
+        spec(
+            "terminal.scroll-to-top",
+            "Scroll to top",
+            AppCommand::ScrollToTop,
+            Some(chord(Key::Home, false, false)),
+            true,
+            scroll_alt,
+        ),
+        spec(
+            "terminal.scroll-to-bottom",
+            "Scroll to bottom",
+            AppCommand::ScrollToBottom,
+            Some(chord(Key::End, false, false)),
+            true,
+            scroll_alt,
+        ),
+        spec(
+            "shell.previous-prompt",
+            "Previous prompt",
+            AppCommand::PreviousPrompt,
+            Some(chord(Key::ArrowUp, true, true)),
+            true,
+            shell_alt,
+        ),
+        spec(
+            "shell.next-prompt",
+            "Next prompt",
+            AppCommand::NextPrompt,
+            Some(chord(Key::ArrowDown, true, true)),
+            true,
+            shell_alt,
+        ),
+        spec(
+            "shell.copy-command-output",
+            "Copy command output",
+            AppCommand::CopyCommandOutput,
+            cs('o'),
+            true,
+            shell_alt,
+        ),
+        spec(
+            "terminal.zoom-in",
+            "Zoom in",
+            AppCommand::ZoomIn,
+            ctrl('='),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "terminal.zoom-out",
+            "Zoom out",
+            AppCommand::ZoomOut,
+            ctrl('-'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "terminal.zoom-reset",
+            "Reset zoom",
+            AppCommand::ZoomReset,
+            ctrl('0'),
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "terminal.clear-scrollback",
+            "Clear scrollback",
+            AppCommand::ClearScrollback,
+            None,
+            true,
+            AvailabilityPolicy::PrimaryScreen(
+                "Clearing scrollback is unavailable in the alternate screen",
+            ),
+        ),
+        spec(
+            "terminal.reset",
+            "Reset terminal",
+            AppCommand::ResetTerminal,
+            None,
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.next-attention-pane",
+            "Next attention pane",
+            AppCommand::NextAttentionPane,
+            cs('a'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "app.resume-sessions",
+            "Resume interrupted sessions…",
+            AppCommand::ResumeSessions,
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "terminal.search",
+            "Search current session",
+            AppCommand::SearchOpen,
+            cs('f'),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "terminal.search-next",
+            "Next search match",
+            AppCommand::SearchNext,
+            Some(chord(Key::F3, false, false)),
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "terminal.search-previous",
+            "Previous search match",
+            AppCommand::SearchPrevious,
+            Some(chord(Key::F3, false, true)),
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "terminal.search-close",
+            "Close search",
+            AppCommand::SearchClose,
+            None,
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "terminal.search-toggle-case-sensitive",
+            "Toggle match case in search",
+            AppCommand::SearchToggleCaseSensitive,
+            None,
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "terminal.search-toggle-regex",
+            "Toggle regular expression in search",
+            AppCommand::SearchToggleRegex,
+            None,
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "terminal.search-cycle-scope",
+            "Cycle search scope",
+            AppCommand::SearchCycleScope,
+            None,
+            true,
+            AvailabilityPolicy::SearchOpen,
+        ),
+        spec(
+            "app.appearance-system",
+            "Appearance: Use system",
+            AppCommand::Appearance(AppearanceCommand::UseSystem),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-dark",
+            "Appearance: Dark",
+            AppCommand::Appearance(AppearanceCommand::Dark),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-light",
+            "Appearance: Light",
+            AppCommand::Appearance(AppearanceCommand::Light),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-high-contrast",
+            "Appearance: High contrast",
+            AppCommand::Appearance(AppearanceCommand::HighContrast),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-toggle-reduced-transparency",
+            "Appearance: Toggle reduced transparency",
+            AppCommand::Appearance(AppearanceCommand::ToggleReducedTransparency),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-toggle-reduced-motion",
+            "Appearance: Toggle reduced motion",
+            AppCommand::Appearance(AppearanceCommand::ToggleReducedMotion),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.appearance-reset",
+            "Appearance: Reset to config",
+            AppCommand::Appearance(AppearanceCommand::ResetToConfig),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+    ]
+}

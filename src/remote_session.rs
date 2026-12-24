@@ -704,7 +704,7 @@ impl RemoteSessionCoordinator {
                 }
                 host.window().set_title(&self.active_window_title());
                 let focus = if sp_sync.became_expanded {
-                    Some(self.workspace_ui.scratchpad_focus())
+                    Some(self.workspace_ui.scratchpad().focus_handle())
                 } else if sp_sync.closed_or_lost {
                     Some(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().is_expanded() || preserve_search {

@@ -89,7 +89,7 @@ fn scratchpad_fixture(
     );
 
     let mut runtime = mount(controller.clone(), viewport_w, viewport_h);
-    let fx = runtime.request_focus(&controller.scratchpad_focus());
+    let fx = runtime.request_focus(&controller.scratchpad().focus_handle());
     assert!(fx.request_redraw, "scratchpad focus must resolve");
     assert!(
         runtime.input().focused().is_some(),
@@ -155,7 +155,7 @@ fn expanded_scratchpad_layers_below_popups_routes_escape_to_pty_and_collapses_on
     assert!(ui.scratchpad().is_expanded());
     assert!(ui.confirmation_is_open());
     ui.close_confirmation(conf_gen);
-    runtime.request_focus(&ui.scratchpad_focus());
+    runtime.request_focus(&ui.scratchpad().focus_handle());
     runtime.update(Instant::now());
 
     // Clicking inside the floating window padding must NOT collapse the scratchpad.
@@ -375,8 +375,9 @@ fn minimized_bottom_right_pill_coexists_with_hidden_rail_fades_on_idle_and_resto
     ui.tabs().hover().dismiss_immediately();
 
     // After 2500ms idle, corner pill transitions to idle ghost (220ms EaseInOut).
-    let (idle_changed, _) =
-        ui.advance_scratchpad_idle(t0 + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY);
+    let (idle_changed, _) = ui
+        .scratchpad()
+        .advance_idle(t0 + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY);
     assert!(idle_changed);
     assert!(ui.scratchpad().is_idle());
     runtime.update(t0 + Duration::from_millis(2800));

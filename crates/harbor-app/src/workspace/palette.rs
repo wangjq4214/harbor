@@ -237,6 +237,25 @@ fn command_context(
 }
 
 impl WorkspaceUiController {
+    fn command_context_for(
+        &self,
+        state: &WorkspaceUiState,
+        active_bridge: Option<&TerminalWidgetBridge>,
+        target: Option<SessionId>,
+    ) -> CommandContext {
+        let scratchpad_bridge = self
+            .scratchpad
+            .is_expanded()
+            .then(|| self.scratchpad.bridge())
+            .flatten();
+        command_context(
+            state,
+            scratchpad_bridge.as_ref().or(active_bridge),
+            target,
+            self.scratchpad.has_live_session(),
+        )
+    }
+
     fn palette_context(&self) -> CommandContext {
         let tabs = self.tabs.state.read();
         let state = self.store.state().read();
@@ -245,17 +264,7 @@ impl WorkspaceUiController {
             .iter()
             .find(|tab| tab.active)
             .map(|tab| tab.binding.session);
-        let scratchpad_bridge = self
-            .scratchpad
-            .is_expanded()
-            .then(|| self.scratchpad.bridge())
-            .flatten();
-        command_context(
-            &state,
-            scratchpad_bridge.as_ref().or(tabs.active_bridge.as_ref()),
-            target,
-            self.scratchpad.has_live_session(),
-        )
+        self.command_context_for(&state, tabs.active_bridge.as_ref(), target)
     }
 
     /// A focus loss invalidates queued selections as well as the editor's transient input.
@@ -270,12 +279,7 @@ impl WorkspaceUiController {
         generation.is_some_and(|generation| self.close_palette(generation))
     }
     pub fn palette_is_open(&self) -> bool {
-        self.store
-            .state()
-            .read()
-            .popups
-            .get::<PaletteState>()
-            .is_some()
+        self.is_popup_open::<PaletteState>()
     }
 
     pub fn open_palette(&self) -> FocusHandle {
@@ -290,30 +294,19 @@ impl WorkspaceUiController {
     }
 
     fn open_palette_level(&self, level: PaletteLevel) -> FocusHandle {
-        let target = self
-            .tabs
-            .state
-            .read()
-            .snapshots
-            .iter()
-            .find(|tab| tab.active)
-            .map(|tab| tab.binding.session);
-        let mut focus = None;
-        self.update_state(|state| {
-            focus = Some(state.popups.open(|generation| PaletteState {
-                generation,
-                target,
-                input: TextEditingController::new(""),
-                selected: 0,
-                level,
-                invocation: None,
-                focus: self.palette_focus,
-                scroll: ScrollController::new(),
-                row_height: Default::default(),
-            }));
-            true
-        });
-        focus.expect("palette opened")
+        let target = self.active_tab_session();
+        self.open_popup(|generation| PaletteState {
+            generation,
+            target,
+            input: TextEditingController::new(""),
+            selected: 0,
+            level,
+            invocation: None,
+            focus: self.palette_focus,
+            scroll: ScrollController::new(),
+            row_height: Default::default(),
+        })
+        .1
     }
 
     /// Navigation retires the child editor; this is not restoration of a suspended popup.
@@ -388,7 +381,7 @@ impl WorkspaceUiController {
         })
     }
     pub fn close_palette(&self, generation: u64) -> bool {
-        self.update_state(|state| state.popups.close_if::<PaletteState>(generation))
+        self.close_popup::<PaletteState>(generation)
     }
 
     /// Host-agnostic palette validation for remote sessions.
@@ -407,17 +400,17 @@ impl WorkspaceUiController {
             .popups
             .get::<PaletteState>()
             .ok_or("Palette is closed")?;
-        if palette.generation != generation
-            || palette.invocation.is_none()
-            || palette.target != target
-        {
+        if palette.generation != generation || palette.target != target {
             return Err("Palette request expired");
         }
+        let invocation = palette
+            .invocation
+            .as_ref()
+            .ok_or("Palette request expired")?;
         if request.command == AppCommand::LaunchProfile {
-            let (id, expected) = palette
-                .invocation
+            let (id, expected) = invocation
+                .profile
                 .as_ref()
-                .and_then(|entry| entry.profile.as_ref())
                 .ok_or("Profile selection expired")?;
             if palette.level != PaletteLevel::Profiles || state.profiles.get(id) != Some(expected) {
                 return Err("Profile changed or was removed; select it again");
@@ -428,28 +421,14 @@ impl WorkspaceUiController {
         } else if !palette_command_supported(request.command) {
             return Err("Command not yet integrated");
         }
-        if palette
-            .invocation
-            .as_ref()
-            .is_none_or(|entry| entry.command != request.command)
-        {
+        if invocation.command != request.command {
             return Err("Palette command changed");
         }
-        let scratchpad_bridge = self
-            .scratchpad
-            .is_expanded()
-            .then(|| self.scratchpad.bridge())
-            .flatten();
         availability(
             request.command,
             target,
             snapshots,
-            command_context(
-                &state,
-                scratchpad_bridge.as_ref().or(active_bridge),
-                target,
-                self.scratchpad.has_live_session(),
-            ),
+            self.command_context_for(&state, active_bridge, target),
         )
     }
 
@@ -639,17 +618,7 @@ impl WorkspaceUiController {
                 .iter()
                 .find(|tab| tab.active)
                 .map(|tab| tab.binding.session);
-            let scratchpad_bridge = self
-                .scratchpad
-                .is_expanded()
-                .then(|| self.scratchpad.bridge())
-                .flatten();
-            command_context(
-                &state,
-                scratchpad_bridge.as_ref().or(tabs.active_bridge.as_ref()),
-                target,
-                self.scratchpad.has_live_session(),
-            )
+            self.command_context_for(&state, tabs.active_bridge.as_ref(), target)
         });
         (
             entries,

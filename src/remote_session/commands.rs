@@ -366,7 +366,7 @@ impl RemoteSessionCoordinator {
                     self.ipc.send(&ClientMessage::ScratchpadAction(
                         ScratchpadActionDto::ClearAttention,
                     ));
-                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad_focus())
+                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad().focus_handle())
                 } else {
                     self.workspace_ui.scratchpad().request_open_on_attach();
                     self.ipc.send(&ClientMessage::ScratchpadAction(

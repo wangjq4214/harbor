@@ -470,7 +470,7 @@ fn expanded_floating_window(
         }
     };
 
-    let terminal_focus = controller.scratchpad_focus();
+    let terminal_focus = controller.scratchpad().focus_handle();
     let [bg_r, bg_g, bg_b, _] = terminal_palette.background.components();
     let terminal_bg = Color::from_srgb(bg_r, bg_g, bg_b, 1.0);
     let mut terminal_card_decoration = BoxDecoration::new()

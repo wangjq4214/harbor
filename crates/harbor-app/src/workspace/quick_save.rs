@@ -49,10 +49,7 @@ impl Drop for QuickSaveLifetime {
                 .is_some_and(|save| save.pending() && !save.issued);
         drop(state);
         if retire {
-            self.ui.cancel_quick_save(AppCommandRequest::popup(
-                AppCommand::CancelQuickSave,
-                self.generation,
-            ));
+            self.ui.cancel_quick_save_generation(self.generation);
         }
     }
 }
@@ -97,12 +94,7 @@ impl WorkspaceUiController {
         focus.expect("quick save opened")
     }
     pub fn quick_save_is_open(&self) -> bool {
-        self.store
-            .state()
-            .read()
-            .popups
-            .get::<QuickSaveState>()
-            .is_some()
+        self.is_popup_open::<QuickSaveState>()
     }
     /// Retires the editor/controller on every step; old clipboard/IME cannot follow it.
     pub fn navigate_quick_save(&self, request: AppCommandRequest) -> Option<FocusHandle> {
@@ -152,28 +144,34 @@ impl WorkspaceUiController {
         });
         focus
     }
+    fn cancel_quick_save_generation(&self, generation: u64) -> bool {
+        self.update_state_if(
+            |state| state.popups.is_current_of::<QuickSaveState>(generation),
+            |state| {
+                if !state.popups.close_if::<QuickSaveState>(generation) {
+                    return false;
+                }
+                state
+                    .notices
+                    .publish(ConfigurationNoticeSource::QuickSave, None);
+                true
+            },
+        )
+    }
     pub fn cancel_quick_save(&self, request: AppCommandRequest) -> bool {
         let crate::command::CommandSource::Popup { generation } = request.source else {
             return false;
         };
-        self.update_state(|state| {
-            if !state.popups.close_if::<QuickSaveState>(generation) {
-                return false;
-            }
-            state
-                .notices
-                .publish(ConfigurationNoticeSource::QuickSave, None);
-            true
-        })
+        if request.command != AppCommand::CancelQuickSave {
+            return false;
+        }
+        self.cancel_quick_save_generation(generation)
     }
     pub fn cancel_quick_save_on_focus_loss(&self) -> bool {
         let Some(generation) = self.store.state().read().popups.generation() else {
             return false;
         };
-        self.cancel_quick_save(AppCommandRequest::popup(
-            AppCommand::CancelQuickSave,
-            generation,
-        ))
+        self.cancel_quick_save_generation(generation)
     }
     pub fn update_quick_save(&self, generation: u64, update: impl FnOnce(&mut QuickSaveState)) {
         self.update_state(|state| {

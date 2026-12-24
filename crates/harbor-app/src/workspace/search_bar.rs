@@ -86,10 +86,7 @@ impl WorkspaceUiController {
     }
 
     pub fn close_search(&self) {
-        self.update_state_if(
-            |state| state.popups.get::<SearchUiState>().is_some(),
-            |state| state.popups.close_active_if::<SearchUiState>(),
-        );
+        self.close_active_popup::<SearchUiState>();
     }
 
     pub fn search_focus(&self) -> FocusHandle {

@@ -42,6 +42,9 @@ pub trait Popup: Any {
     fn blocks_shortcuts(&self) -> bool {
         false
     }
+    fn dismisses_rail_hover(&self) -> bool {
+        true
+    }
     fn notification_inset(&self) -> f32 {
         0.0
     }
