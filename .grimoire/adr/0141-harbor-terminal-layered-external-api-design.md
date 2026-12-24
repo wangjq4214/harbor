@@ -1,6 +1,6 @@
 # Layered External API Design for `harbor-terminal`
 
-**Status:** Accepted
+**Status:** Completed
 **Date:** 2026-12-24
 
 ## Context

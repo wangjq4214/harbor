@@ -8,7 +8,7 @@ Harbor 提供的是一个 Rust 引擎与具体渲染器实现，而非通用渲�
 
 ## 依赖选择
 
-默认的 `renderer` 特性会引入可选依赖 `wgpu` 与 `pollster`；`render` 模块及其具体类型受该特性门控。引擎同时依赖 `harbor-parser`、`harbor-pty`、`harbor-config` 与 `harbor-text`。
+默认的 `renderer` 特性会引入可选依赖 `wgpu` 与 `pollster`。`render` 模块始终可用于 GPU 无关的几何、闪烁计时与文本度量类型（`RenderTarget`、`RenderViewport`、`CursorBlinkState`、`TextMetrics`、`FontBook`、`load_system_fonts`）；而 GPU 渲染管线（`TerminalRenderPipeline`、`SharedTerminalRenderResources`、`TerminalGpuAccess`、`alpha_mode_supports_transparency` 以及 `render::layers`）受 `render-pipeline` 特性门控。引擎同时依赖 `harbor-parser`、`harbor-pty`、`harbor-config` 与 `harbor-text`。
 
 ```toml
 # 无头解析/状态/内容消费者：
@@ -21,7 +21,7 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 
 使用渲染器的宿主必须自行准备兼容的 `wgpu` 设备/队列/目标表面格式以及字体/度量配置。在本工作区中，这些能力由 `wgpu`、`harbor-text` 与原生宿主共同提供。若要派生内置的实时后端会话，宿主还会用到 `harbor_pty::PtyEndpoints` 与 `ShellCommand`；宿主项目需自行添加其直接依赖。
 
-渲染管线层为私有实现。请使用 `presentation_stats()` 获取诊断统计，并通过管线级的视口/调色板/栅格/字体操作进行资源更新；独立的层类型仍然保留支持。`ScreenReader` 已被移除：请直接使用不可变的 `Screen::terminal_snapshot` 与 `Screen::selected_text`。`appearance_rgba` 刻意报告构造时的背景着墨色（tint）；`clear_rgba` 与更新中的 `appearance` 暴露当前会话配色。
+渲染管线层为私有实现；独立的层类型位于 `render::layers`。请使用 `presentation_stats()` 获取诊断统计，并通过管线级的视口/调色板/栅格/字体操作进行资源更新。`ScreenReader` 已被移除：请直接使用不可变的 `Screen::terminal_snapshot` 与 `Screen::selected_text`（可通过 `harbor_terminal::ext::Screen` 或 `terminal.screen()` 访问）。`appearance_rgba` 刻意报告构造时的背景着墨色（tint）；`clear_rgba` 与更新中的 `appearance` 暴露当前会话配色。
 
 Cargo 特性具有叠加性。如果工作区中其他依赖启用了渲染器，请检查完整依赖树：
 
@@ -50,9 +50,8 @@ cargo tree -p harbor-terminal --no-default-features -e normal --prefix none
 
 ```text
 CONSTRUCT
-  选定有界的网格尺寸、外观配置与剪贴板策略。
-  调用 Terminal::new_headless_with_appearance(rows, cols, appearance)。
-  在解析任何字节之前先设置剪贴板传递策略。
+  通过 TerminalOptions 选定有界的网格尺寸、外观、历史上限与剪贴板策略。
+  调用 Terminal::with_options(rows, cols, options)（默认配置也可使用 new_headless）。
   若使用内置实时后端，创建完整未拆分的 PtyEndpoints 束。
   若需要渲染：
     初始化宿主设备/队列、目标格式、字体集合与 TextMetrics。
@@ -148,7 +147,7 @@ fn project_once(
 
 ## 尺寸变更事务与失败行为
 
-使用 `request_resize(TerminalSize { rows, cols })` 发布尺寸变更意图而不立即提交几何尺寸。它返回 `Unchanged`、`ConfigurationOwned` 或 `Pending(ResizeStatus)`。通过轮询 `resize_status()` 来区分 `WaitingForReader`、`ReadyToCommit` 与 `Failed`；获取屏障失败并非就绪状态，但 `needs_advance()` 会涵盖失败后的清理流程。即使对隐藏会话，也应按 `resize_deadline` 调度并排空输出。请在宿主的每轮有界准入槽位中调用 `advance_resize()`；只有返回 `Committed(size)` 才表示新几何尺寸已正式发布，而失败会在释放读取端后返回 `Err`。对于多标签宿主，请启用 `use_host_resize_scheduling`，以防止自动排空或绘制绕过准入控制。尺寸最小会规范化为 1 行 2 列；ConPTY 的有符号 16 位上限依然生效。分配内存前应先行校验合理的最大尺寸。
+使用 `request_resize(TerminalSize { rows, cols })` 发布尺寸变更意图而不立即提交几何尺寸。它返回 `host::ResizeOutcome::{Unchanged, ConfigurationOwned, Pending(ResizeStatus)}`。通过轮询 `resize_status()` 来区分 `WaitingForReader`、`ReadyToCommit` 与 `Failed`；获取屏障失败并非就绪状态，但 `needs_advance()` 会涵盖失败后的清理流程。即使对隐藏会话，也应按 `resize_deadline` 调度并排空输出。请在宿主的每轮有界准入槽位中调用 `advance_resize()`；只有返回 `Committed(size)` 才表示新几何尺寸已正式发布，而失败会在释放读取端后返回 `Err`。对于多标签宿主，请启用 `use_host_resize_scheduling`（或 `TerminalOptions::host_driven_resize(true)`），以防止自动排空或绘制绕过准入控制。多会话原子配置事务位于 `harbor_terminal::host`；单会话同尺寸调色板/历史热更新请使用 `Terminal::apply_configuration(palette, history)`。尺寸最小会规范化为 1 行 2 列；ConPTY 的有符号 16 位上限依然生效。分配内存前应先行校验合理的最大尺寸。
 
 内置实时会话会请求一个带纪元限定的读取屏障，中断阻塞中的读取，并按旧几何尺寸解析所有已完成的屏障前字节块。随后它在脱离实时模型的状态下准备新的屏幕与指针状态，调整 PTY 尺寸，最后通过所有权转移完成提交。无论是成功还是失败，屏障守卫都会恢复读取。超时（当前为 2 秒）、读取中断/控制错误、状态准备失败或 PTY 尺寸调整失败，均绝不会提交候选几何尺寸。
 

@@ -8,7 +8,7 @@ Harbor exposes a Rust engine and a concrete renderer, not a universal renderer t
 
 ## Dependency choices
 
-The default `renderer` feature adds optional `wgpu` and `pollster`; `render` and its concrete types are feature-gated. The engine also depends on `harbor-parser`, `harbor-pty`, `harbor-config` and `harbor-text`.
+The default `renderer` feature adds optional `wgpu` and `pollster`. The `render` module is always available for GPU-independent geometry, blink timing, and text-metric types (`RenderTarget`, `RenderViewport`, `CursorBlinkState`, `TextMetrics`, `FontBook`, `load_system_fonts`); the GPU pipeline (`TerminalRenderPipeline`, `SharedTerminalRenderResources`, `TerminalGpuAccess`, `alpha_mode_supports_transparency`, and `render::layers`) is gated by `render-pipeline`. The engine also depends on `harbor-parser`, `harbor-pty`, `harbor-config` and `harbor-text`.
 
 ```toml
 # Headless parser/state/content consumer:
@@ -21,7 +21,7 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 
 A rendered host must arrange compatible wgpu device/queue/target-format access and font/metric setup. In this workspace these are supplied by `wgpu`, `harbor-text` and the native host. To spawn the supplied live backend, the host also uses `harbor_pty::PtyEndpoints` and `ShellCommand`; adding its own direct dependencies is the host project's responsibility.
 
-Pipeline layers are private. Use `presentation_stats()` for diagnostics and pipeline-level viewport/palette/raster/font operations for resource changes; standalone layer types remain supported. `ScreenReader` was removed: use immutable `Screen::terminal_snapshot` and `Screen::selected_text` directly. `appearance_rgba` deliberately reports the construction-time tint; `clear_rgba` and update appearance expose current session colors.
+Pipeline layers are private; standalone layer types live under `render::layers`. Use `presentation_stats()` for diagnostics and pipeline-level viewport/palette/raster/font operations for resource changes. `ScreenReader` was removed: use immutable `Screen::terminal_snapshot` and `Screen::selected_text` directly (available through `harbor_terminal::ext::Screen` or `terminal.screen()`). `appearance_rgba` deliberately reports the construction-time tint; `clear_rgba` and update appearance expose current session colors.
 
 Cargo features are additive. Check your dependency graph if another dependency may enable the renderer:
 
@@ -50,9 +50,8 @@ This sequence is pseudocode. Backticked terminal method names are public APIs; w
 
 ```text
 CONSTRUCT
-  Choose bounded grid, appearance and clipboard policy.
-  Create Terminal::new_headless_with_appearance(rows, cols, appearance).
-  Set clipboard delivery BEFORE any bytes are parsed.
+  Choose bounded grid, appearance, history and clipboard policy via TerminalOptions.
+  Create Terminal::with_options(rows, cols, options) (or new_headless for defaults).
   If using the supplied backend, create an intact PtyEndpoints bundle.
   If rendering:
     Initialize host device/queue, target format, fonts and TextMetrics.
@@ -148,7 +147,7 @@ Retained draws may replay committed buffers while geometry and input mapping rem
 
 ## Resize transaction and failure behavior
 
-Use `request_resize(TerminalSize { rows, cols })` to publish intent without committing geometry. It returns `Unchanged`, `ConfigurationOwned`, or `Pending(ResizeStatus)`. Poll `resize_status()` to distinguish `WaitingForReader`, `ReadyToCommit`, and `Failed`; failed acquisition is not readiness, but `needs_advance()` includes failure cleanup. Schedule `resize_deadline` and drain output even for hidden sessions. Call `advance_resize()` in bounded per-host-turn admission slots; only `Committed(size)` means geometry was published, and failures return `Err` after reader release. For multi-tab hosts, enable `use_host_resize_scheduling` so automatic drains/draws cannot bypass admission. Dimensions normalize to at least one row and two columns; ConPTY's signed-16-bit limits still apply. Validate a reasonable maximum before allocating.
+Use `request_resize(TerminalSize { rows, cols })` to publish intent without committing geometry. It returns `host::ResizeOutcome::{Unchanged, ConfigurationOwned, Pending(ResizeStatus)}`. Poll `resize_status()` to distinguish `WaitingForReader`, `ReadyToCommit`, and `Failed`; failed acquisition is not readiness, but `needs_advance()` includes failure cleanup. Schedule `resize_deadline` and drain output even for hidden sessions. Call `advance_resize()` in bounded per-host-turn admission slots; only `Committed(size)` means geometry was published, and failures return `Err` after reader release. For multi-tab hosts, enable `use_host_resize_scheduling` (or `TerminalOptions::host_driven_resize(true)`) so automatic drains/draws cannot bypass admission. Multi-session atomic configuration transactions live in `harbor_terminal::host`; for single-session same-size palette/history reloads, use `Terminal::apply_configuration(palette, history)`. Dimensions normalize to at least one row and two columns; ConPTY's signed-16-bit limits still apply. Validate a reasonable maximum before allocating.
 
 The supplied live session requests an epoch-qualified reader barrier, interrupts a blocking read, and parses all completed pre-barrier chunks against the old geometry. It prepares new screen/pointer state detached from the live model, resizes the PTY, then commits through ownership moves. The barrier guard resumes on success and error. Timeout (currently two seconds), interrupted-read/control error, preparation failure or PTY resize failure must not commit candidate geometry.
 
