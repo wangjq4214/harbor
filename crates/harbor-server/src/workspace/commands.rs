@@ -8,7 +8,7 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
     ScrollActionDto, ServerMessage, SessionIdDto,
 };
-use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage};
+use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics};
 
 use super::ServerWorkspace;
 
@@ -70,13 +70,8 @@ impl ServerWorkspace {
             if let Some(uri) = outcome.hyperlink_activation {
                 effects.push(HostEffectDto::OpenHyperlink(uri));
             }
-            let update = session.terminal.read_update(now);
-            let has_damage = match &update.damage {
-                UpdateDamage::FullUpload => true,
-                UpdateDamage::Ranges(r) => !r.is_empty(),
-            };
-            if outcome.redraw || has_damage || update.frame_demand.redraw_now {
-                updates.push(session.capture_update_msg(update, now));
+            if let Some(msg) = session.capture_update_if_dirty(outcome.redraw, now) {
+                updates.push(msg);
             }
         }
         Ok((updates, effects))
@@ -87,9 +82,7 @@ impl ServerWorkspace {
             let Some(session) = self.sessions.get_mut(&target_id) else {
                 continue;
             };
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(text.as_bytes());
-            session.terminal.write_pty(&bytes)?;
+            session.write_paste(text)?;
         }
         Ok(())
     }
@@ -120,9 +113,7 @@ impl ServerWorkspace {
 
         let topology_changed = self.focus_session(session_id);
         if let Some(session) = self.sessions.get_mut(&session_id) {
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(formatted.as_bytes());
-            session.terminal.write_pty(&bytes)?;
+            session.write_paste(&formatted)?;
         }
         Ok(topology_changed)
     }
@@ -154,9 +145,7 @@ impl ServerWorkspace {
             }
             let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
                 .map_err(|err| anyhow!("{err}"))?;
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(formatted.as_bytes());
-            session.terminal.write_pty(&bytes)?;
+            session.write_paste(&formatted)?;
         }
         Ok(())
     }

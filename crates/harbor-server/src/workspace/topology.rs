@@ -7,8 +7,8 @@ use anyhow::{Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, PaneActionDto, PaneIdDto, PaneNodeDto, RailItemDto,
-    ScratchpadActionDto, ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto,
-    TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
+    ScratchpadActionDto, ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto, TabIdDto,
+    TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
@@ -23,6 +23,15 @@ use super::{
 };
 use crate::group_state::{normalize_group_directory, normalize_group_name};
 use crate::runtime::ServerControl;
+
+pub(super) struct SplitSpec<'a> {
+    pub(super) tab_id: TabIdDto,
+    pub(super) target_pane: PaneIdDto,
+    pub(super) axis: SplitAxisDto,
+    pub(super) cmd: &'a ShellCommand,
+    pub(super) profile_id: Option<ProfileId>,
+    pub(super) size: TerminalSize,
+}
 
 impl ServerWorkspace {
     /// Creates a new tab running the configured default shell (or `override_command`).
@@ -41,22 +50,8 @@ impl ServerWorkspace {
         override_command: Option<&ShellCommand>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, SessionIdDto)> {
-        self.create_tab_in_group_with_profile(group_id, override_command, None, wake_tx)
-    }
-
-    pub(super) fn create_tab_in_group_with_profile(
-        &mut self,
-        group_id: Option<GroupIdDto>,
-        override_command: Option<&ShellCommand>,
-        profile_id: Option<ProfileId>,
-        wake_tx: &mpsc::Sender<ServerControl>,
-    ) -> Result<(TabIdDto, SessionIdDto)> {
-        let (tab_id, _pane_id, session_id) = self.create_tab_in_group_with_profile_ids(
-            group_id,
-            override_command,
-            profile_id,
-            wake_tx,
-        )?;
+        let (tab_id, _pane_id, session_id) =
+            self.create_tab_in_group_with_profile_ids(group_id, override_command, None, wake_tx)?;
         Ok((tab_id, session_id))
     }
 
@@ -83,41 +78,64 @@ impl ServerWorkspace {
             self.spawn_session_with_profile(size, &cmd, profile_id, Some(pane_id), wake_tx)?;
         let tab_id = self.alloc_tab_id();
 
-        let mut expanded_persistent = false;
-        if let Some(gid) = group_id {
-            if let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
-                && group.collapsed
-            {
-                group.collapsed = false;
-                expanded_persistent = group.persistent;
-            }
-        } else {
-            self.rail_order.push(RailItemDto::Tab(tab_id));
-        }
-
-        self.tabs.push(ServerTab {
-            id: tab_id,
-            group_id,
-            focused_pane: pane_id,
-            maximized_pane: None,
-            broadcast_input: false,
-            tree: PaneNodeDto::Leaf {
-                pane_id,
-                session_id,
-                is_remote_ssh: false,
-            },
-            panes: vec![ServerPane {
-                id: pane_id,
-                session_id,
-            }],
-        });
-        self.normalize_tab_order();
+        let (_, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+        let tab = ServerTab::single(tab_id, group_id, pane_id, session_id);
+        self.insert_tab_at(tab, group_id, None);
         if expanded_persistent {
             self.sync_persisted_groups();
         }
         self.active_tab = Some(tab_id);
         self.mark_workspace_state_dirty(Instant::now());
         Ok((tab_id, pane_id, session_id))
+    }
+
+    fn expand_group_if_collapsed(&mut self, group_id: Option<GroupIdDto>) -> (bool, bool) {
+        if let Some(gid) = group_id
+            && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
+            && group.collapsed
+        {
+            group.collapsed = false;
+            return (true, group.persistent);
+        }
+        (false, false)
+    }
+
+    fn insert_tab_at(
+        &mut self,
+        tab: ServerTab,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    ) {
+        let tab_id = tab.id;
+        match group_id {
+            Some(gid) => {
+                let member_positions: Vec<usize> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
+                    .collect();
+                let offset = index
+                    .unwrap_or(member_positions.len())
+                    .min(member_positions.len());
+                let insert_at = if offset < member_positions.len() {
+                    member_positions[offset]
+                } else {
+                    member_positions
+                        .last()
+                        .map_or(self.tabs.len(), |&last| last + 1)
+                };
+                self.tabs.insert(insert_at, tab);
+            }
+            None => {
+                self.tabs.push(tab);
+                let insert_at = index
+                    .unwrap_or(self.rail_order.len())
+                    .min(self.rail_order.len());
+                self.rail_order.insert(insert_at, RailItemDto::Tab(tab_id));
+            }
+        }
+        self.normalize_tab_order();
     }
 
     pub(super) fn normalize_tab_order(&mut self) {
@@ -220,28 +238,32 @@ impl ServerWorkspace {
             .map(|t| t.focused_pane)
             .ok_or_else(|| anyhow!("active tab missing"))?;
         let _ = self.split_pane_with_profile(
-            active_id,
-            target_pane,
-            axis,
-            cmd,
-            profile_id,
-            size,
+            SplitSpec {
+                tab_id: active_id,
+                target_pane,
+                axis,
+                cmd,
+                profile_id,
+                size,
+            },
             wake_tx,
         )?;
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn split_pane_with_profile(
         &mut self,
-        tab_id: TabIdDto,
-        target_pane: PaneIdDto,
-        axis: SplitAxisDto,
-        cmd: &ShellCommand,
-        profile_id: Option<ProfileId>,
-        size: TerminalSize,
+        spec: SplitSpec<'_>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(PaneIdDto, SessionIdDto)> {
+        let SplitSpec {
+            tab_id,
+            target_pane,
+            axis,
+            cmd,
+            profile_id,
+            size,
+        } = spec;
         if !self
             .tabs
             .iter()
@@ -382,18 +404,8 @@ impl ServerWorkspace {
             tab.focused_pane = pane.id;
             (tab.id, tab.group_id, changed)
         };
-        let mut expanded_group = false;
-        let mut expanded_persistent = false;
-        let mut topology_changed = tab_changed;
-        if let Some(gid) = group_id
-            && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
-            && group.collapsed
-        {
-            group.collapsed = false;
-            expanded_group = true;
-            expanded_persistent = group.persistent;
-            topology_changed = true;
-        }
+        let (expanded_group, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+        let mut topology_changed = tab_changed || expanded_group;
         self.active_tab = Some(tab_id);
         topology_changed |= self.clear_tab_unread(tab_id);
         if expanded_persistent {
@@ -636,36 +648,7 @@ impl ServerWorkspace {
                 }
                 let mut tab = self.tabs.remove(tab_pos);
                 tab.group_id = group_id;
-
-                match group_id {
-                    Some(gid) => {
-                        let member_positions: Vec<usize> = self
-                            .tabs
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
-                            .collect();
-                        let offset = index
-                            .unwrap_or(member_positions.len())
-                            .min(member_positions.len());
-                        let insert_at = if offset < member_positions.len() {
-                            member_positions[offset]
-                        } else {
-                            member_positions
-                                .last()
-                                .map_or(self.tabs.len(), |&last| last + 1)
-                        };
-                        self.tabs.insert(insert_at, tab);
-                    }
-                    None => {
-                        self.tabs.push(tab);
-                        let insert_at = index
-                            .unwrap_or(self.rail_order.len())
-                            .min(self.rail_order.len());
-                        self.rail_order.insert(insert_at, RailItemDto::Tab(tab_id));
-                    }
-                }
-                self.normalize_tab_order();
+                self.insert_tab_at(tab, group_id, index);
                 Ok(true)
             }
             GroupActionDto::CreateFromTabs {
@@ -973,12 +956,7 @@ impl ServerWorkspace {
                 }
                 let changed = swap_leaves(&mut tab.tree, source, target);
                 if changed {
-                    let mut ordered = Vec::with_capacity(tab.panes.len());
-                    collect_preorder(&tab.tree, &mut ordered);
-                    tab.panes = ordered
-                        .into_iter()
-                        .map(|(id, session_id)| ServerPane { id, session_id })
-                        .collect();
+                    tab.sync_panes_from_tree();
                 }
                 Ok((changed, false))
             }
@@ -1010,12 +988,7 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 };
                 tab.tree = next_tree;
-                let mut ordered = Vec::with_capacity(tab.panes.len());
-                collect_preorder(&tab.tree, &mut ordered);
-                tab.panes = ordered
-                    .into_iter()
-                    .map(|(id, session_id)| ServerPane { id, session_id })
-                    .collect();
+                tab.sync_panes_from_tree();
                 Ok((true, false))
             }
             PaneActionDto::DetachPaneToNewTab {
@@ -1036,78 +1009,16 @@ impl ServerWorkspace {
                 {
                     return Ok((false, false));
                 }
-                let Some(pane_idx) = self.tabs[source_idx]
-                    .panes
-                    .iter()
-                    .position(|p| p.id == pane)
-                else {
+                let Some(moved_pane) = self.tabs[source_idx].detach_pane(pane) else {
                     return Ok((false, false));
                 };
-                let moved_pane = self.tabs[source_idx].panes.remove(pane_idx);
                 let moved_session_id = moved_pane.session_id;
-                if let Some(new_tree) =
-                    remove_from_tree(self.tabs[source_idx].tree.clone(), moved_pane.id)
-                {
-                    self.tabs[source_idx].tree = new_tree;
-                }
-                if self.tabs[source_idx].focused_pane == moved_pane.id {
-                    let next_idx = pane_idx.min(self.tabs[source_idx].panes.len() - 1);
-                    self.tabs[source_idx].focused_pane = self.tabs[source_idx].panes[next_idx].id;
-                }
-                self.tabs[source_idx].clear_broadcast_if_single_or_maximized();
 
                 let new_tab_id = self.alloc_tab_id();
-                let mut expanded_persistent = false;
-                if let Some(gid) = group_id
-                    && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
-                    && group.collapsed
-                {
-                    group.collapsed = false;
-                    expanded_persistent = group.persistent;
-                }
-                let new_tab = ServerTab {
-                    id: new_tab_id,
-                    group_id,
-                    focused_pane: moved_pane.id,
-                    maximized_pane: None,
-                    broadcast_input: false,
-                    tree: PaneNodeDto::Leaf {
-                        pane_id: moved_pane.id,
-                        session_id: moved_session_id,
-                        is_remote_ssh: false,
-                    },
-                    panes: vec![moved_pane],
-                };
-                match group_id {
-                    Some(gid) => {
-                        let member_positions: Vec<usize> = self
-                            .tabs
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
-                            .collect();
-                        let offset = index
-                            .unwrap_or(member_positions.len())
-                            .min(member_positions.len());
-                        let insert_at = if offset < member_positions.len() {
-                            member_positions[offset]
-                        } else {
-                            member_positions
-                                .last()
-                                .map_or(self.tabs.len(), |&last| last + 1)
-                        };
-                        self.tabs.insert(insert_at, new_tab);
-                    }
-                    None => {
-                        self.tabs.push(new_tab);
-                        let insert_at = index
-                            .unwrap_or(self.rail_order.len())
-                            .min(self.rail_order.len());
-                        self.rail_order
-                            .insert(insert_at, RailItemDto::Tab(new_tab_id));
-                    }
-                }
-                self.normalize_tab_order();
+                let (_, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+                let new_tab =
+                    ServerTab::single(new_tab_id, group_id, moved_pane.id, moved_session_id);
+                self.insert_tab_at(new_tab, group_id, index);
                 if expanded_persistent {
                     self.sync_persisted_groups();
                 }
@@ -1132,34 +1043,12 @@ impl ServerWorkspace {
                 {
                     return Ok((false, false));
                 }
-                let Some(pane_idx) = self.tabs[source_idx]
-                    .panes
-                    .iter()
-                    .position(|p| p.id == pane)
-                else {
+                let Some(moved_pane) = self.tabs[source_idx].detach_pane(pane) else {
                     return Ok((false, false));
                 };
-                let moved_pane = self.tabs[source_idx].panes.remove(pane_idx);
-                if let Some(new_tree) =
-                    remove_from_tree(self.tabs[source_idx].tree.clone(), moved_pane.id)
-                {
-                    self.tabs[source_idx].tree = new_tree;
-                }
-                if self.tabs[source_idx].focused_pane == moved_pane.id {
-                    let next_idx = pane_idx.min(self.tabs[source_idx].panes.len() - 1);
-                    self.tabs[source_idx].focused_pane = self.tabs[source_idx].panes[next_idx].id;
-                }
-                self.tabs[source_idx].clear_broadcast_if_single_or_maximized();
 
                 let target_group = self.tabs[target_idx].group_id;
-                let mut expanded_persistent = false;
-                if let Some(gid) = target_group
-                    && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
-                    && group.collapsed
-                {
-                    group.collapsed = false;
-                    expanded_persistent = group.persistent;
-                }
+                let (_, expanded_persistent) = self.expand_group_if_collapsed(target_group);
                 let target = &mut self.tabs[target_idx];
                 // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
                 target.maximized_pane = None;
@@ -1171,12 +1060,7 @@ impl ServerWorkspace {
                     moved_pane.session_id,
                     SplitAxisDto::Horizontal,
                 );
-                let mut ordered = Vec::with_capacity(target.panes.len() + 1);
-                collect_preorder(&target.tree, &mut ordered);
-                target.panes = ordered
-                    .into_iter()
-                    .map(|(id, session_id)| ServerPane { id, session_id })
-                    .collect();
+                target.sync_panes_from_tree();
                 target.focused_pane = moved_pane.id;
                 target.clear_broadcast_if_single_or_maximized();
 
@@ -1231,24 +1115,8 @@ impl ServerWorkspace {
                 };
                 let tab_id = self.alloc_tab_id();
                 let pane_id = self.alloc_pane_id();
-                self.rail_order.push(RailItemDto::Tab(tab_id));
-                self.tabs.push(ServerTab {
-                    id: tab_id,
-                    group_id: None,
-                    focused_pane: pane_id,
-                    maximized_pane: None,
-                    broadcast_input: false,
-                    tree: PaneNodeDto::Leaf {
-                        pane_id,
-                        session_id: sid,
-                        is_remote_ssh: false,
-                    },
-                    panes: vec![ServerPane {
-                        id: pane_id,
-                        session_id: sid,
-                    }],
-                });
-                self.normalize_tab_order();
+                let tab = ServerTab::single(tab_id, None, pane_id, sid);
+                self.insert_tab_at(tab, None, None);
                 self.active_tab = Some(tab_id);
                 if let Some(session) = self.sessions.get_mut(&sid) {
                     session.clear_unread_and_attention();
@@ -1308,17 +1176,7 @@ impl ServerWorkspace {
     }
 
     pub fn topology(&self) -> WorkspaceTopologyDto {
-        let groups = self
-            .groups
-            .iter()
-            .map(|group| TabGroupDto {
-                id: group.id,
-                name: group.name.clone(),
-                default_directory: group.default_directory.clone(),
-                collapsed: group.collapsed,
-                persistent: group.persistent,
-            })
-            .collect();
+        let groups = self.groups.iter().map(ServerTabGroup::to_dto).collect();
         let rail_order = self.effective_rail_order();
         let tabs = self
             .tabs
@@ -1332,8 +1190,8 @@ impl ServerWorkspace {
                 let title = focused_session
                     .map(|s| s.title.clone())
                     .unwrap_or_else(|| "Harbor".to_owned());
-                let command_status = focused_session
-                    .and_then(|s| s.terminal.latest_command_status().or(s.command_status));
+                let command_status =
+                    focused_session.and_then(ServerSession::effective_command_status);
                 let progress = focused_session
                     .map(|s| s.progress)
                     .unwrap_or(ProgressState::Hidden);
@@ -1373,10 +1231,7 @@ impl ServerWorkspace {
                 session_id: session.id,
                 title: session.title.clone(),
                 unread: session.unread,
-                command_status: session
-                    .terminal
-                    .latest_command_status()
-                    .or(session.command_status),
+                command_status: session.effective_command_status(),
                 progress: session.progress,
                 program_status: session.program_status,
                 needs_attention: session.needs_attention,

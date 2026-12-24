@@ -8,11 +8,10 @@ use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     ControlCaptureMode, ControlCapturePayload, ControlFocusResult, ControlFocusTarget, ControlKey,
     ControlLsPayload, ControlPaneDto, ControlSendPayload, ControlSpawnResult, ControlTabDto,
-    GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabGroupDto, TabIdDto,
+    GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabIdDto,
 };
 use harbor_terminal::{
     TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSize,
-    UpdateDamage,
 };
 
 use super::launch::validate_explicit_directory;
@@ -77,13 +76,7 @@ impl ServerWorkspace {
         let groups = self
             .groups
             .iter()
-            .map(|g| TabGroupDto {
-                id: g.id,
-                name: g.name.clone(),
-                default_directory: g.default_directory.clone(),
-                collapsed: g.collapsed,
-                persistent: g.persistent,
-            })
+            .map(super::ServerTabGroup::to_dto)
             .collect();
         let rail_order = self.effective_rail_order();
         let tabs = self
@@ -119,10 +112,7 @@ impl ServerWorkspace {
                             is_alt_screen: session.terminal.is_alt_screen(),
                             unread: session.unread,
                             needs_attention: session.needs_attention,
-                            command_status: session
-                                .terminal
-                                .latest_command_status()
-                                .or(session.command_status),
+                            command_status: session.effective_command_status(),
                             progress: session.progress,
                             program_status: session.program_status,
                         })
@@ -245,12 +235,14 @@ impl ServerWorkspace {
         };
 
         let (new_pane, new_session) = self.split_pane_with_profile(
-            tab_id,
-            pane_id,
-            direction,
-            &cmd,
-            resolved_profile_id,
-            size,
+            super::topology::SplitSpec {
+                tab_id,
+                target_pane: pane_id,
+                axis: direction,
+                cmd: &cmd,
+                profile_id: resolved_profile_id,
+                size,
+            },
             wake_tx,
         )?;
         Ok(ControlSpawnResult {
@@ -286,11 +278,8 @@ impl ServerWorkspace {
                             .write_pty(text.as_bytes())
                             .context("write control text to pty")?;
                     } else {
-                        let modes = session.terminal.snapshot().input_modes;
-                        let bytes = modes.paste(text.as_bytes());
                         session
-                            .terminal
-                            .write_pty(&bytes)
+                            .write_paste(&text)
                             .context("write control paste payload to pty")?;
                     }
                 }
@@ -309,13 +298,8 @@ impl ServerWorkspace {
                         TerminalKeyboardEvent::key_down(tk, mods),
                     ))
                     .context("send control key to terminal")?;
-                let update = session.terminal.read_update(now);
-                let has_damage = match &update.damage {
-                    UpdateDamage::FullUpload => true,
-                    UpdateDamage::Ranges(r) => !r.is_empty(),
-                };
-                if outcome.redraw || has_damage || update.frame_demand.redraw_now {
-                    updates.push(session.capture_update_msg(update, now));
+                if let Some(msg) = session.capture_update_if_dirty(outcome.redraw, now) {
+                    updates.push(msg);
                 }
             }
         }

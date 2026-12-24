@@ -248,6 +248,48 @@ impl ServerState {
             )))
     }
 
+    fn sync_session_to_client(&mut self, session_id: SessionIdDto, now: Instant) -> bool {
+        let images = self
+            .workspace
+            .collect_session_image_sync_messages(session_id);
+        if !self.send_all(&images) {
+            return false;
+        }
+        if let Some(msg) = self.workspace.request_full_sync(session_id, now) {
+            return self.send(&msg);
+        }
+        true
+    }
+
+    fn send_pending_resumes(&mut self) {
+        let records = self.workspace.pending_resume_dtos();
+        let open_overlay = !records.is_empty();
+        self.send(&ServerMessage::PendingResumes {
+            records,
+            open_overlay,
+        });
+    }
+
+    fn handle_control_spawn(
+        &mut self,
+        result: anyhow::Result<harbor_ipc::protocol::ControlSpawnResult>,
+        now: Instant,
+        wrap: fn(harbor_ipc::protocol::ControlSpawnResult) -> ControlResponse,
+    ) -> ControlResponse {
+        match result {
+            Ok(spawned) => {
+                if self.has_writable_client() {
+                    self.send_topology_and_title();
+                    self.sync_session_to_client(spawned.session_id, now);
+                }
+                wrap(spawned)
+            }
+            Err(err) => ControlResponse::Error {
+                message: format!("{err:#}"),
+            },
+        }
+    }
+
     fn broadcast_topology_or_close(&mut self, changed: bool, last_closed: bool) {
         if last_closed {
             if let Some(mut client) = self.attached.take() {
@@ -294,8 +336,7 @@ impl ServerState {
                 let _ = self.control_tx.send(ServerControl::TrayQuit);
             }
             ConnectMode::Control => {
-                let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
-                let _ = reply.send(HandshakeOutcome::Quitting);
+                unreachable!("control connections are handled directly by the accept thread");
             }
             ConnectMode::FocusOnly => {
                 if self.send(&ServerMessage::FocusWindow) {
@@ -461,15 +502,7 @@ impl ServerState {
                 self.workspace.acknowledge_update(session_id, update_id);
             }
             ClientMessage::RequestFullSync { session_id } => {
-                let images = self
-                    .workspace
-                    .collect_session_image_sync_messages(session_id);
-                if !self.send_all(&images) {
-                    return;
-                }
-                if let Some(msg) = self.workspace.request_full_sync(session_id, now) {
-                    self.send(&msg);
-                }
+                self.sync_session_to_client(session_id, now);
             }
             ClientMessage::TabAction(action) => {
                 match self.workspace.execute_tab_action(action, &self.control_tx) {
@@ -499,12 +532,7 @@ impl ServerState {
                     Ok((changed, spawned_session)) => {
                         self.broadcast_topology_or_close(changed, false);
                         if let Some(sid) = spawned_session {
-                            let images = self.workspace.collect_session_image_sync_messages(sid);
-                            if self.send_all(&images)
-                                && let Some(msg) = self.workspace.request_full_sync(sid, now)
-                            {
-                                self.send(&msg);
-                            }
+                            self.sync_session_to_client(sid, now);
                         }
                     }
                     Err(err) => {
@@ -704,12 +732,7 @@ impl ServerState {
                         self.send_error_notice(format!("Resume failed: {err:#}"));
                     }
                 }
-                let records = self.workspace.pending_resume_dtos();
-                let open_overlay = !records.is_empty();
-                self.send(&ServerMessage::PendingResumes {
-                    records,
-                    open_overlay,
-                });
+                self.send_pending_resumes();
             }
             ClientMessage::ResumeAllRecords => {
                 let ids: Vec<u64> = self
@@ -736,21 +759,11 @@ impl ServerState {
                         errors.join("; ")
                     ));
                 }
-                let records = self.workspace.pending_resume_dtos();
-                let open_overlay = !records.is_empty();
-                self.send(&ServerMessage::PendingResumes {
-                    records,
-                    open_overlay,
-                });
+                self.send_pending_resumes();
             }
             ClientMessage::DiscardResumeRecord { record_id } => {
                 self.workspace.discard_resume_record(record_id);
-                let records = self.workspace.pending_resume_dtos();
-                let open_overlay = !records.is_empty();
-                self.send(&ServerMessage::PendingResumes {
-                    records,
-                    open_overlay,
-                });
+                self.send_pending_resumes();
             }
             ClientMessage::DiscardAllResumeRecords => {
                 self.workspace.discard_all_resume_records();
@@ -824,62 +837,30 @@ impl ServerState {
                 group_id,
                 profile_id,
                 directory,
-            } => match self.workspace.control_new(
-                group_id,
-                profile_id.as_deref(),
-                directory.as_deref(),
-                &self.control_tx,
-            ) {
-                Ok(result) => {
-                    if self.has_writable_client() {
-                        self.send_topology_and_title();
-                        let images = self
-                            .workspace
-                            .collect_session_image_sync_messages(result.session_id);
-                        if self.send_all(&images)
-                            && let Some(msg) =
-                                self.workspace.request_full_sync(result.session_id, now)
-                        {
-                            self.send(&msg);
-                        }
-                    }
-                    ControlResponse::New(result)
-                }
-                Err(err) => ControlResponse::Error {
-                    message: format!("{err:#}"),
-                },
-            },
+            } => {
+                let result = self.workspace.control_new(
+                    group_id,
+                    profile_id.as_deref(),
+                    directory.as_deref(),
+                    &self.control_tx,
+                );
+                self.handle_control_spawn(result, now, ControlResponse::New)
+            }
             ControlRequest::Split {
                 target_pane,
                 direction,
                 profile_id,
                 directory,
-            } => match self.workspace.control_split(
-                target_pane,
-                direction,
-                profile_id.as_deref(),
-                directory.as_deref(),
-                &self.control_tx,
-            ) {
-                Ok(result) => {
-                    if self.has_writable_client() {
-                        self.send_topology_and_title();
-                        let images = self
-                            .workspace
-                            .collect_session_image_sync_messages(result.session_id);
-                        if self.send_all(&images)
-                            && let Some(msg) =
-                                self.workspace.request_full_sync(result.session_id, now)
-                        {
-                            self.send(&msg);
-                        }
-                    }
-                    ControlResponse::Split(result)
-                }
-                Err(err) => ControlResponse::Error {
-                    message: format!("{err:#}"),
-                },
-            },
+            } => {
+                let result = self.workspace.control_split(
+                    target_pane,
+                    direction,
+                    profile_id.as_deref(),
+                    directory.as_deref(),
+                    &self.control_tx,
+                );
+                self.handle_control_spawn(result, now, ControlResponse::Split)
+            }
             ControlRequest::Send {
                 target_pane,
                 payload,

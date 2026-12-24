@@ -1,6 +1,7 @@
 //! Server session lifecycle, projection capture, image sync, and PTY draining.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -12,8 +13,8 @@ use harbor_ipc::protocol::{
 };
 use harbor_pty::{PtyEndpoints, ShellCommand};
 use harbor_terminal::{
-    ProgramStatusKind, ProgressState, Terminal, TerminalAppearance, TerminalOutputEvent,
-    TerminalSize, TerminalUpdate, UpdateDamage,
+    CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalAppearance,
+    TerminalOutputEvent, TerminalSize, TerminalUpdate, UpdateDamage,
 };
 
 use super::{
@@ -121,6 +122,40 @@ impl ServerSession {
         self.capture_update_msg(update, now)
     }
 
+    pub(super) fn capture_update_if_dirty(
+        &mut self,
+        force_redraw: bool,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let update = self.terminal.read_update(now);
+        let has_damage = match &update.damage {
+            UpdateDamage::FullUpload => true,
+            UpdateDamage::Ranges(r) => !r.is_empty(),
+        };
+        (force_redraw || has_damage || update.frame_demand.redraw_now)
+            .then(|| self.capture_update_msg(update, now))
+    }
+
+    pub(super) fn write_paste(&mut self, text: &str) -> Result<()> {
+        let modes = self.terminal.snapshot().input_modes;
+        let bytes = modes.paste(text.as_bytes());
+        self.terminal.write_pty(&bytes)?;
+        Ok(())
+    }
+
+    pub(super) fn local_cwd_path(&self) -> Option<PathBuf> {
+        self.working_directory
+            .as_ref()
+            .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
+            .map(|local| local.logical_path().to_path_buf())
+    }
+
+    pub(super) fn effective_command_status(&self) -> Option<CommandStatus> {
+        self.terminal
+            .latest_command_status()
+            .or(self.command_status)
+    }
+
     fn capture_snapshot_dto(&mut self, now: Instant) -> SessionSnapshotDto {
         self.terminal.invalidate_update();
         let update = self.terminal.read_update(now);
@@ -217,7 +252,7 @@ impl ServerWorkspace {
         )?;
         let profile_key = ProfileId::new(profile_id);
         if in_new_tab || self.tabs.is_empty() {
-            let _ = self.create_tab_in_group_with_profile(
+            let _ = self.create_tab_in_group_with_profile_ids(
                 effective_group,
                 Some(&command),
                 profile_key,
@@ -363,11 +398,7 @@ impl ServerWorkspace {
         let mut local_cwd_changed = false;
         let mut host_effects = Vec::new();
         let mut tray_notifications = Vec::new();
-        let mut prev_local_cwd = session
-            .working_directory
-            .as_ref()
-            .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
-            .map(|local| local.logical_path().to_path_buf());
+        let mut prev_local_cwd = session.local_cwd_path();
         for event in session.terminal.drain_output_events() {
             match event {
                 TerminalOutputEvent::TitleChanged(title) => {
@@ -542,17 +573,9 @@ impl ServerWorkspace {
             Vec::new()
         };
 
-        let terminal_update = if client_attached {
-            let update = session.terminal.read_update(now);
-            let has_damage = match &update.damage {
-                UpdateDamage::FullUpload => true,
-                UpdateDamage::Ranges(ranges) => !ranges.is_empty(),
-            };
-            (parsed_any || has_damage || update.frame_demand.redraw_now)
-                .then(|| session.capture_update_msg(update, now))
-        } else {
-            None
-        };
+        let terminal_update = client_attached
+            .then(|| session.capture_update_if_dirty(parsed_any, now))
+            .flatten();
 
         if local_cwd_changed && !is_scratchpad {
             self.mark_workspace_state_dirty(now);

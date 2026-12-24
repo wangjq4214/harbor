@@ -10,7 +10,7 @@ use crate::runtime::ServerControl;
 use harbor_config::{Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
-    SessionIdDto, TabIdDto,
+    SessionIdDto, TabGroupDto, TabIdDto,
 };
 use harbor_terminal::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
@@ -52,6 +52,18 @@ struct ServerTabGroup {
     persistent: bool,
 }
 
+impl ServerTabGroup {
+    pub(super) fn to_dto(&self) -> TabGroupDto {
+        TabGroupDto {
+            id: self.id,
+            name: self.name.clone(),
+            default_directory: self.default_directory.clone(),
+            collapsed: self.collapsed,
+            persistent: self.persistent,
+        }
+    }
+}
+
 struct ServerTab {
     id: TabIdDto,
     group_id: Option<GroupIdDto>,
@@ -63,6 +75,53 @@ struct ServerTab {
 }
 
 impl ServerTab {
+    pub(super) fn single(
+        id: TabIdDto,
+        group_id: Option<GroupIdDto>,
+        pane_id: PaneIdDto,
+        session_id: SessionIdDto,
+    ) -> Self {
+        Self {
+            id,
+            group_id,
+            focused_pane: pane_id,
+            maximized_pane: None,
+            broadcast_input: false,
+            tree: PaneNodeDto::Leaf {
+                pane_id,
+                session_id,
+                is_remote_ssh: false,
+            },
+            panes: vec![ServerPane {
+                id: pane_id,
+                session_id,
+            }],
+        }
+    }
+
+    pub(super) fn sync_panes_from_tree(&mut self) {
+        let mut ordered = Vec::with_capacity(self.panes.len());
+        pane_tree::collect_preorder(&self.tree, &mut ordered);
+        self.panes = ordered
+            .into_iter()
+            .map(|(id, session_id)| ServerPane { id, session_id })
+            .collect();
+    }
+
+    pub(super) fn detach_pane(&mut self, pane_id: PaneIdDto) -> Option<ServerPane> {
+        let pane_idx = self.panes.iter().position(|p| p.id == pane_id)?;
+        let moved_pane = self.panes.remove(pane_idx);
+        if let Some(new_tree) = pane_tree::remove_from_tree(self.tree.clone(), moved_pane.id) {
+            self.tree = new_tree;
+        }
+        if self.focused_pane == moved_pane.id {
+            let next_idx = pane_idx.min(self.panes.len() - 1);
+            self.focused_pane = self.panes[next_idx].id;
+        }
+        self.clear_broadcast_if_single_or_maximized();
+        Some(moved_pane)
+    }
+
     fn focused_session_id(&self) -> Option<SessionIdDto> {
         self.panes
             .iter()
@@ -400,9 +459,8 @@ impl ServerWorkspace {
                             .and_then(|s| s.profile_id.as_ref())
                             .map(|id| id.as_str().to_owned());
                         let cwd = session
-                            .and_then(|s| s.working_directory.as_ref())
-                            .and_then(|meta| harbor_pty::local_directory(meta.host(), meta.path()))
-                            .and_then(|local| local.logical_path().to_str().map(str::to_owned));
+                            .and_then(ServerSession::local_cwd_path)
+                            .and_then(|path| path.to_str().map(str::to_owned));
                         PersistedPane {
                             id: pane.id,
                             profile_id,
