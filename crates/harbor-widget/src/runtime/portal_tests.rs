@@ -380,3 +380,39 @@ fn focusing_escaped_content_does_not_scroll_its_declaring_scroll_view() {
         "logical ancestors must not reveal root-relative content"
     );
 }
+
+#[test]
+fn portal_layout_observer_does_not_intercept_hits_outside_child() {
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(300, 200, 1.0));
+    let background = crate::SizedBox::new(Size::new(300.0, 200.0)).unwrap();
+    let portal = Portal::new().child(
+        crate::LayoutObserver::new(|_| {}).child(
+            Align::new(crate::Alignment2D::TOP_LEFT)
+                .loose()
+                .child(target()),
+        ),
+    );
+    rt.set_root(
+        crate::Stack::new()
+            .push_child(background)
+            .push_child(portal),
+    );
+    rt.update(Instant::now());
+    let root = rt.root_id.unwrap();
+
+    let inside_target =
+        EventRouter::hit_test_walk(&rt.arena, root, Point::new(10.0, 10.0)).unwrap();
+    assert_eq!(
+        rt.arena.get(inside_target).unwrap().widget_type(),
+        std::any::TypeId::of::<Target>()
+    );
+
+    let outside_target =
+        EventRouter::hit_test_walk(&rt.arena, root, Point::new(200.0, 120.0)).unwrap();
+    assert_eq!(
+        rt.arena.get(outside_target).unwrap().widget_type(),
+        std::any::TypeId::of::<SizedBox>(),
+        "hits outside portal child must pass through LayoutObserver to underlying content"
+    );
+}

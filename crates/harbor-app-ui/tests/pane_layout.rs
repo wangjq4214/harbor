@@ -295,6 +295,53 @@ fn mounted_drag_is_captured_without_terminal_input() {
 }
 
 #[test]
+fn hidden_rail_allows_horizontal_and_vertical_split_divider_drag() {
+    let (mut f, [a, b, _]) = fixture();
+    assert!(f.ui.tabs().toggle_hidden());
+    f.rt.update(Instant::now());
+    assert_eq!(
+        f.ui.tabs().state().read().presentation,
+        harbor_app::tab_view::RailPresentation::Hidden
+    );
+
+    // Drag the horizontal outer divider.
+    let before_a = allocation(&f.ui, a).rect;
+    let h_press = Point::new(before_a.max.x + 3.0, before_a.min.y + 80.0);
+    pointer(&mut f.rt, h_press, PointerPhase::Down);
+    pointer(&mut f.rt, Point::new(450.0, h_press.y), PointerPhase::Move);
+    pointer(&mut f.rt, Point::new(450.0, h_press.y), PointerPhase::Up);
+    let after_a = allocation(&f.ui, a).rect;
+    assert_ne!(
+        after_a, before_a,
+        "horizontal divider drag should resize pane a"
+    );
+    assert!(
+        (after_a.max.x - 447.0).abs() < 0.01,
+        "expected pane a right edge near 447.0, got {}",
+        after_a.max.x
+    );
+    assert!(f.rt.drain_external_input().is_empty());
+
+    // Drag the vertical inner divider.
+    let before_b = allocation(&f.ui, b).rect;
+    let v_press = Point::new(before_b.min.x + 40.0, before_b.max.y + 3.0);
+    pointer(&mut f.rt, v_press, PointerPhase::Down);
+    pointer(&mut f.rt, Point::new(v_press.x, 360.0), PointerPhase::Move);
+    pointer(&mut f.rt, Point::new(v_press.x, 360.0), PointerPhase::Up);
+    let after_b = allocation(&f.ui, b).rect;
+    assert_ne!(
+        after_b, before_b,
+        "vertical divider drag should resize pane b"
+    );
+    assert!(
+        (after_b.max.y - 357.0).abs() < 0.01,
+        "expected pane b bottom edge near 357.0, got {}",
+        after_b.max.y
+    );
+    assert!(f.rt.drain_external_input().is_empty());
+}
+
+#[test]
 fn maximize_restore_and_collapse_preserve_sessions_and_ratios() {
     let (mut f, [a, _, c]) = fixture();
     f.maximized = true;
