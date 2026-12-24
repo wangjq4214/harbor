@@ -6,9 +6,9 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
-    GroupActionDto, GroupIdDto, PaneActionDto, PaneNodeDto, RailItemDto, ScratchpadActionDto,
-    ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto, TabGroupDto, TabIdDto,
-    TabSummaryDto, WorkspaceTopologyDto,
+    GroupActionDto, GroupIdDto, PaneActionDto, PaneIdDto, PaneNodeDto, RailItemDto,
+    ScratchpadActionDto, ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto,
+    TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::{LocalDirectory, ShellCommand};
 use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
@@ -48,6 +48,22 @@ impl ServerWorkspace {
         profile_id: Option<ProfileId>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, SessionIdDto)> {
+        let (tab_id, _pane_id, session_id) = self.create_tab_in_group_with_profile_ids(
+            group_id,
+            override_command,
+            profile_id,
+            wake_tx,
+        )?;
+        Ok((tab_id, session_id))
+    }
+
+    pub(super) fn create_tab_in_group_with_profile_ids(
+        &mut self,
+        group_id: Option<GroupIdDto>,
+        override_command: Option<&ShellCommand>,
+        profile_id: Option<ProfileId>,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
         if let Some(gid) = group_id
             && !self.groups.iter().any(|g| g.id == gid)
         {
@@ -61,9 +77,10 @@ impl ServerWorkspace {
             Some(cmd) => (cmd.clone(), None),
             None => self.shell_command_for_group(group_id)?,
         };
-        let session_id = self.spawn_session_with_profile(size, &cmd, profile_id, wake_tx)?;
-        let tab_id = self.alloc_tab_id();
         let pane_id = self.alloc_pane_id();
+        let session_id =
+            self.spawn_session_with_profile(size, &cmd, profile_id, Some(pane_id), wake_tx)?;
+        let tab_id = self.alloc_tab_id();
 
         let mut expanded_persistent = false;
         if let Some(gid) = group_id {
@@ -99,7 +116,7 @@ impl ServerWorkspace {
         }
         self.active_tab = Some(tab_id);
         self.mark_workspace_state_dirty(Instant::now());
-        Ok((tab_id, session_id))
+        Ok((tab_id, pane_id, session_id))
     }
 
     pub(super) fn normalize_tab_order(&mut self) {
@@ -192,17 +209,60 @@ impl ServerWorkspace {
         size: TerminalSize,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<()> {
-        let new_session = self.spawn_session_with_profile(size, cmd, profile_id, wake_tx)?;
-        let new_pane = self.alloc_pane_id();
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
-            self.retire_session(new_session);
-            return Err(anyhow!("active tab missing"));
-        };
-        if !tab.split_focused(new_pane, new_session, axis) {
-            self.retire_session(new_session);
-            return Err(anyhow!("failed to split focused pane"));
-        }
+        let target_pane = self
+            .tabs
+            .iter()
+            .find(|t| t.id == active_id)
+            .map(|t| t.focused_pane)
+            .ok_or_else(|| anyhow!("active tab missing"))?;
+        let _ = self.split_pane_with_profile(
+            active_id,
+            target_pane,
+            axis,
+            cmd,
+            profile_id,
+            size,
+            wake_tx,
+        )?;
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn split_pane_with_profile(
+        &mut self,
+        tab_id: TabIdDto,
+        target_pane: PaneIdDto,
+        axis: SplitAxisDto,
+        cmd: &ShellCommand,
+        profile_id: Option<ProfileId>,
+        size: TerminalSize,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<(PaneIdDto, SessionIdDto)> {
+        if !self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && t.panes.iter().any(|p| p.id == target_pane))
+        {
+            return Err(anyhow!("pane {} does not exist", target_pane.0));
+        }
+        let new_pane = self.alloc_pane_id();
+        let new_session =
+            self.spawn_session_with_profile(size, cmd, profile_id, Some(new_pane), wake_tx)?;
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            self.retire_session(new_session);
+            return Err(anyhow!("tab {} missing", tab_id.0));
+        };
+        if !split_tree(&mut tab.tree, target_pane, new_pane, new_session, axis) {
+            self.retire_session(new_session);
+            return Err(anyhow!("failed to split pane {}", target_pane.0));
+        }
+        tab.panes.push(ServerPane {
+            id: new_pane,
+            session_id: new_session,
+        });
+        tab.focused_pane = new_pane;
+        tab.maximized_pane = None;
+        Ok((new_pane, new_session))
     }
 
     /// Ensures at least one tab exists; used when attaching to a 0-session server.
@@ -1177,7 +1237,8 @@ impl ServerWorkspace {
                 });
                 let (cmd, _pinned) = self.resolve_scratchpad_command();
 
-                let session_id = self.spawn_session_with_profile(size, &cmd, None, wake_tx)?;
+                let session_id =
+                    self.spawn_session_with_profile(size, &cmd, None, None, wake_tx)?;
                 self.scratchpad_session = Some(session_id);
                 Ok((true, Some(session_id)))
             }

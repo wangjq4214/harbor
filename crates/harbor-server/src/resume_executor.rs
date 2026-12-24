@@ -63,6 +63,7 @@ pub fn build_resume_shell_command(
         environment: Default::default(),
         directory: Some(cwd),
         inject_osc7577_token: false, // caller sets policy-gated token flag
+        pane_id: None,
     })
 }
 

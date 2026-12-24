@@ -25,6 +25,7 @@ pub enum ConnectMode {
     FocusOnly,
     ProbeStatus,
     RequestQuit,
+    Control,
 }
 
 /// Initial client handshake frame.
@@ -837,6 +838,165 @@ pub enum ServerMessage {
     },
 }
 
+/// Named key accepted by `harbor ctl send --key <name>`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlKey {
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Ctrl(char),
+}
+
+/// Payload delivered by `harbor ctl send` strictly to one pane.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlSendPayload {
+    Text {
+        text: String,
+        enter: bool,
+        no_paste: bool,
+    },
+    Key(ControlKey),
+}
+
+/// Read-only capture mode accepted by `harbor ctl capture`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlCaptureMode {
+    Visible,
+    Lines(usize),
+    LastCommand,
+}
+
+/// Target selector accepted by `harbor ctl focus`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlFocusTarget {
+    Pane(PaneIdDto),
+    Tab(TabIdDto),
+}
+
+/// One-shot control-plane request sent over `ConnectMode::Control`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlRequest {
+    Ls,
+    New {
+        group_id: Option<GroupIdDto>,
+        profile_id: Option<String>,
+        directory: Option<String>,
+    },
+    Split {
+        target_pane: Option<PaneIdDto>,
+        direction: SplitAxisDto,
+        profile_id: Option<String>,
+        directory: Option<String>,
+    },
+    Send {
+        target_pane: Option<PaneIdDto>,
+        payload: ControlSendPayload,
+    },
+    Capture {
+        target_pane: Option<PaneIdDto>,
+        mode: ControlCaptureMode,
+    },
+    Focus {
+        target: ControlFocusTarget,
+    },
+}
+
+/// Metadata snapshot of one regular workspace pane returned by `ctl ls`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlPaneDto {
+    pub pane_id: PaneIdDto,
+    pub session_id: SessionIdDto,
+    pub tab_id: TabIdDto,
+    pub focused: bool,
+    pub active: bool,
+    pub title: String,
+    pub profile_id: Option<String>,
+    pub cwd: Option<String>,
+    pub rows: usize,
+    pub cols: usize,
+    pub is_alt_screen: bool,
+    pub unread: bool,
+    pub needs_attention: bool,
+    pub command_status: Option<CommandStatus>,
+    pub progress: ProgressState,
+    pub program_status: Option<ProgramStatusKind>,
+}
+
+/// Metadata snapshot of one regular workspace tab returned by `ctl ls`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlTabDto {
+    pub id: TabIdDto,
+    pub group_id: Option<GroupIdDto>,
+    pub title: String,
+    pub active: bool,
+    pub focused_pane: PaneIdDto,
+    pub maximized_pane: Option<PaneIdDto>,
+    pub broadcast_input: bool,
+    pub unread: bool,
+    pub needs_attention: bool,
+    pub panes: Vec<ControlPaneDto>,
+}
+
+/// Full regular-workspace topology and status returned by `ctl ls`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlLsPayload {
+    pub groups: Vec<TabGroupDto>,
+    pub rail_order: Vec<RailItemDto>,
+    pub active_tab: Option<TabIdDto>,
+    pub tabs: Vec<ControlTabDto>,
+}
+
+/// Identifiers of a newly created tab or split pane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlSpawnResult {
+    pub tab_id: TabIdDto,
+    pub pane_id: PaneIdDto,
+    pub session_id: SessionIdDto,
+}
+
+/// Plain-text capture payload returned by `ctl capture`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlCapturePayload {
+    pub pane_id: PaneIdDto,
+    pub session_id: SessionIdDto,
+    pub mode: ControlCaptureMode,
+    pub text: String,
+}
+
+/// Resulting active tab/pane identifiers returned by `ctl focus`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlFocusResult {
+    pub tab_id: TabIdDto,
+    pub pane_id: PaneIdDto,
+    pub session_id: SessionIdDto,
+}
+
+/// One-shot control-plane response returned over `ConnectMode::Control`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlResponse {
+    Ls(ControlLsPayload),
+    New(ControlSpawnResult),
+    Split(ControlSpawnResult),
+    Sent {
+        pane_id: PaneIdDto,
+        session_id: SessionIdDto,
+    },
+    Capture(ControlCapturePayload),
+    Focused(ControlFocusResult),
+    Error {
+        message: String,
+    },
+}
+
 #[cfg(test)]
 mod resume_tests {
     use super::*;
@@ -844,7 +1004,7 @@ mod resume_tests {
 
     #[test]
     fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-        assert_eq!(crate::PROTOCOL_VERSION, 18);
+        assert_eq!(crate::PROTOCOL_VERSION, 19);
         let targeted = [
             ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
             ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
@@ -917,7 +1077,7 @@ mod resume_tests {
 
     #[test]
     fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-        assert_eq!(crate::PROTOCOL_VERSION, 18);
+        assert_eq!(crate::PROTOCOL_VERSION, 19);
         for action in [
             ScratchpadActionDto::EnsureOpen,
             ScratchpadActionDto::Close,
@@ -952,5 +1112,153 @@ mod resume_tests {
         let decoded: ServerMessage =
             read_message(&mut buf.as_slice()).expect("decode scratchpad topology");
         assert_eq!(decoded, topology_msg);
+    }
+
+    #[test]
+    fn ipc_v19_control_messages_round_trip() {
+        assert_eq!(crate::PROTOCOL_VERSION, 19);
+        let hello = ClientHello {
+            protocol_version: crate::PROTOCOL_VERSION,
+            client_pid: 1234,
+            mode: ConnectMode::Control,
+        };
+        let mut buf = Vec::new();
+        write_message(&mut buf, &hello).expect("encode control hello");
+        let decoded_hello: ClientHello =
+            read_message(&mut buf.as_slice()).expect("decode control hello");
+        assert_eq!(decoded_hello, hello);
+
+        let requests = [
+            ControlRequest::Ls,
+            ControlRequest::New {
+                group_id: Some(GroupIdDto(7)),
+                profile_id: Some("pwsh".to_owned()),
+                directory: Some(r"C:\work\harbor".to_owned()),
+            },
+            ControlRequest::Split {
+                target_pane: Some(PaneIdDto(2)),
+                direction: SplitAxisDto::Vertical,
+                profile_id: None,
+                directory: Some(r"C:\tmp".to_owned()),
+            },
+            ControlRequest::Send {
+                target_pane: Some(PaneIdDto(3)),
+                payload: ControlSendPayload::Text {
+                    text: "echo hi\nline2".to_owned(),
+                    enter: true,
+                    no_paste: false,
+                },
+            },
+            ControlRequest::Send {
+                target_pane: None,
+                payload: ControlSendPayload::Key(ControlKey::Ctrl('c')),
+            },
+            ControlRequest::Capture {
+                target_pane: Some(PaneIdDto(4)),
+                mode: ControlCaptureMode::Visible,
+            },
+            ControlRequest::Capture {
+                target_pane: None,
+                mode: ControlCaptureMode::Lines(50),
+            },
+            ControlRequest::Capture {
+                target_pane: Some(PaneIdDto(5)),
+                mode: ControlCaptureMode::LastCommand,
+            },
+            ControlRequest::Focus {
+                target: ControlFocusTarget::Pane(PaneIdDto(6)),
+            },
+            ControlRequest::Focus {
+                target: ControlFocusTarget::Tab(TabIdDto(9)),
+            },
+        ];
+        for req in requests {
+            let mut buf = Vec::new();
+            write_message(&mut buf, &req).expect("encode control request");
+            let decoded: ControlRequest =
+                read_message(&mut buf.as_slice()).expect("decode control request");
+            assert_eq!(decoded, req);
+        }
+
+        let responses = [
+            ControlResponse::Ls(ControlLsPayload {
+                groups: vec![TabGroupDto {
+                    id: GroupIdDto(1),
+                    name: "Work".to_owned(),
+                    default_directory: Some(r"C:\work".to_owned()),
+                    collapsed: false,
+                    persistent: true,
+                }],
+                rail_order: vec![
+                    RailItemDto::Group(GroupIdDto(1)),
+                    RailItemDto::Tab(TabIdDto(2)),
+                ],
+                active_tab: Some(TabIdDto(2)),
+                tabs: vec![ControlTabDto {
+                    id: TabIdDto(2),
+                    group_id: Some(GroupIdDto(1)),
+                    title: "pwsh".to_owned(),
+                    active: true,
+                    focused_pane: PaneIdDto(10),
+                    maximized_pane: Some(PaneIdDto(10)),
+                    broadcast_input: false,
+                    unread: false,
+                    needs_attention: true,
+                    panes: vec![ControlPaneDto {
+                        pane_id: PaneIdDto(10),
+                        session_id: SessionIdDto(20),
+                        tab_id: TabIdDto(2),
+                        focused: true,
+                        active: true,
+                        title: "pwsh".to_owned(),
+                        profile_id: Some("default".to_owned()),
+                        cwd: Some(r"C:\work\harbor".to_owned()),
+                        rows: 30,
+                        cols: 120,
+                        is_alt_screen: false,
+                        unread: false,
+                        needs_attention: true,
+                        command_status: Some(CommandStatus::Finished(Some(0))),
+                        progress: ProgressState::Normal(Some(75)),
+                        program_status: Some(ProgramStatusKind::WaitingInput),
+                    }],
+                }],
+            }),
+            ControlResponse::New(ControlSpawnResult {
+                tab_id: TabIdDto(3),
+                pane_id: PaneIdDto(11),
+                session_id: SessionIdDto(21),
+            }),
+            ControlResponse::Split(ControlSpawnResult {
+                tab_id: TabIdDto(3),
+                pane_id: PaneIdDto(12),
+                session_id: SessionIdDto(22),
+            }),
+            ControlResponse::Sent {
+                pane_id: PaneIdDto(12),
+                session_id: SessionIdDto(22),
+            },
+            ControlResponse::Capture(ControlCapturePayload {
+                pane_id: PaneIdDto(12),
+                session_id: SessionIdDto(22),
+                mode: ControlCaptureMode::Lines(20),
+                text: "hello\nworld".to_owned(),
+            }),
+            ControlResponse::Focused(ControlFocusResult {
+                tab_id: TabIdDto(3),
+                pane_id: PaneIdDto(12),
+                session_id: SessionIdDto(22),
+            }),
+            ControlResponse::Error {
+                message: "pane 99 does not exist".to_owned(),
+            },
+        ];
+        for resp in responses {
+            let mut buf = Vec::new();
+            write_message(&mut buf, &resp).expect("encode control response");
+            let decoded: ControlResponse =
+                read_message(&mut buf.as_slice()).expect("decode control response");
+            assert_eq!(decoded, resp);
+        }
     }
 }

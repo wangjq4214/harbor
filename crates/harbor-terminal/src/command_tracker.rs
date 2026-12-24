@@ -438,6 +438,26 @@ impl CommandTracker {
             self.records.iter().rev().find(|r| r.has_executed())?
         };
 
+        self.project_record_output_range(target, projection, live_cursor, live_pending_wrap)
+    }
+
+    pub(crate) fn resolve_latest_output_range(
+        &self,
+        projection: &ContentProjection,
+        live_cursor: GenPos,
+        live_pending_wrap: bool,
+    ) -> Option<(GenPos, GenPos)> {
+        let target = self.records.iter().rev().find(|r| r.has_executed())?;
+        self.project_record_output_range(target, projection, live_cursor, live_pending_wrap)
+    }
+
+    fn project_record_output_range(
+        &self,
+        target: &CommandRecord,
+        projection: &ContentProjection,
+        live_cursor: GenPos,
+        live_pending_wrap: bool,
+    ) -> Option<(GenPos, GenPos)> {
         if target.output_evicted {
             return None;
         }

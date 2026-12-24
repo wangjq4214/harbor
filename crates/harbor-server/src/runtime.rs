@@ -11,8 +11,8 @@ use harbor_ipc::PROTOCOL_VERSION;
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::endpoint::{PipeEndpoint, resolve_pipe_name_with_overrides};
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, HostEffectDto, ServerMessage,
-    ServerStatusDto, SessionIdDto,
+    ClientMessage, ConfigUpdateDto, ConnectMode, ControlRequest, ControlResponse, HandshakeOutcome,
+    HostEffectDto, ServerMessage, ServerStatusDto, SessionIdDto,
 };
 use harbor_ipc::transport::{
     PipeListener, PipeStream, PipeWriter, server_read_hello, server_send_hello,
@@ -50,6 +50,10 @@ pub enum ServerControl {
         stream: PipeStream,
         mode: ConnectMode,
         reply: mpsc::Sender<HandshakeOutcome>,
+    },
+    ControlRequest {
+        request: ControlRequest,
+        reply: mpsc::Sender<ControlResponse>,
     },
     ClientMessage {
         client_id: u64,
@@ -288,6 +292,10 @@ impl ServerState {
                 let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
                 let _ = reply.send(HandshakeOutcome::Quitting);
                 let _ = self.control_tx.send(ServerControl::TrayQuit);
+            }
+            ConnectMode::Control => {
+                let _ = server_send_hello(&mut stream, HandshakeOutcome::Quitting);
+                let _ = reply.send(HandshakeOutcome::Quitting);
             }
             ConnectMode::FocusOnly => {
                 if self.send(&ServerMessage::FocusWindow) {
@@ -809,6 +817,111 @@ impl ServerState {
         }
     }
 
+    fn handle_control_request(&mut self, request: ControlRequest, now: Instant) -> ControlResponse {
+        match request {
+            ControlRequest::Ls => ControlResponse::Ls(self.workspace.control_ls()),
+            ControlRequest::New {
+                group_id,
+                profile_id,
+                directory,
+            } => match self.workspace.control_new(
+                group_id,
+                profile_id.as_deref(),
+                directory.as_deref(),
+                &self.control_tx,
+            ) {
+                Ok(result) => {
+                    if self.has_writable_client() {
+                        self.send_topology_and_title();
+                        let images = self
+                            .workspace
+                            .collect_session_image_sync_messages(result.session_id);
+                        if self.send_all(&images)
+                            && let Some(msg) =
+                                self.workspace.request_full_sync(result.session_id, now)
+                        {
+                            self.send(&msg);
+                        }
+                    }
+                    ControlResponse::New(result)
+                }
+                Err(err) => ControlResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            ControlRequest::Split {
+                target_pane,
+                direction,
+                profile_id,
+                directory,
+            } => match self.workspace.control_split(
+                target_pane,
+                direction,
+                profile_id.as_deref(),
+                directory.as_deref(),
+                &self.control_tx,
+            ) {
+                Ok(result) => {
+                    if self.has_writable_client() {
+                        self.send_topology_and_title();
+                        let images = self
+                            .workspace
+                            .collect_session_image_sync_messages(result.session_id);
+                        if self.send_all(&images)
+                            && let Some(msg) =
+                                self.workspace.request_full_sync(result.session_id, now)
+                        {
+                            self.send(&msg);
+                        }
+                    }
+                    ControlResponse::Split(result)
+                }
+                Err(err) => ControlResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            ControlRequest::Send {
+                target_pane,
+                payload,
+            } => match self.workspace.control_send(target_pane, payload, now) {
+                Ok((pane_id, session_id, updates)) => {
+                    if self.has_writable_client() && !updates.is_empty() {
+                        self.send_all(&updates);
+                    }
+                    ControlResponse::Sent {
+                        pane_id,
+                        session_id,
+                    }
+                }
+                Err(err) => ControlResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            ControlRequest::Capture { target_pane, mode } => {
+                match self.workspace.control_capture(target_pane, mode) {
+                    Ok(payload) => ControlResponse::Capture(payload),
+                    Err(err) => ControlResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            ControlRequest::Focus { target } => match self.workspace.control_focus(target) {
+                Ok((result, changed)) => {
+                    if self.has_writable_client() {
+                        if changed {
+                            self.send_topology_and_title();
+                        }
+                        self.send(&ServerMessage::FocusWindow);
+                    }
+                    ControlResponse::Focused(result)
+                }
+                Err(err) => ControlResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+        }
+    }
+
     fn handle_tray_open_or_focus(&mut self) {
         if self.send(&ServerMessage::FocusWindow) {
             return;
@@ -934,6 +1047,40 @@ fn run_server_loop(
                     );
                     continue;
                 }
+                if hello.mode == ConnectMode::Control {
+                    if server_send_hello(&mut stream, HandshakeOutcome::Accepted).is_err() {
+                        continue;
+                    }
+                    let ctrl_tx = accept_tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("harbor-server-ctl".into())
+                        .spawn(move || {
+                            let request: ControlRequest = match read_message(&mut stream) {
+                                Ok(req) => req,
+                                Err(err) => {
+                                    tracing::debug!(%err, "control client closed before request");
+                                    return;
+                                }
+                            };
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            if ctrl_tx
+                                .send(ServerControl::ControlRequest {
+                                    request,
+                                    reply: reply_tx,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let response = reply_rx
+                                .recv_timeout(Duration::from_secs(15))
+                                .unwrap_or_else(|_| ControlResponse::Error {
+                                    message: "server control request timed out".to_owned(),
+                                });
+                            let _ = write_message(&mut stream, &response);
+                        });
+                    continue;
+                }
                 let (reply_tx, reply_rx) = mpsc::channel();
                 if accept_tx
                     .send(ServerControl::IncomingClient {
@@ -1021,6 +1168,10 @@ fn run_server_loop(
                 mode,
                 reply,
             } => state.handle_incoming_client(stream, mode, reply),
+            ServerControl::ControlRequest { request, reply } => {
+                let response = state.handle_control_request(request, now);
+                let _ = reply.send(response);
+            }
             ServerControl::ClientMessage { client_id, message } => {
                 state.handle_client_message(client_id, *message, now);
             }
@@ -1157,5 +1308,77 @@ mod tests {
             received,
             ServerMessage::HostEffect(HostEffectDto::SetWindowTitle("final-title".into()))
         );
+    }
+
+    #[test]
+    fn control_channel_serves_requests_without_displacing_attached_client() {
+        use harbor_ipc::transport::client_handshake;
+
+        let pipe = format!(r"\\.\pipe\harbor-server-ctl-test-{}", std::process::id());
+        let handle = spawn_server_in_process(ServerOptions {
+            instance_override: None,
+            pipe_override: Some(pipe.clone()),
+            config_path_override: Some(PathBuf::from(r"C:\nonexistent-harbor-ctl-test.toml")),
+            enable_tray: false,
+        })
+        .expect("spawn server");
+
+        let mut gui = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("gui connect");
+        let gui_hello = client_handshake(&mut gui, ConnectMode::Attach).expect("gui hello");
+        assert_eq!(gui_hello.outcome, HandshakeOutcome::Accepted);
+        let (mut gui_reader, mut gui_writer) = gui.try_split().expect("split gui");
+        let initial: ServerMessage = read_message(&mut gui_reader).expect("initial snapshot");
+        assert!(matches!(initial, ServerMessage::WorkspaceSnapshot { .. }));
+        // Drain GUI pipe continuously so PTY output never backpressures the server event loop.
+        let (focus_tx, focus_rx) = mpsc::channel();
+        let gui_drain = thread::spawn(move || {
+            while let Ok(msg) = read_message::<_, ServerMessage>(&mut gui_reader) {
+                if matches!(msg, ServerMessage::FocusWindow) {
+                    let _ = focus_tx.send(());
+                }
+            }
+        });
+
+        // Run a one-shot ctl ls while GUI stays attached.
+        let mut ctl = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("ctl connect");
+        let ctl_hello = client_handshake(&mut ctl, ConnectMode::Control).expect("ctl hello");
+        assert_eq!(ctl_hello.outcome, HandshakeOutcome::Accepted);
+        write_message(&mut ctl, &ControlRequest::Ls).expect("write ctl ls");
+        let resp: ControlResponse = read_message(&mut ctl).expect("read ctl ls");
+        let ControlResponse::Ls(payload) = resp else {
+            panic!("expected ControlResponse::Ls, got {resp:?}");
+        };
+        assert_eq!(payload.tabs.len(), 1);
+        let target_pane = payload.tabs[0].focused_pane;
+        let target_tab = payload.tabs[0].id;
+        drop(ctl);
+
+        // Run ctl focus while GUI remains attached and verify FocusWindow arrives.
+        let mut ctl = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("ctl connect 2");
+        let ctl_hello = client_handshake(&mut ctl, ConnectMode::Control).expect("ctl hello 2");
+        assert_eq!(ctl_hello.outcome, HandshakeOutcome::Accepted);
+        write_message(
+            &mut ctl,
+            &ControlRequest::Focus {
+                target: harbor_ipc::protocol::ControlFocusTarget::Pane(target_pane),
+            },
+        )
+        .expect("write ctl focus");
+        let focus_resp: ControlResponse = read_message(&mut ctl).expect("read ctl focus");
+        assert!(matches!(
+            focus_resp,
+            ControlResponse::Focused(r) if r.tab_id == target_tab && r.pane_id == target_pane
+        ));
+        drop(ctl);
+
+        assert!(
+            focus_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "attached GUI should stay connected and receive FocusWindow"
+        );
+
+        let _ = write_message(&mut gui_writer, &ClientMessage::Detach);
+        drop(gui_writer);
+        handle.join().expect("server clean shutdown");
+        let _ = gui_drain.join();
     }
 }

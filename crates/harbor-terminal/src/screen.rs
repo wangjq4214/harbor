@@ -538,6 +538,66 @@ impl Screen {
         }
     }
 
+    /// Reads plain UTF-8 text from the currently visible viewport without mutating selection or scrollback.
+    pub fn capture_visible_text(&self) -> String {
+        let rows = self.rows();
+        let cols = self.cols();
+        if rows == 0 || cols == 0 {
+            return String::new();
+        }
+        let scroll_count = self.scroll_count();
+        let retained = scroll_count + rows;
+        let first_gen = self.history_start();
+        let last_gen = first_gen + retained as u64 - 1;
+        let start_gen = first_gen + scroll_count.saturating_sub(self.view_offset()) as u64;
+        let end_gen = start_gen.saturating_add(rows as u64 - 1).min(last_gen);
+        self.selected_text(SelectionBounds {
+            start_row: start_gen,
+            start_col: 0,
+            end_row: end_gen,
+            end_col: cols - 1,
+        })
+    }
+
+    /// Reads the trailing `lines` physical rows (including retained primary scrollback)
+    /// without mutating selection or `view_offset`. Alternate screen is bounded to viewport rows.
+    pub fn capture_tail_lines(&self, lines: usize) -> String {
+        let rows = self.rows();
+        let cols = self.cols();
+        if lines == 0 || rows == 0 || cols == 0 {
+            return String::new();
+        }
+        let retained = self.scroll_count() + rows;
+        let take = lines.min(retained);
+        let first_gen = self.history_start();
+        let last_gen = first_gen + retained as u64 - 1;
+        let start_gen = last_gen + 1 - take as u64;
+        self.selected_text(SelectionBounds {
+            start_row: start_gen,
+            start_col: 0,
+            end_row: last_gen,
+            end_col: cols - 1,
+        })
+    }
+
+    /// Reads the latest retained `OSC 133` command output without altering visual selection,
+    /// prompt navigation focus, or viewport scroll offset.
+    pub fn capture_latest_command_output(&self) -> Option<String> {
+        let (start, end) = self.resolve_latest_command_output_range()?;
+        let (start_pos, end_pos) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let text = self.selected_text(SelectionBounds {
+            start_row: start_pos.generation,
+            start_col: start_pos.col,
+            end_row: end_pos.generation,
+            end_col: end_pos.col,
+        });
+        (!text.is_empty()).then_some(text)
+    }
+
     // ── dirty tracking ─────────────────────────────────────────────────
 
     pub fn dirty_rows(&self) -> Vec<usize> {

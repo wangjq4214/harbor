@@ -8,8 +8,8 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::{Osc52WritePolicy, ProfileId};
 use harbor_ipc::protocol::{
-    GroupIdDto, HostEffectDto, RgbaImagePayload, ServerMessage, SessionIdDto, SessionSnapshotDto,
-    SplitAxisDto, TerminalProjectionDto,
+    GroupIdDto, HostEffectDto, PaneIdDto, RgbaImagePayload, ServerMessage, SessionIdDto,
+    SessionSnapshotDto, SplitAxisDto, TerminalProjectionDto,
 };
 use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
 use harbor_terminal::{
@@ -142,12 +142,14 @@ impl ServerWorkspace {
         size: TerminalSize,
         command: &ShellCommand,
         profile_id: Option<ProfileId>,
+        pane_id: Option<PaneIdDto>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<SessionIdDto> {
         let session_id = self.alloc_session_id();
         let size = size.normalized();
         let mut command = command.clone();
         command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
+        command.pane_id = pane_id.map(|id| id.0);
         let endpoints = PtyEndpoints::spawn_shell(
             harbor_pty::TerminalSize {
                 rows: size.rows,
@@ -237,7 +239,7 @@ impl ServerWorkspace {
         )
     }
 
-    fn resolve_profile_launch_in_group(
+    pub(super) fn resolve_profile_launch_in_group(
         &self,
         profile_id: &str,
         source_session: Option<SessionIdDto>,
@@ -268,6 +270,7 @@ impl ServerWorkspace {
             environment: profile.launch.environment.clone(),
             directory: None,
             inject_osc7577_token: false,
+            pane_id: None,
         };
         let mut pinned = None;
         let directory =

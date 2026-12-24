@@ -470,7 +470,11 @@ fn create_shell_process(
     } else {
         None
     };
-    let environment_block = build_environment_block(&command.environment, osc7577_token.as_ref())?;
+    let environment_block = build_environment_block(
+        &command.environment,
+        osc7577_token.as_ref(),
+        command.pane_id,
+    )?;
     let initial_directory = command
         .directory
         .clone()
@@ -697,14 +701,16 @@ fn compare_environment_names(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
 fn build_environment_block(
     overrides: &std::collections::BTreeMap<String, String>,
     osc7577_token: Option<&crate::Osc7577Token>,
+    pane_id: Option<u64>,
 ) -> anyhow::Result<Vec<u16>> {
-    build_environment_block_from(std::env::vars_os(), overrides, osc7577_token)
+    build_environment_block_from(std::env::vars_os(), overrides, osc7577_token, pane_id)
 }
 
 fn build_environment_block_from(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
     overrides: &std::collections::BTreeMap<String, String>,
     osc7577_token: Option<&crate::Osc7577Token>,
+    pane_id: Option<u64>,
 ) -> anyhow::Result<Vec<u16>> {
     use std::cmp::Ordering::Equal;
     let mut configured: Vec<&OsStr> = Vec::new();
@@ -734,7 +740,10 @@ fn build_environment_block_from(
     let mut entries: Vec<(OsString, OsString)> = Vec::new();
     for (name, value) in inherited
         .into_iter()
-        .filter(|(name, _)| compare_environment_names(name, OsStr::new("OSC7577_TOKEN")) != Equal)
+        .filter(|(name, _)| {
+            compare_environment_names(name, OsStr::new("OSC7577_TOKEN")) != Equal
+                && compare_environment_names(name, OsStr::new("HARBOR_PANE_ID")) != Equal
+        })
         .chain([
             (OsString::from("TERM_PROGRAM"), OsString::from("Harbor")),
             (
@@ -755,6 +764,12 @@ fn build_environment_block_from(
             (
                 OsString::from("OSC7577_TOKEN"),
                 OsString::from(token.as_str()),
+            )
+        }))
+        .chain(pane_id.map(|id| {
+            (
+                OsString::from("HARBOR_PANE_ID"),
+                OsString::from(id.to_string()),
             )
         }))
     {

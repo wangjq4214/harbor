@@ -21,6 +21,7 @@ use harbor_terminal::{
 use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
+mod control;
 mod pane_tree;
 mod path_escape;
 mod project_launch;
@@ -69,6 +70,7 @@ impl ServerTab {
             .map(|p| p.session_id)
     }
 
+    #[cfg(test)]
     fn split_focused(
         &mut self,
         new_pane: PaneIdDto,

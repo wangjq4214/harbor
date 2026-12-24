@@ -11,8 +11,8 @@ use harbor_ipc::IpcError;
 use harbor_ipc::codec::{read_message, write_message};
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, ConnectMode, HandshakeOutcome, ServerMessage,
-    SessionSnapshotDto, WorkspaceTopologyDto,
+    ClientMessage, ConfigUpdateDto, ConnectMode, ControlRequest, ControlResponse, HandshakeOutcome,
+    ServerMessage, SessionSnapshotDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
 
@@ -190,6 +190,36 @@ fn try_connect_once(pipe_name: &str, wait_timeout: Duration) -> Result<Option<Co
         )),
         HandshakeOutcome::Status(_) => Err(anyhow!("unexpected status handshake reply")),
     }
+}
+
+/// Sends a single fail-fast `ConnectMode::Control` request without auto-starting `harbor-server`.
+pub(crate) fn send_control_request(
+    endpoint: &PipeEndpoint,
+    request: &ControlRequest,
+) -> Result<ControlResponse> {
+    let mut stream = match PipeStream::connect(&endpoint.pipe_name, Duration::from_millis(200)) {
+        Ok(stream) => stream,
+        Err(IpcError::ServerUnavailable(pipe)) => {
+            anyhow::bail!("no harbor-server instance is listening on {pipe}");
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let hello =
+        client_handshake(&mut stream, ConnectMode::Control).context("IPC control handshake")?;
+    match hello.outcome {
+        HandshakeOutcome::Accepted => {}
+        HandshakeOutcome::VersionMismatch { server_version } => {
+            anyhow::bail!(
+                "Harbor server protocol mismatch (server={server_version}, client={})",
+                harbor_ipc::PROTOCOL_VERSION
+            );
+        }
+        other => anyhow::bail!("unexpected control handshake reply: {other:?}"),
+    }
+
+    write_message(&mut stream, request).context("send IPC control request")?;
+    read_message::<_, ControlResponse>(&mut stream).context("read IPC control response")
 }
 
 /// Sends `ConnectMode::RequestQuit` only to `endpoint`, returning `Ok(false)` if no server is listening.

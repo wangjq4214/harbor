@@ -1189,3 +1189,59 @@ fn standalone_modifier_and_lock_keys_preserve_selection_while_regular_keys_clear
     assert!(!terminal.has_non_empty_selection());
     assert_eq!(&*written.lock().unwrap(), b"a");
 }
+
+#[test]
+fn read_only_capture_modes_preserve_selection_and_view_offset() {
+    let mut terminal = Terminal::new_headless(4, 20);
+    // Emit two OSC 133 commands with scrollback so visible viewport, tail, and latest differ.
+    terminal.process_output(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07first\r\n\x1b]133;C\x07out-1\r\n\x1b]133;D;0\x07",
+    );
+    terminal.process_output(b"filler-1\r\nfiller-2\r\n");
+    terminal.process_output(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07second\r\n\x1b]133;C\x07out-2\r\n\x1b]133;D;0\x07",
+    );
+    terminal.process_output(b"tail-line");
+
+    // Navigate GUI prompt focus back to the first command and create a manual selection.
+    assert!(terminal.previous_prompt());
+    assert!(terminal.previous_prompt());
+    terminal.scroll_viewport_to_bottom();
+    terminal.scroll_viewport_up(2);
+    let expected_offset = terminal.screen().view_offset();
+    assert!(expected_offset > 0);
+    let last_gen = terminal.screen().history_start()
+        + (terminal.screen().scroll_count() + terminal.screen().rows()) as u64
+        - 1;
+    assert!(terminal.pointer.select_range(
+        &terminal.screen,
+        crate::GenPos::new(last_gen, 0),
+        crate::GenPos::new(last_gen, 3),
+    ));
+    let expected_bounds = terminal.pointer.bounds();
+    assert_eq!(terminal.selection_text(), "tail");
+
+    let visible = terminal.capture_visible_text();
+    let tail_2 = terminal.capture_tail_lines(2);
+    let tail_all = terminal.capture_tail_lines(100);
+    let latest_cmd = terminal.capture_latest_command_output();
+
+    assert_eq!(terminal.screen().view_offset(), expected_offset);
+    assert_eq!(terminal.pointer.bounds(), expected_bounds);
+    assert!(
+        !visible.contains("tail-line"),
+        "scrolled-up viewport: {visible:?}"
+    );
+    assert!(tail_2.contains("tail-line"), "tail 2: {tail_2:?}");
+    assert!(tail_all.contains("out-1"), "clamped tail: {tail_all:?}");
+    assert!(tail_all.contains("tail-line"), "clamped tail: {tail_all:?}");
+    assert_eq!(latest_cmd.as_deref(), Some("out-2"));
+    assert_eq!(terminal.capture_tail_lines(0), "");
+
+    // Alternate screen: --last-command returns None and tail clamps to viewport rows.
+    terminal.process_output(b"\x1b[?1049hALT-SCREEN");
+    assert_eq!(terminal.capture_latest_command_output(), None);
+    let alt_tail = terminal.capture_tail_lines(100);
+    assert!(alt_tail.contains("ALT-SCREEN"));
+    assert!(!alt_tail.contains("out-1"));
+}

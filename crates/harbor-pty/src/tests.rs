@@ -87,6 +87,7 @@ fn shell_command_and_launch_provenance_debug_redact_environment_values() {
         environment: env.clone(),
         directory: None,
         inject_osc7577_token: false,
+        pane_id: None,
     };
     let prov = LaunchProvenance {
         program: "pwsh.exe".into(),

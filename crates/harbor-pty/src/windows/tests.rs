@@ -258,7 +258,7 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .into();
-    let block = build_environment_block_from(inherited, &overrides, None).unwrap();
+    let block = build_environment_block_from(inherited, &overrides, None, None).unwrap();
     assert!(block.ends_with(&[0, 0]));
     let entries: Vec<_> = block
         .split(|&c| c == 0)
@@ -291,7 +291,7 @@ fn environment_block_overlays_ordinal_names_preserves_empty_hidden_and_literal_v
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let error = build_environment_block_from([], &overrides, None).unwrap_err();
+        let error = build_environment_block_from([], &overrides, None, None).unwrap_err();
         assert!(!format!("{error:#} {error:?}").contains("SYNTHETIC_SECRET"));
     }
 }
@@ -305,7 +305,7 @@ fn environment_block_strips_inherited_osc7577_token_and_injects_fresh_token() {
     .map(|(k, v)| (OsString::from(k), OsString::from(v)));
     let overrides = std::collections::BTreeMap::new();
 
-    let omitted = build_environment_block_from(inherited.clone(), &overrides, None).unwrap();
+    let omitted = build_environment_block_from(inherited.clone(), &overrides, None, None).unwrap();
     let omitted_entries: Vec<_> = omitted
         .split(|&c| c == 0)
         .filter(|e| !e.is_empty())
@@ -323,7 +323,7 @@ fn environment_block_strips_inherited_osc7577_token_and_injects_fresh_token() {
     );
 
     let fresh = crate::Osc7577Token::generate().unwrap();
-    let injected = build_environment_block_from(inherited, &overrides, Some(&fresh)).unwrap();
+    let injected = build_environment_block_from(inherited, &overrides, Some(&fresh), None).unwrap();
     let injected_entries: Vec<_> = injected
         .split(|&c| c == 0)
         .filter(|e| !e.is_empty())
@@ -348,7 +348,8 @@ fn term_program_overrides_inherited_terminal_and_allows_user_override() {
         ("TERM_PROGRAM_VERSION", "1.99.0"),
     ]
     .map(|(k, v)| (OsString::from(k), OsString::from(v)));
-    let block = build_environment_block_from(inherited.clone(), &Default::default(), None).unwrap();
+    let block =
+        build_environment_block_from(inherited.clone(), &Default::default(), None, None).unwrap();
     let entries: Vec<_> = block
         .split(|&c| c == 0)
         .filter(|e| !e.is_empty())
@@ -369,7 +370,7 @@ fn term_program_overrides_inherited_terminal_and_allows_user_override() {
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .into();
-    let block = build_environment_block_from(inherited, &custom, None).unwrap();
+    let block = build_environment_block_from(inherited, &custom, None, None).unwrap();
     let entries: Vec<_> = block
         .split(|&c| c == 0)
         .filter(|e| !e.is_empty())
@@ -381,6 +382,50 @@ fn term_program_overrides_inherited_terminal_and_allows_user_override() {
             "TERM=xterm-256color",
             "term_program=Custom",
             "TERM_PROGRAM_VERSION=9.9.9",
+        ]
+    );
+}
+
+#[test]
+fn environment_block_strips_inherited_harbor_pane_id_and_injects_assigned_id() {
+    let inherited = [("harbor_pane_id", "999"), ("OTHER", "kept")]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    let configured = [("HARBOR_PANE_ID", "777")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    let term_program_version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
+
+    let stripped =
+        build_environment_block_from(inherited.clone(), &Default::default(), None, None).unwrap();
+    let stripped_entries: Vec<_> = stripped
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        stripped_entries,
+        [
+            "OTHER=kept",
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            term_program_version.as_str(),
+        ]
+    );
+
+    let assigned = build_environment_block_from(inherited, &configured, None, Some(42)).unwrap();
+    let assigned_entries: Vec<_> = assigned
+        .split(|&c| c == 0)
+        .filter(|e| !e.is_empty())
+        .map(|e| String::from_utf16(e).unwrap())
+        .collect();
+    assert_eq!(
+        assigned_entries,
+        [
+            "HARBOR_PANE_ID=42",
+            "OTHER=kept",
+            "TERM=xterm-256color",
+            "TERM_PROGRAM=Harbor",
+            term_program_version.as_str(),
         ]
     );
 }

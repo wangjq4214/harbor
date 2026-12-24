@@ -11,6 +11,7 @@ mod backdrop;
 mod chrome;
 mod cli;
 mod clipboard_image;
+mod ctl;
 mod diagnostics;
 mod effects;
 mod event;
@@ -43,7 +44,31 @@ fn main() -> Result<()> {
     let _profiler = dhat::Profiler::new_heap();
 
     let endpoint_args = match cli::parse_cli_args(std::env::args_os().skip(1)) {
+        Ok(cli::CliAction::PrintHelp { text }) => {
+            ctl::attach_parent_console_if_needed();
+            if let Err(err) = ctl::write_stdout(text) {
+                eprintln!("harbor: {}", err.message());
+                std::process::exit(err.exit_code());
+            }
+            return Ok(());
+        }
+        Ok(cli::CliAction::Ctl {
+            endpoint,
+            json,
+            command,
+        }) => {
+            ctl::attach_parent_console_if_needed();
+            let resolved = endpoint.resolve();
+            match ctl::run_ctl(&resolved, json, command).and_then(|out| ctl::write_stdout(&out)) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    eprintln!("harbor ctl: {}", err.message());
+                    std::process::exit(err.exit_code());
+                }
+            }
+        }
         Ok(cli::CliAction::ExportDiagnostics { output, endpoint }) => {
+            ctl::attach_parent_console_if_needed();
             let resolved = endpoint.resolve();
             let input =
                 diagnostics::DiagnosticBundleInput::headless_for_endpoint(output, &resolved);
@@ -59,6 +84,7 @@ fn main() -> Result<()> {
             }
         }
         Ok(cli::CliAction::QuitServer { endpoint }) => {
+            ctl::attach_parent_console_if_needed();
             let resolved = endpoint.resolve();
             match ipc_client::quit_server(&resolved, std::time::Duration::from_secs(5)) {
                 Ok(_) => return Ok(()),
@@ -70,6 +96,7 @@ fn main() -> Result<()> {
         }
         Ok(cli::CliAction::RunApp { endpoint }) => endpoint,
         Err(error) => {
+            ctl::attach_parent_console_if_needed();
             eprintln!("harbor: {error}");
             std::process::exit(2);
         }

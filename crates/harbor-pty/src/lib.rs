@@ -218,6 +218,8 @@ pub struct ShellCommand {
     pub environment: std::collections::BTreeMap<String, String>,
     pub directory: Option<std::path::PathBuf>,
     pub inject_osc7577_token: bool,
+    /// Server-assigned regular pane identifier injected as `HARBOR_PANE_ID`.
+    pub pane_id: Option<u64>,
 }
 
 impl ShellCommand {
@@ -239,6 +241,7 @@ impl std::fmt::Debug for ShellCommand {
             .field("environment", &"<redacted>")
             .field("directory", &self.directory)
             .field("inject_osc7577_token", &self.inject_osc7577_token)
+            .field("pane_id", &self.pane_id)
             .finish()
     }
 }

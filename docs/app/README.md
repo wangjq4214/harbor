@@ -9,6 +9,7 @@ Harbor is a Windows-first, GPU-accelerated terminal application featuring a clie
 | Launch Harbor, work with tabs/panes, copy/paste, or search output | [Getting started](getting-started.md) |
 | Change fonts, colors, shell launch settings, profiles, or reload rules | [Configuration reference](configuration.md) |
 | Look up a command ID, palette behavior, or default shortcut | [Commands and shortcuts](commands.md) |
+| Script tabs, groups, panes, input, or capture output from the CLI | [CLI control plane](cli.md) |
 | Split, focus, maximize, or close independent panes | [Pane workspaces](panes.md) |
 | Export diagnostics, inspect logs, or solve startup/input issues | [Troubleshooting](troubleshooting.md) |
 | Choose MSI vs. Portable ZIP, upgrade, or package a Windows build | [Windows releases](releases.md) |

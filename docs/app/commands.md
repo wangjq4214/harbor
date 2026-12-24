@@ -6,7 +6,7 @@ English | [Chinese (zh-CN)](../zh-CN/app/commands.md)
 
 ## Built-in shortcuts
 
-Shortcuts use exact simultaneous modifiers, not multi-stroke sequences. These are application command IDs, **not shell commands or CLI subcommands**.
+Shortcuts use exact simultaneous modifiers, not multi-stroke sequences. These are application command IDs, **not shell commands or CLI subcommands** (for scripting Harbor over IPC, see [CLI control plane](cli.md)).
 
 Pane-cycle defaults use logical `}` / `{` with Ctrl+Shift (the `]` / `[` keys on
 US layouts). For explicit TOML bindings use `key = "}"` / `key = "{"` with
