@@ -58,6 +58,8 @@ pub struct Pty {
     _thread: Option<OwnedHandle>,
     /// Windows Job Object used to ensure pwsh and cmd processes exit atomically together.
     _job: Option<OwnedHandle>,
+    /// Root shell PID used as a seed for verified descendant traversal when MSIX shells break children out of the Job Object.
+    root_pid: u32,
     /// Whether an explicit job termination request has already been issued.
     terminated: bool,
     shutdown_receipt: crate::ShutdownReceipt,
@@ -141,7 +143,7 @@ impl Pty {
         let Some(job) = self._job.as_ref() else {
             return Vec::new();
         };
-        live_job_process_names_in(job.handle())
+        live_job_process_names_in(job.handle(), self.root_pid)
     }
     pub fn spawn_shell(
         size: PtySize,
@@ -218,6 +220,7 @@ impl Pty {
                 _process: Some(OwnedHandle::new(process_info.hProcess)),
                 _thread: Some(OwnedHandle::new(process_info.hThread)),
                 _job: Some(job),
+                root_pid: process_info.dwProcessId,
                 terminated: false,
                 shutdown_receipt: crate::ShutdownReceipt::pending(),
             },
@@ -1080,6 +1083,43 @@ unsafe extern "system" {
         bytes_read: *mut usize,
     ) -> i32;
     fn IsWow64Process(process_handle: *mut core::ffi::c_void, wow64_process: *mut i32) -> i32;
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut core::ffi::c_void;
+    fn Process32FirstW(h_snapshot: *mut core::ffi::c_void, lppe: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(h_snapshot: *mut core::ffi::c_void, lppe: *mut ProcessEntry32W) -> i32;
+}
+
+const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+const INVALID_SNAPSHOT_HANDLE: isize = -1;
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+impl Default for ProcessEntry32W {
+    fn default() -> Self {
+        Self {
+            dw_size: size_of::<Self>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        }
+    }
 }
 
 #[link(name = "advapi32")]
@@ -1273,7 +1313,98 @@ fn inspect_job_process_in(job: HANDLE, pid: u32) -> Option<crate::ProcessSnapsho
     })
 }
 
-fn live_job_process_names_in(job: HANDLE) -> Vec<String> {
+fn snapshot_process_tree() -> Vec<(u32, u32, String)> {
+    // SAFETY: Toolhelp snapshot returns INVALID_HANDLE_VALUE (-1) on failure; valid handle is owned and closed on drop.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw.is_null() || raw as isize == INVALID_SNAPSHOT_HANDLE {
+        return Vec::new();
+    }
+    let _snapshot = OwnedHandle::new(HANDLE(raw));
+    let mut entry = ProcessEntry32W::default();
+    let mut out = Vec::new();
+    // SAFETY: `entry.dw_size` is initialized to `size_of::<ProcessEntry32W>()`.
+    let mut ok = unsafe { Process32FirstW(raw, &mut entry) };
+    while ok != 0 {
+        let len = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+        if entry.th32_process_id != 0 {
+            out.push((entry.th32_process_id, entry.th32_parent_process_id, name));
+        }
+        ok = unsafe { Process32NextW(raw, &mut entry) };
+    }
+    out
+}
+
+/// Expands `seed_pids` (each `(pid, start_time_100ns, exe_name)`) with verified live descendants
+/// from `snapshot`, rejecting PID reuse (`child_start < parent_start`) and cycles.
+/// Returns executable basenames ordered newest-first by `(start_time_100ns, pid)` descending.
+fn collect_verified_descendant_names(
+    seeds: &[(u32, u64, String)],
+    snapshot: &[(u32, u32, String)],
+    mut probe_start_time: impl FnMut(u32) -> Option<u64>,
+) -> Vec<String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    const MAX_PROCESSES: usize = 256;
+    let mut children_by_parent: HashMap<u32, Vec<(u32, &str)>> = HashMap::new();
+    for (pid, ppid, name) in snapshot {
+        if *pid != 0 && *ppid != 0 {
+            children_by_parent
+                .entry(*ppid)
+                .or_default()
+                .push((*pid, name.as_str()));
+        }
+    }
+
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<(u32, u64)> = VecDeque::new();
+    let mut results: Vec<(u64, u32, String)> = Vec::new();
+
+    for (pid, start_time, name) in seeds {
+        if *pid == 0 || !visited.insert(*pid) {
+            continue;
+        }
+        results.push((*start_time, *pid, name.clone()));
+        queue.push_back((*pid, *start_time));
+    }
+
+    while let Some((parent_pid, parent_start)) = queue.pop_front() {
+        if results.len() >= MAX_PROCESSES {
+            break;
+        }
+        let Some(children) = children_by_parent.get(&parent_pid) else {
+            continue;
+        };
+        for &(child_pid, child_name) in children {
+            if results.len() >= MAX_PROCESSES {
+                break;
+            }
+            if !visited.insert(child_pid) {
+                continue;
+            }
+            let Some(child_start) = probe_start_time(child_pid) else {
+                continue;
+            };
+            // Reject reused PIDs whose process started before the claimed parent.
+            if child_start < parent_start {
+                continue;
+            }
+            results.push((child_start, child_pid, child_name.to_owned()));
+            queue.push_back((child_pid, child_start));
+        }
+    }
+
+    results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    results.into_iter().map(|(_, _, name)| name).collect()
+}
+
+fn live_job_process_names_in(job: HANDLE, root_pid: u32) -> Vec<String> {
+    use std::collections::HashSet;
+
     const MAX_PIDS: usize = 256;
     const HEADER_WORDS: usize = 1; // Two u32 fields packed into one 64-bit word (or 2 on 32-bit).
     let header_bytes = size_of::<u32>() * 2;
@@ -1282,7 +1413,7 @@ fn live_job_process_names_in(job: HANDLE) -> Vec<String> {
     debug_assert!(header_usize_words >= HEADER_WORDS);
 
     let mut cap_pids = 32usize;
-    let pids = loop {
+    let mut seed_pids = loop {
         let mut buf = vec![0usize; header_usize_words + cap_pids];
         let byte_len = (buf.len() * size_of::<usize>()) as u32;
         let res = unsafe {
@@ -1303,7 +1434,7 @@ fn live_job_process_names_in(job: HANDLE) -> Vec<String> {
                 continue;
             }
             if in_list == 0 {
-                return Vec::new();
+                break Vec::new();
             }
         }
         let count = in_list.min(cap_pids);
@@ -1313,22 +1444,39 @@ fn live_job_process_names_in(job: HANDLE) -> Vec<String> {
             .collect::<Vec<_>>();
     };
 
-    let mut entries: Vec<(u64, u32, String)> = Vec::with_capacity(pids.len());
-    for pid in pids {
+    if root_pid != 0 && !seed_pids.contains(&root_pid) {
+        seed_pids.push(root_pid);
+    }
+
+    let snapshot = snapshot_process_tree();
+    let mut seen = HashSet::new();
+    let mut seeds: Vec<(u32, u64, String)> = Vec::with_capacity(seed_pids.len());
+    for pid in seed_pids {
+        if !seen.insert(pid) {
+            continue;
+        }
         let Some(handle) = open_process_limited(pid) else {
             continue;
         };
         let Some(start_time) = process_start_time_100ns(handle.handle()) else {
             continue;
         };
-        let Some(name) = query_process_image_basename(handle.handle()) else {
+        let name = query_process_image_basename(handle.handle()).or_else(|| {
+            snapshot
+                .iter()
+                .find(|(snap_pid, _, _)| *snap_pid == pid)
+                .map(|(_, _, n)| n.clone())
+        });
+        let Some(name) = name else {
             continue;
         };
-        entries.push((start_time, pid, name));
+        seeds.push((pid, start_time, name));
     }
-    // Newest process first so an interactive child shell (e.g. wsl.exe inside pwsh.exe) wins.
-    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    entries.into_iter().map(|(_, _, name)| name).collect()
+
+    collect_verified_descendant_names(&seeds, &snapshot, |pid| {
+        let handle = open_process_limited(pid)?;
+        process_start_time_100ns(handle.handle())
+    })
 }
 
 fn query_process_image_basename(process: HANDLE) -> Option<String> {

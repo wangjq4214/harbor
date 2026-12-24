@@ -534,7 +534,7 @@ fn inspect_job_process_rejects_unrelated_pid_and_accepts_job_member() {
     let snapshot = inspect_job_process_in(job.handle(), child.id());
     let parent_snapshot = inspect_job_process_in(job.handle(), std::process::id());
     let zero_snapshot = inspect_job_process_in(job.handle(), 0);
-    let live_names = live_job_process_names_in(job.handle());
+    let live_names = live_job_process_names_in(job.handle(), child.id());
 
     let _ = child.kill();
     let _ = child.wait();
@@ -551,6 +551,73 @@ fn inspect_job_process_rejects_unrelated_pid_and_accepts_job_member() {
         "parent outside job must not be accepted as a descendant"
     );
     assert!(zero_snapshot.is_none(), "PID 0 must be rejected");
+}
+
+#[test]
+fn collect_verified_descendant_names_handles_breakaway_reuse_and_cycles() {
+    let seeds = vec![(100, 1000, "pwsh.exe".to_owned())];
+    let snapshot = vec![
+        // Multi-hop MSIX breakaway chain: pwsh (100) -> wsl (200) -> wsl (300)
+        (200, 100, "wsl.exe".to_owned()),
+        (300, 200, "wsl.exe".to_owned()),
+        // Unrelated sibling outside the tree
+        (999, 50, "ssh.exe".to_owned()),
+        // PID reuse attempt: claimed child started before parent
+        (400, 100, "bash.exe".to_owned()),
+        // Cycle back to root
+        (100, 300, "pwsh.exe".to_owned()),
+    ];
+    let starts = std::collections::HashMap::from([
+        (200, 2000),
+        (300, 3000),
+        (400, 500),
+        (999, 9000),
+        (100, 1000),
+    ]);
+    let names =
+        collect_verified_descendant_names(&seeds, &snapshot, |pid| starts.get(&pid).copied());
+    assert_eq!(names, vec!["wsl.exe", "wsl.exe", "pwsh.exe"]);
+}
+
+#[test]
+fn live_job_process_names_finds_unassigned_descendant_chain() {
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.expect("create job");
+    let job = OwnedHandle::new(job);
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/C", "ping -n 10 127.0.0.1 >nul"])
+        .spawn()
+        .expect("spawn cmd");
+    // Deliberately pass empty job + root_pid to simulate MSIX breakaway.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut names = Vec::new();
+    while std::time::Instant::now() < deadline {
+        names = live_job_process_names_in(job.handle(), child.id());
+        if names.iter().any(|n| n.eq_ignore_ascii_case("ping.exe")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let snap_children: Vec<_> = snapshot_process_tree()
+        .into_iter()
+        .filter(|(_, ppid, _)| *ppid == child.id())
+        .collect();
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let ping_idx = names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("ping.exe"))
+        .unwrap_or_else(|| {
+            panic!("expected PING.EXE in {names:?}; snap_children={snap_children:?}")
+        });
+    let cmd_idx = names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("cmd.exe"))
+        .unwrap_or_else(|| panic!("expected cmd.exe in {names:?}"));
+    assert!(
+        ping_idx < cmd_idx,
+        "newest descendant should appear before root: {names:?}"
+    );
 }
 
 #[test]
