@@ -33,16 +33,19 @@ other layouts.
 | `app.split-vertical` | Ctrl+Shift+E | Independent top/bottom split |
 | `app.next-pane` | Ctrl+Shift+] | Next pane in creation order, wrapping |
 | `app.previous-pane` | Ctrl+Shift+[ | Previous pane in creation order, wrapping |
-| `app.focus-pane-left` | Alt+Left | Focus nearest geometric pane to the left (multi-pane, unmaximized) |
-| `app.focus-pane-right` | Alt+Right | Focus nearest geometric pane to the right (multi-pane, unmaximized) |
-| `app.focus-pane-up` | Alt+Up | Focus nearest geometric pane above (multi-pane, unmaximized) |
-| `app.focus-pane-down` | Alt+Down | Focus nearest geometric pane below (multi-pane, unmaximized) |
-| `app.resize-pane-left` | Alt+Shift+Left | Step nearest horizontal ancestor split `-0.05` (multi-pane, unmaximized) |
-| `app.resize-pane-right` | Alt+Shift+Right | Step nearest horizontal ancestor split `+0.05` (multi-pane, unmaximized) |
-| `app.resize-pane-up` | Alt+Shift+Up | Step nearest vertical ancestor split `-0.05` (multi-pane, unmaximized) |
-| `app.resize-pane-down` | Alt+Shift+Down | Step nearest vertical ancestor split `+0.05` (multi-pane, unmaximized) |
+| `app.focus-pane-left` | Alt+Left | Focus nearest geometric pane to the left (multi-pane; auto-restores if maximized) |
+| `app.focus-pane-right` | Alt+Right | Focus nearest geometric pane to the right (multi-pane; auto-restores if maximized) |
+| `app.focus-pane-up` | Alt+Up | Focus nearest geometric pane above (multi-pane; auto-restores if maximized) |
+| `app.focus-pane-down` | Alt+Down | Focus nearest geometric pane below (multi-pane; auto-restores if maximized) |
+| `app.resize-pane-left` | Alt+Shift+Left | Step nearest horizontal ancestor split `-0.05` (multi-pane; auto-restores if maximized) |
+| `app.resize-pane-right` | Alt+Shift+Right | Step nearest horizontal ancestor split `+0.05` (multi-pane; auto-restores if maximized) |
+| `app.resize-pane-up` | Alt+Shift+Up | Step nearest vertical ancestor split `-0.05` (multi-pane; auto-restores if maximized) |
+| `app.resize-pane-down` | Alt+Shift+Down | Step nearest vertical ancestor split `+0.05` (multi-pane; auto-restores if maximized) |
 | `app.toggle-broadcast-input` | None | Toggle per-tab keyboard/IME/paste broadcast across panes (multi-pane, unmaximized) |
 | `app.maximize-pane` | Ctrl+Shift+M | Maximize/restore the focused pane |
+| `app.toggle-scratchpad` | Ctrl+Shift+J | Toggle the window-wide floating scratchpad terminal (open/focus or minimize to the bottom-right corner pill) |
+| `app.promote-scratchpad-to-tab` | None | Promote the live floating scratchpad session into a new regular tab without restarting the PTY |
+| `app.close-scratchpad` | None | Close and terminate the live floating scratchpad session |
 | `app.next-tab` | Ctrl+Tab | Next tab, wrapping |
 | `app.previous-tab` | Ctrl+Shift+Tab | Previous tab, wrapping |
 | `app.toggle-tab-rail-compact` | Ctrl+Shift+\ | Toggle the docked tab rail between Expanded (`200dp`) and Compact (`56dp`) |
@@ -103,7 +106,7 @@ Non-focused panes are marked as requiring attention when they receive `OSC 7501`
 
 ## Command palette
 
-Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing, directional focus (`app.focus-pane-*`), divider resizing (`app.resize-pane-*`), broadcast input toggling (`app.toggle-broadcast-input`), and creation-order navigation; pane maximize/restore; numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); runtime terminal font zoom (`terminal.zoom-in`, `terminal.zoom-out`, `terminal.zoom-reset`), scrollback clearing (`terminal.clear-scrollback`), and safe hard reset (`terminal.reset`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows, plus interrupted-session review (`app.resume-sessions`), are also available. Appearance commands and terminal font zoom apply immediate **in-memory session overrides** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears session overrides back to the file baseline. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
+Press **Ctrl+Shift+P** to open/focus the query. The integrated catalog includes configuration reload; diagnostic bundle export (`app.export-diagnostics`); tab, vertical tab group (`app.tab-group-*`), and pane creation, closing, directional focus (`app.focus-pane-*`), divider resizing (`app.resize-pane-*`), broadcast input toggling (`app.toggle-broadcast-input`), and creation-order navigation; pane maximize/restore; floating scratchpad controls (`app.toggle-scratchpad`, `app.promote-scratchpad-to-tab`, `app.close-scratchpad`); numeric tab selection (1–9); live application appearance switching (`app.appearance-*`); runtime terminal font zoom (`terminal.zoom-in`, `terminal.zoom-out`, `terminal.zoom-reset`), scrollback clearing (`terminal.clear-scrollback`), and safe hard reset (`terminal.reset`); terminal copy/paste and primary-buffer scrolling; OSC 133 prompt navigation and command-output copy (`shell.previous-prompt`, `shell.next-prompt`, `shell.copy-command-output`); and current-session search open/close/next/previous. `terminal.copy-or-interrupt` is deliberately hidden: palette Copy always copies, including empty text without a selection. Named-profile and quick-save flows, plus interrupted-session review (`app.resume-sessions`), are also available. Appearance commands and terminal font zoom apply immediate **in-memory session overrides** without writing `config.toml`; reloading configuration (`app.reload-configuration` or saving `config.toml`) clears session overrides back to the file baseline. See [configuration](configuration.md#application-appearance) and [pane workspaces](panes.md).
 
 Type a **case-insensitive subsequence** (fuzzy match) of a display label or stable command ID. Results are ranked deterministically, preferring prefix, consecutive, and word-boundary matches and prioritizing label matches over ID-only matches. Matched characters are highlighted in the result label; when a query matches only the command ID, the command is included and ranked without highlighting unrelated label characters. An empty query exposes the catalog in its default order; no matches shows an empty state and cannot execute. Up/Down selects a row; Enter invokes it once. Rows show accepted **effective** shortcuts, including multiple alternatives and `Unbound`, rather than superseded defaults. Accepted configuration reload updates them; a rejected reload retains the prior bindings. The opener ID is `app.command-palette`, configurable with the grammar below.
 

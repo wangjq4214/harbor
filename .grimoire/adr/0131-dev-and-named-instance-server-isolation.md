@@ -1,6 +1,6 @@
 # Dev and Named-Instance Server Isolation
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-12-22
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md)
 

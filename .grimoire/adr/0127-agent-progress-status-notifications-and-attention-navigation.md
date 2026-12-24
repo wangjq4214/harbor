@@ -1,8 +1,9 @@
 # Agent Progress, Program Status, Notifications, and Attention Navigation
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-20
 **Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (additionally reserves `OSC 9;9;...` for working-directory reporting so malformed `9;9;...` never falls back to `OSC 9` notifications).
+**Amended by:** [ADR 0141](./0141-harbor-terminal-layered-external-api-design.md) (moved `OSC 777;harbor;` `ProjectRecognition` out of `harbor-terminal` into `harbor-server` via host-neutral `TerminalOutputEvent::Osc777Extension`).
 
 ## Context
 

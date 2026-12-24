@@ -6,7 +6,9 @@ English | [Chinese (zh-CN)](../zh-CN/app/panes.md)
 
 A tab is a workspace containing independent terminal sessions. Splitting does not
 mirror the source PTY, replay its foreground program/history, or relaunch a saved
-agent. Workspaces are not persisted and cannot move between windows.
+agent. Layout persistence is opt-in via `[workspace].restore_session = true`
+(see [workspace layout restoration](configuration.md#workspace-layout-restoration-workspace));
+workspaces cannot move between windows.
 
 ## Split, focus and close
 
@@ -14,7 +16,11 @@ agent. Workspaces are not persisted and cannot move between windows.
   Pane-cycle keys below describe the US bracket keys; their configured logical
   symbols are `}` / `{` with Ctrl+Shift (see [shortcut semantics](commands.md#built-in-shortcuts)).
 - Click a terminal to focus it, or use **Alt+Left / Alt+Right / Alt+Up / Alt+Down** (`app.focus-pane-*`) for spatial directional focus across the split layout. Directional focus selects the nearest geometric neighbor (preferring maximum perpendicular overlap, breaking ties by shortest edge distance) and clamps at outer edges without wrapping. **Ctrl+Shift+] / Ctrl+Shift+[** continue to cycle panes in creation order with wrapping.
-- Hover over the transparent gap between panes for the resize cursor and drag to adjust the split ratio, or press **Alt+Shift+Left / Alt+Shift+Right / Alt+Shift+Up / Alt+Shift+Down** (`app.resize-pane-*`) to step the nearest matching-axis ancestor split by `±0.05` (clamped to `0.05–0.95`). Both mouse drags and keyboard divider resizing synchronize to `harbor-server`, so adjusted ratios persist across topology updates and client reattach. **Ctrl+Shift+M** maximizes/restores the focused pane without destroying siblings or the split tree.
+- Hover over the transparent gap between panes for the resize cursor and drag to adjust the split ratio, or press **Alt+Shift+Left / Alt+Shift+Right / Alt+Shift+Up / Alt+Shift+Down** (`app.resize-pane-*`) to step the nearest matching-axis ancestor split by `±0.05` (clamped to `0.05–0.95`). Both mouse drags and keyboard divider resizing synchronize to `harbor-server`, so adjusted ratios persist across topology updates and client reattach.
+- **Ctrl+Shift+M** (`app.maximize-pane`) maximizes/restores the focused pane without destroying siblings or the split tree:
+  - In multi-pane tabs, each pane shows a subtle translucent bar at top-center that expands on hover into a compact liquid-glass action pill with pane-targeted **Maximize / Restore** and **Close** controls (single-pane tabs stay unobscured; there is no right-click context menu).
+  - While a pane is maximized, a persistent top-center liquid-glass pill (`Maximized (1/N) · Restore`, showing the active shortcut tooltip) and a zoomed badge on the corresponding tab-rail item indicate hidden siblings.
+  - Invoking `SplitHorizontal`, `SplitVertical`, `FocusLeft/Right/Up/Down`, `Next`, `Previous`, or `ResizeLeft/Right/Up/Down` while maximized automatically exits maximized state first and then executes the command. **Toggle broadcast input** (`app.toggle-broadcast-input`) stays disabled while maximized and clears automatically when entering maximize.
 - **Ctrl+W** closes only the focused pane. **Ctrl+Shift+W** closes the entire tab,
   as does its rail close control. Explicit `app.close-active-tab` overrides still
   mean whole-tab close; rebinding does not change command meaning.
@@ -30,6 +36,21 @@ Search, input and selection operate on the intended session, not every pane unle
 Pending paste/OSC 52 confirmation remains tied to its original live source;
 closing or exiting that source cannot redirect approval to a sibling. The existing
 separate confirmation-window input gate is unchanged.
+
+## Drag to rearrange
+
+In unmaximized multi-pane tabs, press and drag a pane's top-center indicator bar past the movement threshold to rearrange it (press `Esc` to cancel without changing layout):
+
+- **Within-tab swap or edge split:** Drop onto another pane's **center** to swap the two panes in-place while preserving tree structure and split ratios. Drop onto its **top / bottom / left / right edge** to detach the dragged pane and split the target pane on that side.
+- **Tab-rail detach or merge:** Drop onto empty space, between items, or into a tab group on `tab_rail` to detach the pane into a new tab at that position (inheriting group membership) without restarting the PTY. Drop directly onto another tab item to merge immediately as a horizontal split beside that tab's focused pane (auto-restoring the target tab if maximized) without restarting the PTY. Detaching down to a single pane automatically disables `Broadcast Input` on the source tab.
+
+## Floating scratchpad terminal
+
+Press **Ctrl+Shift+J** (`app.toggle-scratchpad`) to open or minimize a single window-wide, `harbor-server`-owned floating terminal independent of regular tabs and `rail_order`:
+
+- **Launch & CWD:** Uses default `[shell]` settings and inherits the active pane's validated local CWD, falling back to `[shell].directory` and then `~`.
+- **Window behavior & layering:** Drag via the top header bar and resize from all 8 edges/corners (clamped to the main window bounds and remembered for the session). Renders above the workspace and tab rail and below modal popups (`Command Palette`, confirmation overlays), routes `Esc` directly to its PTY, and collapses on outside click or **Minimize** into a bottom-right ghost-fading corner pill while keeping the PTY alive.
+- **Lifecycle & scope:** Click **Promote to Tab** (`app.promote-scratchpad-to-tab`) to move the live session into a regular tab without restarting the PTY. Click **Close** (`app.close-scratchpad`) or exit the shell to terminate it. The scratchpad is excluded from cold-start `[workspace].restore_session` snapshots and `harbor ctl` v1.
 
 ## Drag-and-drop file paths
 
@@ -56,7 +77,7 @@ an explicit WSL distribution or direct-SSH target. That declaration does not
 verify the target, discover nested environments, or guarantee zero-configuration
 recognition. Integration is not installed automatically in the new shell.
 
-When an explicit `[shell].directory` is unset and no `OSC 777;harbor;1` project context is active, **SplitPane** inherits a validated local **OSC 7** directory from the focused source pane (`[shell].directory` > validated local OSC 7 > default shell directory fallback). **NewTab (`Ctrl+T`) does not inherit OSC 7 directories.** Harbor validates OSC 7 hostnames locally and rejects remote authorities, UNC paths, traversal forms, and non-existent directories, and does not perform zero-configuration shell profile or script injection (`pwsh` / `cmd.exe` must emit OSC 7/133 explicitly or via opt-in `scripts/shell/` setup).
+Split-pane directory resolution follows: source/active pane validated local `OSC 9;9` / `OSC 7` CWD (including controlled local reparse points, WSL `--cd`, and Git Bash `/c/...` translation) → owning `group.default_directory` → source `initial_directory` (only when ungrouped or the owning group has no `default_directory`) → `[shell].directory` → `~`. Same-group `NewTab` also prioritizes the active pane's validated local CWD before `group.default_directory` → `[shell].directory` → `~`, whereas ungrouped `NewTab` (`Ctrl+T`) uses `[shell].directory` → `~`. Harbor validates local hostnames and rejects remote authorities, UNC shares (except allowlisted `OSC 9;9` WSL UNC strictly for `wsl.exe --cd`), traversal forms, and non-existent directories, and does not perform zero-configuration shell profile or script injection.
 
 Only requesting a split authorizes the inherited connection/directory entry;
 receiving/rendering metadata alone never connects or changes directory. Normal
@@ -99,6 +120,6 @@ ones, without broadcasting one pane's size to differently sized siblings.
 
 ## Current scope and notes
 
-- Workspaces are hosted in `harbor-server` for the lifetime of the server process, but are not persisted across a full daemon restart and cannot move between windows.
-- Directory inheritance for `SplitPane` relies on opt-in shell integration (`OSC 7` / `OSC 777`); `NewTab` (`Ctrl+T`) always uses `[shell].directory` or default startup policy.
+- Workspaces are hosted in `harbor-server` for the lifetime of the server process; opt-in cold-start layout restoration is available via `[workspace].restore_session = true` (see [workspace layout restoration](configuration.md#workspace-layout-restoration-workspace)). Cross-window pane movement is not supported.
+- Splits and same-group new tabs inherit validated local `OSC 9;9` / `OSC 7` directories from the active/source pane; ungrouped `NewTab` (`Ctrl+T`) uses `[shell].directory` or default startup policy.
 - For detailed verification coverage across local PowerShell, WSL, SSH, and DPI scenarios, see [development progress](../developer/progress.md).

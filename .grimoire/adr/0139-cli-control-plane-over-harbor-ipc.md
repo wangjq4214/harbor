@@ -1,6 +1,6 @@
 # CLI Control Plane over harbor-ipc
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-24
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0127](./0127-agent-progress-status-notifications-and-attention-navigation.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md), [ADR 0137](./0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)
 
