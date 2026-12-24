@@ -1,8 +1,8 @@
-error: view! expected a braced child list after `=>`
- --> tests/ui/fail/non_block_children.rs:8:26
+error: view! expected `{ ... }` or a single child expression after `=>`
+ --> tests/ui/fail/non_block_children.rs:9:26
   |
-8 |         Column::new() => SizedBox::new(Size::new(1.0, 1.0));
-  |                          ^^^^^^^^
+9 |         Column::new() => if visible { SizedBox::new(Size::new(1.0, 1.0)); }
+  |                          ^^
 
 warning: unused import: `harbor_widget::layout::Size`
  --> tests/ui/fail/non_block_children.rs:1:5

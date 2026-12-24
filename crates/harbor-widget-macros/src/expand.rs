@@ -2,7 +2,7 @@ use crate::ast::{Child, IfChild, MatchArm, MatchChild, Node, Root, ViewInput};
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{quote, quote_spanned};
-use syn::{Error, Result};
+use syn::{Error, Result, spanned::Spanned};
 
 pub fn expand(input: ViewInput) -> Result<TokenStream> {
     let support = support_path()?;
@@ -106,6 +106,7 @@ impl Expander {
         match child {
             Child::Value { expr, span } => self.expand_value_child(expr, *span, parent),
             Child::Parent(node) => self.expand_parent_child(node, parent),
+            Child::Local(local) => quote_spanned!(local.span()=> #local),
             Child::For(child) => {
                 let pattern = &child.pattern;
                 let iter = &child.iter;
@@ -224,6 +225,7 @@ fn child_bounds(children: &[Child]) -> (usize, Option<usize>) {
         .fold((0usize, Some(0usize)), |(min, max), child| {
             let (child_min, child_max) = match child {
                 Child::Value { .. } | Child::Parent(_) => (1, Some(1)),
+                Child::Local(_) => (0, Some(0)),
                 Child::For(child) => {
                     let (_, upper) = child_bounds(&child.body);
                     (0, if upper == Some(0) { Some(0) } else { None })
@@ -310,6 +312,9 @@ mod tests {
     fn counts_sequences_and_alternatives_without_summing_exclusive_branches() {
         for (tokens, expected) in [
             (quote! { Parent => {} }, (0, Some(0))),
+            (quote! { Parent => { let x = 1; a; } }, (1, Some(1))),
+            (quote! { Parent => { let x = 1; } }, (0, Some(0))),
+            (quote! { Parent => Mid => Leaf; }, (1, Some(1))),
             (
                 quote! { Parent => { if x { a; } else { b; } } },
                 (1, Some(1)),

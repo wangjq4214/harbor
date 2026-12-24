@@ -1,7 +1,6 @@
 use proc_macro2::Span;
 use syn::{Expr, Pat, Token, spanned::Spanned};
 
-/// Parsed input to `view! { cx; root }`.
 /// Parsed input to `view! { root }`.
 pub struct ViewInput {
     pub root: Root,
@@ -36,6 +35,8 @@ pub enum Child {
     },
     /// A component expression that receives a child list through `WithChildren`.
     Parent(Node),
+    /// A local `let` binding scoped to the remainder of the current child block.
+    Local(Box<syn::Local>),
     For(ForChild),
     If(IfChild),
     Match(MatchChild),

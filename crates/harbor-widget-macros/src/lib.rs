@@ -12,12 +12,14 @@ use proc_macro::TokenStream;
 /// Builds a view description from a Component tree.
 ///
 /// Use `view! { root }`. A child value is an ordinary Rust `expression;`,
-/// a child-bearing component is `expression => { children }`, and bare `for`,
-/// `if` / `else`, and `match` organize child lists. Rust blocks are ordinary
-/// value expressions and therefore require a trailing semicolon. Roots and
-/// child values convert through `IntoChildView`: components defer until
-/// reconciliation assigns their Fiber, already-built `View` values pass
-/// through unchanged.
+/// a child-bearing component is `expression => { children }`, and a
+/// single-child component can chain without extra braces using
+/// `expression => child;` or `expression => mid => { children }`. Bare `for`,
+/// `if` / `else`, `match`, and local `let` statements are supported inside child
+/// blocks. Rust blocks are ordinary value expressions and therefore require a
+/// trailing semicolon. Roots and child values convert through `IntoChildView`:
+/// components defer until reconciliation assigns their Fiber, already-built
+/// `View` values pass through unchanged.
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as ast::ViewInput);
