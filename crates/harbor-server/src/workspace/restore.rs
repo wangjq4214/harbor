@@ -13,30 +13,28 @@ use harbor_terminal::TerminalSize;
 
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
 use crate::runtime::ServerControl;
-use crate::workspace_state::{PersistedPaneNode, load_persisted_workspace};
+use crate::workspace_state::PersistedPaneNode;
 
 impl ServerWorkspace {
     /// Drains non-blocking startup notices (e.g., missing saved profiles) for the attaching client.
     pub fn take_pending_startup_notices(&mut self) -> Vec<HostEffectDto> {
-        std::mem::take(&mut self.pending_startup_notices)
+        self.persistence.take_startup_notices()
     }
 
     /// Restores the saved workspace snapshot once on cold start when
     /// `[workspace].restore_session = true` and no live sessions exist.
     pub fn restore_workspace_if_enabled(&mut self, wake_tx: &mpsc::Sender<ServerControl>) {
-        if self.cold_restore_attempted || !self.settings.workspace.restore_session {
+        if !self
+            .persistence
+            .begin_cold_restore(self.settings.workspace.restore_session)
+        {
             return;
         }
         if !self.tabs.is_empty() {
-            self.cold_restore_attempted = true;
             return;
         }
-        self.cold_restore_attempted = true;
 
-        let Some(path) = self.workspace_state_path.clone() else {
-            return;
-        };
-        let Some(snapshot) = load_persisted_workspace(&path) else {
+        let Some(snapshot) = self.persistence.load_workspace_snapshot() else {
             return;
         };
         if snapshot.tabs.is_empty() {
@@ -130,12 +128,9 @@ impl ServerWorkspace {
                             %err,
                             "failed to spawn session while restoring workspace pane"
                         );
-                        self.pending_startup_notices.push(HostEffectDto::Notice {
-                            is_error: false,
-                            message: format!(
-                                "A saved pane could not be restored ({err}); skipped pane."
-                            ),
-                        });
+                        self.persistence.push_startup_notice(format!(
+                            "A saved pane could not be restored ({err}); skipped pane."
+                        ));
                     }
                 }
             }
@@ -223,12 +218,9 @@ impl ServerWorkspace {
         };
 
         let Some(profile) = self.settings.profiles.get(raw_pid) else {
-            self.pending_startup_notices.push(HostEffectDto::Notice {
-                is_error: false,
-                message: format!(
-                    "Saved profile '{raw_pid}' is missing from config.toml; launched default shell instead."
-                ),
-            });
+            self.persistence.push_startup_notice(format!(
+                "Saved profile '{raw_pid}' is missing from config.toml; launched default shell instead."
+            ));
             return (self.default_shell_in_dir(fallback_dir), None);
         };
 
@@ -241,12 +233,9 @@ impl ServerWorkspace {
                         %err,
                         "saved project profile unavailable during restore; falling back to default shell"
                     );
-                    self.pending_startup_notices.push(HostEffectDto::Notice {
-                        is_error: false,
-                        message: format!(
-                            "Saved profile '{raw_pid}' could not be restored ({err}); launched default shell instead."
-                        ),
-                    });
+                    self.persistence.push_startup_notice(format!(
+                        "Saved profile '{raw_pid}' could not be restored ({err}); launched default shell instead."
+                    ));
                     (self.default_shell_in_dir(fallback_dir), None)
                 }
             };

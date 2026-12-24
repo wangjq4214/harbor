@@ -321,7 +321,7 @@ impl ServerWorkspace {
         if !prev_restore && next_restore && !self.tabs.is_empty() {
             self.mark_workspace_state_dirty(now);
         } else if prev_restore && !next_restore {
-            self.workspace_state_deadline = None;
+            self.persistence.clear_deadline();
         }
         self.config_diagnostics = super::map_config_diagnostics(&loaded.diagnostics);
         let dto = self.config_dto();
@@ -366,7 +366,7 @@ impl ServerWorkspace {
     }
 
     pub fn earliest_deadline(&self) -> Option<Instant> {
-        let mut earliest: Option<Instant> = self.workspace_state_deadline;
+        let mut earliest: Option<Instant> = self.persistence.deadline();
         for session in self.sessions.values() {
             if let Some(d) = session.terminal.resize_deadline() {
                 earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
@@ -465,7 +465,7 @@ impl ServerWorkspace {
     }
 
     pub fn retire_all(&mut self) {
-        self.workspace_state_deadline = None;
+        self.persistence.clear_deadline();
         self.search.cancel();
         self.pending_quick_save = None;
         self.groups.clear();

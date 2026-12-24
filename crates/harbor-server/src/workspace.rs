@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::runtime::ServerControl;
 
@@ -24,6 +24,7 @@ mod control;
 mod launch;
 mod pane_tree;
 mod path_escape;
+mod persistence;
 mod project_launch;
 mod restore;
 mod resume;
@@ -38,7 +39,10 @@ pub use search::SearchQueryOutcome;
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
 const MAX_PENDING_UPDATES: usize = 8;
-const WORKSPACE_SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
+#[cfg(test)]
+use persistence::WORKSPACE_SAVE_DEBOUNCE;
+#[cfg(test)]
+use std::time::Duration;
 
 struct ServerPane {
     id: PaneIdDto,
@@ -279,11 +283,7 @@ pub struct ServerWorkspace {
     next_session_id: u64,
     settings: Settings,
     config_path: Option<PathBuf>,
-    group_state_path: Option<PathBuf>,
-    workspace_state_path: Option<PathBuf>,
-    workspace_state_deadline: Option<Instant>,
-    cold_restore_attempted: bool,
-    pending_startup_notices: Vec<HostEffectDto>,
+    persistence: persistence::PersistenceCoordinator,
     config_diagnostics: Vec<(bool, String)>,
     backdrop_available: bool,
     search: search::WorkspaceSearch,
@@ -303,19 +303,11 @@ impl ServerWorkspace {
         instance_key: Option<&str>,
     ) -> Self {
         let config_diagnostics = map_config_diagnostics(&loaded.diagnostics);
-        let group_state_path = config_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(|dir| harbor_config::tab_groups_path_in_dir(dir, instance_key));
-        let workspace_state_path = config_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(|dir| harbor_config::workspace_state_path_in_dir(dir, instance_key));
         let resume = resume::ResumeCoordinator::load(config_path.as_deref(), instance_key);
-        let restored = group_state_path
-            .as_deref()
-            .map(crate::group_state::load_persisted_groups)
-            .unwrap_or_default();
+        let (persistence, restored) = persistence::PersistenceCoordinator::from_config_path(
+            config_path.as_deref(),
+            instance_key,
+        );
         let mut groups = Vec::with_capacity(restored.len());
         let mut rail_order = Vec::with_capacity(restored.len());
         let mut max_group_id = 0u64;
@@ -343,11 +335,7 @@ impl ServerWorkspace {
             next_session_id: 1,
             settings: loaded.settings,
             config_path,
-            group_state_path,
-            workspace_state_path,
-            workspace_state_deadline: None,
-            cold_restore_attempted: false,
-            pending_startup_notices: Vec::new(),
+            persistence,
             config_diagnostics,
             backdrop_available: false,
             search: search::WorkspaceSearch::default(),
@@ -383,23 +371,7 @@ impl ServerWorkspace {
     }
 
     pub(super) fn sync_persisted_groups(&self) {
-        let Some(path) = &self.group_state_path else {
-            return;
-        };
-        let persisted: Vec<crate::group_state::PersistedTabGroup> = self
-            .groups
-            .iter()
-            .filter(|group| group.persistent)
-            .map(|group| crate::group_state::PersistedTabGroup {
-                id: group.id,
-                name: group.name.clone(),
-                default_directory: group.default_directory.clone(),
-                collapsed: group.collapsed,
-            })
-            .collect();
-        if let Err(err) = crate::group_state::save_persisted_groups(path, &persisted) {
-            tracing::warn!(path = %path.display(), %err, "failed to persist tab groups");
-        }
+        self.persistence.sync_persisted_groups(&self.groups);
     }
 
     pub(crate) fn capture_persisted_workspace(&self) -> crate::workspace_state::PersistedWorkspace {
@@ -490,32 +462,27 @@ impl ServerWorkspace {
     }
 
     pub(super) fn mark_workspace_state_dirty(&mut self, now: Instant) {
-        if !self.settings.workspace.restore_session || self.workspace_state_path.is_none() {
-            return;
-        }
-        self.workspace_state_deadline
-            .get_or_insert(now + WORKSPACE_SAVE_DEBOUNCE);
+        self.persistence
+            .mark_dirty(self.settings.workspace.restore_session, now);
     }
 
     /// Flushes the current workspace snapshot synchronously when `restore_session` is enabled.
     /// Save failures are logged and never crash or block shutdown.
     pub fn flush_workspace_state_if_enabled(&mut self) {
-        self.workspace_state_deadline = None;
-        if !self.settings.workspace.restore_session {
-            return;
-        }
-        let Some(path) = self.workspace_state_path.as_deref() else {
+        let Some(path) = self
+            .persistence
+            .should_save_snapshot(self.settings.workspace.restore_session)
+            .map(PathBuf::from)
+        else {
             return;
         };
         let snapshot = self.capture_persisted_workspace();
-        if let Err(err) = crate::workspace_state::save_persisted_workspace(path, &snapshot) {
-            tracing::warn!(path = %path.display(), %err, "failed to persist workspace state");
-        }
+        persistence::PersistenceCoordinator::save_snapshot(&path, &snapshot);
     }
 
     /// Persists debounced workspace state once its deadline has elapsed.
     pub fn poll_workspace_state_save(&mut self, now: Instant) {
-        if self.workspace_state_deadline.is_some_and(|d| now >= d) {
+        if self.persistence.is_due(now) {
             self.flush_workspace_state_if_enabled();
         }
     }

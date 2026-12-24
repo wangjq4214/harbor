@@ -1012,7 +1012,8 @@ fn cwd_output_event_updates_session_without_marking_topology_changed_and_marks_w
     std::fs::create_dir_all(&dir).unwrap();
     let (mut ws, sid) = test_workspace_with_headless_session();
     ws.settings.workspace.restore_session = true;
-    ws.workspace_state_path = Some(temp.path().join("workspace-state.json"));
+    ws.persistence
+        .set_workspace_state_path(Some(temp.path().join("workspace-state.json")));
 
     {
         let session = ws.sessions.get_mut(&sid).unwrap();
@@ -1023,9 +1024,9 @@ fn cwd_output_event_updates_session_without_marking_topology_changed_and_marks_w
     let outcome = ws.drain_session_output(sid, false, false, Instant::now());
     assert!(!outcome.topology_changed);
     assert!(ws.sessions.get(&sid).unwrap().working_directory.is_some());
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
 
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
     {
         let session = ws.sessions.get_mut(&sid).unwrap();
         session.terminal.put_str("\x1b]9;9;\x07");
@@ -1033,7 +1034,7 @@ fn cwd_output_event_updates_session_without_marking_topology_changed_and_marks_w
     let reset = ws.drain_session_output(sid, false, false, Instant::now());
     assert!(!reset.topology_changed);
     assert!(ws.sessions.get(&sid).unwrap().working_directory.is_none());
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
 }
 
 #[test]
@@ -2464,7 +2465,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     let tmp_dir = tempfile::tempdir().unwrap();
     let mut ws = workspace_with_tree(tree, PaneIdDto(1));
     ws.settings.workspace.restore_session = true;
-    ws.workspace_state_path = Some(tmp_dir.path().join("workspace.json"));
+    ws.persistence
+        .set_workspace_state_path(Some(tmp_dir.path().join("workspace.json")));
 
     // Self-swap / invalid / maximized are no-ops.
     assert_eq!(
@@ -2575,7 +2577,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         })
         .unwrap()
     );
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::DetachPaneToNewTab {
@@ -2589,7 +2591,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         (true, false)
     );
     assert!(!ws.groups[0].collapsed);
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
     assert!(ws.sessions.contains_key(&SessionIdDto(3)));
     let new_tab_id = ws.active_tab.unwrap();
     let new_tab = ws.tabs.iter().find(|t| t.id == new_tab_id).unwrap();
@@ -2610,7 +2612,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             .unwrap()
             .broadcast_input
     );
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::DetachPaneToNewTab {
@@ -2623,7 +2625,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         .unwrap(),
         (true, false)
     );
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
     let source_after = ws.tabs.iter().find(|t| t.id == TabIdDto(1)).unwrap();
     assert_eq!(source_after.panes.len(), 1);
     assert!(!source_after.broadcast_input);
@@ -2693,7 +2695,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     assert!(drag_tab.split_focused(extra_pane_2, extra_sid_2, SplitAxisDto::Horizontal));
     drag_tab.broadcast_input = true;
     ws.active_tab = Some(detached_p2_tab);
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
 
     assert_eq!(
         ws.execute_pane_action(
@@ -2706,7 +2708,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         .unwrap(),
         (true, false)
     );
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
     assert!(ws.sessions.contains_key(&extra_sid_2));
     let drag_tab_after = ws.tabs.iter().find(|t| t.id == detached_p2_tab).unwrap();
     assert_eq!(drag_tab_after.panes.len(), 1);
@@ -3334,8 +3336,8 @@ fn workspace_persistence_opt_out_never_writes_state_file() {
     let (_dir, mut ws, state_path) = test_workspace_for_persistence(false);
     let (_tab1, _s1) = add_headless_tab(&mut ws, None);
     ws.mark_workspace_state_dirty(Instant::now());
-    assert!(ws.workspace_state_deadline.is_none());
-    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.persistence.deadline().is_none());
+    assert!(ws.persistence.deadline().is_none());
 
     ws.poll_workspace_state_save(Instant::now() + WORKSPACE_SAVE_DEBOUNCE * 2);
     ws.flush_workspace_state_if_enabled();
@@ -3398,8 +3400,9 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
     let t0 = Instant::now();
 
     assert!(ws.activate_tab(tab2));
-    ws.workspace_state_deadline = Some(t0 + WORKSPACE_SAVE_DEBOUNCE);
-    assert!(ws.workspace_state_deadline.is_some());
+    ws.persistence
+        .set_deadline(Some(t0 + WORKSPACE_SAVE_DEBOUNCE));
+    assert!(ws.persistence.deadline().is_some());
     assert!(!state_path.exists());
 
     // Deadline is exposed to the event loop and does not write early.
@@ -3410,8 +3413,8 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
     // Firing at the deadline persists once and clears dirty state.
     ws.poll_workspace_state_save(t0 + WORKSPACE_SAVE_DEBOUNCE);
     assert!(state_path.exists());
-    assert!(ws.workspace_state_deadline.is_none());
-    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.persistence.deadline().is_none());
+    assert!(ws.persistence.deadline().is_none());
 
     // Plain PTY output without a CWD change does not mark dirty.
     ws.sessions
@@ -3420,7 +3423,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
         .terminal
         .put_bytes(b"hello world\r\n");
     let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(2));
-    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.persistence.deadline().is_none());
 
     // Validated local CWD change via OSC 9;9 marks dirty.
     let local_dir = dir.path().join("cwd-hit");
@@ -3432,7 +3435,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
         .terminal
         .put_bytes(osc99.as_bytes());
     let _ = ws.drain_session_output(s1, false, false, t0 + Duration::from_secs(3));
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
 }
 
 #[test]
@@ -3457,7 +3460,8 @@ fn workspace_persistence_flushes_empty_snapshot_on_last_tab_close_and_survives_b
 
     // Pointing workspace_state_path at an existing directory logs a warning without panicking.
     let bad_dir = tempfile::tempdir().unwrap();
-    ws.workspace_state_path = Some(bad_dir.path().to_path_buf());
+    ws.persistence
+        .set_workspace_state_path(Some(bad_dir.path().to_path_buf()));
     ws.flush_workspace_state_if_enabled();
 }
 
@@ -3580,7 +3584,7 @@ fn workspace_restore_opt_out_and_malformed_state_leave_workspace_empty() {
     std::fs::write(&bad_path, "{corrupt json").unwrap();
     ws_on.restore_workspace_if_enabled(&tx);
     assert!(ws_on.is_empty());
-    assert!(ws_on.cold_restore_attempted);
+    assert!(ws_on.persistence.cold_restore_attempted());
 }
 
 #[test]
@@ -3985,7 +3989,7 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     let (tab1_id, _) = ws.create_tab(None, &wake_tx).unwrap();
     let (tab2_id, _) = ws.create_tab(None, &wake_tx).unwrap();
     ws.activate_tab(tab1_id);
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
 
     // EnsureOpen spawns a single server-owned scratchpad outside tabs/rail_order.
     let (changed, spawned) = ws
@@ -3997,7 +4001,7 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     assert_eq!(ws.tabs.len(), 2);
     assert_eq!(ws.rail_order.len(), 2);
     assert!(
-        ws.workspace_state_deadline.is_none(),
+        ws.persistence.deadline().is_none(),
         "opening scratchpad must not mark workspace state dirty"
     );
 
@@ -4014,7 +4018,7 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     assert_eq!(ws.scratchpad_session_id(), Some(sp_sid));
 
     // Output on scratchpad sets unread without SetWindowTitle or workspace_state_deadline.
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
     ws.sessions
         .get_mut(&sp_sid)
         .unwrap()
@@ -4027,7 +4031,7 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
             .iter()
             .any(|e| matches!(e, harbor_ipc::protocol::HostEffectDto::SetWindowTitle(_)))
     );
-    assert!(ws.workspace_state_deadline.is_none());
+    assert!(ws.persistence.deadline().is_none());
 
     // EnsureOpen on existing scratchpad does not spawn a second session and clears unread/attention.
     if let Some(s) = ws.sessions.get_mut(&sp_sid) {
@@ -4044,14 +4048,14 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     assert!(!s.unread && !s.needs_attention);
 
     // PromoteToTab moves exact live SessionIdDto into a new active tab and marks dirty.
-    ws.workspace_state_deadline = None;
+    ws.persistence.set_deadline(None);
     let (changed, _) = ws
         .execute_scratchpad_action(ScratchpadActionDto::PromoteToTab, &wake_tx)
         .unwrap();
     assert!(changed);
     assert!(ws.scratchpad_session_id().is_none());
     assert_eq!(ws.tabs.len(), 3);
-    assert!(ws.workspace_state_deadline.is_some());
+    assert!(ws.persistence.deadline().is_some());
     let promoted_tab = ws.tabs.last().unwrap();
     assert_eq!(ws.active_tab, Some(promoted_tab.id));
     assert_eq!(promoted_tab.focused_session_id(), Some(sp_sid));
