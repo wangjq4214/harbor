@@ -48,6 +48,8 @@ pub use effects::{
     ClipboardEffect, ControlFlowEffect, CursorEffect, CursorShape, ExternalInvalidation, ImeEffect,
     RuntimeEffects,
 };
+pub mod error;
+pub use error::ConfigError;
 pub mod ext;
 pub mod fiber;
 pub mod input;

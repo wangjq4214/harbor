@@ -10,6 +10,7 @@
 pub use crate::animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
 pub use crate::construction::{ComponentExt, IntoChildView, Keyed, WithChildren};
 pub use crate::effects::{CursorEffect, CursorShape};
+pub use crate::error::ConfigError;
 pub use crate::input::event::Modifiers;
 pub use crate::input::event_ctx::{EventCtx, EventHandled};
 pub use crate::layout::{

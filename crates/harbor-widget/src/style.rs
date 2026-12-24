@@ -8,6 +8,7 @@ pub use crate::decoration::{
     Border, BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, DecorationError,
     NormalizedBorderRadius,
 };
+pub use crate::error::ConfigError;
 pub use crate::icon::LucideIcon;
 pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};
 pub use crate::scene::primitive::Color;

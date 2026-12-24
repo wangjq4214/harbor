@@ -91,6 +91,12 @@ impl Insets {
     }
 }
 
+impl From<f32> for Insets {
+    fn from(value: f32) -> Self {
+        Self::all(value)
+    }
+}
+
 /// Position along one axis; unlike flex cross alignment this never stretches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PositionAlignment {
