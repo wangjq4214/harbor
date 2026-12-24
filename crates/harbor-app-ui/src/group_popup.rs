@@ -72,7 +72,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-new-tab")
+                .keyed("group-menu-new-tab")
                 .on_select(move || {
                     d_new.dispatch(AppCommandRequest::popup(
                         AppCommand::Tab(TabCommand::NewInGroup(gid)),
@@ -86,7 +86,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-edit")
+                .keyed("group-menu-edit")
                 .on_select(move || {
                     d_edit.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
@@ -101,7 +101,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-persist")
+                .keyed("group-menu-persist")
                 .on_select(move || {
                     d_persist.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
@@ -120,7 +120,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-collapse")
+                .keyed("group-menu-collapse")
                 .on_select(move || {
                     d_collapse.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
@@ -140,7 +140,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.status_error)
                 .expect("valid icon color")
-                .key("group-menu-delete")
+                .keyed("group-menu-delete")
                 .on_select(move || {
                     d_delete.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::Delete(Some(gid))),

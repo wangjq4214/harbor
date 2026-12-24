@@ -46,8 +46,12 @@ pub type ExternalUnmountFn = dyn Fn();
 /// Callback returning the dynamic pointer cursor shape for an external-paint leaf.
 pub type ExternalCursorFn = dyn Fn() -> Option<crate::effects::CursorShape>;
 
-/// A focusable widget that delegates painting to an externally-owned
-/// renderer identified by [`ExternalDrawId`].
+/// A focusable Layer 2 (`crate::ext`) widget that delegates painting to an
+/// externally-owned renderer identified by [`ExternalDrawId`].
+///
+/// Its callbacks take `Arc<dyn Fn...>` intentionally so handlers can be shared
+/// stably across rebuilds and runtime registries rather than re-wrapped per
+/// build like ordinary Layer 1 widget closures.
 ///
 /// During the paint pass, produces a single [`Primitive::External`].
 /// During event handling, either invokes an optional [`ExternalInputFn`] or

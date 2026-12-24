@@ -1,5 +1,5 @@
 use crate::{
-    Border, BoxDecoration, TextEditingController,
+    Border, BoxDecoration, Insets, TextEditingController,
     input::event::Modifiers,
     scene::primitive::Color,
     view::{BuildCx, Component, View},
@@ -13,7 +13,7 @@ use crate::{
 pub struct TextField {
     editor: EditableText,
     decoration: BoxDecoration,
-    padding: f32,
+    padding: Insets,
 }
 
 impl TextField {
@@ -32,16 +32,19 @@ impl TextField {
                 )
                 .expect("valid border"),
             ),
-            padding: 4.0,
+            padding: Insets::all(4.0),
         }
     }
     pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
         self.decoration = decoration;
         self
     }
-    /// Sets finite, nonnegative padding. Zero is legal.
-    pub fn padding(mut self, padding: f32) -> Result<Self, crate::LayoutConfigError> {
-        crate::layout::configuration::validate_scalar("TextField.padding", padding)?;
+    /// Sets finite, nonnegative padding. Accepts either a uniform `f32` or structured [`Insets`].
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Result<Self, crate::LayoutConfigError> {
+        let padding = padding.into();
+        for side in [padding.top, padding.right, padding.bottom, padding.left] {
+            crate::layout::configuration::validate_scalar("TextField.padding", side)?;
+        }
         self.padding = padding;
         Ok(self)
     }
@@ -93,7 +96,7 @@ impl TextField {
 impl Component for TextField {
     fn build(&self, cx: &mut BuildCx) -> View {
         let editor = self.editor.build(cx);
-        let padded = Padding::all(self.padding).unwrap().child(editor).build(cx);
+        let padded = Padding::new(self.padding).unwrap().child(editor).build(cx);
         DecoratedBox::new(self.decoration.clone())
             .child(padded)
             .build(cx)

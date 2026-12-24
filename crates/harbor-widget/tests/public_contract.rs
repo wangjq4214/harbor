@@ -208,3 +208,18 @@ fn layered_api_facades_expose_coherent_authoring_and_extension_surfaces() {
     let _surface = harbor_widget::ext::ExternalSurface::new(1);
     let _vp = harbor_widget::ext::Viewport::new(100, 100, 1.0);
 }
+
+#[test]
+fn widget_padding_and_keying_conventions_are_uniform() {
+    use harbor_widget::prelude::*;
+
+    let controller = TextEditingController::new("hi");
+    let _tf_scalar = TextField::new(controller.clone()).padding(6.0).unwrap();
+    let _tf_insets = TextField::new(controller)
+        .padding(Insets::symmetric(12.0, 6.0))
+        .unwrap();
+    let _pad_scalar = Padding::new(8.0).unwrap();
+    let _pad_insets = Padding::new(Insets::symmetric(8.0, 4.0)).unwrap();
+    let _badge = Badge::text("NEW").padding(4.0).unwrap();
+    let _item = MenuItem::new("Open").keyed("menu-open");
+}

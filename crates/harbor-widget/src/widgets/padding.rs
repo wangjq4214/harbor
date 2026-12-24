@@ -15,7 +15,8 @@ pub struct Padding {
 }
 
 impl Padding {
-    pub fn new(insets: Insets) -> Result<Self, LayoutConfigError> {
+    pub fn new(insets: impl Into<Insets>) -> Result<Self, LayoutConfigError> {
+        let insets = insets.into();
         insets.validate()?;
         Ok(Self {
             insets,
