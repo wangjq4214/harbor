@@ -37,7 +37,17 @@ Host: window, clipboard, IME, surface, scheduling, presentation
 - A `Signal` holds UI-thread state. Writes invalidate subscribers; builds pull current values.
 - A `Store` separates published state from one-shot actions. Dispatch queues intent; it does **not** reduce state or wake a sleeping host.
 - `WinitWindowHost` supplies the ordinary native integration. A bare `Runtime` is useful for deterministic tests and custom hosts, but does not create a window.
-- `ExternalSurface` embeds an externally owned renderer. A terminal is one consumer, not a dependency of the widget library.
+- `ExternalSurface` (in `harbor_widget::ext`) embeds an externally owned renderer. A terminal is one consumer, not a dependency of the widget library.
+
+## Public API layers
+
+The crate is organized into three layers ([ADR 0140](../../.grimoire/adr/0140-harbor-widget-layered-external-api-design.md)):
+
+- **Layer 1 (UI authoring):** `prelude`, `style`, `state`, `layout`, `animation`, and categorized `widgets::{layout, display, controls, input, overlay}`.
+- **Layer 2 (custom leaves & external surfaces):** `ext` (`PrimitiveLeaf`, `ExternalSurface`, routed input events, `TextMetrics`, `Viewport`, `FrameTarget`).
+- **Layer 3 (host & runtime):** `runtime`, `effects`, and feature-gated `winit`.
+
+Configuration errors convert into `ConfigError` with `?`, and `Insets` implements `From<f32>` so widget padding/insets setters accept either a scalar or structured `Insets`.
 
 ## Install and orient
 

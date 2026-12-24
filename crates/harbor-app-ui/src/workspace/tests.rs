@@ -94,7 +94,7 @@ fn remote_bridge_with_terminal_and_gate(
 fn remote_bridge_with_terminal_renderer_and_gate(
     draw_id: impl Into<ExternalDrawId>,
     terminal: Arc<Mutex<Terminal>>,
-    renderer: Option<harbor_terminal::TerminalRenderPipeline>,
+    renderer: Option<harbor_terminal::render::TerminalRenderPipeline>,
     gate: Arc<AtomicBool>,
 ) -> (TerminalWidgetBridge, RemoteTerminalHandle) {
     let seq = Arc::new(AtomicU64::new(1));

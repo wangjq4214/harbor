@@ -2,7 +2,7 @@
 //! Empty rows hold no vertex allocation (M = 0). Row descriptors are metadata;
 //! all heap-resident vertex payload is accounted for below.
 use super::{ColoredVertex, TerminalGpuAccess, create_sized_vertex_buffer};
-use crate::DirtyRange;
+use crate::snapshot::DirtyRange;
 
 #[derive(Default)]
 struct Row {

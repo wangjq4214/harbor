@@ -1071,7 +1071,7 @@ fn kitty_flag_8_reports_plain_keys_and_standalone_modifiers() {
 #[test]
 fn kitty_flag_16_and_full_31_report_associated_text_and_omit_on_release() {
     let modes_all = InputModes {
-        kitty_keyboard_flags: crate::KITTY_KEYBOARD_FLAGS_MASK,
+        kitty_keyboard_flags: crate::model::KITTY_KEYBOARD_FLAGS_MASK,
         ..InputModes::default()
     };
     let shift = TerminalModifiers {

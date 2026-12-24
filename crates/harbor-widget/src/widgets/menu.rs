@@ -46,8 +46,8 @@ pub struct MenuItem {
     trailing: Option<View>,
     disabled: bool,
     style: Option<Box<ControlStyle>>,
-    key: Option<String>,
     on_select: Option<Rc<dyn Fn()>>,
+    key: Option<crate::Key>,
 }
 
 impl MenuItem {
@@ -91,7 +91,7 @@ impl MenuItem {
         Ok(self)
     }
 
-    pub fn key(mut self, key: impl Into<String>) -> Self {
+    pub fn keyed(mut self, key: impl Into<crate::Key>) -> Self {
         self.key = Some(key.into());
         self
     }
@@ -588,7 +588,7 @@ mod tests {
             cx.track(&items_for_root);
             let mut menu = Menu::new();
             for label in items_for_root.read().iter() {
-                menu = menu.item(MenuItem::new(*label).key(format!("item-{label}")));
+                menu = menu.item(MenuItem::new(*label).keyed(format!("item-{label}")));
             }
             menu.build(cx)
         });

@@ -1471,7 +1471,7 @@ fn structural_erase_emits_atom_deletion_without_payload_heuristics() {
     let before = screen.content_projection().unwrap();
     let endpoint = before
         .to_anchor(
-            crate::GenPos::new(0, 4),
+            crate::selection_model::GenPos::new(0, 4),
             crate::content_anchor::Affinity::After,
         )
         .expect("endpoint anchor");
@@ -1486,7 +1486,7 @@ fn structural_erase_emits_atom_deletion_without_payload_heuristics() {
     assert_eq!(adjusted.offset.0, 3);
     assert_eq!(
         projection.resolve_selection(adjusted),
-        Some(crate::GenPos::new(0, 5))
+        Some(crate::selection_model::GenPos::new(0, 5))
     );
 }
 

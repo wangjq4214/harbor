@@ -4,11 +4,13 @@
 //!
 //! Imports only public `harbor_terminal` types — no `harbor_widget` dependency.
 
-use harbor_terminal::{
-    Background, CellAttrs, Color, RenderViewport, ShellIntegrationMarker, Terminal,
-    TerminalAppearance, TerminalGpuAccess, TerminalOutputEvent, TextMetrics,
-    alpha_mode_supports_transparency,
+use harbor_terminal::events::{ShellIntegrationMarker, TerminalOutputEvent};
+use harbor_terminal::render::layers::Background;
+use harbor_terminal::render::{
+    RenderViewport, TerminalGpuAccess, TextMetrics, alpha_mode_supports_transparency,
 };
+use harbor_terminal::snapshot::{CellAttrs, Color};
+use harbor_terminal::{Terminal, TerminalAppearance};
 
 #[test]
 fn should_expose_structured_working_directory_metadata() {

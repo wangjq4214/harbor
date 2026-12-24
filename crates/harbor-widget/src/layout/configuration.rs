@@ -46,6 +46,24 @@ impl Insets {
         }
     }
 
+    pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
+        Self {
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+            left: horizontal,
+        }
+    }
+
+    pub const fn trbl(top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
     pub(crate) fn validate(self) -> Result<(), LayoutConfigError> {
         for (field, value) in [
             ("top", self.top),
@@ -70,6 +88,12 @@ impl Insets {
             return Err(LayoutError::InvalidGeometry);
         }
         Ok(Size::new(width as f32, height as f32))
+    }
+}
+
+impl From<f32> for Insets {
+    fn from(value: f32) -> Self {
+        Self::all(value)
     }
 }
 
@@ -102,8 +126,10 @@ pub struct Alignment2D {
 
 impl Alignment2D {
     pub const TOP_LEFT: Self = Self::new(PositionAlignment::Start, PositionAlignment::Start);
+    pub const TOP_CENTER: Self = Self::new(PositionAlignment::Center, PositionAlignment::Start);
     pub const TOP_RIGHT: Self = Self::new(PositionAlignment::End, PositionAlignment::Start);
     pub const CENTER: Self = Self::new(PositionAlignment::Center, PositionAlignment::Center);
+    pub const CENTER_RIGHT: Self = Self::new(PositionAlignment::End, PositionAlignment::Center);
     pub const BOTTOM_RIGHT: Self = Self::new(PositionAlignment::End, PositionAlignment::End);
 
     pub const fn new(horizontal: PositionAlignment, vertical: PositionAlignment) -> Self {

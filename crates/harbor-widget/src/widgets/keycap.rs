@@ -42,7 +42,8 @@ impl Keycap {
         Ok(self)
     }
 
-    pub fn padding(mut self, padding: Insets) -> Result<Self, LayoutConfigError> {
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Result<Self, LayoutConfigError> {
+        let padding = padding.into();
         padding.validate()?;
         self.padding = padding;
         Ok(self)
@@ -127,7 +128,8 @@ impl ShortcutBadge {
         Ok(self)
     }
 
-    pub fn padding(mut self, padding: Insets) -> Result<Self, LayoutConfigError> {
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Result<Self, LayoutConfigError> {
+        let padding = padding.into();
         padding.validate()?;
         self.padding = padding;
         Ok(self)

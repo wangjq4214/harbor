@@ -23,7 +23,7 @@ fn snapped_reader_output_at_live_bottom_preserves_local_damage() {
     assert_eq!(screen.view_offset(), 0);
     assert_eq!(
         screen.dirty_ranges(),
-        vec![crate::DirtyRange {
+        vec![crate::snapshot::DirtyRange {
             row: 0,
             start_col: 0,
             end_col: 2,
@@ -65,7 +65,7 @@ fn snapped_reader_output_still_invalidates_a_real_viewport_snap() {
     assert_eq!(
         screen.dirty_ranges(),
         (0..3)
-            .map(|row| crate::DirtyRange {
+            .map(|row| crate::snapshot::DirtyRange {
                 row,
                 start_col: 0,
                 end_col: 10,
@@ -91,7 +91,7 @@ fn snapped_reader_respects_review_suppression_and_alt_screen() {
     io.process_reader_bytes(&mut screen, &mut pointer, b"x");
     assert_eq!(
         screen.dirty_ranges(),
-        vec![crate::DirtyRange {
+        vec![crate::snapshot::DirtyRange {
             // The ASCII parser conservatively includes the adjacent cell for wide repair.
             row: 0,
             start_col: 0,
@@ -373,11 +373,11 @@ fn osc52_resize_barrier_streams_refilling_queue_on_success_and_failure() {
         let events = io.drain_output_events();
         assert_eq!(events.len(), 2);
         assert!(
-            matches!(&events[0], crate::TerminalOutputEvent::ClipboardWrite(write) if write.as_str().len() == 3066)
+            matches!(&events[0], crate::events::TerminalOutputEvent::ClipboardWrite(write) if write.as_str().len() == 3066)
         );
         assert_eq!(
             events[1],
-            crate::TerminalOutputEvent::TitleChanged("after".into())
+            crate::events::TerminalOutputEvent::TitleChanged("after".into())
         );
         assert_eq!(screen.row_text(1).chars().nth(19), Some('X'));
         assert_eq!(*replies.lock().unwrap(), b"\x1b[2;20R");
@@ -493,7 +493,7 @@ fn osc52_streaming_refill_retains_only_queue_plus_current_chunk() {
     let events = io.drain_output_events();
     assert_eq!(events.len(), 1);
     assert!(
-        matches!(&events[0], crate::TerminalOutputEvent::ClipboardWrite(write) if write.as_str().len() == 3066)
+        matches!(&events[0], crate::events::TerminalOutputEvent::ClipboardWrite(write) if write.as_str().len() == 3066)
     );
     io.observe_reader_disconnect(&mut screen);
     assert!(io.is_session_closed());
@@ -526,7 +526,7 @@ fn osc52_finished_reader_is_closed_before_ui_observes_disconnect() {
     }
     assert!(!io.session.closed_observed);
     assert!(io.is_session_closed());
-    io.set_clipboard_delivery(crate::ClipboardDelivery::Latest);
+    io.set_clipboard_delivery(crate::events::ClipboardDelivery::Latest);
     let mut screen = Screen::new(2, 20);
     let mut pointer = PointerInteraction::default();
     io.feed_pty_output(&mut screen, &mut pointer, b"\x1b]52;c;Zg==\x07");
@@ -561,12 +561,12 @@ fn osc52_observed_eof_releases_pending_clipboard_but_preserves_other_events() {
     assert_eq!(
         io.drain_output_events(),
         vec![
-            crate::TerminalOutputEvent::TitleChanged("before".into()),
-            crate::TerminalOutputEvent::TitleChanged("after".into()),
+            crate::events::TerminalOutputEvent::TitleChanged("before".into()),
+            crate::events::TerminalOutputEvent::TitleChanged("after".into()),
         ]
     );
     // A stale delivery reconfiguration cannot resurrect clipboard work on this session.
-    io.set_clipboard_delivery(crate::ClipboardDelivery::Latest);
+    io.set_clipboard_delivery(crate::events::ClipboardDelivery::Latest);
     io.feed_pty_output(
         &mut screen,
         &mut pointer,
@@ -574,7 +574,9 @@ fn osc52_observed_eof_releases_pending_clipboard_but_preserves_other_events() {
     );
     assert_eq!(
         io.drain_output_events(),
-        vec![crate::TerminalOutputEvent::TitleChanged("stale".into())]
+        vec![crate::events::TerminalOutputEvent::TitleChanged(
+            "stale".into()
+        )]
     );
     io.drain(&mut screen, &mut pointer);
     assert!(io.is_session_closed());
@@ -734,9 +736,8 @@ fn empty_reader_chunk_drains_pending_replies_without_snapping_review() {
 
 #[test]
 fn selection_is_reconciled_before_a_mid_chunk_alt_swap_and_releases_capture() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     let mut io = TerminalIo::new_headless();
     let mut screen = Screen::new(2, 10);
     let mut pointer = PointerInteraction::new();
@@ -760,7 +761,7 @@ fn selection_is_reconciled_before_a_mid_chunk_alt_swap_and_releases_capture() {
     io.feed_pty_output(&mut screen, &mut pointer, b"\x1b[?47l");
     assert_eq!(
         pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 3,
             end_row: 0,
@@ -771,9 +772,8 @@ fn selection_is_reconciled_before_a_mid_chunk_alt_swap_and_releases_capture() {
 
 #[test]
 fn alternate_selection_restores_for_47_and_clears_for_1047_and_1049() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     for clear_entry in [b"\x1b[?1047h".as_slice(), b"\x1b[?1049h".as_slice()] {
         let mut io = TerminalIo::new_headless();
         let mut screen = Screen::new(2, 20);
@@ -819,10 +819,10 @@ fn alternate_selection_restores_for_47_and_clears_for_1047_and_1049() {
 
 #[test]
 fn local_pointer_suppresses_snap_until_review_and_capture_end() {
-    use crate::{
-        RenderViewport, TerminalEvent, TerminalPointerButton, TerminalPointerEvent,
-        TerminalPointerPhase,
+    use crate::input::{
+        TerminalEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
     };
+    use crate::render::RenderViewport;
     let mut terminal = crate::Terminal::new_headless(3, 12);
     terminal
         .pointer

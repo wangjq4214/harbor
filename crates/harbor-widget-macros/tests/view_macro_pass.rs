@@ -4,6 +4,8 @@
 
 #[path = "ui/pass/appearance_contracts.rs"]
 mod appearance_contracts;
+#[path = "ui/pass/chained_children.rs"]
+mod chained_children;
 #[allow(clippy::duplicate_mod)]
 #[path = "ui/pass/child_capabilities.rs"]
 mod child_capabilities;
@@ -35,6 +37,11 @@ mod view_root;
 #[test]
 fn pass_appearance_contracts() {
     appearance_contracts::main().expect("appearance_contracts failed");
+}
+
+#[test]
+fn pass_chained_children() {
+    chained_children::main();
 }
 
 #[test]

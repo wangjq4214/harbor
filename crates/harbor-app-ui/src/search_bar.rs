@@ -9,12 +9,9 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Align, Alignment2D, Border, BoxDecoration, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
-    Expanded, FlexOptions, IconButton, Insets, LucideIcon, Portal, Row, SizedBox, TextField,
-    Tooltip,
-    layout::{PositionAlignment, Size},
-    view::{BuildCx, View},
-    widgets::padding::Padding,
+    Align, Alignment2D, Border, BoxDecoration, BuildCx, ComponentExt as _, CrossAxisAlignment,
+    DecoratedBox, Expanded, FlexOptions, IconButton, Insets, LucideIcon, Portal, Row, Size,
+    SizedBox, TextField, TextLabel, Tooltip, View,
 };
 
 #[cfg(test)]
@@ -132,74 +129,63 @@ pub(crate) fn search_bar_with_appearance(
         tokens.secondary
     };
     harbor_widget::view! {
-        Portal::new().keyed(format!("session-search-{generation}")) => {
-            Align::new(Alignment2D::TOP_RIGHT).insets(Insets::all(SEARCH_PANEL_INSET)) => {
-                SizedBox::new(Size::new(512.0, SEARCH_PANEL_HEIGHT)) => {
-                    appearance.glass_panel() => {
-                        Padding::all(7.0) => {
-                            Row::with_options(FlexOptions {
-                                gap: 3.0,
-                                cross_axis_alignment: CrossAxisAlignment::Center,
-                                ..Default::default()
-                            }) => {
-                                Expanded::new() => { entry; }
-                                icon_button(
-                                    LucideIcon::CaseSensitive,
-                                    case_label,
-                                    search.case_sensitive,
-                                    AppCommand::SearchToggleCaseSensitive,
-                                );
-                                icon_button(
-                                    LucideIcon::Regex,
-                                    regex_label,
-                                    search.regex,
-                                    AppCommand::SearchToggleRegex,
-                                );
-                                icon_button(
-                                    scope_icon,
-                                    scope_label,
-                                    scope_selected,
-                                    AppCommand::SearchCycleScope,
-                                );
-                                divider();
-                                // Status text changes frequently; reserve a right-aligned slot instead of resizing the editor.
-                                SizedBox::width(108.0) => {
-                                    Align::new(Alignment2D::new(
-                                        PositionAlignment::End,
-                                        PositionAlignment::Center,
-                                    )) => {
-                                        harbor_widget::widgets::text_label::TextLabel::new(status)
-                                            .foreground(status_foreground)
-                                            .expect("valid color")
-                                            .scale(0.88)
-                                            .expect("valid status label scale")
-                                            .ellipsis();
-                                    }
-                                }
-                                icon_button(
-                                    LucideIcon::ChevronUp,
-                                    "Previous match".to_owned(),
-                                    false,
-                                    AppCommand::SearchPrevious,
-                                );
-                                icon_button(
-                                    LucideIcon::ChevronDown,
-                                    "Next match".to_owned(),
-                                    false,
-                                    AppCommand::SearchNext,
-                                );
-                                divider();
-                                icon_button(
-                                    LucideIcon::X,
-                                    "Close search".to_owned(),
-                                    false,
-                                    AppCommand::SearchClose,
-                                );
-                            }
-                        }
-                    }
-                }
+        Portal::new().keyed(format!("session-search-{generation}"))
+            => Align::new(Alignment2D::TOP_RIGHT).insets(Insets::all(SEARCH_PANEL_INSET))
+            => SizedBox::new(Size::new(512.0, SEARCH_PANEL_HEIGHT))
+            => appearance.glass_panel().padding_all(7.0)
+            => Row::with_options(FlexOptions {
+                gap: 3.0,
+                cross_axis_alignment: CrossAxisAlignment::Center,
+                ..Default::default()
+            }) => {
+                Expanded::new() => entry;
+                icon_button(
+                    LucideIcon::CaseSensitive,
+                    case_label,
+                    search.case_sensitive,
+                    AppCommand::SearchToggleCaseSensitive,
+                );
+                icon_button(
+                    LucideIcon::Regex,
+                    regex_label,
+                    search.regex,
+                    AppCommand::SearchToggleRegex,
+                );
+                icon_button(
+                    scope_icon,
+                    scope_label,
+                    scope_selected,
+                    AppCommand::SearchCycleScope,
+                );
+                divider();
+                // Status text changes frequently; reserve a right-aligned slot instead of resizing the editor.
+                SizedBox::width(108.0)
+                    => Align::new(Alignment2D::CENTER_RIGHT)
+                    => TextLabel::new(status)
+                        .foreground(status_foreground)
+                        .expect("valid color")
+                        .scale(0.88)
+                        .expect("valid status label scale")
+                        .ellipsis();
+                icon_button(
+                    LucideIcon::ChevronUp,
+                    "Previous match".to_owned(),
+                    false,
+                    AppCommand::SearchPrevious,
+                );
+                icon_button(
+                    LucideIcon::ChevronDown,
+                    "Next match".to_owned(),
+                    false,
+                    AppCommand::SearchNext,
+                );
+                divider();
+                icon_button(
+                    LucideIcon::X,
+                    "Close search".to_owned(),
+                    false,
+                    AppCommand::SearchClose,
+                );
             }
-        }
     }
 }

@@ -3,25 +3,21 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harbor_terminal::{
-    DirtyRange, MouseTrackingMode, RenderTarget, RenderViewport, TerminalEvent, TerminalFocusEvent,
-    TerminalGpuAccess, TerminalRenderPipeline, TerminalSize, TerminalSnapshot, TextMetrics,
-    implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
+use harbor_terminal::ext::{implicit_url_at, osc8_hyperlink_at, visible_cell_at_position};
+use harbor_terminal::input::{MouseTrackingMode, TerminalEvent, TerminalFocusEvent};
+use harbor_terminal::render::{
+    RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
 };
+use harbor_terminal::snapshot::DirtyRange;
+use harbor_terminal::{TerminalSize, TerminalSnapshot};
 use harbor_widget::effects::{CursorShape, ImeEffect};
-use harbor_widget::input::event::{
-    FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerPhase, UiEvent,
+use harbor_widget::ext::{
+    EventCtx, EventHandled, ExternalCursorFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawId,
+    ExternalImeFn, ExternalInputFn, ExternalScheduleDemand, ExternalScheduleFn, ExternalSurface,
+    ExternalUnmountFn, FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerPhase, UiEvent,
+    Viewport,
 };
-use harbor_widget::input::event_ctx::EventHandled;
 use harbor_widget::layout::{Point, Rect, Size};
-use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::{
-    ExternalDrawContext, ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalScheduleDemand,
-    ExternalScheduleFn,
-};
-use harbor_widget::widgets::external_surface::{
-    ExternalCursorFn, ExternalInputFn, ExternalSurface,
-};
 
 mod draw;
 mod input_map;
@@ -294,10 +290,7 @@ fn update_hover_for_event(
     Some(changed)
 }
 
-fn notify_hover_change(
-    handle: &RemoteTerminalHandle,
-    ctx: &mut harbor_widget::input::event_ctx::EventCtx,
-) {
+fn notify_hover_change(handle: &RemoteTerminalHandle, ctx: &mut EventCtx) {
     handle.mark_dirty();
     ctx.invalidate_paint();
 }
@@ -316,7 +309,7 @@ pub struct TerminalWidgetBridge {
     schedule: Arc<ExternalScheduleFn>,
     ime: Arc<ExternalImeFn>,
     on_input: Arc<ExternalInputFn>,
-    on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn>,
+    on_unmount: Arc<ExternalUnmountFn>,
     cursor: Arc<ExternalCursorFn>,
     hover: Arc<Mutex<TerminalHoverState>>,
     renderer: Arc<Mutex<Option<TerminalRenderPipeline>>>,
@@ -471,7 +464,7 @@ impl TerminalWidgetBridge {
                 let state = ime_handle.state.lock().ok()?;
                 let (_, proj, _) = state.projection.as_ref()?;
                 let viewport = RenderViewport::from_target(target, &metrics);
-                let (x, y) = harbor_terminal::layout::ime_anchor_position(
+                let (x, y) = harbor_terminal::render::ime_anchor_position(
                     proj.preedit.as_ref(),
                     (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
                     proj.snapshot.rows,
@@ -583,17 +576,16 @@ impl TerminalWidgetBridge {
         let unmount_backend = backend.clone();
         let unmount_hover = Arc::clone(&hover);
         #[allow(clippy::arc_with_non_send_sync)]
-        let on_unmount: Arc<harbor_widget::widgets::external_surface::ExternalUnmountFn> =
-            Arc::new(move || {
-                if let Ok(mut h) = unmount_hover.lock() {
-                    h.clear_all();
-                }
-                let lost = TerminalEvent::Focus(TerminalFocusEvent::Lost);
-                let _ = unmount_backend
-                    .handle
-                    .on_local_event(&lost, std::time::Instant::now());
-                (unmount_backend.on_event)(lost);
-            });
+        let on_unmount: Arc<ExternalUnmountFn> = Arc::new(move || {
+            if let Ok(mut h) = unmount_hover.lock() {
+                h.clear_all();
+            }
+            let lost = TerminalEvent::Focus(TerminalFocusEvent::Lost);
+            let _ = unmount_backend
+                .handle
+                .on_local_event(&lost, std::time::Instant::now());
+            (unmount_backend.on_event)(lost);
+        });
 
         Self {
             retired,

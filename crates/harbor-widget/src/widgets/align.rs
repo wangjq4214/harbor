@@ -35,7 +35,8 @@ impl Align {
     }
 
     /// Insets the available alignment bounds. Each side is validated independently.
-    pub fn insets(mut self, insets: Insets) -> Result<Self, LayoutConfigError> {
+    pub fn insets(mut self, insets: impl Into<Insets>) -> Result<Self, LayoutConfigError> {
+        let insets = insets.into();
         insets.validate()?;
         self.insets = insets;
         Ok(self)

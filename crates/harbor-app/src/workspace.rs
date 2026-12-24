@@ -7,7 +7,7 @@ use crate::{
     tab_view::{TabFocusPolicy, TabUiController},
     terminal_view::TerminalWidgetBridge,
 };
-use harbor_widget::{FocusHandle, Store, TextEditingController, view::BuildCx};
+use harbor_widget::{BuildCx, FocusHandle, Store, TextEditingController};
 mod fuzzy;
 mod palette;
 pub(crate) mod quick_save;
@@ -125,6 +125,18 @@ impl Default for WorkspaceUiState {
     }
 }
 
+fn resolve_accessibility(
+    override_: Option<bool>,
+    setting: harbor_config::AccessibilityOverride,
+    system: bool,
+) -> bool {
+    override_.unwrap_or(match setting {
+        harbor_config::AccessibilityOverride::System => system,
+        harbor_config::AccessibilityOverride::Enabled => true,
+        harbor_config::AccessibilityOverride::Disabled => false,
+    })
+}
+
 impl WorkspaceUiState {
     pub fn resolved_appearance(&self) -> ResolvedAppearance {
         let mode = self
@@ -145,26 +157,16 @@ impl WorkspaceUiState {
             harbor_config::AppearanceMode::Light => ResolvedAppearancePreset::Light,
             harbor_config::AppearanceMode::HighContrast => ResolvedAppearancePreset::HighContrast,
         };
-        let reduced_transparency = match self.appearance_override.reduced_transparency {
-            Some(explicit) => explicit,
-            None => match self.appearance_config.reduced_transparency {
-                harbor_config::AccessibilityOverride::System => {
-                    !self.system_appearance.transparency_enabled
-                }
-                harbor_config::AccessibilityOverride::Enabled => true,
-                harbor_config::AccessibilityOverride::Disabled => false,
-            },
-        };
-        let reduced_motion = match self.appearance_override.reduced_motion {
-            Some(explicit) => explicit,
-            None => match self.appearance_config.reduced_motion {
-                harbor_config::AccessibilityOverride::System => {
-                    self.system_appearance.reduced_motion
-                }
-                harbor_config::AccessibilityOverride::Enabled => true,
-                harbor_config::AccessibilityOverride::Disabled => false,
-            },
-        };
+        let reduced_transparency = resolve_accessibility(
+            self.appearance_override.reduced_transparency,
+            self.appearance_config.reduced_transparency,
+            !self.system_appearance.transparency_enabled,
+        );
+        let reduced_motion = resolve_accessibility(
+            self.appearance_override.reduced_motion,
+            self.appearance_config.reduced_motion,
+            self.system_appearance.reduced_motion,
+        );
         ResolvedAppearance {
             preset,
             reduced_transparency: reduced_transparency
@@ -223,19 +225,22 @@ impl WorkspaceUiController {
         &self.scratchpad
     }
 
-    pub fn scratchpad_focus(&self) -> FocusHandle {
-        self.scratchpad.focus_handle()
-    }
-
-    pub fn advance_scratchpad_idle(
-        &self,
-        now: std::time::Instant,
-    ) -> (bool, Option<std::time::Instant>) {
-        self.scratchpad.advance_idle(now)
-    }
-
     pub fn pane_drag(&self) -> &crate::pane_drag::PaneDragController {
         &self.pane_drag
+    }
+
+    /// Observes a pane leaf rect once, updating both `pane_allocations` and `pane_drag`.
+    pub fn pane_layout_observer(
+        &self,
+        binding: crate::tab_manager::PaneBinding,
+        draw_id: harbor_widget::ext::ExternalDrawId,
+    ) -> harbor_widget::LayoutObserver {
+        let pane_drag = self.pane_drag.clone();
+        let pane_id = binding.pane;
+        self.pane_allocations
+            .observer_with(binding, draw_id, move |rect| {
+                pane_drag.set_pane_rect(pane_id, rect);
+            })
     }
 
     pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {
@@ -288,127 +293,53 @@ impl WorkspaceUiController {
         self.disconnect_focus
     }
 
-    pub fn open_confirmation(
+    pub(crate) fn open_popup<T: crate::popups::Popup>(
         &self,
-        request: crate::confirmation::ConfirmationRequest,
+        make: impl FnOnce(u64) -> T,
     ) -> (u64, FocusHandle) {
         let mut opened = None;
         self.update_state(|state| {
-            let focus = state
-                .popups
-                .open(|_| crate::confirmation::ConfirmationOverlayState::new(request));
-            let generation = state.popups.generation().expect("opened confirmation");
+            let focus = state.popups.open(make);
+            let generation = state.popups.generation().expect("opened popup");
             opened = Some((generation, focus));
             true
         });
-        opened.expect("confirmation opened")
+        opened.expect("popup opened")
     }
 
-    pub fn confirmation_is_open(&self) -> bool {
-        self.store
-            .state()
-            .read()
-            .popups
-            .is_open::<crate::confirmation::ConfirmationOverlayState>()
+    pub(crate) fn is_popup_open<T: crate::popups::Popup>(&self) -> bool {
+        self.store.state().read().popups.is_open::<T>()
     }
 
-    pub fn confirmation_kind(&self) -> Option<crate::confirmation::ConfirmationKind> {
-        self.read_popup(crate::confirmation::ConfirmationOverlayState::kind)
+    pub(crate) fn close_popup<T: crate::popups::Popup>(&self, generation: u64) -> bool {
+        self.update_state_if(
+            |state| state.popups.is_current_of::<T>(generation),
+            |state| state.popups.close_if::<T>(generation),
+        )
     }
 
-    pub fn confirmation_generation(&self) -> Option<u64> {
-        self.store
-            .state()
-            .read()
-            .popups
-            .generation_of::<crate::confirmation::ConfirmationOverlayState>()
+    pub(crate) fn close_active_popup<T: crate::popups::Popup>(&self) -> bool {
+        self.update_state_if(
+            |state| state.popups.is_open::<T>(),
+            |state| state.popups.close_active_if::<T>(),
+        )
     }
 
-    pub fn is_confirmation_current(&self, generation: u64) -> bool {
-        self.store
-            .state()
-            .read()
-            .popups
-            .is_current_of::<crate::confirmation::ConfirmationOverlayState>(generation)
-    }
-
-    pub fn close_confirmation(&self, generation: u64) -> bool {
-        self.update_state(|state| {
-            state
-                .popups
-                .close_if::<crate::confirmation::ConfirmationOverlayState>(generation)
-        })
-    }
-
-    pub fn close_active_confirmation(&self) -> bool {
-        self.update_state(|state| {
-            state
-                .popups
-                .close_active_if::<crate::confirmation::ConfirmationOverlayState>()
-        })
-    }
-
-    pub fn confirmation_scroll_controller(&self) -> Option<harbor_widget::ScrollController> {
-        self.read_popup(crate::confirmation::ConfirmationOverlayState::scroll_controller)
-    }
-
-    pub fn open_or_update_resume_overlay(
+    pub(crate) fn read_popup<T: crate::popups::Popup, R>(
         &self,
-        records: Vec<crate::resume_overlay::ResumeRecordView>,
-        open_if_closed: bool,
-    ) -> Option<(u64, FocusHandle)> {
-        if records.is_empty() {
-            self.update_state(|state| {
-                state
-                    .popups
-                    .close_active_if::<crate::resume_overlay::ResumeOverlayState>()
-            });
-            return None;
-        }
-        let mut opened = None;
-        self.update_state(|state| {
-            let already_open = state
-                .popups
-                .is_open::<crate::resume_overlay::ResumeOverlayState>();
-            if !open_if_closed && !already_open {
-                return false;
-            }
-            let focus = state
-                .popups
-                .open(|_| crate::resume_overlay::ResumeOverlayState::new(records));
-            let generation = state.popups.generation().expect("opened resume overlay");
-            opened = Some((generation, focus));
-            true
-        });
-        opened
+        read: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        self.store.state().read().popups.get::<T>().map(read)
     }
 
-    pub fn resume_overlay_is_open(&self) -> bool {
-        self.store
+    pub(crate) fn active_tab_session(&self) -> Option<crate::tab_manager::SessionId> {
+        self.tabs
             .state()
             .read()
-            .popups
-            .is_open::<crate::resume_overlay::ResumeOverlayState>()
-    }
-
-    pub fn close_resume_overlay(&self, generation: u64) -> bool {
-        self.update_state(|state| {
-            state
-                .popups
-                .close_if::<crate::resume_overlay::ResumeOverlayState>(generation)
-        })
-    }
-
-    pub fn close_active_resume_overlay(&self) -> bool {
-        self.update_state(|state| {
-            state
-                .popups
-                .close_active_if::<crate::resume_overlay::ResumeOverlayState>()
-        })
-    }
-
-    fn read_popup<T: crate::popups::Popup, R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
-        self.store.state().read().popups.get::<T>().map(read)
+            .snapshots
+            .iter()
+            .find(|tab| tab.active)
+            .map(|tab| tab.binding.session)
     }
 
     pub fn tabs(&self) -> &TabUiController {
@@ -505,7 +436,7 @@ impl WorkspaceUiController {
         &self,
         scale: f32,
         surface: (u32, u32),
-        metrics: harbor_terminal::TextMetrics,
+        metrics: harbor_terminal::render::TextMetrics,
     ) {
         self.pane_allocations
             .set_input_metrics(scale, surface, metrics);
@@ -639,6 +570,20 @@ impl WorkspaceUiController {
         self.tabs.drag().is_dragging() || self.is_group_context_menu_open()
     }
 
+    pub fn set_rail_trigger_hovered(&self, hovered: bool) {
+        let hold = self.should_hold_rail_overlay_open();
+        self.tabs
+            .hover()
+            .set_trigger_hovered(hovered, std::time::Instant::now(), hold);
+    }
+
+    pub fn set_rail_overlay_hovered(&self, hovered: bool) {
+        let hold = self.should_hold_rail_overlay_open();
+        self.tabs
+            .hover()
+            .set_overlay_hovered(hovered, std::time::Instant::now(), hold);
+    }
+
     /// Advances the `150ms` hover dwell timer for compact flyouts and hidden popovers.
     pub fn advance_rail_hover(
         &self,
@@ -648,15 +593,13 @@ impl WorkspaceUiController {
         if presentation == crate::tab_view::RailPresentation::Expanded {
             return (self.tabs.hover().dismiss_and_clear_idle(), None);
         }
-        let exclusive_popup_open = {
-            let state = self.store.state().read();
-            let active = state.popups.active_ref();
-            active.is_some()
-                && !matches!(
-                    active,
-                    Some(crate::popups::ActivePopupRef::GroupContextMenu(_))
-                )
-        };
+        let exclusive_popup_open = self
+            .store
+            .state()
+            .read()
+            .popups
+            .active()
+            .is_some_and(crate::popups::Popup::dismisses_rail_hover);
         if exclusive_popup_open {
             return (self.tabs.hover().dismiss_immediately(), None);
         }
@@ -707,7 +650,7 @@ impl WorkspaceUiController {
     }
 
     /// Avoid cloning `WorkspaceUiState` when a read-only predicate reports a no-op.
-    fn update_state_with<T>(
+    pub(crate) fn update_state_with<T>(
         &self,
         value: T,
         should_update: impl FnOnce(&WorkspaceUiState, &T) -> bool,
@@ -724,9 +667,10 @@ impl WorkspaceUiController {
             return false;
         }
         let dismiss_hover = state.popups.generation() != prev_popup_generation
-            && state.popups.active_ref().is_some_and(|popup| {
-                !matches!(popup, crate::popups::ActivePopupRef::GroupContextMenu(_))
-            });
+            && state
+                .popups
+                .active()
+                .is_some_and(crate::popups::Popup::dismisses_rail_hover);
         self.store.set_state(state);
         if dismiss_hover {
             self.tabs.hover().dismiss_immediately();
@@ -734,7 +678,7 @@ impl WorkspaceUiController {
         true
     }
 
-    fn update_state_if(
+    pub(crate) fn update_state_if(
         &self,
         should_update: impl FnOnce(&WorkspaceUiState) -> bool,
         update: impl FnOnce(&mut WorkspaceUiState) -> bool,
@@ -747,7 +691,7 @@ impl WorkspaceUiController {
     }
 
     /// Keep unrelated workspace state and subscribers untouched for no-op updates.
-    fn update_state(&self, update: impl FnOnce(&mut WorkspaceUiState) -> bool) -> bool {
+    pub(crate) fn update_state(&self, update: impl FnOnce(&mut WorkspaceUiState) -> bool) -> bool {
         self.update_state_if(|_| true, update)
     }
 
@@ -761,8 +705,8 @@ impl WorkspaceUiController {
 pub struct MainWindowRootInputs {
     pub controller: WorkspaceUiController,
     pub backdrop_available: bool,
-    pub keybindings: ResolvedKeybindings,
     pub backdrop_fallback: [f32; 3],
+    pub keybindings: ResolvedKeybindings,
 }
 
 impl MainWindowRootInputs {

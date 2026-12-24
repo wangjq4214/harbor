@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::NormalBuf;
 use crate::command_tracker::CommandTracker;
 use crate::content_anchor::{Affinity, ContentAnchor, ContentProjection};
+use crate::normal_buf::NormalBuf;
 use crate::primary_reflow::{
     AnchorTracking, CursorRetention, PreparationError, PreparedPrimaryResize, PreparedProjection,
     ReflowViewport,

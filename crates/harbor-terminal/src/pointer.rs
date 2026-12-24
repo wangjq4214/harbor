@@ -5,16 +5,18 @@
 //! render viewport supplied by the terminal host.
 
 use crate::content_anchor::{AnchorMutationBatch, ContentProjection};
+use crate::ext::Screen;
+use crate::input::{
+    TerminalEventOutcome, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+};
 use crate::layout::RenderViewport;
 use crate::model::AltScreenAction;
 use crate::screen::PreparedScreenResize;
 use crate::scrollbar_geometry::{
     ScrollbarHit, ScrollbarMetrics, hit_test_metrics, offset_for_thumb_metrics,
 };
-use crate::{AutoScroll, GenPos, Screen, SelectionBounds, SelectionModel, SelectionOutcome};
-use crate::{
-    TerminalEventOutcome, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-};
+use crate::selection_model::{AutoScroll, GenPos, SelectionModel, SelectionOutcome};
+use crate::snapshot::SelectionBounds;
 use std::time::Instant;
 
 #[derive(Debug, PartialEq)]
@@ -22,7 +24,7 @@ enum HyperlinkPress {
     Osc8 {
         cell: GenPos,
         hyperlink: crate::model::HyperlinkId,
-        pressed_cell: crate::Cell,
+        pressed_cell: crate::snapshot::Cell,
     },
     ImplicitUrl {
         url: String,
@@ -404,6 +406,7 @@ impl PointerInteraction {
     /// Projects using the snapshot's encoding units, retaining pixel precision.
     /// Negative pixels clamp to the origin; the encoder rejects non-finite and
     /// unrepresentable upper coordinates rather than wrapping or upper-clamping.
+    #[cfg(test)]
     pub fn report_position(
         &self,
         position: (f32, f32),
@@ -587,14 +590,14 @@ impl PointerInteraction {
                         if !event.modifiers.ctrl {
                             return None;
                         }
-                        let (row, col) = crate::visible_cell_at_position(
+                        let (row, col) = crate::ext::visible_cell_at_position(
                             event.position,
                             self.input_scale,
                             snapshot.rows,
                             snapshot.cols,
                             &viewport,
                         )?;
-                        let matched = crate::implicit_url_at(&snapshot, row, col)?;
+                        let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
                         Some(HyperlinkPress::ImplicitUrl {
                             url: matched.url,
                             view_start_generation: snapshot.view_start_generation(),
@@ -725,14 +728,14 @@ impl PointerInteraction {
                                     if snapshot.view_start_generation() != view_start_generation {
                                         return None;
                                     }
-                                    let (row, col) = crate::visible_cell_at_position(
+                                    let (row, col) = crate::ext::visible_cell_at_position(
                                         event.position,
                                         self.input_scale,
                                         snapshot.rows,
                                         snapshot.cols,
                                         &viewport,
                                     )?;
-                                    let matched = crate::implicit_url_at(&snapshot, row, col)?;
+                                    let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
                                     (matched.url == url).then_some(url)
                                 }
                             })
@@ -1391,8 +1394,8 @@ mod tests {
         ));
     }
 
-    fn ctrl_modifiers() -> crate::TerminalModifiers {
-        crate::TerminalModifiers {
+    fn ctrl_modifiers() -> crate::input::TerminalModifiers {
+        crate::input::TerminalModifiers {
             ctrl: true,
             ..Default::default()
         }
@@ -1579,7 +1582,7 @@ mod tests {
                 true
             });
         terminal.put_str("\x1b[?1000hhttps://example.test");
-        let metrics = crate::TextMetrics {
+        let metrics = crate::render::TextMetrics {
             cell_width: 10.0,
             line_height: 20.0,
             ascent: 16.0,
@@ -1588,15 +1591,15 @@ mod tests {
             strikethrough_position: 10.0,
             strikethrough_thickness: 1.0,
         };
-        let target = crate::RenderTarget::new((0.0, 0.0), (240, 60), (240, 60));
+        let target = crate::render::RenderTarget::new((0.0, 0.0), (240, 60), (240, 60));
         terminal.set_input_geometry(target, &metrics);
 
-        let _ = terminal.handle_event_with_outcome(crate::TerminalEvent::Pointer(
+        let _ = terminal.handle_event_with_outcome(crate::input::TerminalEvent::Pointer(
             pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1)
                 .with_modifiers(ctrl_modifiers()),
         ));
         let outcome = terminal
-            .handle_event_with_outcome(crate::TerminalEvent::Pointer(
+            .handle_event_with_outcome(crate::input::TerminalEvent::Pointer(
                 pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 1)
                     .with_modifiers(ctrl_modifiers()),
             ))

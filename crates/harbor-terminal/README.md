@@ -32,7 +32,8 @@ A live rendered terminal also needs compatible PTY, font, and GPU setup. In this
 Headless mode is useful for parser integration, snapshots, tests, and tools that only need terminal state:
 
 ```rust
-use harbor_terminal::{Terminal, TerminalOutputEvent};
+use harbor_terminal::Terminal;
+use harbor_terminal::events::TerminalOutputEvent;
 
 let mut terminal = Terminal::new_headless(3, 20);
 terminal.put_bytes(b"hello\r\n\x1b[31mred\x1b[0m");
@@ -69,7 +70,7 @@ If the terminal owns a live PTY reader, `drain_and_snapshot()` first consumes cu
 
 ## Create a live rendered terminal
 
-A host creates a `Terminal` engine with `new_headless_with_appearance`, then constructs a separate `TerminalRenderPipeline` from `terminal.read_update(now)`. Construct the renderer **before** calling `terminal.start_session_from_endpoints(endpoints, wake)`: if GPU initialization fails, the intact `PtyEndpoints` bundle shuts down safely without starting a reader.
+A host creates a `Terminal` engine with `Terminal::builder(TerminalSize { rows, cols })...build()` (or `Terminal::with_options(rows, cols, options)`), then constructs a separate `TerminalRenderPipeline` from `terminal.read_update(now)`. Construct the renderer **before** calling `terminal.start_session_from_endpoints(endpoints, wake)`: if GPU initialization fails, the intact `PtyEndpoints` bundle shuts down safely without starting a reader.
 
 `TerminalSize` describes the initial grid; `Terminal::terminal_size_for` derives it from surface dimensions and text metrics. The renderer takes a borrowed `TerminalGpuAccess` (device, queue, target format), surface size, `FontBook`, `TextMetrics`, and the initial update. The host owns the GPU surface and presentation; the session adapter owns the PTY reader, writer, resize barrier, and teardown.
 
@@ -80,8 +81,9 @@ The integrated live PTY path is currently Windows-first and uses ConPTY through 
 Map host keyboard, pointer, focus, and IME events into `TerminalEvent`. The terminal encodes protocol bytes using the active modes parsed from the child process:
 
 ```rust,no_run
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
 fn send_enter(terminal: &mut Terminal) -> anyhow::Result<()> {
@@ -130,12 +132,18 @@ Harbor's reference integration is in [`../harbor-app/src/terminal_view.rs`](../h
 
 ## API map
 
-- **Parsing and state:** `Terminal`, `TerminalParser`, `Screen`, `TerminalSnapshot`, `Cell`, `CellAttrs`, and `InputModes`.
-- **Input:** `TerminalEvent`, `TerminalKeyboardEvent`, `TerminalPointerEvent`, `TerminalFocusEvent`, `TerminalKey`, and `TerminalModifiers`.
-- **Host effects:** `TerminalEventOutcome`, `TerminalOutputEvent`, `FrameDemand`, and working-directory/shell-integration metadata.
-- **Rendering:** `RenderTarget`, `RenderViewport`, `TerminalGpuAccess`, `TerminalRenderPipeline`, and `UploadPolicy`.
-- **Selection and scrolling:** `PointerInteraction`, `SelectionModel`, `SelectionRange`, and `AutoScroll`.
-- **Appearance:** `TerminalAppearance`, `Color`, and the active screen palette.
+`harbor-terminal` uses a progressive 4-layer external API designed for standalone, non-widget embedders:
+
+- **Layer 0 — Root & `prelude`:** `Terminal`, `TerminalBuilder`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `TerminalUpdate`, `TerminalProjection`, `TerminalSnapshot`, `UpdateDamage`, and `FrameDemand`. Import `harbor_terminal::prelude::*` for everyday embedding.
+- **Layer 1 — Domain modules (`--no-default-features`):**
+  - `input`: `TerminalEvent`, `TerminalEventOutcome`, `TerminalKeyboardEvent`, `TerminalPointerEvent`, `TerminalFocusEvent`, `TerminalKey`, `TerminalModifiers`, `Preedit`, `InputModes`, `MouseTrackingMode`, `MouseEncoding`, and `PasteDisposition`.
+  - `events`: `TerminalOutputEvent`, `CommandStatus`, `ProgressState`, `ProgramStatus`, `ProgramStatusKind`, `ShellIntegrationMarker`, `WorkingDirectoryMetadata`, `TerminalNotification`, `ClipboardWrite`, `ClipboardDelivery`, and `Osc7577Event`.
+  - `snapshot`: `TerminalSnapshot`, `SnapshotCells`, `Cell`, `CellAttrs`, `CellExtra`, `DirtyRange`, `HyperlinkId`, `SelectionBounds`, `CursorShape`, `UnderlineStyle`, `TextUnitOverflow`, `Color`, `Palette`, and `HistoryLimits`.
+  - `read_model`, `search` (canonical facade over `literal_search`), and `graphics`.
+- **Layer 2 — `render` host facade:** Always provides `RenderTarget`, `RenderViewport`, `CursorBlinkState`, `ime_anchor_position`, `PreeditGlyph`, `PreeditLayout`, `layout_preedit`, `FontBook`, `TextMetrics`, and `load_system_fonts`. Under `render-pipeline`, also provides `TerminalRenderPipeline`, `SharedTerminalRenderResources`, `PreparedFontSwap`, `TerminalGpuAccess`, `alpha_mode_supports_transparency`, and standalone `render::layers`.
+- **Layer 3 — `host` & `ext`:**
+  - `host`: multi-session resize scheduling and atomic configuration transactions (`ResizeStatus`, `ResizeOutcome`, `ConfigurationResize`, `ConfigurationBarrier`, `ResizeGroupError`, `resize_configuration_group*`). For single-session same-size reloads, prefer `Terminal::apply_configuration(palette, history)`.
+  - `ext`: low-level engine, parser, and link helpers (`Screen`, `TerminalParser`, `implicit_url_at`, `osc8_hyperlink_at`, `visible_cell_at_position`, `safe_preview_line`, and Kitty keyboard flag constants).
 
 ## Relationship to `harbor-widget`
 

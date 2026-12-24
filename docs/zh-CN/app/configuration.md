@@ -237,7 +237,7 @@ restore_session = true
 - **持久化节奏：** 开启 `restore_session = true` 时，拓扑与经校验的本地 CWD 变更会通过防抖定时器（750 ms）合并写入，并在正常退出服务（`TrayQuit` / `Shutdown`）时同步刷盘；普通 PTY 输出不会触发写盘。关闭最后一个标签页会立即写入空快照，确保下次冷启动打开全新默认标签页而非复活已关闭标签。
 - **与 `tab-groups.json` 对账：** 来自 `tab-groups.json` 的持久化标签组按 ID 匹配，不会重复创建；仍包含打开标签页的临时分组会与 `rail_order`、活动标签页、焦点/最大化窗格及二分分屏树轴向和比例一并恢复。
 - **安全回退：** 缺失或不可访问的已保存 CWD 按 `group.default_directory` → `[shell].directory` → 用户主目录 `~` 顺序回退；已移除的 `profile_id` 保留窗格槽位与分屏结构，回退为默认 `[shell]` 启动并向客户端发出非阻塞提示。快照文件缺失时静默打开默认标签页；不可读或损坏时记录警告并安全回退。
-- **安全不变量与 #292 边界：** `workspace-state.json` 绝不保存已解析的环境变量、凭据或命令历史，且恢复时始终将 `broadcast_input` 重置为 `false`。v1 schema 为每个窗格预留了可选的 `resume` 扩展槽位用于未来的 OSC 7577 程序恢复协议（#292）；目前 OSC 7577 **尚未实现或启用**，恢复逻辑会安全忽略任何 `resume` 载荷。
+- **安全不变量与 #292 边界：** `workspace-state.json` 绝不保存已解析的环境变量、凭据或命令历史，且恢复时始终将 `broadcast_input` 重置为 `false`。v1 schema 为每个窗格预留了可选的 `resume` 扩展槽位用于未来的布局耦合恢复集成（#250 + #292）；独立的已认证 OSC 7577 程序恢复功能通过 `[resume]` 与 `resume-records.json` 配置使用，而 `workspace-state.json` 中的 `resume` 载荷目前仍会被忽略。
 
 ## 精简完整示例
 

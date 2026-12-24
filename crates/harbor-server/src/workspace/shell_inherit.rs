@@ -2,7 +2,7 @@
 
 use harbor_config::{ProfileId, ProjectEnvironment, SessionProfile};
 use harbor_pty::{ExecutablePolicy, ShellCommand};
-use harbor_terminal::WorkingDirectoryMetadata;
+use harbor_terminal::events::WorkingDirectoryMetadata;
 
 /// Builds the base split command and propagated `profile_id` according to ADR 0136:
 ///
@@ -276,7 +276,9 @@ mod tests {
             .drain_output_events()
             .into_iter()
             .find_map(|event| match event {
-                harbor_terminal::TerminalOutputEvent::WorkingDirectoryChanged(meta) => Some(meta),
+                harbor_terminal::events::TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
+                    Some(meta)
+                }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("expected WorkingDirectoryChanged from {seq:?}"))

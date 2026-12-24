@@ -26,6 +26,10 @@ impl Popup for GroupContextMenuState {
     fn blocks_shortcuts(&self) -> bool {
         true
     }
+
+    fn dismisses_rail_hover(&self) -> bool {
+        false
+    }
 }
 
 /// Whether the tab group editor overlay is creating a new group or editing an existing one.
@@ -84,39 +88,30 @@ fn trim_optional(raw: String) -> Option<String> {
 
 impl WorkspaceUiController {
     pub fn open_group_context_menu(&self, group_id: TabGroupId, anchor: (f32, f32)) -> FocusHandle {
-        let mut focus = None;
-        self.update_state(|state| {
-            focus = Some(state.popups.open(|_| GroupContextMenuState {
-                group_id,
-                anchor,
-                focus: FocusHandle::new(),
-            }));
-            true
-        });
-        focus.expect("group context menu opened")
+        self.open_popup(|_| GroupContextMenuState {
+            group_id,
+            anchor,
+            focus: FocusHandle::new(),
+        })
+        .1
     }
 
     pub fn open_create_group_editor(&self) -> FocusHandle {
-        let mut focus = None;
-        self.update_state(|state| {
-            focus = Some(state.popups.open(|_| GroupEditorState {
-                mode: GroupEditorMode::Create,
-                name_input: TextEditingController::new(""),
-                directory_input: TextEditingController::new(""),
-                persistent: false,
-                name_focus: FocusHandle::new(),
-                directory_focus: FocusHandle::new(),
-            }));
-            true
-        });
-        focus.expect("group create editor opened")
+        self.open_popup(|_| GroupEditorState {
+            mode: GroupEditorMode::Create,
+            name_input: TextEditingController::new(""),
+            directory_input: TextEditingController::new(""),
+            persistent: false,
+            name_focus: FocusHandle::new(),
+            directory_focus: FocusHandle::new(),
+        })
+        .1
     }
 
     pub fn open_edit_group_editor(&self, group_id: TabGroupId) -> Option<FocusHandle> {
         let group = self.group_snapshot(group_id)?;
-        let mut focus = None;
-        self.update_state(|state| {
-            focus = Some(state.popups.open(|_| GroupEditorState {
+        Some(
+            self.open_popup(|_| GroupEditorState {
                 mode: GroupEditorMode::Edit(group_id),
                 name_input: TextEditingController::new(&group.name),
                 directory_input: TextEditingController::new(
@@ -125,10 +120,9 @@ impl WorkspaceUiController {
                 persistent: group.persistent,
                 name_focus: FocusHandle::new(),
                 directory_focus: FocusHandle::new(),
-            }));
-            true
-        });
-        focus
+            })
+            .1,
+        )
     }
 
     pub fn set_group_editor_persistent(&self, generation: u64, persistent: bool) {
@@ -172,13 +166,18 @@ impl WorkspaceUiController {
     }
 
     pub fn close_group_popup(&self, generation: u64) -> bool {
-        let mut closed = false;
-        self.update_state(|state| {
-            closed = state.popups.close_if::<GroupContextMenuState>(generation)
-                || state.popups.close_if::<GroupEditorState>(generation);
-            closed
-        });
-        closed
+        self.update_state_if(
+            |state| {
+                state
+                    .popups
+                    .is_current_of::<GroupContextMenuState>(generation)
+                    || state.popups.is_current_of::<GroupEditorState>(generation)
+            },
+            |state| {
+                state.popups.close_if::<GroupContextMenuState>(generation)
+                    || state.popups.close_if::<GroupEditorState>(generation)
+            },
+        )
     }
 
     pub fn active_tab_group_id(&self) -> Option<TabGroupId> {
@@ -201,8 +200,6 @@ impl WorkspaceUiController {
     }
 
     pub fn group_popup_is_open(&self) -> bool {
-        let state = self.store.state().read();
-        state.popups.is_open::<GroupContextMenuState>()
-            || state.popups.is_open::<GroupEditorState>()
+        self.is_popup_open::<GroupContextMenuState>() || self.is_popup_open::<GroupEditorState>()
     }
 }

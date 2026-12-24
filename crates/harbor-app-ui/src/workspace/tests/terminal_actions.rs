@@ -324,10 +324,10 @@ fn completion_feedback_notifies_only_failures_and_retires_stale_command_failure(
 
 #[test]
 fn query_clipboard_editing_does_not_copy_or_clear_terminal_selection() {
-    use harbor_terminal::{
-        RenderTarget, TerminalEvent, TerminalPointerButton, TerminalPointerEvent,
-        TerminalPointerPhase, TextMetrics,
+    use harbor_terminal::input::{
+        TerminalEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
     };
+    use harbor_terminal::render::{RenderTarget, TextMetrics};
     let (tabs, controller, mut runtime, bytes) = fixture();
     let terminal = tabs.active_terminal().unwrap();
     {

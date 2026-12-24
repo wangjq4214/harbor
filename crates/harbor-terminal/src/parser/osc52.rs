@@ -1,5 +1,5 @@
 //! Strict, allocation-bounded OSC 52 write subset. No clipboard I/O or read replies.
-use crate::ClipboardWrite;
+use crate::events::ClipboardWrite;
 
 const MAX_ENCODED_BYTES: usize = 5_592_408;
 

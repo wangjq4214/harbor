@@ -1,6 +1,6 @@
 //! Application confirmation request and overlay state for paste and clipboard-write gates.
 
-use harbor_terminal::safe_preview_line;
+use harbor_terminal::ext::safe_preview_line;
 use harbor_widget::{FocusHandle, ScrollController};
 use std::sync::Arc;
 
@@ -120,5 +120,47 @@ impl crate::popups::Popup for ConfirmationOverlayState {
 
     fn blocks_shortcuts(&self) -> bool {
         true
+    }
+}
+
+impl crate::workspace::WorkspaceUiController {
+    pub fn open_confirmation(&self, request: ConfirmationRequest) -> (u64, FocusHandle) {
+        self.open_popup(|_| ConfirmationOverlayState::new(request))
+    }
+
+    pub fn confirmation_is_open(&self) -> bool {
+        self.is_popup_open::<ConfirmationOverlayState>()
+    }
+
+    pub fn confirmation_kind(&self) -> Option<ConfirmationKind> {
+        self.read_popup(ConfirmationOverlayState::kind)
+    }
+
+    pub fn confirmation_generation(&self) -> Option<u64> {
+        self.store
+            .state()
+            .read()
+            .popups
+            .generation_of::<ConfirmationOverlayState>()
+    }
+
+    pub fn is_confirmation_current(&self, generation: u64) -> bool {
+        self.store
+            .state()
+            .read()
+            .popups
+            .is_current_of::<ConfirmationOverlayState>(generation)
+    }
+
+    pub fn close_confirmation(&self, generation: u64) -> bool {
+        self.close_popup::<ConfirmationOverlayState>(generation)
+    }
+
+    pub fn close_active_confirmation(&self) -> bool {
+        self.close_active_popup::<ConfirmationOverlayState>()
+    }
+
+    pub fn confirmation_scroll_controller(&self) -> Option<ScrollController> {
+        self.read_popup(ConfirmationOverlayState::scroll_controller)
     }
 }

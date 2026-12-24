@@ -1,9 +1,10 @@
 //! Character-local, hard-edged terminal box drawing. No font or neighbor state.
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
-use super::layout::RenderViewport;
 use super::selection::VisibleSelection;
 use super::text::effective_glyph_color;
-use crate::{Cell, CellAttrs, DirtyRange, TerminalSnapshot};
+use crate::TerminalSnapshot;
+use crate::layout::RenderViewport;
+use crate::snapshot::{Cell, CellAttrs, DirtyRange};
 use harbor_config::Palette;
 use std::sync::Arc;
 

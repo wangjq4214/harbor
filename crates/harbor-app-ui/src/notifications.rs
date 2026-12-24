@@ -3,9 +3,7 @@
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
 use harbor_app::workspace::ResolvedAppearance;
 use harbor_widget::{
-    BorderRadius, NotificationCard, Portal, PositionAlignment,
-    scene::primitive::Color,
-    view::{BuildCx, Component},
+    BorderRadius, BuildCx, Color, Component, NotificationCard, Portal, PositionAlignment,
 };
 
 /// Harbor's root escape, top-right placement and product presentation preset.
@@ -58,19 +56,11 @@ pub(crate) fn configuration_notification_with_appearance(
             .close_button_style(glass_icon_button_style(cx))
             .expect("valid close style");
         harbor_widget::view! {
-            Portal::new() => {
-                harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
-                    .insets(harbor_widget::Insets {
-                        top: top_offset + 12.0,
-                        right: 12.0,
-                        bottom: 12.0,
-                        left: 12.0,
-                    }) => {
-                    appearance.glass_panel() => {
-                        card;
-                    }
-                }
-            }
+            Portal::new()
+                => harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
+                    .insets(harbor_widget::Insets::trbl(top_offset + 12.0, 12.0, 12.0, 12.0))
+                => appearance.glass_panel()
+                => card;
         }
     }
 }

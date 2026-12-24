@@ -15,7 +15,8 @@ pub struct Padding {
 }
 
 impl Padding {
-    pub fn new(insets: Insets) -> Result<Self, LayoutConfigError> {
+    pub fn new(insets: impl Into<Insets>) -> Result<Self, LayoutConfigError> {
+        let insets = insets.into();
         insets.validate()?;
         Ok(Self {
             insets,
@@ -26,6 +27,14 @@ impl Padding {
 
     pub fn all(value: f32) -> Result<Self, LayoutConfigError> {
         Self::new(Insets::all(value))
+    }
+
+    pub fn symmetric(horizontal: f32, vertical: f32) -> Result<Self, LayoutConfigError> {
+        Self::new(Insets::symmetric(horizontal, vertical))
+    }
+
+    pub fn trbl(top: f32, right: f32, bottom: f32, left: f32) -> Result<Self, LayoutConfigError> {
+        Self::new(Insets::trbl(top, right, bottom, left))
     }
 
     pub fn get_insets(&self) -> Insets {
@@ -165,6 +174,36 @@ mod tests {
         assert_eq!(padding.get_insets().right, inset);
         assert_eq!(padding.get_insets().bottom, inset);
         assert_eq!(padding.get_insets().left, inset);
+    }
+
+    #[test]
+    fn should_set_symmetric_and_trbl_insets_and_reject_invalid_values() {
+        let sym = Padding::symmetric(12.0, 6.0).unwrap().get_insets();
+        assert_eq!(sym, Insets::trbl(6.0, 12.0, 6.0, 12.0));
+        assert_eq!(Insets::symmetric(12.0, 6.0), sym);
+
+        let trbl = Padding::trbl(1.0, 2.0, 3.0, 4.0).unwrap().get_insets();
+        assert_eq!(trbl, Insets::trbl(1.0, 2.0, 3.0, 4.0));
+
+        assert!(Padding::symmetric(-1.0, 2.0).is_err());
+        assert!(Padding::symmetric(2.0, f32::NAN).is_err());
+        assert!(Padding::trbl(1.0, -2.0, 3.0, 4.0).is_err());
+        assert!(Padding::trbl(1.0, 2.0, f32::INFINITY, 4.0).is_err());
+
+        assert_eq!(
+            crate::layout::Alignment2D::TOP_CENTER,
+            crate::layout::Alignment2D::new(
+                crate::layout::PositionAlignment::Center,
+                crate::layout::PositionAlignment::Start
+            )
+        );
+        assert_eq!(
+            crate::layout::Alignment2D::CENTER_RIGHT,
+            crate::layout::Alignment2D::new(
+                crate::layout::PositionAlignment::End,
+                crate::layout::PositionAlignment::Center
+            )
+        );
     }
 
     #[test]

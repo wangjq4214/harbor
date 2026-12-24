@@ -1,10 +1,12 @@
 //! Release CPU timings, not UI/frame latency.
 //! cargo run --release -p harbor-terminal --example hot_path_timing -- engine
 //! cargo run --release -p harbor-terminal --example hot_path_timing -- sequence 24
-use harbor_terminal::{
-    Cell, RenderViewport, Terminal, TerminalAppearance, TerminalGpuAccess, TerminalRenderPipeline,
-    Text, TextMetrics,
+use harbor_terminal::render::layers::Text;
+use harbor_terminal::render::{
+    RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
 };
+use harbor_terminal::snapshot::Cell;
+use harbor_terminal::{Terminal, TerminalAppearance};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -14,15 +16,13 @@ fn engine() {
             for mode in ["unchanged", "local"] {
                 let mut engines: Vec<_> = (0..sessions)
                     .map(|_| {
-                        Terminal::new_headless_with_history(
-                            rows,
-                            cols,
-                            TerminalAppearance::default(),
-                            harbor_config::HistoryLimits {
+                        Terminal::builder(harbor_terminal::TerminalSize { rows, cols })
+                            .appearance(TerminalAppearance::default())
+                            .history(harbor_config::HistoryLimits {
                                 max_rows: 0,
                                 max_bytes: 0,
-                            },
-                        )
+                            })
+                            .build()
                     })
                     .collect();
                 let now = Instant::now();
@@ -89,15 +89,13 @@ fn sequence(rows: usize) -> anyhow::Result<()> {
             (1024, 8192),
             (1024, 8192),
         );
-        let mut engine = Terminal::new_headless_with_history(
-            rows,
-            80,
-            TerminalAppearance::default(),
-            harbor_config::HistoryLimits {
+        let mut engine = Terminal::builder(harbor_terminal::TerminalSize { rows, cols: 80 })
+            .appearance(TerminalAppearance::default())
+            .history(harbor_config::HistoryLimits {
                 max_rows: 0,
                 max_bytes: 0,
-            },
-        );
+            })
+            .build();
         engine.put_str("xy");
         if fixture == "persistent_emoji" {
             engine.put_str("\r\n😀");
@@ -189,15 +187,13 @@ fn suite_ingest() {
         let total_bytes = input.len() as f64;
         let mut samples_ns = Vec::with_capacity(11);
         for iteration in 0..14 {
-            let mut engine = Terminal::new_headless_with_history(
-                rows,
-                cols,
-                TerminalAppearance::default(),
-                harbor_config::HistoryLimits {
+            let mut engine = Terminal::builder(harbor_terminal::TerminalSize { rows, cols })
+                .appearance(TerminalAppearance::default())
+                .history(harbor_config::HistoryLimits {
                     max_rows: 4000,
                     max_bytes: 4 * 1024 * 1024,
-                },
-            );
+                })
+                .build();
             let start = Instant::now();
             for chunk in input.as_bytes().chunks(4096) {
                 engine.process_output(black_box(chunk));
@@ -239,15 +235,13 @@ fn suite_scroll_frame() -> anyhow::Result<()> {
         let surf_w = (cols as f32 * metrics.cell_width).ceil() as u32 + 32;
         let surf_h = (rows as f32 * metrics.line_height).ceil() as u32 + 32;
 
-        let mut engine = Terminal::new_headless_with_history(
-            rows,
-            cols,
-            TerminalAppearance::default(),
-            harbor_config::HistoryLimits {
+        let mut engine = Terminal::builder(harbor_terminal::TerminalSize { rows, cols })
+            .appearance(TerminalAppearance::default())
+            .history(harbor_config::HistoryLimits {
                 max_rows: 4000,
                 max_bytes: 4 * 1024 * 1024,
-            },
-        );
+            })
+            .build();
         let fill_line = "\x1b[36m[INFO]\x1b[0m 2026-12-17 status task abcdefghijklmnopqrstuvwxyz 0123456789 \x1b[32mOK\x1b[0m\r\n";
         for _ in 0..rows {
             engine.put_str(fill_line);

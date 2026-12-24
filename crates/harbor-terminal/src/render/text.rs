@@ -5,8 +5,9 @@ use harbor_config::Palette;
 use anyhow::Result;
 
 use super::gpu::{self, TerminalGpuAccess, TexturedVertex, UploadMode, VertexBuffer};
+use crate::input::Preedit;
 use crate::render::{RenderViewport, layout_preedit};
-use crate::{CellAttrs, Color, DirtyRange, Preedit};
+use crate::snapshot::{CellAttrs, Color, DirtyRange};
 #[cfg(test)]
 use harbor_config::BACKGROUND;
 use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
@@ -57,6 +58,7 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
 "#;
 
 /// Computes glyph color using the built-in palette.
+#[cfg(test)]
 pub fn glyph_color(fg: Color, bg: Color, attrs: CellAttrs) -> [f32; 4] {
     glyph_color_with_palette(&Palette::default(), fg, bg, attrs)
 }

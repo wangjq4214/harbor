@@ -2,8 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use harbor_config::{AppearanceSettings, Palette, RawKeybindings};
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
 use harbor_ipc::codec::{read_message, write_message};
@@ -125,8 +126,8 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
-                progress: harbor_terminal::ProgressState::Normal(Some(42)),
-                program_status: Some(harbor_terminal::ProgramStatusKind::WaitingInput),
+                progress: harbor_terminal::events::ProgressState::Normal(Some(42)),
+                program_status: Some(harbor_terminal::events::ProgramStatusKind::WaitingInput),
                 needs_attention: true,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {

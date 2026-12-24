@@ -731,9 +731,6 @@ pub(crate) fn materialize_for_fiber(
     );
 }
 
-// Re-export SizedBox from widgets module
-pub use crate::widgets::sized_box::SizedBox;
-
 #[cfg(test)]
 mod tests {
     use super::*;

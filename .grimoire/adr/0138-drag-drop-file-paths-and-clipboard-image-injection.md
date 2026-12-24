@@ -1,6 +1,6 @@
 # Drag-and-Drop File Path Insertion and Clipboard Image Path Injection
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-12-24
 **Extends:** [ADR 0048](./0048-bounded-osc52-specific-clipboard-capacity.md), [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md), [ADR 0136](./0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md).
 

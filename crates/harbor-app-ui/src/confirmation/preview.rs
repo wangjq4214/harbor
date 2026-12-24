@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use harbor_terminal::safe_preview_line;
-use harbor_widget::layout::{BoxConstraints, Point, Rect, Size};
+use harbor_terminal::ext::safe_preview_line;
+use harbor_widget::ext::{
+    BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics, WrappedLineRow, wrap_lines_to_width,
+};
 use harbor_widget::runtime::DEFAULT_TEXT_METRICS;
-use harbor_widget::scene::primitive::{Color, Primitive};
-use harbor_widget::text::{TextMetrics, WrappedLineRow, wrap_lines_to_width};
-use harbor_widget::view::PrimitiveLeaf;
-use harbor_widget::{LineNumberedTextView, ScrollController};
+use harbor_widget::{Color, LineNumberedTextView, Point, Rect, ScrollController, Size};
 
 type PreviewRow = WrappedLineRow;
 type PreviewContent = LineNumberedTextView;

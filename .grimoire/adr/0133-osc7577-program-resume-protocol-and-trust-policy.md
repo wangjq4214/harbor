@@ -1,6 +1,6 @@
 # OSC 7577 Program Resume Protocol and Trust Policy
 
-**Status:** Testing
+**Status:** Accepted
 **Date:** 2026-12-22
 
 ## Context

@@ -4,7 +4,8 @@ mod native;
 
 use super::*;
 use crate::model::SelectionBounds;
-use crate::{Terminal, TerminalProjection, TerminalRenderPipeline, UpdateDamage};
+use crate::render::TerminalRenderPipeline;
+use crate::{Terminal, TerminalProjection, UpdateDamage};
 use std::time::Instant;
 
 const FAMILY: &str = "FiraMono Nerd Font";

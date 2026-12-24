@@ -30,13 +30,14 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 Save this complete program as that project's `src/main.rs` and run `cargo run`. It parses controlled bytes only; it starts no shell, GPU, window or clipboard effect.
 
 ```rust
-use harbor_terminal::{ClipboardDelivery, Terminal, TerminalOutputEvent};
+use harbor_terminal::events::{ClipboardDelivery, TerminalOutputEvent};
+use harbor_terminal::{Terminal, TerminalSize};
 use std::time::Instant;
 
 fn main() {
-    let mut terminal = Terminal::new_headless(3, 20);
-    // Pending delivery is not authorization; this consumer needs no clipboard requests.
-    terminal.set_clipboard_delivery(ClipboardDelivery::Discard);
+    let mut terminal = Terminal::builder(TerminalSize { rows: 3, cols: 20 })
+        .clipboard_delivery(ClipboardDelivery::Discard)
+        .build();
     terminal.put_bytes(b"hello\r\n\x1b[31mred\x1b[0m");
 
     let snapshot = terminal.snapshot();

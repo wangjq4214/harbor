@@ -1,4 +1,8 @@
 //! Fiber tree storage, reconciliation, layout, and paint.
+//!
+//! Low-level runtime diagnostic seam. Application UI code should not import
+//! from this module directly; use [`crate::prelude`], [`crate::style`],
+//! [`crate::state`], [`crate::widgets`], or [`crate::ext`] instead.
 
 mod arena;
 mod layout;

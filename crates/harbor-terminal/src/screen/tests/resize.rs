@@ -157,7 +157,7 @@ fn conpty_resize_keeps_partial_history_line_outside_live_viewport() {
     assert_eq!(screen.row_text(2), ">     ");
     assert_eq!((screen.cursor_y(), screen.cursor_x()), (2, 1));
     assert_eq!(screen.scroll_count(), 0);
-    let text = screen.selected_text(crate::SelectionBounds {
+    let text = screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: screen.history_start(),
         start_col: 0,
         end_row: screen.history_start() + (screen.scroll_count() + screen.rows()) as u64 - 1,
@@ -309,7 +309,7 @@ fn prepared_alt_resize_is_rectangular_repairs_wide_edge_and_keeps_zero_history()
     assert_eq!(screen.cell(0, 2), &Cell::default());
     assert_eq!(
         screen.dirty_ranges(),
-        vec![crate::DirtyRange {
+        vec![crate::snapshot::DirtyRange {
             row: 0,
             start_col: 0,
             end_col: 3,
@@ -431,7 +431,7 @@ fn pending_wrap_saved_cursor_uses_after_final_atom_anchor() {
         .resolve_cursor(anchor)
         .expect("cursor projection");
 
-    assert_eq!(projected.pos, crate::GenPos::new(0, 2));
+    assert_eq!(projected.pos, crate::selection_model::GenPos::new(0, 2));
     assert!(projected.pending_wrap);
 }
 
@@ -545,7 +545,7 @@ fn partial_soft_line_eviction_preserves_absolute_surviving_anchor_without_aliasi
     let before = screen.content_projection().unwrap();
     let stale_offset = before
         .to_anchor(
-            crate::GenPos::new(screen.history_start() + 1, 0),
+            crate::selection_model::GenPos::new(screen.history_start() + 1, 0),
             crate::content_anchor::Affinity::Before,
         )
         .expect("second retained atom anchor");
@@ -562,7 +562,10 @@ fn partial_soft_line_eviction_preserves_absolute_surviving_anchor_without_aliasi
     assert_eq!(rebased.offset.0, 1);
     assert_eq!(
         projection.resolve_selection(rebased),
-        Some(crate::GenPos::new(screen.history_start(), 0))
+        Some(crate::selection_model::GenPos::new(
+            screen.history_start(),
+            0
+        ))
     );
 }
 
@@ -583,7 +586,7 @@ fn prepares_live_and_saved_cursor_without_mutating_screen_geometry() {
         prepared.live_cursor,
         crate::primary_reflow::PreparedProjection::Projected(
             crate::primary_reflow::ProjectedInsertion {
-                position: crate::GenPos::new(3, 1),
+                position: crate::selection_model::GenPos::new(3, 1),
                 pending_wrap: true,
             }
         )
@@ -612,7 +615,7 @@ fn preparation_applies_pending_saved_cursor_mutations_without_committing_them() 
         prepared.saved_cursor,
         crate::primary_reflow::PreparedProjection::Projected(
             crate::primary_reflow::ProjectedInsertion {
-                position: crate::GenPos::new(2, 5),
+                position: crate::selection_model::GenPos::new(2, 5),
                 pending_wrap: false,
             }
         )
@@ -641,7 +644,9 @@ fn prepares_complete_history_sequence_and_review_anchor() {
     assert_eq!(prepared.rows().len(), 5);
     assert_eq!(
         prepared.review,
-        crate::primary_reflow::PreparedProjection::Projected(crate::GenPos::new(3, 0))
+        crate::primary_reflow::PreparedProjection::Projected(crate::selection_model::GenPos::new(
+            3, 0
+        ))
     );
     assert_eq!(screen.view_offset(), before_offset);
 }
@@ -665,7 +670,9 @@ fn prepares_height_growth_with_review_clamped_to_new_live_top() {
     assert_eq!(prepared.normal().view_offset(), 0);
     assert_eq!(
         prepared.review,
-        crate::primary_reflow::PreparedProjection::Projected(crate::GenPos::new(4, 0))
+        crate::primary_reflow::PreparedProjection::Projected(crate::selection_model::GenPos::new(
+            4, 0
+        ))
     );
     assert_eq!(screen.terminal_snapshot(), before);
 }

@@ -64,7 +64,11 @@ fn parse_root(input: ParseStream<'_>) -> Result<Root> {
     }
     if input.peek(Token![=>]) {
         input.parse::<Token![=>]>()?;
-        let children = parse_child_block(input, "view! expected a braced child list after `=>`")?;
+        let children = if input.peek(syn::token::Brace) {
+            parse_child_block(input, "view! expected a braced child list after `=>`")?
+        } else {
+            vec![parse_chained_child(input)?]
+        };
         return Ok(Root::Parent(Node {
             component: expr,
             children,
@@ -92,7 +96,9 @@ fn parse_children(input: ParseStream<'_>) -> Result<Vec<Child>> {
 }
 
 fn parse_child(input: ParseStream<'_>) -> Result<Child> {
-    let child = if input.peek(Token![for]) {
+    let child = if input.peek(Token![let]) {
+        return parse_local(input).map(Child::Local);
+    } else if input.peek(Token![for]) {
         parse_for(input).map(Child::For)?
     } else if input.peek(Token![if]) {
         parse_if(input).map(Child::If)?
@@ -106,6 +112,24 @@ fn parse_child(input: ParseStream<'_>) -> Result<Child> {
     Ok(child)
 }
 
+fn parse_local(input: ParseStream<'_>) -> Result<Box<syn::Local>> {
+    match input.parse::<syn::Stmt>()? {
+        syn::Stmt::Local(local) => Ok(Box::new(local)),
+        _ => Err(input.error("view! expected a `let` binding")),
+    }
+}
+
+fn parse_chained_child(input: ParseStream<'_>) -> Result<Child> {
+    if input.peek(Token![for])
+        || input.peek(Token![if])
+        || input.peek(Token![match])
+        || input.peek(Token![let])
+    {
+        return Err(input.error("view! expected `{ ... }` or a single child expression after `=>`"));
+    }
+    parse_expression_child(input)
+}
+
 fn parse_expression_child(input: ParseStream<'_>) -> Result<Child> {
     let expr = input.parse::<Expr>()?;
     let span = expr.span();
@@ -116,8 +140,14 @@ fn parse_expression_child(input: ParseStream<'_>) -> Result<Child> {
     }
     if input.peek(Token![=>]) {
         input.parse::<Token![=>]>()?;
-        let children = parse_child_block(input, "view! expected a braced child list after `=>`")?;
-        reject_trailing_semicolon(input, "parent child")?;
+        let children = if input.peek(syn::token::Brace) {
+            let children =
+                parse_child_block(input, "view! expected a braced child list after `=>`")?;
+            reject_trailing_semicolon(input, "parent child")?;
+            children
+        } else {
+            vec![parse_chained_child(input)?]
+        };
         return Ok(Child::Parent(Node {
             component: expr,
             children,
@@ -320,11 +350,56 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_block_child_body_and_trailing_parent_semicolon() {
-        let body_error = parse_error(quote! {
-            Root::new() => Leaf::new();
-        });
-        assert!(body_error.to_string().contains("braced child list"));
+    fn parses_chained_single_children_and_local_bindings() {
+        let leaf_chain: ViewInput = syn::parse2(quote! {
+            Outer::new() => Mid::new() => Leaf::new();
+        })
+        .unwrap();
+        let Root::Parent(outer) = leaf_chain.root else {
+            panic!("expected parent root");
+        };
+        assert_eq!(outer.children.len(), 1);
+        let Child::Parent(mid) = &outer.children[0] else {
+            panic!("expected chained parent");
+        };
+        assert_eq!(mid.children.len(), 1);
+        assert!(matches!(mid.children[0], Child::Value { .. }));
+
+        let block_chain: ViewInput = syn::parse2(quote! {
+            Outer::new() => Mid::new() => {
+                let x = 1;
+                Leaf::new(x);
+                Inner::new() => Other::new();
+            }
+        })
+        .unwrap();
+        let Root::Parent(outer) = block_chain.root else {
+            panic!("expected parent root");
+        };
+        let Child::Parent(mid) = &outer.children[0] else {
+            panic!("expected chained parent");
+        };
+        assert_eq!(mid.children.len(), 3);
+        assert!(matches!(mid.children[0], Child::Local(_)));
+        assert!(matches!(mid.children[1], Child::Value { .. }));
+        assert!(matches!(mid.children[2], Child::Parent(_)));
+    }
+
+    #[test]
+    fn rejects_control_flow_after_arrow_and_trailing_parent_semicolon() {
+        for tokens in [
+            quote! { Root::new() => if enabled { Leaf::new(); } },
+            quote! { Root::new() => for item in items { Leaf::new(item); } },
+            quote! { Root::new() => match choice { _ => {} } },
+            quote! { Root::new() => let x = 1; },
+        ] {
+            let body_error = parse_error(tokens);
+            assert!(
+                body_error
+                    .to_string()
+                    .contains("expected `{ ... }` or a single child expression")
+            );
+        }
 
         let semicolon_error = parse_error(quote! {
             Root::new() => {};

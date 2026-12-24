@@ -272,9 +272,9 @@ fn collapse_spans(cells: &[LogicalCell], cols: usize) -> Vec<DirtyRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SnapshotCells;
     use crate::model::{CursorShape, InputModes};
     use crate::screen::Cell;
+    use crate::snapshot::SnapshotCells;
 
     fn snapshot_from_rows(lines: &[&str], wrapped: Vec<bool>) -> TerminalSnapshot {
         let rows = lines.len();

@@ -63,6 +63,43 @@ impl crate::popups::Popup for ResumeOverlayState {
     }
 }
 
+impl crate::workspace::WorkspaceUiController {
+    pub fn open_or_update_resume_overlay(
+        &self,
+        records: Vec<ResumeRecordView>,
+        open_if_closed: bool,
+    ) -> Option<(u64, FocusHandle)> {
+        if records.is_empty() {
+            self.close_active_popup::<ResumeOverlayState>();
+            return None;
+        }
+        let mut opened = None;
+        self.update_state(|state| {
+            let already_open = state.popups.is_open::<ResumeOverlayState>();
+            if !open_if_closed && !already_open {
+                return false;
+            }
+            let focus = state.popups.open(|_| ResumeOverlayState::new(records));
+            let generation = state.popups.generation().expect("opened resume overlay");
+            opened = Some((generation, focus));
+            true
+        });
+        opened
+    }
+
+    pub fn resume_overlay_is_open(&self) -> bool {
+        self.is_popup_open::<ResumeOverlayState>()
+    }
+
+    pub fn close_resume_overlay(&self, generation: u64) -> bool {
+        self.close_popup::<ResumeOverlayState>(generation)
+    }
+
+    pub fn close_active_resume_overlay(&self) -> bool {
+        self.close_active_popup::<ResumeOverlayState>()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

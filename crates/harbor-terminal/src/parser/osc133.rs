@@ -1,4 +1,4 @@
-use crate::ShellIntegrationMarker;
+use crate::events::ShellIntegrationMarker;
 
 const MAX_PAYLOAD_BYTES: usize = 1024;
 

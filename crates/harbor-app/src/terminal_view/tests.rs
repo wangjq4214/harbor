@@ -2,9 +2,10 @@
 mod gpu;
 
 use super::*;
-use harbor_terminal::{
-    Preedit, Terminal, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    Preedit, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
+    TerminalPointerEvent, TerminalPointerPhase,
 };
 use harbor_widget::input::event::{
     Key, Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
@@ -505,7 +506,7 @@ fn should_map_key_up_and_focus_lost() {
 
 #[test]
 fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
-    use harbor_terminal::{TerminalKey, TerminalKeyboardEvent, TerminalModifiers};
+    use harbor_terminal::input::{TerminalKey, TerminalKeyboardEvent, TerminalModifiers};
 
     let mut source_term = Terminal::new_headless(4, 12);
     source_term.put_str("remote");
@@ -684,7 +685,7 @@ fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
 
 #[test]
 fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
-    use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
+    use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
     use harbor_widget::input::event::{KeyLocation, KeyMetadata};
 
     let down = UiEvent::Keyboard(KeyboardEvent::KeyDown {
@@ -925,7 +926,7 @@ fn remote_terminal_handle_caches_evicts_and_clears_images_on_retire() {
 
 #[test]
 fn ime_anchor_position_tracks_cursor_without_preedit_and_clamps() {
-    use harbor_terminal::layout::ime_anchor_position;
+    use harbor_terminal::render::ime_anchor_position;
     let metrics = metrics();
     let target = RenderTarget::new((12.0, 8.0), (100, 60), (800, 600));
     let viewport = RenderViewport::from_target(target, &metrics);

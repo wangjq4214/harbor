@@ -1,6 +1,6 @@
 //! Windows taskbar `ITaskbarList3` progress synchronization for the active pane.
 
-use harbor_terminal::ProgressState;
+use harbor_terminal::events::ProgressState;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,

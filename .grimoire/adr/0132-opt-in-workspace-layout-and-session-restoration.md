@@ -1,6 +1,6 @@
 # Opt-In Workspace Layout Persistence and Cold-Start Session Restoration
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-22
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md)
 

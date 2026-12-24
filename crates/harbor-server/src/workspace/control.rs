@@ -1,37 +1,24 @@
 //! Server-side handlers for one-shot `harbor ctl` requests over `ConnectMode::Control`.
 
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     ControlCaptureMode, ControlCapturePayload, ControlFocusResult, ControlFocusTarget, ControlKey,
     ControlLsPayload, ControlPaneDto, ControlSendPayload, ControlSpawnResult, ControlTabDto,
-    GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabGroupDto, TabIdDto,
+    GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabIdDto,
 };
-use harbor_terminal::{
-    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSize,
-    UpdateDamage,
+use harbor_terminal::TerminalSize;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
+use super::launch::validate_explicit_directory;
 use super::pane_tree::collect_preorder;
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerWorkspace};
 use crate::runtime::ServerControl;
-
-fn validate_explicit_directory(raw: &str) -> Result<PathBuf> {
-    ensure!(!raw.is_empty(), "launch directory must not be empty");
-    ensure!(!raw.contains('\0'), "launch directory contains NUL");
-    let path = PathBuf::from(raw);
-    ensure!(path.is_absolute(), "launch directory must be absolute");
-    ensure!(
-        path.is_dir(),
-        "selected launch directory is unavailable or not a directory: {}",
-        path.display()
-    );
-    Ok(path)
-}
 
 fn map_control_key(key: ControlKey) -> (TerminalKey, TerminalModifiers) {
     let default = TerminalModifiers::default();
@@ -65,7 +52,7 @@ impl ServerWorkspace {
         target_pane: Option<PaneIdDto>,
     ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
         if let Some(pane_id) = target_pane {
-            for tab in &self.tabs {
+            for tab in &self.topology.tabs {
                 if let Some(pane) = tab.panes.iter().find(|p| p.id == pane_id) {
                     return Ok((tab.id, pane.id, pane.session_id));
                 }
@@ -73,10 +60,10 @@ impl ServerWorkspace {
             return Err(anyhow!("pane {} does not exist", pane_id.0));
         }
 
-        let Some(active_tab_id) = self.active_tab else {
+        let Some(active_tab_id) = self.topology.active_tab else {
             return Err(anyhow!("no active pane"));
         };
-        let Some(tab) = self.tabs.iter().find(|t| t.id == active_tab_id) else {
+        let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active_tab_id) else {
             return Err(anyhow!("no active pane"));
         };
         let session_id = tab
@@ -88,22 +75,18 @@ impl ServerWorkspace {
     /// Returns regular workspace groups, rail order, tabs, and pre-order panes (excluding scratchpad).
     pub fn control_ls(&self) -> ControlLsPayload {
         let groups = self
+            .topology
             .groups
             .iter()
-            .map(|g| TabGroupDto {
-                id: g.id,
-                name: g.name.clone(),
-                default_directory: g.default_directory.clone(),
-                collapsed: g.collapsed,
-                persistent: g.persistent,
-            })
+            .map(super::ServerTabGroup::to_dto)
             .collect();
-        let rail_order = self.effective_rail_order();
+        let rail_order = self.topology.effective_rail_order();
         let tabs = self
+            .topology
             .tabs
             .iter()
             .map(|tab| {
-                let is_active_tab = self.active_tab == Some(tab.id);
+                let is_active_tab = self.topology.active_tab == Some(tab.id);
                 let mut ordered_panes = Vec::with_capacity(tab.panes.len());
                 collect_preorder(&tab.tree, &mut ordered_panes);
                 let panes: Vec<ControlPaneDto> = ordered_panes
@@ -132,10 +115,7 @@ impl ServerWorkspace {
                             is_alt_screen: session.terminal.is_alt_screen(),
                             unread: session.unread,
                             needs_attention: session.needs_attention,
-                            command_status: session
-                                .terminal
-                                .latest_command_status()
-                                .or(session.command_status),
+                            command_status: session.effective_command_status(),
                             progress: session.progress,
                             program_status: session.program_status,
                         })
@@ -164,7 +144,7 @@ impl ServerWorkspace {
         ControlLsPayload {
             groups,
             rail_order,
-            active_tab: self.active_tab,
+            active_tab: self.topology.active_tab,
             tabs,
         }
     }
@@ -177,17 +157,11 @@ impl ServerWorkspace {
         directory: Option<&str>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<ControlSpawnResult> {
-        if let Some(gid) = group_id
-            && !self.groups.iter().any(|g| g.id == gid)
-        {
-            return Err(anyhow!("tab group {} does not exist", gid.0));
+        if let Some(gid) = group_id {
+            let _ = self.require_group(gid)?;
         }
         let explicit_dir = directory.map(validate_explicit_directory).transpose()?;
-        let effective_group = group_id.or_else(|| {
-            self.active_tab
-                .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-                .and_then(|t| t.group_id)
-        });
+        let effective_group = group_id.or_else(|| self.active_tab_group());
 
         let (cmd, profile_key) = if let Some(pid) = profile_id {
             let (cmd, _) = self.resolve_profile_launch_in_group(
@@ -230,6 +204,7 @@ impl ServerWorkspace {
         let (tab_id, pane_id, source_session_id) = self.resolve_regular_pane(target_pane)?;
         let explicit_dir = directory.map(validate_explicit_directory).transpose()?;
         let tab_group_id = self
+            .topology
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
@@ -264,15 +239,16 @@ impl ServerWorkspace {
         };
 
         let (new_pane, new_session) = self.split_pane_with_profile(
-            tab_id,
-            pane_id,
-            direction,
-            &cmd,
-            resolved_profile_id,
-            size,
+            super::topology::SplitSpec {
+                tab_id,
+                target_pane: pane_id,
+                axis: direction,
+                cmd: &cmd,
+                profile_id: resolved_profile_id,
+                size,
+            },
             wake_tx,
         )?;
-        self.mark_workspace_state_dirty(Instant::now());
         Ok(ControlSpawnResult {
             tab_id,
             pane_id: new_pane,
@@ -306,11 +282,8 @@ impl ServerWorkspace {
                             .write_pty(text.as_bytes())
                             .context("write control text to pty")?;
                     } else {
-                        let modes = session.terminal.snapshot().input_modes;
-                        let bytes = modes.paste(text.as_bytes());
                         session
-                            .terminal
-                            .write_pty(&bytes)
+                            .write_paste(&text)
                             .context("write control paste payload to pty")?;
                     }
                 }
@@ -329,13 +302,8 @@ impl ServerWorkspace {
                         TerminalKeyboardEvent::key_down(tk, mods),
                     ))
                     .context("send control key to terminal")?;
-                let update = session.terminal.read_update(now);
-                let has_damage = match &update.damage {
-                    UpdateDamage::FullUpload => true,
-                    UpdateDamage::Ranges(r) => !r.is_empty(),
-                };
-                if outcome.redraw || has_damage || update.frame_demand.redraw_now {
-                    updates.push(session.capture_update_msg(update, now));
+                if let Some(msg) = session.capture_update_if_dirty(outcome.redraw, now) {
+                    updates.push(msg);
                 }
             }
         }
@@ -379,7 +347,7 @@ impl ServerWorkspace {
         let (tab_id, pane_id, session_id) = match target {
             ControlFocusTarget::Pane(pid) => self.resolve_regular_pane(Some(pid))?,
             ControlFocusTarget::Tab(tid) => {
-                let Some(tab) = self.tabs.iter().find(|t| t.id == tid) else {
+                let Some(tab) = self.topology.tabs.iter().find(|t| t.id == tid) else {
                     return Err(anyhow!("tab {} does not exist", tid.0));
                 };
                 let sid = tab

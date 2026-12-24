@@ -8,7 +8,8 @@ use harbor_app::{
     workspace::WorkspaceUiController,
 };
 use harbor_app_ui::workspace::tab_workspace;
-use harbor_terminal::{Terminal, TextMetrics};
+use harbor_terminal::Terminal;
+use harbor_terminal::render::TextMetrics;
 use harbor_widget::{
     SplitAxis, SplitController,
     input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent},
@@ -34,7 +35,7 @@ struct PaneItem {
 
 impl PaneItem {
     #[allow(clippy::arc_with_non_send_sync)]
-    fn new(id: u64, renderer: Option<harbor_terminal::TerminalRenderPipeline>) -> Self {
+    fn new(id: u64, renderer: Option<harbor_terminal::render::TerminalRenderPipeline>) -> Self {
         let binding = PaneBinding {
             workspace: TabId(1),
             pane: PaneId(id),

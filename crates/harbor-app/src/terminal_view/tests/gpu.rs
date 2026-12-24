@@ -9,14 +9,14 @@ fn context(logical: Rect, physical: (u32, u32), scale: f32) -> ExternalDrawConte
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
-    use harbor_terminal::SharedTerminalRenderResources;
+    use harbor_terminal::render::SharedTerminalRenderResources;
     use harbor_widget::scene::primitive::ExternalDrawGpu;
 
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
 
-    let fonts_14 = harbor_terminal::load_system_fonts(&harbor_config::FontSettings {
+    let fonts_14 = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
         family: None,
         size: 14.0,
     })
@@ -116,7 +116,7 @@ fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
     assert!(!bridge.detach_renderer());
 
     // Swap fonts atomically on shared resources, re-attach, mark dirty, and draw once.
-    let fonts_22 = harbor_terminal::load_system_fonts(&harbor_config::FontSettings {
+    let fonts_22 = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
         family: None,
         size: 22.0,
     })

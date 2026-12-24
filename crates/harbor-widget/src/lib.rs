@@ -1,3 +1,14 @@
+//! Declarative Rust/wgpu UI runtime organized into three public API layers:
+//!
+//! - **Layer 1 (UI Authoring):** [`prelude`], [`style`], [`state`], [`layout`],
+//!   [`animation`], and [`widgets`] (categorized under `widgets::{layout, display, controls, input, overlay}`).
+//! - **Layer 2 (Custom Widgets & External Surfaces):** [`ext`].
+//! - **Layer 3 (Host & Runtime):** [`runtime`], [`effects`], and feature-gated `winit`.
+//!
+//! Lower-level modules ([`fiber`], [`scene`], [`renderer`]) remain available
+//! primarily for runtime diagnostics, host integration, and tests; prefer the
+//! layered facades above for application UI code.
+
 #[cfg(test)]
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;
@@ -37,24 +48,35 @@ pub use effects::{
     ClipboardEffect, ControlFlowEffect, CursorEffect, CursorShape, ExternalInvalidation, ImeEffect,
     RuntimeEffects,
 };
+pub mod error;
+pub use error::ConfigError;
+pub mod ext;
 pub mod fiber;
 pub mod input;
+pub use input::event::Modifiers;
+pub use input::event_ctx::{EventCtx, EventHandled};
 pub mod layout;
+pub mod prelude;
 pub mod renderer;
 pub mod runtime;
 pub mod scene;
+pub use scene::primitive::Color;
+pub mod state;
 pub mod store;
 pub use store::{Dispatcher, Store};
 pub mod signal;
+pub use signal::Signal;
+pub mod style;
 pub mod text;
 pub mod text_editing;
 pub use text_editing::{TextEditingController, TextEditingValue, TextSelection};
 pub mod theme;
 pub mod view;
-pub use view::{BuildCx, Component, View};
+pub use view::{BuildCx, Component, Key, View};
 pub mod widgets;
 pub use layout::{
-    Alignment2D, CrossAxisAlignment, FlexFit, Insets, LayoutConfigError, PositionAlignment,
+    Alignment2D, CrossAxisAlignment, FlexFit, Insets, LayoutConfigError, Point, PositionAlignment,
+    Rect, Size,
 };
 pub use theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,

@@ -1,6 +1,7 @@
 //! Thin frontend session proxy synchronizing workspace/terminal state over `harbor-ipc`.
 
 mod commands;
+mod convert;
 mod ipc_slot;
 mod pane_registry;
 
@@ -13,13 +14,13 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
 use harbor_app::tab_manager::{PaneId, SessionId};
-use harbor_app::workspace::{SearchScope, WorkspaceUiController};
+use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::FontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, PaneNodeDto, SearchOptionsDto,
-    SearchScopeDto, SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto,
-    TerminalProjectionDto, WorkspaceTopologyDto,
+    ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchStatusDto,
+    ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
+    WorkspaceTopologyDto,
 };
 
 const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
@@ -102,13 +103,16 @@ pub(crate) struct RemoteSessionCoordinator {
     ipc: IpcSessionSlot,
     panes: RemotePaneRegistry,
     pub(crate) workspace_ui: WorkspaceUiController,
-    paste_confirmation: PasteConfirmationState,
+    paste: PasteState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
-    paste_image_path: bool,
-    remote_ssh_sessions: HashSet<SessionIdDto>,
-    clipboard_images_dir: PathBuf,
     file_drop: FileDropState,
+}
+
+struct PasteState {
+    confirmation: PasteConfirmationState,
+    image_path: bool,
+    clipboard_images_dir: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -394,14 +398,12 @@ impl RemoteSessionCoordinator {
             family: initial.config.font_family.clone(),
             size: initial.config.font_size,
         };
-        let resolved_keys = resolve_keybindings(&initial.config.raw_keybindings);
         let paste_confirmation = PasteConfirmationState::new();
         let panes = RemotePaneRegistry::new(
             &gpu,
             format,
             font_settings,
             backdrop_available,
-            initial.topology.clone(),
             ipc.writer_handle(),
             paste_confirmation.input_gate(),
         )?;
@@ -410,37 +412,42 @@ impl RemoteSessionCoordinator {
             ipc,
             panes,
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
-            paste_confirmation,
+            paste: PasteState {
+                confirmation: paste_confirmation,
+                image_path: initial.config.paste_image_path,
+                clipboard_images_dir,
+            },
             config_diagnostics: Vec::new(),
             search: RemoteSearchState::default(),
-            paste_image_path: initial.config.paste_image_path,
-            remote_ssh_sessions: collect_remote_ssh_sessions(&initial.topology),
-            clipboard_images_dir,
             file_drop: FileDropState::default(),
         };
 
         coordinator
             .ipc
             .send(&ClientMessage::SetBackdropAvailable(backdrop_available));
-        coordinator.apply_workspace_snapshot(
+        let (_sync, resolved_keys) = coordinator.apply_workspace_snapshot(
             initial.topology,
             initial.sessions,
             initial.config,
             surface_size,
             logical_width,
-        )?;
+        );
 
-        Ok((coordinator, resolved_keys.keybindings))
+        Ok((coordinator, resolved_keys))
     }
 
-    pub(crate) fn config_diagnostics_snapshot(
+    pub(super) fn is_confirmation_blocked(&self) -> bool {
+        self.paste.confirmation.is_blocked() || self.workspace_ui.confirmation_is_open()
+    }
+
+    pub(super) fn config_diagnostics_snapshot(
         &self,
     ) -> Vec<crate::diagnostics::DiagnosticConfigNotice> {
         self.config_diagnostics.clone()
     }
 
     pub(crate) fn detach_and_close(&mut self) {
-        self.paste_confirmation.clear(&self.workspace_ui);
+        self.paste.confirmation.clear(&self.workspace_ui);
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
     }
@@ -452,18 +459,20 @@ impl RemoteSessionCoordinator {
         config: ConfigUpdateDto,
         surface_size: (u32, u32),
         logical_width: f64,
-    ) -> Result<harbor_app::scratchpad::ScratchpadSyncOutcome> {
-        self.paste_confirmation.clear(&self.workspace_ui);
+    ) -> (
+        harbor_app::scratchpad::ScratchpadSyncOutcome,
+        harbor_app::command::ResolvedKeybindings,
+    ) {
+        self.paste.confirmation.clear(&self.workspace_ui);
         self.clear_file_drop_highlight();
-        self.remote_ssh_sessions = collect_remote_ssh_sessions(&topology);
-        self.apply_config_dto(&config, false);
+        let resolved_keys = self.apply_config_dto(&config, false);
         let sync_outcome = self.panes.apply_workspace_snapshot(
             topology,
             sessions,
             surface_size,
             logical_width,
             &self.workspace_ui,
-        )?;
+        );
         for (session_id, image_id, image_revision) in self.panes.collect_missing_image_requests() {
             self.ipc.send(&ClientMessage::RequestImageData {
                 session_id,
@@ -471,18 +480,23 @@ impl RemoteSessionCoordinator {
                 image_revision,
             });
         }
-        Ok(sync_outcome)
+        (sync_outcome, resolved_keys)
     }
 
-    fn apply_config_dto(&mut self, config: &ConfigUpdateDto, notify: bool) {
-        self.paste_image_path = config.paste_image_path;
+    fn apply_config_dto(
+        &mut self,
+        config: &ConfigUpdateDto,
+        notify: bool,
+    ) -> harbor_app::command::ResolvedKeybindings {
+        self.paste.image_path = config.paste_image_path;
         let next_fonts = FontSettings {
             family: config.font_family.clone(),
             size: config.font_size,
         };
         self.panes.apply_config(next_fonts);
         let resolved = resolve_keybindings(&config.raw_keybindings);
-        self.workspace_ui.publish_keybindings(resolved.keybindings);
+        self.workspace_ui
+            .publish_keybindings(resolved.keybindings.clone());
         self.workspace_ui.publish_profiles(config.profiles.clone());
         self.workspace_ui
             .publish_appearance_config(config.appearance);
@@ -500,18 +514,19 @@ impl RemoteSessionCoordinator {
                 Some(text),
             );
         }
+        resolved.keybindings
     }
 
     pub(crate) fn active_window_title(&self) -> String {
         self.panes.active_window_title()
     }
 
-    pub(crate) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
+    pub(crate) fn active_progress_state(&self) -> harbor_terminal::events::ProgressState {
         self.panes.active_progress_state()
     }
 
     fn is_file_drop_blocked(&self) -> bool {
-        self.paste_confirmation.is_blocked() || self.workspace_ui.popup_is_open()
+        self.paste.confirmation.is_blocked() || self.workspace_ui.popup_is_open()
     }
 
     pub(crate) fn clear_file_drop_highlight(&mut self) -> bool {
@@ -584,7 +599,7 @@ impl RemoteSessionCoordinator {
         }
     }
 
-    pub(crate) fn clear_all_search_highlights(&mut self) {
+    pub(super) fn clear_all_search_highlights(&mut self) {
         for sid in self.search.clear() {
             self.panes.clear_highlight_spans(&sid);
         }
@@ -593,7 +608,6 @@ impl RemoteSessionCoordinator {
     fn apply_search_matches(
         &mut self,
         status: SearchStatusDto,
-        _active_session_id: Option<SessionIdDto>,
         active_index: Option<usize>,
         total: usize,
         session_spans: Vec<SessionSearchSpansDto>,
@@ -614,7 +628,7 @@ impl RemoteSessionCoordinator {
         self.workspace_ui.publish_search_status(&label);
     }
 
-    pub(crate) fn send_current_search_query(
+    pub(super) fn send_current_search_query(
         &mut self,
         step: Option<harbor_ipc::protocol::SearchStepDto>,
     ) {
@@ -632,11 +646,7 @@ impl RemoteSessionCoordinator {
             .panes
             .active_session_id()
             .unwrap_or(SessionIdDto(source.0));
-        let ipc_scope = match scope {
-            SearchScope::CurrentPane => SearchScopeDto::CurrentPane,
-            SearchScope::CurrentTab => SearchScopeDto::CurrentTab,
-            SearchScope::AllTabs => SearchScopeDto::AllTabs,
-        };
+        let ipc_scope = convert::search_scope_to_dto(scope);
         self.ipc.send(&ClientMessage::SearchQuery {
             session_id: target_session,
             query: (!query.is_empty()).then_some(query),
@@ -668,11 +678,7 @@ impl RemoteSessionCoordinator {
                 config,
             } => {
                 self.workspace_ui.set_disconnected(None);
-                if let Err(err) =
-                    self.apply_workspace_snapshot(topology, sessions, config, surface, logical_w)
-                {
-                    tracing::warn!(%err, "failed to apply workspace snapshot");
-                }
+                self.apply_workspace_snapshot(topology, sessions, config, surface, logical_w);
                 host.window().set_title(&self.active_window_title());
                 effects = HostEffects {
                     focus: (!self.workspace_ui.popup_is_open())
@@ -686,7 +692,6 @@ impl RemoteSessionCoordinator {
                     self.search.pending_navigation && self.workspace_ui.search_query().is_some();
                 self.search.pending_navigation = false;
                 self.clear_file_drop_highlight();
-                self.remote_ssh_sessions = collect_remote_ssh_sessions(&topology);
                 let sp_sync = self.panes.apply_topology_changed(
                     topology,
                     surface,
@@ -699,7 +704,7 @@ impl RemoteSessionCoordinator {
                 }
                 host.window().set_title(&self.active_window_title());
                 let focus = if sp_sync.became_expanded {
-                    Some(self.workspace_ui.scratchpad_focus())
+                    Some(self.workspace_ui.scratchpad().focus_handle())
                 } else if sp_sync.closed_or_lost {
                     Some(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().is_expanded() || preserve_search {
@@ -798,19 +803,12 @@ impl RemoteSessionCoordinator {
             ServerMessage::SearchMatches {
                 session_id: _,
                 status,
-                active_session_id,
+                active_session_id: _,
                 active_index,
                 total,
                 session_spans,
             } => {
-                self.apply_search_matches(
-                    status,
-                    active_session_id,
-                    active_index,
-                    total,
-                    session_spans,
-                    now,
-                );
+                self.apply_search_matches(status, active_index, total, session_spans, now);
                 effects = HostEffects::frame();
             }
             ServerMessage::Pong { .. } => {}
@@ -841,9 +839,7 @@ impl RemoteSessionCoordinator {
             }
             ServerMessage::QuickSaveCaptured { result } => match result {
                 Ok(draft) => {
-                    if self.paste_confirmation.is_blocked()
-                        || self.workspace_ui.confirmation_is_open()
-                    {
+                    if self.is_confirmation_blocked() {
                         self.ipc.send(&ClientMessage::CancelQuickSave);
                     } else {
                         let focus = self
@@ -873,23 +869,13 @@ impl RemoteSessionCoordinator {
                 records,
                 open_overlay,
             } => {
-                if self.paste_confirmation.is_blocked() || self.workspace_ui.confirmation_is_open()
-                {
+                if self.is_confirmation_blocked() {
                     // Never stomp an active paste/OSC 52 confirmation overlay.
                 } else {
                     let was_open = self.workspace_ui.resume_overlay_is_open();
                     let views = records
                         .into_iter()
-                        .map(|r| harbor_app::resume_overlay::ResumeRecordView {
-                            id: r.id,
-                            escaped_command: r.escaped_command,
-                            program: r.program,
-                            arg_count: r.arg_count,
-                            cwd: r.cwd,
-                            report_time: r.report_time,
-                            suspected_credentials: r.suspected_credentials,
-                            warning: r.warning,
-                        })
+                        .map(convert::resume_record_to_view)
                         .collect();
                     if let Some((_gen, focus)) = self
                         .workspace_ui
@@ -923,16 +909,14 @@ impl RemoteSessionCoordinator {
         if !self.ipc.handle_disconnect() {
             return None;
         }
-        self.paste_confirmation.clear(&self.workspace_ui);
+        self.paste.confirmation.clear(&self.workspace_ui);
         self.workspace_ui.set_disconnected(Some(reason));
-        let mut wait = host
-            .request_focus(&self.workspace_ui.disconnect_focus())
-            .wait;
-        merge_wait(&mut wait, host.request_frame().wait);
+        let mut wait = None;
+        HostEffects::focus_and_frame(self.workspace_ui.disconnect_focus()).apply(host, &mut wait);
         wait
     }
 
-    pub(crate) fn restart_server_and_reattach(&mut self, host: &mut WinitWindowHost) -> Result<()> {
+    pub(super) fn restart_server_and_reattach(&mut self, host: &mut WinitWindowHost) -> Result<()> {
         let initial = self.ipc.restart_and_reattach()?;
         self.workspace_ui.set_disconnected(None);
         self.ipc.send(&ClientMessage::SetBackdropAvailable(
@@ -944,35 +928,10 @@ impl RemoteSessionCoordinator {
             initial.config,
             host.viewport().physical_size,
             logical_window_width(host.window()),
-        )?;
+        );
         host.window().set_title(&self.active_window_title());
         Ok(())
     }
-}
-
-fn collect_remote_ssh_sessions(topology: &WorkspaceTopologyDto) -> HashSet<SessionIdDto> {
-    fn walk(node: &PaneNodeDto, out: &mut HashSet<SessionIdDto>) {
-        match node {
-            PaneNodeDto::Leaf {
-                session_id,
-                is_remote_ssh,
-                ..
-            } => {
-                if *is_remote_ssh {
-                    out.insert(*session_id);
-                }
-            }
-            PaneNodeDto::Split { first, second, .. } => {
-                walk(first, out);
-                walk(second, out);
-            }
-        }
-    }
-    let mut out = HashSet::new();
-    for tab in &topology.tabs {
-        walk(&tab.tree, &mut out);
-    }
-    out
 }
 
 fn map_config_diagnostics(
@@ -1048,137 +1007,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu: run the matching explicit test recipe"]
-    fn gpu_remote_pane_registry_apply_config_reloads_metrics_on_font_change() {
-        let (device, queue) = crate::test_gpu::device();
-        let mut registry = RemotePaneRegistry::from_device_queue(
-            device,
-            queue,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-            FontSettings {
-                family: None,
-                size: 14.0,
-            },
-            false,
-            harbor_ipc::protocol::WorkspaceTopologyDto {
-                groups: Vec::new(),
-                rail_order: Vec::new(),
-                tabs: Vec::new(),
-                active_tab: None,
-                scratchpad: None,
-            },
-            Default::default(),
-            Default::default(),
-        )
-        .expect("init remote pane registry");
-
-        let before = registry.metrics();
-        registry.apply_config(FontSettings {
-            family: None,
-            size: 24.0,
-        });
-        let after = registry.metrics();
-        assert!(
-            after.line_height > before.line_height,
-            "font reload must update text metrics: before={}, after={}",
-            before.line_height,
-            after.line_height
-        );
-    }
-
-    #[test]
     fn system_font_reload_updates_text_metrics_without_gpu() {
-        let small = harbor_terminal::load_system_fonts(&FontSettings {
+        let small = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 12.0,
         })
         .expect("load 12pt fonts");
-        let large = harbor_terminal::load_system_fonts(&FontSettings {
+        let large = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 24.0,
         })
         .expect("load 24pt fonts");
-        let m1 = harbor_terminal::TextMetrics::from_font_metrics(small.font_metrics());
-        let m2 = harbor_terminal::TextMetrics::from_font_metrics(large.font_metrics());
+        let m1 = harbor_terminal::render::TextMetrics::from_font_metrics(small.font_metrics());
+        let m2 = harbor_terminal::render::TextMetrics::from_font_metrics(large.font_metrics());
         assert!(m2.line_height > m1.line_height);
-    }
-
-    #[test]
-    fn next_zoom_font_size_steps_clamps_and_resets() {
-        use pane_registry::{FontZoomAction, next_zoom_font_size};
-
-        assert_eq!(
-            next_zoom_font_size(24.0, 24.0, FontZoomAction::In),
-            Some(26.0)
-        );
-        assert_eq!(
-            next_zoom_font_size(24.0, 24.0, FontZoomAction::Out),
-            Some(22.0)
-        );
-        assert_eq!(
-            next_zoom_font_size(143.0, 24.0, FontZoomAction::In),
-            Some(144.0)
-        );
-        assert_eq!(next_zoom_font_size(144.0, 24.0, FontZoomAction::In), None);
-        assert_eq!(
-            next_zoom_font_size(7.0, 24.0, FontZoomAction::Out),
-            Some(6.0)
-        );
-        assert_eq!(next_zoom_font_size(6.0, 24.0, FontZoomAction::Out), None);
-        assert_eq!(
-            next_zoom_font_size(30.0, 24.0, FontZoomAction::Reset),
-            Some(24.0)
-        );
-        assert_eq!(next_zoom_font_size(24.0, 24.0, FontZoomAction::Reset), None);
-    }
-
-    #[test]
-    #[ignore = "gpu: run the matching explicit test recipe"]
-    fn gpu_remote_pane_registry_runtime_zoom_updates_metrics_and_clears_on_config_reload() {
-        use pane_registry::FontZoomAction;
-
-        let (device, queue) = crate::test_gpu::device();
-        let baseline = FontSettings {
-            family: None,
-            size: 24.0,
-        };
-        let mut registry = RemotePaneRegistry::from_device_queue(
-            device,
-            queue,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-            baseline.clone(),
-            false,
-            harbor_ipc::protocol::WorkspaceTopologyDto {
-                groups: Vec::new(),
-                rail_order: Vec::new(),
-                tabs: Vec::new(),
-                active_tab: None,
-                scratchpad: None,
-            },
-            Default::default(),
-            Default::default(),
-        )
-        .expect("init remote pane registry");
-
-        let base_metrics = registry.metrics();
-        assert!(registry.apply_font_zoom(FontZoomAction::In));
-        assert_eq!(registry.font_size(), 26.0);
-        assert_eq!(registry.runtime_font_size(), Some(26.0));
-        assert!(registry.metrics().line_height > base_metrics.line_height);
-
-        // Reloading config (even with identical baseline font.size) clears runtime zoom override.
-        registry.apply_config(baseline.clone());
-        assert_eq!(registry.font_size(), 24.0);
-        assert_eq!(registry.runtime_font_size(), None);
-        assert_eq!(registry.metrics().line_height, base_metrics.line_height);
-
-        // Zoom out and explicit reset also restore baseline.
-        assert!(registry.apply_font_zoom(FontZoomAction::Out));
-        assert_eq!(registry.font_size(), 22.0);
-        assert!(registry.apply_font_zoom(FontZoomAction::Reset));
-        assert_eq!(registry.font_size(), 24.0);
-        assert_eq!(registry.runtime_font_size(), None);
-        assert!(!registry.apply_font_zoom(FontZoomAction::Reset));
     }
 
     #[test]
@@ -1219,329 +1061,39 @@ mod tests {
         );
     }
 
-    mod gpu {
-        use super::*;
-        use harbor_ipc::protocol::{
-            PaneIdDto, PaneNodeDto, SessionSnapshotDto, SplitAxisDto, TabIdDto, TabSummaryDto,
-            TerminalProjectionDto, WorkspaceTopologyDto,
-        };
-        use harbor_terminal::Terminal;
+    #[test]
+    fn remote_search_state_publishes_busy_status_once_per_delay_window() {
+        let start = Instant::now();
+        let mut search = RemoteSearchState::default();
 
-        fn leaf(pane: u64, session: u64) -> PaneNodeDto {
-            PaneNodeDto::Leaf {
-                pane_id: PaneIdDto(pane),
-                session_id: SessionIdDto(session),
-                is_remote_ssh: false,
-            }
-        }
+        let (_, label) =
+            search.apply_matches(SearchStatusDto::Searching, None, 0, HashSet::new(), start);
+        assert_eq!(label, "No Result");
+        assert_eq!(search.busy, SearchBusyState::Pending(start));
 
-        fn split(first: PaneNodeDto, second: PaneNodeDto) -> PaneNodeDto {
-            PaneNodeDto::Split {
-                axis: SplitAxisDto::Vertical,
-                ratio: 0.5,
-                first: Box::new(first),
-                second: Box::new(second),
-            }
-        }
+        let (busy, next_deadline) = search.advance_busy_timer(start + Duration::from_millis(50));
+        assert_eq!(busy, None);
+        assert_eq!(next_deadline, Some(start + SEARCH_BUSY_DELAY));
 
-        fn tab(id: u64, focused: u64, tree: PaneNodeDto) -> TabSummaryDto {
-            TabSummaryDto {
-                id: TabIdDto(id),
-                group_id: None,
-                title: format!("Tab {id}"),
-                focused_pane: PaneIdDto(focused),
-                maximized_pane: None,
-                unread: false,
-                command_status: None,
-                progress: harbor_terminal::ProgressState::Hidden,
-                program_status: None,
-                needs_attention: false,
-                broadcast_input: false,
-                tree,
-            }
-        }
+        let (busy, next_deadline) = search.advance_busy_timer(start + SEARCH_BUSY_DELAY);
+        assert_eq!(busy.as_deref(), Some("Searching…"));
+        assert_eq!(next_deadline, None);
+        assert_eq!(search.busy, SearchBusyState::Published);
 
-        fn session_snapshot(id: u64, text: &str) -> SessionSnapshotDto {
-            let mut term = Terminal::new_headless(8, 24);
-            term.put_str(text);
-            let now = Instant::now();
-            let update = term.read_update(now);
-            SessionSnapshotDto {
-                session_id: SessionIdDto(id),
-                update_id: 1,
-                projection: TerminalProjectionDto::from_projection(update.projection(), true, now),
-            }
-        }
+        // Subsequent timer ticks must not re-publish "Searching…".
+        let (busy, next_deadline) = search.advance_busy_timer(start + Duration::from_secs(1));
+        assert_eq!(busy, None);
+        assert_eq!(next_deadline, None);
 
-        #[test]
-        #[ignore = "gpu: run the matching explicit test recipe"]
-        fn remote_pane_registry_lazy_attaches_only_active_tab_and_detaches_on_switch() {
-            let (device, queue) = crate::test_gpu::device();
-            let topology = WorkspaceTopologyDto {
-                groups: Vec::new(),
-                rail_order: Vec::new(),
-                tabs: vec![
-                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
-                    tab(2, 3, split(leaf(3, 3), split(leaf(4, 4), leaf(5, 5)))),
-                    tab(3, 6, split(leaf(6, 6), split(leaf(7, 7), leaf(8, 8)))),
-                ],
-                active_tab: Some(TabIdDto(1)),
-                scratchpad: None,
-            };
-            let mut registry = RemotePaneRegistry::from_device_queue(
-                device,
-                queue,
-                wgpu::TextureFormat::Bgra8UnormSrgb,
-                FontSettings {
-                    family: None,
-                    size: 14.0,
-                },
-                false,
-                topology.clone(),
-                Default::default(),
-                Default::default(),
-            )
-            .expect("init remote pane registry");
-
-            let sessions = (1..=8)
-                .map(|id| session_snapshot(id, &format!("pane-{id}")))
-                .collect();
-            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
-            registry
-                .apply_workspace_snapshot(topology.clone(), sessions, (800, 600), 800.0, &ui)
-                .expect("apply snapshot");
-
-            // Only active tab (Tab 1: sessions 1, 2) gets GPU render pipelines.
-            assert_eq!(registry.attached_renderer_count(), 2);
-            for sid in [1, 2] {
-                assert!(registry.has_renderer(SessionIdDto(sid)));
-            }
-            for sid in 3..=8 {
-                assert!(!registry.has_renderer(SessionIdDto(sid)));
-            }
-
-            // Adding a pane to an inactive tab must not instantiate a GPU pipeline.
-            let mut with_extra_inactive = topology.clone();
-            with_extra_inactive.tabs[2].tree =
-                split(split(leaf(6, 6), leaf(7, 7)), split(leaf(8, 8), leaf(9, 9)));
-            registry.apply_topology_changed(with_extra_inactive.clone(), (800, 600), 800.0, &ui);
-            assert_eq!(registry.attached_renderer_count(), 2);
-            assert!(!registry.has_renderer(SessionIdDto(9)));
-
-            // Switching to Tab 2 detaches Tab 1 pipelines and lazily attaches Tab 2's 3 panes.
-            let mut tab2_active = with_extra_inactive;
-            tab2_active.active_tab = Some(TabIdDto(2));
-            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
-            assert_eq!(registry.attached_renderer_count(), 3);
-            for sid in [1, 2, 6, 7, 8, 9] {
-                assert!(!registry.has_renderer(SessionIdDto(sid)));
-            }
-            for sid in [3, 4, 5] {
-                assert!(registry.has_renderer(SessionIdDto(sid)));
-            }
-
-            // Switching back to Tab 1 re-attaches cleanly while preserving cached projections.
-            let mut tab1_active = tab2_active;
-            tab1_active.active_tab = Some(TabIdDto(1));
-            registry.apply_topology_changed(tab1_active, (800, 600), 800.0, &ui);
-            assert_eq!(registry.attached_renderer_count(), 2);
-            for sid in [1, 2] {
-                assert!(registry.has_renderer(SessionIdDto(sid)));
-                let entry = registry.get(&SessionIdDto(sid)).expect("pane exists");
-                assert!(entry.remote.latest_projection().is_some());
-            }
-            for sid in 3..=9 {
-                assert!(!registry.has_renderer(SessionIdDto(sid)));
-            }
-        }
-
-        #[test]
-        #[ignore = "gpu: run the matching explicit test recipe"]
-        fn remote_pane_registry_single_swap_font_zoom_and_reload_updates_active_panes() {
-            use pane_registry::FontZoomAction;
-
-            let (device, queue) = crate::test_gpu::device();
-            let topology = WorkspaceTopologyDto {
-                groups: Vec::new(),
-                rail_order: Vec::new(),
-                tabs: vec![
-                    tab(1, 1, split(leaf(1, 1), leaf(2, 2))),
-                    tab(2, 3, leaf(3, 3)),
-                ],
-                active_tab: Some(TabIdDto(1)),
-                scratchpad: None,
-            };
-            let mut registry = RemotePaneRegistry::from_device_queue(
-                device,
-                queue,
-                wgpu::TextureFormat::Bgra8UnormSrgb,
-                FontSettings {
-                    family: None,
-                    size: 14.0,
-                },
-                false,
-                topology.clone(),
-                Default::default(),
-                Default::default(),
-            )
-            .expect("init remote pane registry");
-
-            let sessions = vec![
-                session_snapshot(1, "active-1"),
-                session_snapshot(2, "active-2"),
-                session_snapshot(3, "inactive-3"),
-            ];
-            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
-            registry
-                .apply_workspace_snapshot(topology, sessions, (800, 600), 800.0, &ui)
-                .expect("apply snapshot");
-
-            let rev0 = registry.shared_resources().font_revision();
-            let m0 = registry.metrics();
-
-            // Font zoom performs a single atomic swap on shared resources.
-            assert!(registry.apply_font_zoom(FontZoomAction::In));
-            assert_eq!(registry.shared_resources().font_revision(), rev0 + 1);
-            assert!(registry.metrics().line_height > m0.line_height);
-            assert_eq!(registry.attached_renderer_count(), 2);
-            assert!(!registry.has_renderer(SessionIdDto(3)));
-
-            // Config reload also performs a single atomic swap and clears zoom override.
-            registry.apply_config(FontSettings {
-                family: None,
-                size: 20.0,
-            });
-            assert_eq!(registry.shared_resources().font_revision(), rev0 + 2);
-            assert_eq!(registry.font_size(), 20.0);
-            assert_eq!(registry.runtime_font_size(), None);
-            assert_eq!(registry.attached_renderer_count(), 2);
-            assert!(!registry.has_renderer(SessionIdDto(3)));
-
-            // Invalid font reload preserves prior shared resources, metrics, and active font size.
-            let metrics_20 = registry.metrics();
-            registry.apply_config(FontSettings {
-                family: None,
-                size: 0.0,
-            });
-            assert_eq!(registry.shared_resources().font_revision(), rev0 + 2);
-            assert_eq!(registry.font_size(), 20.0);
-            assert_eq!(registry.metrics().line_height, metrics_20.line_height);
-        }
-
-        #[test]
-        fn remote_search_state_publishes_busy_status_once_per_delay_window() {
-            let start = Instant::now();
-            let mut search = RemoteSearchState::default();
-
-            let (_, label) =
-                search.apply_matches(SearchStatusDto::Searching, None, 0, HashSet::new(), start);
-            assert_eq!(label, "No Result");
-            assert_eq!(search.busy, SearchBusyState::Pending(start));
-
-            let (busy, next_deadline) =
-                search.advance_busy_timer(start + Duration::from_millis(50));
-            assert_eq!(busy, None);
-            assert_eq!(next_deadline, Some(start + SEARCH_BUSY_DELAY));
-
-            let (busy, next_deadline) = search.advance_busy_timer(start + SEARCH_BUSY_DELAY);
-            assert_eq!(busy.as_deref(), Some("Searching…"));
-            assert_eq!(next_deadline, None);
-            assert_eq!(search.busy, SearchBusyState::Published);
-
-            // Subsequent timer ticks must not re-publish "Searching…".
-            let (busy, next_deadline) = search.advance_busy_timer(start + Duration::from_secs(1));
-            assert_eq!(busy, None);
-            assert_eq!(next_deadline, None);
-
-            // Completion resets the state to Idle.
-            let (_, label) = search.apply_matches(
-                SearchStatusDto::Complete,
-                Some(0),
-                2,
-                HashSet::new(),
-                start + Duration::from_secs(2),
-            );
-            assert_eq!(label, "1 / 2");
-            assert_eq!(search.busy, SearchBusyState::Idle);
-        }
-
-        #[test]
-        #[ignore = "gpu: run the matching explicit test recipe"]
-        fn remote_pane_registry_retains_scratchpad_bridge_across_tab_switch_and_promote() {
-            use harbor_ipc::protocol::ScratchpadSummaryDto;
-
-            let (device, queue) = crate::test_gpu::device();
-            let base_topology = WorkspaceTopologyDto {
-                groups: Vec::new(),
-                rail_order: Vec::new(),
-                tabs: vec![tab(1, 1, leaf(1, 1)), tab(2, 2, leaf(2, 2))],
-                active_tab: Some(TabIdDto(1)),
-                scratchpad: Some(ScratchpadSummaryDto {
-                    session_id: SessionIdDto(90),
-                    title: "scratch".to_owned(),
-                    unread: false,
-                    command_status: None,
-                    progress: harbor_terminal::ProgressState::Hidden,
-                    program_status: None,
-                    needs_attention: false,
-                }),
-            };
-            let mut registry = RemotePaneRegistry::from_device_queue(
-                device,
-                queue,
-                wgpu::TextureFormat::Bgra8UnormSrgb,
-                FontSettings {
-                    family: None,
-                    size: 14.0,
-                },
-                false,
-                base_topology.clone(),
-                Default::default(),
-                Default::default(),
-            )
-            .expect("init remote pane registry");
-
-            let sessions = vec![
-                session_snapshot(1, "tab-1"),
-                session_snapshot(2, "tab-2"),
-                session_snapshot(90, "scratchpad"),
-            ];
-            let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
-            // Hot reattach with existing server scratchpad starts minimized with live bridge/renderer.
-            let sync = registry
-                .apply_workspace_snapshot(base_topology.clone(), sessions, (800, 600), 800.0, &ui)
-                .expect("apply snapshot");
-            assert!(!sync.became_expanded);
-            assert!(ui.scratchpad().is_minimized());
-            assert!(registry.has_renderer(SessionIdDto(90)));
-            let original_draw_id = registry.get(&SessionIdDto(90)).unwrap().draw_id;
-
-            // Expand scratchpad, switch tabs, and verify draw_id and bridge survive.
-            assert!(ui.scratchpad().expand());
-            let mut tab2_active = base_topology.clone();
-            tab2_active.active_tab = Some(TabIdDto(2));
-            registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
-            assert!(ui.scratchpad().is_expanded());
-            assert_eq!(
-                registry.get(&SessionIdDto(90)).unwrap().draw_id,
-                original_draw_id
-            );
-            assert!(registry.has_renderer(SessionIdDto(90)));
-
-            // Promote to tab 3: exact draw_id & renderer stay attached without recreating bridge,
-            // and controller transitions to Closed.
-            let mut promoted = tab2_active;
-            promoted.scratchpad = None;
-            promoted.tabs.push(tab(3, 3, leaf(3, 90)));
-            promoted.active_tab = Some(TabIdDto(3));
-            let promo_sync = registry.apply_topology_changed(promoted, (800, 600), 800.0, &ui);
-            assert!(promo_sync.closed_or_lost);
-            assert!(!ui.scratchpad().has_live_session());
-            assert_eq!(
-                registry.get(&SessionIdDto(90)).unwrap().draw_id,
-                original_draw_id
-            );
-            assert!(registry.has_renderer(SessionIdDto(90)));
-        }
+        // Completion resets the state to Idle.
+        let (_, label) = search.apply_matches(
+            SearchStatusDto::Complete,
+            Some(0),
+            2,
+            HashSet::new(),
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(label, "1 / 2");
+        assert_eq!(search.busy, SearchBusyState::Idle);
     }
 }

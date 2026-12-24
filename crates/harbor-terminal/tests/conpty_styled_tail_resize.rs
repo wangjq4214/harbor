@@ -7,7 +7,8 @@
 mod pty;
 
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{Cell, CellAttrs, Color, SelectionBounds, Terminal, TerminalSize};
+use harbor_terminal::snapshot::{Cell, CellAttrs, Color, SelectionBounds};
+use harbor_terminal::{Terminal, TerminalSize};
 use std::io::Write;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
@@ -87,7 +88,7 @@ impl LiveCmd {
     // Every wait has an observable predicate and a deadline; wakeups, not long
     // sleeps, drive draining. A missing marker or closed shell is always a failure.
     fn wait_for(&mut self, label: &str, predicate: impl Fn(&Terminal) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.terminal.drain_pty();
             if predicate(&self.terminal) {

@@ -1,4 +1,4 @@
-use harbor_terminal::{AltScreenAction, Screen, TerminalParser};
+use harbor_terminal::ext::{AltScreenAction, Screen, TerminalParser};
 
 /// Feed the whole slice, applying buffer switches before parsing the remainder.
 #[track_caller]

@@ -1,5 +1,6 @@
 use super::gpu::{ColoredVertex, TerminalGpuAccess, VertexBuffer};
-use crate::{RenderViewport, read_model::CellSpan};
+use crate::read_model::CellSpan;
+use crate::render::RenderViewport;
 use std::sync::Arc;
 
 /// Prepared current-geometry overlay, independent of terminal cells/SGR/selection.

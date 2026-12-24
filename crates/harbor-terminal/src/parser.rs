@@ -30,7 +30,7 @@ mod osc_benchmark;
 #[cfg(test)]
 mod tests;
 
-use crate::TerminalOutputEvent;
+use crate::events::TerminalOutputEvent;
 use crate::graphics::KittyGraphicsDecoder;
 use crate::model::AltScreenAction;
 use crate::screen::Screen;
@@ -49,7 +49,7 @@ pub struct TerminalParser {
     graphics_decoder: KittyGraphicsDecoder,
     output_events: Vec<TerminalOutputEvent>,
     osc7577: osc7577::Osc7577State,
-    clipboard_delivery: crate::ClipboardDelivery,
+    clipboard_delivery: crate::events::ClipboardDelivery,
     c1_enabled: bool,
 }
 
@@ -123,9 +123,9 @@ impl TerminalParser {
     }
 
     /// Configure bounded pending clipboard delivery, independently of host authorization.
-    pub fn set_clipboard_delivery(&mut self, delivery: crate::ClipboardDelivery) {
+    pub fn set_clipboard_delivery(&mut self, delivery: crate::events::ClipboardDelivery) {
         self.clipboard_delivery = delivery;
-        if delivery == crate::ClipboardDelivery::Discard {
+        if delivery == crate::events::ClipboardDelivery::Discard {
             self.output_events
                 .retain(|event| !matches!(event, TerminalOutputEvent::ClipboardWrite(_)));
         }
@@ -137,7 +137,7 @@ impl TerminalParser {
     }
 
     pub(crate) fn close_session(&mut self) {
-        self.set_clipboard_delivery(crate::ClipboardDelivery::Discard);
+        self.set_clipboard_delivery(crate::events::ClipboardDelivery::Discard);
         self.osc7577.clear_session();
         // A closed tab may stay visible; release partial wire data and its capacity too.
         self.inner = Parser::default();
@@ -145,7 +145,7 @@ impl TerminalParser {
         self.graphics_decoder.reset();
     }
 
-    pub(crate) fn clipboard_delivery(&self) -> crate::ClipboardDelivery {
+    pub(crate) fn clipboard_delivery(&self) -> crate::events::ClipboardDelivery {
         self.clipboard_delivery
     }
 

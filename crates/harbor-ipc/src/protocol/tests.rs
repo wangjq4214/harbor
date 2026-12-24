@@ -1,0 +1,265 @@
+//! Wire round-trip tests for protocol v17–v19 messages (scratchpad, resume, control).
+
+use super::*;
+use crate::codec::{read_message, write_message};
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
+
+#[test]
+fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
+    assert_eq!(crate::PROTOCOL_VERSION, 19);
+    let targeted = [
+        ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
+        ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
+        ClientMessage::PaneAction(PaneActionDto::SwapPanes {
+            source: PaneIdDto(1),
+            target: PaneIdDto(2),
+        }),
+        ClientMessage::PaneAction(PaneActionDto::DockPane {
+            source: PaneIdDto(1),
+            target: PaneIdDto(2),
+            side: PaneDirectionDto::Left,
+        }),
+        ClientMessage::PaneAction(PaneActionDto::DetachPaneToNewTab {
+            pane: PaneIdDto(1),
+            group_id: Some(GroupIdDto(3)),
+            index: Some(0),
+        }),
+        ClientMessage::PaneAction(PaneActionDto::MergePaneIntoTab {
+            pane: PaneIdDto(1),
+            target_tab: TabIdDto(2),
+        }),
+        ClientMessage::DropPaths {
+            pane_id: PaneIdDto(3),
+            paths: vec![r"C:\tmp\a b.txt".into(), r"C:\tmp\it's.txt".into()],
+        },
+        ClientMessage::PasteImagePath {
+            session_id: SessionIdDto(8),
+            path: r"C:\tmp\harbor-clip-1.png".into(),
+        },
+    ];
+    for msg in targeted {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode targeted pane");
+        let decoded: ClientMessage =
+            read_message(&mut buf.as_slice()).expect("decode targeted pane");
+        assert_eq!(decoded, msg);
+    }
+    let client_msgs = [
+        ClientMessage::RequestPendingResumes,
+        ClientMessage::ResumeRecord { record_id: 7 },
+        ClientMessage::ResumeAllRecords,
+        ClientMessage::DiscardResumeRecord { record_id: 9 },
+        ClientMessage::DiscardAllResumeRecords,
+    ];
+    for msg in client_msgs {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode client");
+        let decoded: ClientMessage = read_message(&mut buf.as_slice()).expect("decode client");
+        assert_eq!(decoded, msg);
+    }
+
+    let server_msg = ServerMessage::PendingResumes {
+        records: vec![PendingResumeRecordDto {
+            id: 42,
+            escaped_command: "pi --session abc".into(),
+            program: "pi".into(),
+            arg_count: 3,
+            cwd: Some(r"C:\work\harbor".into()),
+            report_time: 1_795_543_200,
+            suspected_credentials: true,
+            warning: Some("Suspected credential arguments detected".into()),
+        }],
+        open_overlay: true,
+    };
+    let mut buf = Vec::new();
+    write_message(&mut buf, &server_msg).expect("encode server");
+    let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode server");
+    assert_eq!(decoded, server_msg);
+}
+
+#[test]
+fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
+    assert_eq!(crate::PROTOCOL_VERSION, 19);
+    for action in [
+        ScratchpadActionDto::EnsureOpen,
+        ScratchpadActionDto::Close,
+        ScratchpadActionDto::PromoteToTab,
+        ScratchpadActionDto::ClearAttention,
+    ] {
+        let msg = ClientMessage::ScratchpadAction(action);
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode scratchpad action");
+        let decoded: ClientMessage =
+            read_message(&mut buf.as_slice()).expect("decode scratchpad action");
+        assert_eq!(decoded, msg);
+    }
+
+    let topology_msg = ServerMessage::WorkspaceTopologyChanged(WorkspaceTopologyDto {
+        groups: Vec::new(),
+        rail_order: Vec::new(),
+        tabs: Vec::new(),
+        active_tab: None,
+        scratchpad: Some(ScratchpadSummaryDto {
+            session_id: SessionIdDto(99),
+            title: "pwsh".to_owned(),
+            unread: true,
+            command_status: Some(CommandStatus::Finished(Some(0))),
+            progress: ProgressState::Normal(Some(50)),
+            program_status: Some(ProgramStatusKind::WaitingInput),
+            needs_attention: true,
+        }),
+    });
+    let mut buf = Vec::new();
+    write_message(&mut buf, &topology_msg).expect("encode scratchpad topology");
+    let decoded: ServerMessage =
+        read_message(&mut buf.as_slice()).expect("decode scratchpad topology");
+    assert_eq!(decoded, topology_msg);
+}
+
+#[test]
+fn ipc_v19_control_messages_round_trip() {
+    assert_eq!(crate::PROTOCOL_VERSION, 19);
+    let hello = ClientHello {
+        protocol_version: crate::PROTOCOL_VERSION,
+        client_pid: 1234,
+        mode: ConnectMode::Control,
+    };
+    let mut buf = Vec::new();
+    write_message(&mut buf, &hello).expect("encode control hello");
+    let decoded_hello: ClientHello =
+        read_message(&mut buf.as_slice()).expect("decode control hello");
+    assert_eq!(decoded_hello, hello);
+
+    let requests = [
+        ControlRequest::Ls,
+        ControlRequest::New {
+            group_id: Some(GroupIdDto(7)),
+            profile_id: Some("pwsh".to_owned()),
+            directory: Some(r"C:\work\harbor".to_owned()),
+        },
+        ControlRequest::Split {
+            target_pane: Some(PaneIdDto(2)),
+            direction: SplitAxisDto::Vertical,
+            profile_id: None,
+            directory: Some(r"C:\tmp".to_owned()),
+        },
+        ControlRequest::Send {
+            target_pane: Some(PaneIdDto(3)),
+            payload: ControlSendPayload::Text {
+                text: "echo hi\nline2".to_owned(),
+                enter: true,
+                no_paste: false,
+            },
+        },
+        ControlRequest::Send {
+            target_pane: None,
+            payload: ControlSendPayload::Key(ControlKey::Ctrl('c')),
+        },
+        ControlRequest::Capture {
+            target_pane: Some(PaneIdDto(4)),
+            mode: ControlCaptureMode::Visible,
+        },
+        ControlRequest::Capture {
+            target_pane: None,
+            mode: ControlCaptureMode::Lines(50),
+        },
+        ControlRequest::Capture {
+            target_pane: Some(PaneIdDto(5)),
+            mode: ControlCaptureMode::LastCommand,
+        },
+        ControlRequest::Focus {
+            target: ControlFocusTarget::Pane(PaneIdDto(6)),
+        },
+        ControlRequest::Focus {
+            target: ControlFocusTarget::Tab(TabIdDto(9)),
+        },
+    ];
+    for req in requests {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &req).expect("encode control request");
+        let decoded: ControlRequest =
+            read_message(&mut buf.as_slice()).expect("decode control request");
+        assert_eq!(decoded, req);
+    }
+
+    let responses = [
+        ControlResponse::Ls(ControlLsPayload {
+            groups: vec![TabGroupDto {
+                id: GroupIdDto(1),
+                name: "Work".to_owned(),
+                default_directory: Some(r"C:\work".to_owned()),
+                collapsed: false,
+                persistent: true,
+            }],
+            rail_order: vec![
+                RailItemDto::Group(GroupIdDto(1)),
+                RailItemDto::Tab(TabIdDto(2)),
+            ],
+            active_tab: Some(TabIdDto(2)),
+            tabs: vec![ControlTabDto {
+                id: TabIdDto(2),
+                group_id: Some(GroupIdDto(1)),
+                title: "pwsh".to_owned(),
+                active: true,
+                focused_pane: PaneIdDto(10),
+                maximized_pane: Some(PaneIdDto(10)),
+                broadcast_input: false,
+                unread: false,
+                needs_attention: true,
+                panes: vec![ControlPaneDto {
+                    pane_id: PaneIdDto(10),
+                    session_id: SessionIdDto(20),
+                    tab_id: TabIdDto(2),
+                    focused: true,
+                    active: true,
+                    title: "pwsh".to_owned(),
+                    profile_id: Some("default".to_owned()),
+                    cwd: Some(r"C:\work\harbor".to_owned()),
+                    rows: 30,
+                    cols: 120,
+                    is_alt_screen: false,
+                    unread: false,
+                    needs_attention: true,
+                    command_status: Some(CommandStatus::Finished(Some(0))),
+                    progress: ProgressState::Normal(Some(75)),
+                    program_status: Some(ProgramStatusKind::WaitingInput),
+                }],
+            }],
+        }),
+        ControlResponse::New(ControlSpawnResult {
+            tab_id: TabIdDto(3),
+            pane_id: PaneIdDto(11),
+            session_id: SessionIdDto(21),
+        }),
+        ControlResponse::Split(ControlSpawnResult {
+            tab_id: TabIdDto(3),
+            pane_id: PaneIdDto(12),
+            session_id: SessionIdDto(22),
+        }),
+        ControlResponse::Sent {
+            pane_id: PaneIdDto(12),
+            session_id: SessionIdDto(22),
+        },
+        ControlResponse::Capture(ControlCapturePayload {
+            pane_id: PaneIdDto(12),
+            session_id: SessionIdDto(22),
+            mode: ControlCaptureMode::Lines(20),
+            text: "hello\nworld".to_owned(),
+        }),
+        ControlResponse::Focused(ControlFocusResult {
+            tab_id: TabIdDto(3),
+            pane_id: PaneIdDto(12),
+            session_id: SessionIdDto(22),
+        }),
+        ControlResponse::Error {
+            message: "pane 99 does not exist".to_owned(),
+        },
+    ];
+    for resp in responses {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &resp).expect("encode control response");
+        let decoded: ControlResponse =
+            read_message(&mut buf.as_slice()).expect("decode control response");
+        assert_eq!(decoded, resp);
+    }
+}

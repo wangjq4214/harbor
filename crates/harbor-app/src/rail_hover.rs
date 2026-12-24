@@ -1,6 +1,6 @@
 //! Deterministic hover-dwell controller for transient tab rail flyouts and popovers.
 
-use harbor_widget::signal::Signal;
+use harbor_widget::Signal;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},

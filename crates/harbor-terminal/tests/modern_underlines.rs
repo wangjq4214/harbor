@@ -1,5 +1,6 @@
 //! T0001: GPU-independent parser/state/status and resize contracts.
-use harbor_terminal::{Cell, CellAttrs, Color, Screen, TerminalParser, UnderlineStyle};
+use harbor_terminal::ext::{Screen, TerminalParser};
+use harbor_terminal::snapshot::{Cell, CellAttrs, Color, UnderlineStyle};
 
 #[path = "support/parser_feed.rs"]
 mod parser_feed;
@@ -372,7 +373,7 @@ fn wide_reflow_preserves_style_color_and_original_copy_text() {
     screen.resize(4, 6);
     let generation = screen.history_start();
     assert_eq!(
-        screen.selected_text(harbor_terminal::SelectionBounds {
+        screen.selected_text(harbor_terminal::snapshot::SelectionBounds {
             start_row: generation,
             start_col: 0,
             end_row: generation,

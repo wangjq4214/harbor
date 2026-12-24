@@ -1,4 +1,4 @@
-use crate::TerminalFocusEvent;
+use crate::input::TerminalFocusEvent;
 
 use super::ModeStatus;
 

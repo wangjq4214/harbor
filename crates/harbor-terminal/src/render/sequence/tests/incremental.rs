@@ -606,7 +606,7 @@ fn structural_and_failed_updates_converge_without_consuming_pending_damage() {
     let f = fonts();
     let metrics = harbor_text::TextMetrics::from_font_metrics(f.font_metrics());
     let mut pipeline =
-        crate::TerminalRenderPipeline::new(gpu, (256, 128), f, metrics, &first).unwrap();
+        crate::render::TerminalRenderPipeline::new(gpu, (256, 128), f, metrics, &first).unwrap();
     assert!(pipeline.prepare(gpu, &first, false));
     assert!(engine.acknowledge_update(&first));
     for step in 0..7 {
@@ -634,7 +634,7 @@ fn structural_and_failed_updates_converge_without_consuming_pending_damage() {
         assert!(pipeline.prepare(gpu, &current, false));
         let f = fonts();
         let metrics = harbor_text::TextMetrics::from_font_metrics(f.font_metrics());
-        let fresh = crate::Text::new(
+        let fresh = crate::render::layers::Text::new(
             gpu,
             f,
             metrics,

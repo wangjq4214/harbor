@@ -7,7 +7,8 @@ use harbor_app::{
     workspace::WorkspaceUiController,
 };
 use harbor_app_ui::workspace::tab_workspace;
-use harbor_terminal::{Terminal, TextMetrics};
+use harbor_terminal::Terminal;
+use harbor_terminal::render::TextMetrics;
 use harbor_widget::{
     SplitAxis, SplitController,
     input::event::{

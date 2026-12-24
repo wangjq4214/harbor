@@ -15,7 +15,9 @@ fn configured() -> Palette {
 }
 
 fn terminal(startup: Palette) -> Terminal {
-    Terminal::new_headless_with_appearance(2, 20, TerminalAppearance::from_palette(startup))
+    Terminal::builder(crate::TerminalSize { rows: 2, cols: 20 })
+        .appearance(TerminalAppearance::from_palette(startup))
+        .build()
 }
 
 #[test]

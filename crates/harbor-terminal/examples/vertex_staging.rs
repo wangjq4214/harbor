@@ -40,7 +40,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[cfg(feature = "renderer")]
 fn main() -> anyhow::Result<()> {
-    use harbor_terminal::{Terminal, TerminalGpuAccess, TerminalRenderPipeline};
+    use harbor_terminal::Terminal;
+    use harbor_terminal::render::{TerminalGpuAccess, TerminalRenderPipeline};
     use harbor_text::TextMetrics;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;

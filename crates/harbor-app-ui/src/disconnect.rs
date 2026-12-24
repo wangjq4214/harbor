@@ -6,9 +6,8 @@ use harbor_app::{
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    Button, Column, ComponentExt as _, CrossAxisAlignment, Icon, LucideIcon, MainAxisAlignment,
-    Row, Separator,
-    view::{BuildCx, View},
+    BuildCx, Button, Column, ComponentExt as _, CrossAxisAlignment, Icon, LucideIcon,
+    MainAxisAlignment, Row, Separator, View,
 };
 
 pub(crate) fn panel(

@@ -4,17 +4,17 @@
 use super::{osc_color, osc_title, osc7, osc8, osc9, osc52, osc133, osc777, osc7501};
 
 pub(super) enum Action {
-    ClipboardWrite(crate::ClipboardWrite),
+    ClipboardWrite(crate::events::ClipboardWrite),
     Title(osc_title::Action),
     WorkingDirectory(osc7::Action),
     Hyperlink(osc8::Action),
     Color(osc_color::Action, bool),
     Palette(osc_color::PaletteAction, bool),
     ShellIntegration(osc133::Action),
-    Progress(crate::ProgressState),
-    Notification(crate::TerminalNotification),
-    ProgramStatus(crate::ProgramStatus),
-    Project(harbor_config::project::ProjectEvent),
+    Progress(crate::events::ProgressState),
+    Notification(crate::events::TerminalNotification),
+    ProgramStatus(crate::types::ProgramStatus),
+    Osc777Extension(Vec<u8>),
 }
 
 /// `None` means consume-ignore, including unknown or malformed commands.
@@ -35,13 +35,13 @@ pub(super) fn parse(command: &[u8], payload: &[u8], bell_terminated: bool) -> Op
             osc_color::parse(command, payload).map(|action| Action::Color(action, bell_terminated))
         }
         b"133" => osc133::action(payload).map(Action::ShellIntegration),
-        b"777" if payload.starts_with(b"harbor;") => Some(Action::Project(
-            harbor_config::project::ProjectEvent::parse(payload),
-        )),
-        b"777" => payload
-            .strip_prefix(b"notify;")
-            .and_then(osc777::parse_notify)
-            .map(Action::Notification),
+        b"777" => {
+            if let Some(rest) = payload.strip_prefix(b"notify;") {
+                osc777::parse_notify(rest).map(Action::Notification)
+            } else {
+                osc777::parse_extension(payload).map(Action::Osc777Extension)
+            }
+        }
         b"7501" => osc7501::parse(payload).map(Action::ProgramStatus),
         _ => None,
     }

@@ -15,14 +15,10 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, ControlStyle, CrossAxisAlignment, FocusScope, FormField, KeyChord, LucideIcon,
-    MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator, ShortcutMap,
-    SizedBox, TextField,
-    input::event::{Key, Modifiers},
-    layout::{Point, Size},
-    scene::primitive::Color,
-    view::{BuildCx, Component as _, View},
+    ActionHandler, ActionOutcome, AnchoredOverlay, BuildCx, Button, Checkbox, Color, Column,
+    Component as _, ComponentExt as _, ConstrainedBox, ControlStyle, CrossAxisAlignment,
+    FocusScope, FormField, KeyChord, LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay,
+    Modifiers, Point, Row, Separator, ShortcutMap, Size, SizedBox, TextField, View, ext::Key,
 };
 
 pub(crate) fn render_context_menu(
@@ -72,7 +68,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-new-tab")
+                .keyed("group-menu-new-tab")
                 .on_select(move || {
                     d_new.dispatch(AppCommandRequest::popup(
                         AppCommand::Tab(TabCommand::NewInGroup(gid)),
@@ -86,7 +82,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-edit")
+                .keyed("group-menu-edit")
                 .on_select(move || {
                     d_edit.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::OpenEditEditor(Some(gid))),
@@ -101,7 +97,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-persist")
+                .keyed("group-menu-persist")
                 .on_select(move || {
                     d_persist.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::TogglePersistent(Some(gid))),
@@ -120,7 +116,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.foreground)
                 .expect("valid icon color")
-                .key("group-menu-collapse")
+                .keyed("group-menu-collapse")
                 .on_select(move || {
                     d_collapse.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
@@ -140,7 +136,7 @@ pub(crate) fn render_context_menu(
                 .expect("valid menu style")
                 .icon_color(tokens.status_error)
                 .expect("valid icon color")
-                .key("group-menu-delete")
+                .keyed("group-menu-delete")
                 .on_select(move || {
                     d_delete.dispatch(AppCommandRequest::popup(
                         AppCommand::Group(TabGroupCommand::Delete(Some(gid))),
@@ -160,17 +156,11 @@ pub(crate) fn render_context_menu(
                     generation,
                 ));
             })
-            .keyed(format!("group-context-menu-{generation}")) => {
-            SizedBox::width(236.0) => {
-                FocusScope::new().modal(true) => {
-                    glass.glass_panel() => {
-                        Padding::all(6.0) => {
-                            menu_widget;
-                        }
-                    }
-                }
-            }
-        }
+            .keyed(format!("group-context-menu-{generation}"))
+            => SizedBox::width(236.0)
+            => FocusScope::new().modal(true)
+            => glass.glass_panel().padding_all(6.0)
+            => menu_widget;
     }
 }
 
@@ -272,74 +262,64 @@ pub(crate) fn render_group_editor(
                     generation,
                 ));
             })
-            .keyed(format!("group-editor-{generation}")) => {
-            actions => {
-                shortcuts => {
-                    glass.glass_panel() => {
-                        Padding::all(design::PANEL_PADDING) => {
-                            Column::new()
-                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                .gap(design::FIELD_GAP) => {
-                                design::text_with_tokens(title, TextRole::Title, &tokens);
-                                FormField::new(design::text_with_tokens("Group name", TextRole::Label, &tokens))
-                                    .gap(design::LABEL_GAP)
-                                    .expect("valid label gap") => {
-                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                        name_field.keyed(format!("group-editor-name-{generation}"));
-                                    }
-                                }
-                                FormField::new(design::text_with_tokens("Default directory", TextRole::Label, &tokens))
-                                    .gap(design::LABEL_GAP)
-                                    .expect("valid label gap")
-                                    .supporting(design::text_with_tokens(
-                                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
-                                        TextRole::Supporting,
-                                        &tokens,
-                                    )) => {
-                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
-                                    }
-                                }
-                                if is_create {
-                                    Checkbox::new("Persist group across restarts", persistent)
-                                        .style(checkbox_style)
-                                        .expect("valid checkbox style")
-                                        .on_change(move |checked| {
-                                            ui_persist.set_group_editor_persistent(generation, checked);
-                                        })
-                                        .keyed("group-editor-persistent");
-                                }
-                                Separator::horizontal().color(tokens.divider).expect("valid divider");
-                                Row::new()
-                                    .main_axis_alignment(MainAxisAlignment::End)
-                                    .gap(10.0) => {
-                                    Button::text("Cancel")
-                                        .style(cancel_style)
-                                        .expect("valid cancel style")
-                                        .on_click(move |_| {
-                                            cancel_dispatch.dispatch(AppCommandRequest::popup(
-                                                AppCommand::Group(TabGroupCommand::ClosePopup),
-                                                generation,
-                                            ));
-                                        })
-                                        .keyed("group-editor-cancel");
-                                    Button::text(confirm_label)
-                                        .style(confirm_style)
-                                        .expect("valid confirm style")
-                                        .on_click(move |_| {
-                                            save_dispatch.dispatch(AppCommandRequest::popup(
-                                                AppCommand::Group(TabGroupCommand::CommitEditor),
-                                                generation,
-                                            ));
-                                        })
-                                        .keyed("group-editor-save");
-                                }
-                            }
-                        }
-                    }
+            .keyed(format!("group-editor-{generation}"))
+            => actions
+            => shortcuts
+            => glass.glass_panel().padding_all(design::PANEL_PADDING)
+            => Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(design::FIELD_GAP) => {
+                design::text_with_tokens(title, TextRole::Title, &tokens);
+                FormField::new(design::text_with_tokens("Group name", TextRole::Label, &tokens))
+                    .gap(design::LABEL_GAP)
+                    .expect("valid label gap")
+                    => ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+                    => name_field.keyed(format!("group-editor-name-{generation}"));
+                FormField::new(design::text_with_tokens("Default directory", TextRole::Label, &tokens))
+                    .gap(design::LABEL_GAP)
+                    .expect("valid label gap")
+                    .supporting(design::text_with_tokens(
+                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
+                        TextRole::Supporting,
+                        &tokens,
+                    ))
+                    => ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+                    => dir_field.keyed(format!("group-editor-directory-{generation}"));
+                if is_create {
+                    Checkbox::new("Persist group across restarts", persistent)
+                        .style(checkbox_style)
+                        .expect("valid checkbox style")
+                        .on_change(move |checked| {
+                            ui_persist.set_group_editor_persistent(generation, checked);
+                        })
+                        .keyed("group-editor-persistent");
+                }
+                Separator::horizontal().color(tokens.divider).expect("valid divider");
+                Row::new()
+                    .main_axis_alignment(MainAxisAlignment::End)
+                    .gap(10.0) => {
+                    Button::text("Cancel")
+                        .style(cancel_style)
+                        .expect("valid cancel style")
+                        .on_click(move |_| {
+                            cancel_dispatch.dispatch(AppCommandRequest::popup(
+                                AppCommand::Group(TabGroupCommand::ClosePopup),
+                                generation,
+                            ));
+                        })
+                        .keyed("group-editor-cancel");
+                    Button::text(confirm_label)
+                        .style(confirm_style)
+                        .expect("valid confirm style")
+                        .on_click(move |_| {
+                            save_dispatch.dispatch(AppCommandRequest::popup(
+                                AppCommand::Group(TabGroupCommand::CommitEditor),
+                                generation,
+                            ));
+                        })
+                        .keyed("group-editor-save");
                 }
             }
-        }
     }
 }
 

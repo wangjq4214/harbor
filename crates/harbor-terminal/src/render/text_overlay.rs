@@ -111,7 +111,7 @@ pub(super) struct CellOverlays {
     dependent_rows: BTreeSet<usize>,
     // Retain ownership, not naked addresses: synthetic mutations detach shared
     // rows, and old allocations cannot be recycled into false identity matches.
-    cells: Option<crate::SnapshotCells>,
+    cells: Option<crate::snapshot::SnapshotCells>,
     suppressed: HashSet<usize>,
     selection: Option<VisibleSelection>,
     applied_selection: Option<VisibleSelection>,

@@ -1,6 +1,6 @@
 # Pane Maximize Affordances and Server-Authoritative Drag Rearrangement
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-23
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0130](./0130-widget-runtime-driven-animation-api.md), [ADR 0132](./0132-opt-in-workspace-layout-and-session-restoration.md)
 

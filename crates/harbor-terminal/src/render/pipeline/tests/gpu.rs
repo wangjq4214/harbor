@@ -57,16 +57,16 @@ fn gpu_pipeline_prepares_replayed_updates_and_invalidates_projection() {
     assert!(terminal.read_update(now).snapshot.scroll_count > 0);
     terminal.pointer.set_viewport(viewport);
     for (phase, x) in [
-        (crate::TerminalPointerPhase::Down, 20.0),
-        (crate::TerminalPointerPhase::Move, 50.0),
-        (crate::TerminalPointerPhase::Up, 50.0),
+        (crate::input::TerminalPointerPhase::Down, 20.0),
+        (crate::input::TerminalPointerPhase::Move, 50.0),
+        (crate::input::TerminalPointerPhase::Up, 50.0),
     ] {
         terminal
-            .handle_event(crate::TerminalEvent::Pointer(
-                crate::TerminalPointerEvent::new(
+            .handle_event(crate::input::TerminalEvent::Pointer(
+                crate::input::TerminalPointerEvent::new(
                     (x, 20.0),
                     phase,
-                    crate::TerminalPointerButton::Left,
+                    crate::input::TerminalPointerButton::Left,
                     1,
                 ),
             ))
@@ -75,9 +75,9 @@ fn gpu_pipeline_prepares_replayed_updates_and_invalidates_projection() {
     assert!(terminal.read_update(now).selection.is_some());
 
     terminal
-        .handle_event(crate::TerminalEvent::Preedit(crate::Preedit::new(
-            "ime", None,
-        )))
+        .handle_event(crate::input::TerminalEvent::Preedit(
+            crate::input::Preedit::new("ime", None),
+        ))
         .unwrap();
     terminal.resize_if_changed(crate::TerminalSize { rows: 5, cols: 9 });
     terminal.invalidate_update(); // Simulate a lost/uncertain projection.
@@ -637,16 +637,16 @@ fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_over
     let y = pad + viewport.line_height * 0.5;
     let x_col = |col: usize| pad + (col as f32 + 0.5) * viewport.cell_width;
     for (phase, col) in [
-        (crate::TerminalPointerPhase::Down, 0),
-        (crate::TerminalPointerPhase::Move, 3),
-        (crate::TerminalPointerPhase::Up, 3),
+        (crate::input::TerminalPointerPhase::Down, 0),
+        (crate::input::TerminalPointerPhase::Move, 3),
+        (crate::input::TerminalPointerPhase::Up, 3),
     ] {
         terminal
-            .handle_event(crate::TerminalEvent::Pointer(
-                crate::TerminalPointerEvent::new(
+            .handle_event(crate::input::TerminalEvent::Pointer(
+                crate::input::TerminalPointerEvent::new(
                     (x_col(col), y),
                     phase,
-                    crate::TerminalPointerButton::Left,
+                    crate::input::TerminalPointerButton::Left,
                     1,
                 ),
             ))

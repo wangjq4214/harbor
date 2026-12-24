@@ -1,6 +1,6 @@
 # Implicit Ctrl+Click URLs and Local File URI Policy
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-20
 
 ## Context

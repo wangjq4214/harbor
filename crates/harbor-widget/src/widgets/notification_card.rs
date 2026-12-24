@@ -37,33 +37,9 @@ impl Default for NotificationCardStyle {
         }
     }
 }
-/// A raw notification style field violated its scalar or color domain.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NotificationCardStyleError {
-    Scalar(crate::LayoutConfigError),
-    MaxWidth(f32),
-    Color(crate::theme::ColorConfigError),
-}
-
-impl std::fmt::Display for NotificationCardStyleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Scalar(error) => error.fmt(f),
-            Self::MaxWidth(value) => write!(
-                f,
-                "NotificationCardStyle.max_width must be finite and strictly positive; got {value}"
-            ),
-            Self::Color(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for NotificationCardStyleError {}
-
 impl NotificationCardStyle {
     /// Validates raw fields, not sums that depend on actual layout.
-    pub fn validate(&self) -> Result<(), NotificationCardStyleError> {
-        use NotificationCardStyleError as Error;
+    pub fn validate(&self) -> Result<(), crate::ConfigError> {
         for (field, value) in [
             ("NotificationCardStyle.corner_radius", self.corner_radius),
             (
@@ -74,17 +50,21 @@ impl NotificationCardStyle {
             ("NotificationCardStyle.bottom_padding", self.bottom_padding),
             ("NotificationCardStyle.close_width", self.close_width),
         ] {
-            crate::layout::configuration::validate_scalar(field, value).map_err(Error::Scalar)?;
+            crate::layout::configuration::validate_scalar(field, value)?;
         }
         if !self.max_width.is_finite() || self.max_width <= 0.0 {
-            return Err(Error::MaxWidth(self.max_width));
+            return Err(crate::ConfigError::Range {
+                field: "NotificationCardStyle.max_width",
+                rule: "finite and strictly positive",
+                value: self.max_width,
+            });
         }
         for (field, color) in [
             ("NotificationCardStyle.foreground", self.foreground),
             ("NotificationCardStyle.background", self.background),
         ] {
             if let Some(color) = color {
-                crate::theme::validate_color(field, color).map_err(Error::Color)?;
+                crate::theme::validate_color(field, color)?;
             }
         }
         Ok(())
@@ -226,10 +206,7 @@ impl NotificationCard {
         Ok(self)
     }
 
-    pub fn style(
-        mut self,
-        style: NotificationCardStyle,
-    ) -> Result<Self, NotificationCardStyleError> {
+    pub fn style(mut self, style: NotificationCardStyle) -> Result<Self, crate::ConfigError> {
         style.validate()?;
         self.style = style;
         Ok(self)

@@ -1,5 +1,10 @@
-//! Owned cell projections with row-local sharing, independent of renderer damage.
-use crate::model::Cell;
+//! Owned cell projections and read-only grid DTOs, independent of renderer damage.
+pub use crate::model::{
+    CellExtra, DirtyRange, HyperlinkId, TerminalSnapshot, TextUnitOverflow, UnderlineStyle,
+};
+pub use crate::screen::{Cell, CellAttrs, CursorShape, SelectionBounds};
+pub use harbor_config::{Color, HistoryLimits, Palette};
+
 use crate::normal_buf::NormalBuf;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;

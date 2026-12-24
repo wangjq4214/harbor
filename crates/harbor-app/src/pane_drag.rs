@@ -573,7 +573,7 @@ fn evaluate_rail_drop(
 mod tests {
     use super::*;
     use crate::tab_manager::{PaneBinding, SessionId, TabGroupSnapshot, TabSnapshot};
-    use harbor_widget::scene::primitive::ExternalDrawId;
+    use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
         TabSnapshot {

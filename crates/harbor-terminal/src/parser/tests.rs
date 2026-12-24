@@ -30,7 +30,7 @@ fn move_to(parser: &mut TerminalParser, screen: &mut Screen, row: usize, col: us
 
 #[test]
 fn combining_utf8_split_across_reads_extends_base_and_dirties_it() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(2, 3);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, b"abc");
@@ -93,7 +93,7 @@ fn zero_width_format_is_ignored_but_isolated_selector_is_retained() {
 
 #[test]
 fn emoji_sequences_preserve_width_copy_and_dirty_across_split_reads() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(2, 10);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, "♥".as_bytes());
@@ -154,15 +154,15 @@ fn selector_promotes_at_right_edge_without_splitting_or_losing_style() {
     assert_eq!(screen.cell(1, 0).raw_text(), "♥️");
     assert_eq!(screen.cell(1, 0).grid_width(), 2);
     assert!(screen.cell(1, 1).wide_continuation);
-    assert_eq!(screen.cell(1, 0).fg, crate::Color::Named(1));
+    assert_eq!(screen.cell(1, 0).fg, crate::snapshot::Color::Named(1));
     assert_eq!(
         screen.cell(1, 1),
-        &crate::Cell::wide_continuation_of(screen.cell(1, 0))
+        &crate::snapshot::Cell::wide_continuation_of(screen.cell(1, 0))
     );
     parser.put_bytes(&mut screen, b"Z");
     assert_eq!(screen.cell(1, 2).raw_text(), "Z");
     assert_eq!(
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 0,
             end_row: 1,
@@ -185,15 +185,15 @@ fn no_wrap_edge_promotes_sequence_across_fragmented_input() {
             assert_eq!(screen.cell(0, 3).raw_text(), " ");
             assert_eq!(screen.cell(1, 0).raw_text(), sequence);
             assert_eq!(screen.cell(1, 0).grid_width(), 2);
-            assert_eq!(screen.cell(1, 0).fg, crate::Color::Named(1));
+            assert_eq!(screen.cell(1, 0).fg, crate::snapshot::Color::Named(1));
             assert_eq!(
                 screen.cell(1, 1),
-                &crate::Cell::wide_continuation_of(screen.cell(1, 0))
+                &crate::snapshot::Cell::wide_continuation_of(screen.cell(1, 0))
             );
             assert_eq!((screen.cursor_x(), screen.cursor_y()), (2, 1));
             assert!(!screen.pending_wrap());
             assert_eq!(
-                screen.selected_text(crate::SelectionBounds {
+                screen.selected_text(crate::snapshot::SelectionBounds {
                     start_row: 0,
                     start_col: 0,
                     end_row: 1,
@@ -250,7 +250,7 @@ fn no_wrap_edge_promotion_preserves_anchor_metadata_damage_and_reflow() {
     for width in [7, 3, 4] {
         let prepared = screen.prepare_resize(3, width).unwrap();
         screen.commit_resize(prepared);
-        let copied = screen.selected_text(crate::SelectionBounds {
+        let copied = screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: screen.history_start(),
             start_col: 0,
             end_row: screen.history_start() + screen.scroll_count() as u64 + screen.rows() as u64
@@ -337,7 +337,7 @@ fn promotion_reports_neighbor_deletion_to_content_anchors() {
 
 #[test]
 fn insert_mode_promotion_keeps_the_neighboring_atom() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(1, 7);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, b"aX");
@@ -385,7 +385,7 @@ fn joined_emoji_survives_reflow_and_whole_unit_erase() {
             .collect();
         assert_eq!(units, ["👩‍💻"]);
     }
-    let copied = screen.selected_text(crate::SelectionBounds {
+    let copied = screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: screen.history_start(),
         start_col: 0,
         end_row: screen.history_start() + 2,
@@ -427,7 +427,7 @@ fn emoji_units_keep_metadata_across_insert_and_alternate_resize() {
 }
 #[test]
 fn insert_before_combined_wide_unit_preserves_atomic_text_and_style() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(1, 7);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, "ab界\u{0301}z".as_bytes());
@@ -448,7 +448,7 @@ fn insert_before_combined_wide_unit_preserves_atomic_text_and_style() {
 
 #[test]
 fn isolated_mark_is_cued_but_copies_only_source_and_erases_whole_unit() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(1, 4);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, "\u{0301}".as_bytes());
@@ -469,7 +469,7 @@ fn isolated_mark_is_cued_but_copies_only_source_and_erases_whole_unit() {
 }
 #[test]
 fn combining_unit_survives_primary_reflow_and_alternate_rectangular_resize() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(2, 5);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, "ab界\u{0301}z".as_bytes());
@@ -504,7 +504,7 @@ fn combining_unit_survives_primary_reflow_and_alternate_rectangular_resize() {
 
 #[test]
 fn overwrite_and_erase_do_not_leave_detached_marks() {
-    use crate::SelectionBounds;
+    use crate::snapshot::SelectionBounds;
     let mut screen = Screen::new(2, 5);
     let mut parser = TerminalParser::default();
     parser.put_bytes(&mut screen, "e\u{0301}界\u{0301}".as_bytes());
@@ -2253,7 +2253,7 @@ fn should_track_mouse_modes_independently_across_multi_parameter_changes_and_ris
         screen.drain_replies(),
         b"\x1b[?1000;2$y\x1b[?1002;2$y\x1b[?1003;2$y\x1b[?1006;2$y"
     );
-    assert_eq!(screen.input_modes(), crate::InputModes::default());
+    assert_eq!(screen.input_modes(), crate::input::InputModes::default());
 }
 
 #[test]

@@ -54,7 +54,7 @@ fn mouse_tracking_modes_are_independent_prioritized_and_reset_by_ris() {
     );
 
     screen.reset_display();
-    assert_eq!(screen.input_modes(), crate::InputModes::default());
+    assert_eq!(screen.input_modes(), crate::input::InputModes::default());
     for mode in [1000, 1002, 1003, 1006] {
         assert_eq!(screen.mode_status(true, mode), ModeStatus::Reset);
     }
@@ -64,17 +64,17 @@ fn mouse_tracking_modes_are_independent_prioritized_and_reset_by_ris() {
 fn should_reset_focus_reporting_only_on_hard_reset() {
     let mut screen = Screen::new(2, 8);
     screen.set_private_mode(1004, true);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.soft_reset();
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Set);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.reset_display();
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Reset);
     screen.set_private_mode(1004, true);
     assert!(
-        screen.observe_focus(crate::TerminalFocusEvent::Lost),
+        screen.observe_focus(crate::input::TerminalFocusEvent::Lost),
         "RIS must clear the observed focus baseline"
     );
 }
@@ -263,7 +263,7 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[>255u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.kitty_keyboard_stack_len(), 2);
 
@@ -276,7 +276,7 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[<u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.kitty_keyboard_stack_len(), 2);
 
@@ -303,14 +303,14 @@ fn kitty_keyboard_push_pop_set_and_masking_semantics() {
     parser.put_bytes(&mut screen, b"\x1b[=65535u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 
     // Invalid set modes leave the stack untouched.
     parser.put_bytes(&mut screen, b"\x1b[=1;0u\x1b[=1;4u\x1b[=1;99u");
     assert_eq!(
         screen.kitty_keyboard_raw_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 }
 
@@ -323,16 +323,16 @@ fn kitty_keyboard_query_and_input_modes_mask_to_implemented_flags() {
     assert_eq!(screen.kitty_keyboard_raw_flags(), 31);
     assert_eq!(
         screen.kitty_keyboard_flags(),
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(
         screen.input_modes().kitty_keyboard_flags,
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
     assert_eq!(screen.drain_replies(), b"\x1b[?31u");
     assert_eq!(
-        crate::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
-        crate::KITTY_KEYBOARD_FLAGS_MASK
+        crate::model::IMPLEMENTED_KITTY_KEYBOARD_FLAGS,
+        crate::model::KITTY_KEYBOARD_FLAGS_MASK
     );
 
     parser.put_bytes(&mut screen, b"\x1b[>1u\x1b[?u");

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess, UploadMode};
 use crate::render::RenderViewport;
-use crate::{CellAttrs, Color, DirtyRange};
+use crate::snapshot::{CellAttrs, Color, DirtyRange};
 
 // ── BackgroundLayer ───────────────────────────────────────────────────────────
 

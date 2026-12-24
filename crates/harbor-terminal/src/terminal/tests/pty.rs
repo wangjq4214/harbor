@@ -23,7 +23,7 @@ fn live_conpty_rapid_resize_preserves_history_and_prompt() {
     terminal.io.write_pty(b"@echo off\rcls & (for /L %i in (1,1,20) do @echo harbor-profile-%i 0123456789 abcdefghijklmnopqrstuvwxyz) & set /p answer=READY:&echo ACK:&set /p answer=\r").unwrap();
     let retained_text = |terminal: &Terminal| {
         let s = terminal.screen();
-        s.selected_text(crate::SelectionBounds {
+        s.selected_text(crate::snapshot::SelectionBounds {
             start_row: s.history_start(),
             start_col: 0,
             end_row: s.history_start() + (s.scroll_count() + s.rows()) as u64 - 1,
@@ -241,7 +241,7 @@ fn live_conpty_resize_barrier_resumes_output() {
         terminal.drain_pty();
         let screen = terminal.screen();
         let retained_rows = screen.scroll_count() + screen.rows();
-        let text = screen.selected_text(crate::SelectionBounds {
+        let text = screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: screen.history_start(),
             start_col: 0,
             end_row: screen.history_start() + retained_rows as u64 - 1,

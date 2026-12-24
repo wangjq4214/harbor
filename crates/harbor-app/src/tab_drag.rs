@@ -599,7 +599,7 @@ mod tests {
     use super::*;
     use crate::tab_manager::{PaneBinding, PaneId, SessionId};
     use crate::tab_view::RailPresentation;
-    use harbor_widget::scene::primitive::ExternalDrawId;
+    use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
         TabSnapshot {

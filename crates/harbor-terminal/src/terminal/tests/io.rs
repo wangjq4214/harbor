@@ -345,7 +345,7 @@ fn sgr_mouse_routes_cell_coordinates_button_state_and_vt_capture_to_pty() {
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 2.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 2.0));
     terminal.process_output(b"\x1b[?1003;1006h");
 
     let down = terminal
@@ -676,7 +676,7 @@ fn focus_loss_keeps_pointer_cleanup_and_restores_output_scrollback_snap() {
     let mut terminal = Terminal::new_headless(2, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("selection");
     let pressed = terminal
         .handle_event_with_outcome(TerminalEvent::Pointer(TerminalPointerEvent::new(

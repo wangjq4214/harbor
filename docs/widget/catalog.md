@@ -22,7 +22,7 @@ Browse by the job you need to do. The tables describe available public APIs and 
 
 `ScrollView` replaces the former `ScrollArea` name and module (`widgets::scroll_view`); no old-name alias is retained. Wheel/key movement and scrollbar gestures preserve focus. `ScrollController::reveal_range(start, end)` minimally reveals a content-local vertical range using committed metrics; ordinary focus traversal also reveals offscreen controls. `ConstrainedBox::max_height_with` can cap a viewport or its surrounding layout using current `TextMetrics`, without hard-coding font sizes.
 
-`SizedBox`, `Padding`, `Align`, `Insets` and `Alignment2D` are available at the crate root; `Stack` and `TextLabel` are also root exports. See [explicit layout and fallible nodes](layout.md) for validation, slot replacement and wrapper order.
+`SizedBox`, `Padding`, `Align`, `Insets` and `Alignment2D` are available via `prelude` and at the crate root; `Stack` and `TextLabel` are also exported via `prelude`, root, and `widgets::{layout, display}`. See [explicit layout and fallible nodes](layout.md) for validation, slot replacement and wrapper order.
 
 ## Display and activate
 
@@ -45,10 +45,7 @@ is empty and accepts a component or existing View through `.child(...)`.
 All four content forms are ordinary deferred descriptions:
 
 ```rust
-use harbor_widget::{Button, Column, LucideIcon, view};
-use harbor_widget::Component;
-use harbor_widget::TextLabel;
-use harbor_widget::scene::primitive::Color;
+use harbor_widget::prelude::*;
 
 let controls = view! { Column::new() => {
     Button::text("Save");
@@ -108,8 +105,7 @@ handles only the **final node** Result, panicking with error and source location
 it does not unwrap intermediate chains:
 
 ```rust
-use harbor_widget::{Icon, LucideIcon, SizedBox, Theme, ThemeProvider, view};
-use harbor_widget::scene::primitive::Color;
+use harbor_widget::prelude::*;
 
 // Recoverable direct calls (inside a Result-returning function):
 let icon = Icon::new(LucideIcon::Plus).size(18.0)?;

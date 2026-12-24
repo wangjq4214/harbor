@@ -2,8 +2,9 @@
 //! Covers chrome, overlays, and dialogs. These are not widget defaults or terminal theme colors.
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
-    Border, ControlBackdrop, ControlColors, ControlStyle, Theme, scene::primitive::Color,
-    theme::SplitDividerStyle, view::BuildCx, widgets::text_label::TextLabel,
+    BuildCx, TextLabel,
+    style::{Border, Color, ControlBackdrop, ControlColors, ControlStyle, Theme},
+    theme::SplitDividerStyle,
 };
 
 pub(crate) const SECTION_GAP: f32 = 24.0;

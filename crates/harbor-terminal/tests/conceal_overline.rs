@@ -1,5 +1,6 @@
 //! T0002: conceal is presentation, not redaction; overline is independent styling.
-use harbor_terminal::{Cell, CellAttrs, Color, Screen, SelectionBounds, TerminalParser};
+use harbor_terminal::ext::{Screen, TerminalParser};
+use harbor_terminal::snapshot::{Cell, CellAttrs, Color, SelectionBounds};
 
 #[path = "support/parser_feed.rs"]
 mod parser_feed;

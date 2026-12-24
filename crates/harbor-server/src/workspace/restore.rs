@@ -1,60 +1,65 @@
 //! Cold-start workspace layout restoration and safe CWD/profile fallback.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, SessionIdDto, TabIdDto,
 };
-use harbor_pty::{ExecutablePolicy, ShellCommand};
+use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
 
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
 use crate::runtime::ServerControl;
-use crate::workspace_state::{PersistedPaneNode, load_persisted_workspace};
+use crate::workspace_state::PersistedPaneNode;
 
 impl ServerWorkspace {
     /// Drains non-blocking startup notices (e.g., missing saved profiles) for the attaching client.
     pub fn take_pending_startup_notices(&mut self) -> Vec<HostEffectDto> {
-        std::mem::take(&mut self.pending_startup_notices)
+        self.persistence.take_startup_notices()
     }
 
     /// Restores the saved workspace snapshot once on cold start when
     /// `[workspace].restore_session = true` and no live sessions exist.
     pub fn restore_workspace_if_enabled(&mut self, wake_tx: &mpsc::Sender<ServerControl>) {
-        if self.cold_restore_attempted || !self.settings.workspace.restore_session {
+        if !self
+            .persistence
+            .begin_cold_restore(self.settings.workspace.restore_session)
+        {
             return;
         }
-        if !self.tabs.is_empty() {
-            self.cold_restore_attempted = true;
+        if !self.topology.tabs.is_empty() {
             return;
         }
-        self.cold_restore_attempted = true;
 
-        let Some(path) = self.workspace_state_path.clone() else {
-            return;
-        };
-        let Some(snapshot) = load_persisted_workspace(&path) else {
+        let Some(snapshot) = self.persistence.load_workspace_snapshot() else {
             return;
         };
         if snapshot.tabs.is_empty() {
             return;
         }
 
-        // Reconcile groups with tab-groups.json (already loaded into self.groups).
-        let existing_group_ids: HashSet<GroupIdDto> = self.groups.iter().map(|g| g.id).collect();
+        // Reconcile groups with tab-groups.json (already loaded into self.topology.groups).
+        let existing_group_ids: HashSet<GroupIdDto> =
+            self.topology.groups.iter().map(|g| g.id).collect();
         let referenced_group_ids: HashSet<GroupIdDto> =
             snapshot.tabs.iter().filter_map(|t| t.group_id).collect();
-        let mut max_group_id = self.groups.iter().map(|g| g.id.0).max().unwrap_or(0);
+        let mut max_group_id = self
+            .topology
+            .groups
+            .iter()
+            .map(|g| g.id.0)
+            .max()
+            .unwrap_or(0);
         for group in &snapshot.groups {
             max_group_id = max_group_id.max(group.id.0);
             if existing_group_ids.contains(&group.id) {
                 continue;
             }
             if referenced_group_ids.contains(&group.id) {
-                self.groups.push(ServerTabGroup {
+                self.topology.groups.push(ServerTabGroup {
                     id: group.id,
                     name: group.name.clone(),
                     default_directory: group.default_directory.clone(),
@@ -67,6 +72,7 @@ impl ServerWorkspace {
         }
 
         let group_dirs: HashMap<GroupIdDto, Option<String>> = self
+            .topology
             .groups
             .iter()
             .map(|g| (g.id, g.default_directory.clone()))
@@ -80,9 +86,15 @@ impl ServerWorkspace {
             .flat_map(|t| t.panes.iter().map(|p| p.id.0))
             .max()
             .unwrap_or(0);
-        self.next_group_id = self.next_group_id.max(max_group_id.saturating_add(1));
-        self.next_tab_id = self.next_tab_id.max(max_tab_id.saturating_add(1));
-        self.next_pane_id = self.next_pane_id.max(max_pane_id.saturating_add(1));
+        self.topology.next_group_id = self
+            .topology
+            .next_group_id
+            .max(max_group_id.saturating_add(1));
+        self.topology.next_tab_id = self.topology.next_tab_id.max(max_tab_id.saturating_add(1));
+        self.topology.next_pane_id = self
+            .topology
+            .next_pane_id
+            .max(max_pane_id.saturating_add(1));
 
         let size = TerminalSize {
             rows: DEFAULT_ROWS,
@@ -130,12 +142,9 @@ impl ServerWorkspace {
                             %err,
                             "failed to spawn session while restoring workspace pane"
                         );
-                        self.pending_startup_notices.push(HostEffectDto::Notice {
-                            is_error: false,
-                            message: format!(
-                                "A saved pane could not be restored ({err}); skipped pane."
-                            ),
-                        });
+                        self.persistence.push_startup_notice(format!(
+                            "A saved pane could not be restored ({err}); skipped pane."
+                        ));
                     }
                 }
             }
@@ -145,7 +154,7 @@ impl ServerWorkspace {
             }
             let Some(tree) = prune_and_map_tree(&ptab.tree, &pane_sessions) else {
                 for pane in restored_panes {
-                    self.retire_session(pane.session_id);
+                    self.retire_session(pane.session_id, true);
                 }
                 continue;
             };
@@ -175,13 +184,15 @@ impl ServerWorkspace {
             return;
         }
 
-        let valid_group_ids: HashSet<GroupIdDto> = self.groups.iter().map(|g| g.id).collect();
+        let valid_group_ids: HashSet<GroupIdDto> =
+            self.topology.groups.iter().map(|g| g.id).collect();
         let ungrouped_tab_ids: HashSet<TabIdDto> = restored_tabs
             .iter()
             .filter(|t| t.group_id.is_none())
             .map(|t| t.id)
             .collect();
-        let mut rail_order = Vec::with_capacity(snapshot.rail_order.len() + self.groups.len());
+        let mut rail_order =
+            Vec::with_capacity(snapshot.rail_order.len() + self.topology.groups.len());
         for item in snapshot.rail_order {
             match item {
                 RailItemDto::Group(gid) if valid_group_ids.contains(&gid) => {
@@ -196,13 +207,13 @@ impl ServerWorkspace {
             }
         }
 
-        self.rail_order = rail_order;
-        self.tabs = restored_tabs;
-        self.normalize_tab_order();
-        self.active_tab = snapshot
+        self.topology.rail_order = rail_order;
+        self.topology.tabs = restored_tabs;
+        self.topology.normalize_tab_order();
+        self.topology.active_tab = snapshot
             .active_tab
-            .filter(|tid| self.tabs.iter().any(|t| t.id == *tid))
-            .or_else(|| self.tabs.first().map(|t| t.id));
+            .filter(|tid| self.topology.tabs.iter().any(|t| t.id == *tid))
+            .or_else(|| self.topology.tabs.first().map(|t| t.id));
     }
 
     pub(super) fn resolve_restored_pane_command(
@@ -223,12 +234,9 @@ impl ServerWorkspace {
         };
 
         let Some(profile) = self.settings.profiles.get(raw_pid) else {
-            self.pending_startup_notices.push(HostEffectDto::Notice {
-                is_error: false,
-                message: format!(
-                    "Saved profile '{raw_pid}' is missing from config.toml; launched default shell instead."
-                ),
-            });
+            self.persistence.push_startup_notice(format!(
+                "Saved profile '{raw_pid}' is missing from config.toml; launched default shell instead."
+            ));
             return (self.default_shell_in_dir(fallback_dir), None);
         };
 
@@ -241,12 +249,9 @@ impl ServerWorkspace {
                         %err,
                         "saved project profile unavailable during restore; falling back to default shell"
                     );
-                    self.pending_startup_notices.push(HostEffectDto::Notice {
-                        is_error: false,
-                        message: format!(
-                            "Saved profile '{raw_pid}' could not be restored ({err}); launched default shell instead."
-                        ),
-                    });
+                    self.persistence.push_startup_notice(format!(
+                        "Saved profile '{raw_pid}' could not be restored ({err}); launched default shell instead."
+                    ));
                     (self.default_shell_in_dir(fallback_dir), None)
                 }
             };
@@ -265,33 +270,9 @@ impl ServerWorkspace {
 
         let program = profile.launch.program.clone();
         let inject_osc7577_token = self.should_inject_osc7577_token(program.as_deref());
-        let command = ShellCommand {
-            executable_policy: ExecutablePolicy::Strict,
-            program,
-            args: profile.launch.args.clone(),
-            environment: profile.launch.environment.clone(),
-            directory,
-            inject_osc7577_token,
-            pane_id: None,
-        };
+        let command =
+            super::launch::profile_shell_command(profile, directory, inject_osc7577_token);
         (command, ProfileId::new(raw_pid))
-    }
-
-    pub(super) fn resolve_fallback_directory(
-        &self,
-        group_default_dir: Option<&str>,
-    ) -> Option<PathBuf> {
-        group_default_dir
-            .and_then(|raw| self.resolve_group_directory(raw).ok())
-            .or_else(|| {
-                self.settings
-                    .shell
-                    .directory
-                    .as_deref()
-                    .filter(|p| p.is_absolute() && p.is_dir())
-                    .map(Path::to_path_buf)
-            })
-            .or_else(|| harbor_config::default_launch_directory().ok())
     }
 }
 

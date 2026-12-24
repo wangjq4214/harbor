@@ -42,11 +42,12 @@
 
 use std::ops::Range;
 
+use crate::Terminal;
 pub use crate::content_anchor::Affinity;
 pub use crate::logical_content::LogicalAtomOffset;
 pub use crate::normal_buf::LogicalLineId;
 pub(crate) use crate::revision::fresh_identity;
-use crate::{CellAttrs, Color, Terminal};
+use crate::snapshot::{CellAttrs, Color};
 
 pub const MAX_READ_ROWS: usize = 128;
 pub const MAX_READ_UNITS: usize = 4096;

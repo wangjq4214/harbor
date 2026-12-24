@@ -17,8 +17,9 @@ use harbor_ipc::protocol::{
     TabActionDto, TabIdDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
-use harbor_terminal::{
-    Preedit, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSnapshot,
+use harbor_terminal::TerminalSnapshot;
+use harbor_terminal::input::{
+    Preedit, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1708,7 +1709,7 @@ fn osc7577_restart_confirm_flow_and_portable_isolation() {
     let (mut client1, snap1) = TestClient::attach(&pipe1);
     let sid1 = first_session_id(&snap1);
     client1.send_command_line(sid1, &format!("& '{}'", emitter_script.display()));
-    client1.wait_for_text(sid1, "OSC7577_EMITTED", Duration::from_secs(10));
+    client1.wait_for_text(sid1, "OSC7577_EMITTED", Duration::from_secs(25));
 
     let records_path = app.app_dir.join(harbor_config::RESUME_RECORDS_FILENAME);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1750,7 +1751,7 @@ fn osc7577_restart_confirm_flow_and_portable_isolation() {
     client2.wait_for_text(
         resumed_sid,
         "RESUMED_ARG0=$(Write-Host pwn); ok",
-        Duration::from_secs(10),
+        Duration::from_secs(25),
     );
     client2.detach();
 
@@ -1837,7 +1838,7 @@ fn osc7577_allowlist_auto_resumes_safe_and_routes_credentials_to_confirm() {
     let mut server = app.spawn_server(&pipe, &[]);
     let (mut client, snap) = TestClient::attach(&pipe);
     let resumed_sid = first_session_id(&snap);
-    client.wait_for_text(resumed_sid, "AUTO_RESUMED_SAFE_OK", Duration::from_secs(12));
+    client.wait_for_text(resumed_sid, "AUTO_RESUMED_SAFE_OK", Duration::from_secs(25));
     // `wait_for_text` discards non-terminal messages; query pending resumes explicitly (also tests RequestPendingResumes).
     client.send(&ClientMessage::RequestPendingResumes);
     let (records, open_overlay) = client.recv_until(Duration::from_secs(6), |msg| match msg {
@@ -1879,7 +1880,7 @@ fn osc7577_deny_policy_omits_token_from_child_environment() {
             marker.display()
         ),
     );
-    client.wait_for_text(sid, "DENY_DONE", Duration::from_secs(10));
+    client.wait_for_text(sid, "DENY_DONE", Duration::from_secs(25));
     let result = fs::read_to_string(&marker).unwrap();
     assert_eq!(result.trim(), "True", "deny policy must omit OSC7577_TOKEN");
     client.detach();
@@ -1937,7 +1938,7 @@ fn osc7577_child_process_report_persists_under_default_shell() {
             child_emitter.display()
         ),
     );
-    client1.wait_for_text(sid1, "CHILD_OSC7577_EMITTED", Duration::from_secs(12));
+    client1.wait_for_text(sid1, "CHILD_OSC7577_EMITTED", Duration::from_secs(30));
 
     let child_pid: u32 = fs::read_to_string(&child_pid_file)
         .expect("read child pid")

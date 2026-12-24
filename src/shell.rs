@@ -390,7 +390,7 @@ impl ActiveSession {
         self.arbitrate_timed_work(&mut combined_flow, rail_hover_changed, rail_hover_deadline);
 
         let (scratchpad_idle_changed, scratchpad_idle_deadline) =
-            self.remote.workspace_ui.advance_scratchpad_idle(now);
+            self.remote.workspace_ui.scratchpad().advance_idle(now);
         self.arbitrate_timed_work(
             &mut combined_flow,
             scratchpad_idle_changed,

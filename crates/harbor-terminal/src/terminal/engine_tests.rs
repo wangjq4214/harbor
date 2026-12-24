@@ -1,5 +1,6 @@
-use crate::{
-    Preedit, Terminal, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
+use crate::Terminal;
+use crate::input::{
+    Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
     TerminalModifiers,
 };
 use std::{
@@ -77,9 +78,8 @@ fn polling_and_updates_share_scheduling_without_consuming_redraw() {
 
 #[test]
 fn overdue_autoscroll_remains_scheduled_while_ordinary_present_is_deferred() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     let mut terminal = Terminal::new_headless(4, 8);
     terminal.put_str(&"line\r\n".repeat(20));
     terminal.put_bytes(b"\x1b[2 q"); // Isolate the pointer deadline from cursor blink.
@@ -165,9 +165,8 @@ fn escape_without_local_selection_reaches_primary_and_alternate_pty() {
 
 #[test]
 fn escape_consumes_local_selection_or_drag_then_next_escape_reaches_pty() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     for (dragged, released) in [(false, false), (true, false), (true, true)] {
         let (mut terminal, RecordingWriter(written)) = terminal_with_recorded_output();
         terminal.put_str("abcdefgh");

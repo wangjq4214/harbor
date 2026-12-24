@@ -3,7 +3,8 @@
 //! cargo run --release -p harbor-terminal --example output_snap_prepare
 #[cfg(feature = "renderer")]
 fn main() -> anyhow::Result<()> {
-    use harbor_terminal::{Terminal, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics};
+    use harbor_terminal::Terminal;
+    use harbor_terminal::render::{TerminalGpuAccess, TerminalRenderPipeline, TextMetrics};
     use std::{hint::black_box, time::Instant};
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());

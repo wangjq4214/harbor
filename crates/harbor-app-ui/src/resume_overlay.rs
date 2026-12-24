@@ -8,12 +8,10 @@ use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::resume_overlay::{ResumeOverlayState, ResumeRecordView};
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _, ControlStyle,
-    CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, Flexible, Icon, IntoChildView as _,
-    KeyChord, LucideIcon, MainAxisAlignment, Padding, Row, ScrollView, Separator, ShortcutMap,
-    input::event::{Key, Modifiers},
-    view::{BuildCx, View},
-    widgets::text_label::TextLabel,
+    ActionHandler, ActionOutcome, BuildCx, Button, ClipBehavior, Column, ComponentExt as _,
+    ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, Flexible, Icon,
+    IntoChildView as _, KeyChord, LucideIcon, MainAxisAlignment, Modifiers, Padding, Row,
+    ScrollView, Separator, ShortcutMap, TextLabel, View, ext::Key,
 };
 
 pub(crate) fn render_with_appearance(
@@ -141,101 +139,94 @@ fn panel(
     let resume_all_dispatch = dispatcher.clone();
 
     let content = harbor_widget::view! {
-        actions => {
-            shortcuts => {
-                Column::new()
-                    .shrink_wrap(true)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .gap(10.0) => {
-                    Row::new()
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .gap(10.0)
-                        .expect("valid resume header gap")
-                        .keyed("resume-header") => {
-                        Icon::new(LucideIcon::TriangleAlert)
-                            .size(20.0)
-                            .expect("valid resume icon size")
-                            .foreground(tokens.warning)
-                            .expect("valid resume icon color")
-                            .keyed("resume-icon");
-                        Expanded::new() => {
-                            design::text_with_tokens(title, TextRole::Title, &tokens)
-                                .keyed("resume-title");
-                        }
-                    }
-                    Flexible::new() => {
-                        DecoratedBox::new(glass.input())
-                            .clip_behavior(ClipBehavior::None)
-                            .keyed("resume-list-frame") => {
-                            Padding::all(6.0).expect("valid resume padding") => {
-                                ScrollView::new()
-                                    .controller(overlay.scroll_controller())
-                                    .shrink_wrap(true)
-                                    .keyed("resume-list-scroll") => {
-                                    Column::new()
-                                        .shrink_wrap(true)
-                                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                        .gap(8.0) => {
-                                        for record in records {
-                                            resume_row(
-                                                record,
-                                                &dispatcher,
-                                                generation,
-                                                &tokens,
-                                                &cancel_style,
-                                                &confirm_style,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Column::new()
+        actions
+            => shortcuts
+            => Column::new()
+                .shrink_wrap(true)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(10.0) => {
+                Row::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .gap(10.0)
+                    .expect("valid resume header gap")
+                    .keyed("resume-header") => {
+                    Icon::new(LucideIcon::TriangleAlert)
+                        .size(20.0)
+                        .expect("valid resume icon size")
+                        .foreground(tokens.warning)
+                        .expect("valid resume icon color")
+                        .keyed("resume-icon");
+                    Expanded::new()
+                        => design::text_with_tokens(title, TextRole::Title, &tokens)
+                            .keyed("resume-title");
+                }
+                Flexible::new()
+                    => DecoratedBox::new(glass.input())
+                        .clip_behavior(ClipBehavior::None)
+                        .keyed("resume-list-frame")
+                    => Padding::all(6.0).expect("valid resume padding")
+                    => ScrollView::new()
+                        .controller(overlay.scroll_controller())
+                        .shrink_wrap(true)
+                        .keyed("resume-list-scroll")
+                    => Column::new()
+                        .shrink_wrap(true)
                         .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .gap(10.0)
-                        .expect("valid resume footer gap")
-                        .keyed("resume-footer") => {
-                        Row::new()
-                            .wrap(true)
-                            .main_axis_alignment(MainAxisAlignment::End)
-                            .gap(10.0) => {
-                            Button::text("Close")
-                                .style(cancel_style.clone())
-                                .expect("valid close button style")
-                                .focus_handle(overlay.close_focus())
-                                .on_click(move |_| {
-                                    close_dispatch.dispatch(AppCommandRequest::popup(
-                                        AppCommand::CloseResumeOverlay,
-                                        generation,
-                                    ));
-                                })
-                                .keyed("resume-close");
-                            Button::text("Discard All")
-                                .style(cancel_style)
-                                .expect("valid discard all button style")
-                                .on_click(move |_| {
-                                    discard_all_dispatch.dispatch(AppCommandRequest::popup(
-                                        AppCommand::DiscardAllPendingRecords,
-                                        generation,
-                                    ));
-                                })
-                                .keyed("resume-discard-all");
-                            Button::text("Resume All")
-                                .style(confirm_style)
-                                .expect("valid resume all button style")
-                                .on_click(move |_| {
-                                    resume_all_dispatch.dispatch(AppCommandRequest::popup(
-                                        AppCommand::ResumeAllPendingRecords,
-                                        generation,
-                                    ));
-                                })
-                                .keyed("resume-accept-all");
+                        .gap(8.0) => {
+                        for record in records {
+                            resume_row(
+                                record,
+                                &dispatcher,
+                                generation,
+                                &tokens,
+                                &cancel_style,
+                                &confirm_style,
+                            );
                         }
+                    }
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .gap(10.0)
+                    .expect("valid resume footer gap")
+                    .keyed("resume-footer") => {
+                    Row::new()
+                        .wrap(true)
+                        .main_axis_alignment(MainAxisAlignment::End)
+                        .gap(10.0) => {
+                        Button::text("Close")
+                            .style(cancel_style.clone())
+                            .expect("valid close button style")
+                            .focus_handle(overlay.close_focus())
+                            .on_click(move |_| {
+                                close_dispatch.dispatch(AppCommandRequest::popup(
+                                    AppCommand::CloseResumeOverlay,
+                                    generation,
+                                ));
+                            })
+                            .keyed("resume-close");
+                        Button::text("Discard All")
+                            .style(cancel_style)
+                            .expect("valid discard all button style")
+                            .on_click(move |_| {
+                                discard_all_dispatch.dispatch(AppCommandRequest::popup(
+                                    AppCommand::DiscardAllPendingRecords,
+                                    generation,
+                                ));
+                            })
+                            .keyed("resume-discard-all");
+                        Button::text("Resume All")
+                            .style(confirm_style)
+                            .expect("valid resume all button style")
+                            .on_click(move |_| {
+                                resume_all_dispatch.dispatch(AppCommandRequest::popup(
+                                    AppCommand::ResumeAllPendingRecords,
+                                    generation,
+                                ));
+                            })
+                            .keyed("resume-accept-all");
                     }
                 }
             }
-        }
     };
 
     crate::appearance::modal_dialog_with_appearance(

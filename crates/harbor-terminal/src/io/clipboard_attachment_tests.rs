@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::events::ClipboardWrite;
 use std::sync::mpsc;
 
 struct LiveReader(mpsc::Receiver<()>);

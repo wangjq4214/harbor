@@ -1,0 +1,21 @@
+//! Canonical styling, color, decoration, backdrop material, icon, and theme facade.
+//!
+//! Application UI code should import visual tokens and decoration types from
+//! this module (or [`crate::prelude`]) instead of reaching into internal
+//! rendering paths such as `scene::primitive` or `widgets::backdrop_filter`.
+
+pub use crate::decoration::{
+    Border, BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, DecorationError,
+    NormalizedBorderRadius,
+};
+pub use crate::error::ConfigError;
+pub use crate::icon::LucideIcon;
+pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};
+pub use crate::scene::primitive::Color;
+pub use crate::theme::{
+    AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
+    ControlVisualState, Theme,
+};
+pub use crate::widgets::backdrop_filter::{
+    BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
+};

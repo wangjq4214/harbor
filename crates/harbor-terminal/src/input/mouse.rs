@@ -1,6 +1,6 @@
 //! Mouse/pointer event encoding for legacy X10, UTF-8, URXVT, SGR, and SGR-pixel reporting.
 
-use crate::InputModes;
+use crate::input::InputModes;
 use crate::model::{MouseEncoding, MouseTrackingMode};
 use crate::types::{
     TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,

@@ -13,8 +13,9 @@ fn osc_background_updates_live_tint_and_reset_restores_startup_rgba() {
         background: Rgba::from_rgba8(1, 2, 3, 77),
         ..Palette::default()
     };
-    let mut terminal =
-        Terminal::new_headless_with_appearance(2, 4, TerminalAppearance::from_palette(startup));
+    let mut terminal = Terminal::builder(TerminalSize { rows: 2, cols: 4 })
+        .appearance(TerminalAppearance::from_palette(startup))
+        .build();
 
     terminal.put_bytes(b"\x1b]11;#445566\x07");
     assert_eq!(
@@ -46,7 +47,7 @@ fn width_round_trip_discards_ordinary_tail_but_preserves_cjk_and_hard_breaks() {
     fn retained_text(terminal: &Terminal) -> String {
         let screen = terminal.screen();
         let retained_rows = screen.scroll_count() + screen.rows();
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: screen.history_start(),
             start_col: 0,
             end_row: screen.history_start() + retained_rows as u64 - 1,

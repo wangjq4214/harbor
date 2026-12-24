@@ -7,9 +7,10 @@
 
 use anyhow::{Context, bail};
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
-    TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent,
+    TerminalModifiers,
 };
 use std::collections::HashSet;
 use std::sync::mpsc;

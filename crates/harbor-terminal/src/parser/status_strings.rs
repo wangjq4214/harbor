@@ -58,7 +58,7 @@ fn serialize_sgr(screen: &Screen) -> Vec<u8> {
         if attrs.contains(bit) {
             if bit == CellAttrs::UNDERLINE {
                 let style = attrs.underline_style();
-                parts.push(if style == crate::UnderlineStyle::Single {
+                parts.push(if style == crate::model::UnderlineStyle::Single {
                     "4".to_string()
                 } else {
                     format!("4:{}", style as u8)
@@ -86,7 +86,7 @@ fn serialize_sgr(screen: &Screen) -> Vec<u8> {
         || attrs.contains(CellAttrs::CONCEAL | CellAttrs::OVERLINE)
         || !matches!(
             attrs.underline_style(),
-            crate::UnderlineStyle::Off | crate::UnderlineStyle::Single
+            crate::model::UnderlineStyle::Off | crate::model::UnderlineStyle::Single
         );
     if modern
         && parts

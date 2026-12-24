@@ -1,7 +1,6 @@
 //! T0003: capability honesty and combined modern SGR state through the public core.
-use harbor_terminal::{
-    Cell, CellAttrs, Color, Screen, SelectionBounds, TerminalParser, UnderlineStyle,
-};
+use harbor_terminal::ext::{Screen, TerminalParser};
+use harbor_terminal::snapshot::{Cell, CellAttrs, Color, SelectionBounds, UnderlineStyle};
 
 #[path = "support/parser_feed.rs"]
 mod parser_feed;

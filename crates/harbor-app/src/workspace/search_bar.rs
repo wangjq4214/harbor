@@ -72,7 +72,7 @@ impl WorkspaceUiController {
                 state.popups.open(|_| SearchUiState {
                     source,
                     input: TextEditingController::with_acceptance("", |text| {
-                        text.len() <= harbor_terminal::literal_search::MAX_QUERY_BYTES
+                        text.len() <= harbor_terminal::search::MAX_QUERY_BYTES
                     }),
                     status: "No Result".into(),
                     case_sensitive: true,
@@ -86,10 +86,7 @@ impl WorkspaceUiController {
     }
 
     pub fn close_search(&self) {
-        self.update_state_if(
-            |state| state.popups.get::<SearchUiState>().is_some(),
-            |state| state.popups.close_active_if::<SearchUiState>(),
-        );
+        self.close_active_popup::<SearchUiState>();
     }
 
     pub fn search_focus(&self) -> FocusHandle {
@@ -130,13 +127,11 @@ impl WorkspaceUiController {
         );
     }
 
-    pub fn search_options(
-        &self,
-    ) -> Option<(harbor_terminal::literal_search::SearchOptions, SearchScope)> {
+    pub fn search_options(&self) -> Option<(harbor_terminal::search::SearchOptions, SearchScope)> {
         let state = self.store.state().read();
         let search = state.popups.get::<SearchUiState>()?;
         Some((
-            harbor_terminal::literal_search::SearchOptions {
+            harbor_terminal::search::SearchOptions {
                 case_sensitive: search.case_sensitive,
                 regex: search.regex,
             },

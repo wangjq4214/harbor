@@ -106,7 +106,7 @@ fn copy_selection_returns_text_and_clears_completed_selection() {
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("selection");
     for phase in [
         TerminalPointerPhase::Down,
@@ -140,7 +140,7 @@ fn copy_selection_returns_text_clears_highlight_and_releases_pointer() {
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("selection");
     terminal
         .handle_event(left_pointer_event(
@@ -233,7 +233,7 @@ fn explicit_scroll_command_clears_selection_even_at_viewport_boundary() {
     let mut terminal = Terminal::new_headless(3, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("selection");
     terminal
         .handle_event_with_outcome(left_pointer_event(
@@ -263,7 +263,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcdefgh");
     let now = |phase, x| left_pointer_event((x, 1.0), phase, 71);
     terminal
@@ -282,7 +282,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
     assert_eq!(terminal.selection_text(), "efg");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 5,
             end_row: 0,
@@ -294,7 +294,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
     assert_eq!(terminal.selection_text(), "efg");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 4,
             end_row: 0,
@@ -306,7 +306,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
     assert_eq!(terminal.selection_text(), "efg");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 4,
             end_row: 0,
@@ -320,7 +320,7 @@ fn replacing_one_selected_logical_line_clears_the_whole_selection() {
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcdefgh");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 72);
     terminal
@@ -342,7 +342,7 @@ fn trailing_blank_selection_preserves_columns_when_its_row_moves() {
     let mut terminal = Terminal::new_headless(2, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abc");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 69);
     terminal
@@ -359,7 +359,7 @@ fn trailing_blank_selection_preserves_columns_when_its_row_moves() {
 
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 1,
             start_col: 5,
             end_row: 1,
@@ -373,7 +373,7 @@ fn trailing_blank_selection_keeps_its_physical_projection_after_unrelated_ingest
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abc");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 73);
     terminal
@@ -398,7 +398,7 @@ fn repeated_content_insert_uses_semantic_transform_not_payload_diffing() {
     let mut terminal = Terminal::new_headless(1, 5);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("aaaaB");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 74);
     terminal
@@ -416,7 +416,7 @@ fn repeated_content_insert_uses_semantic_transform_not_payload_diffing() {
     assert_eq!(terminal.selection_text(), "aaa");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 2,
             end_row: 0,
@@ -431,7 +431,7 @@ fn equal_boundary_insertion_is_drag_direction_independent() {
         let mut terminal = Terminal::new_headless(1, 10);
         terminal
             .pointer
-            .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+            .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
         terminal.put_str("abcdefgh");
         let (start, end) = if reverse { (61.0, 41.0) } else { (41.0, 61.0) };
         let event = |phase, x| left_pointer_event((x, 1.0), phase, pointer_id);
@@ -513,7 +513,7 @@ fn rectangular_alt_resize_preserves_retained_soft_wrapped_selection_identity() {
     let mut terminal = Terminal::new_headless(2, 4);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_bytes(b"\x1b[?47h");
     terminal.put_str("abcdef");
     let event = |phase, x| left_pointer_event((x, 21.0), phase, 67);
@@ -538,7 +538,7 @@ fn rectangular_alt_resize_clears_selection_when_one_endpoint_is_clipped() {
     let mut terminal = Terminal::new_headless(2, 4);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_bytes(b"\x1b[?47h");
     terminal.put_str("abcdef");
     let event = |phase, position| left_pointer_event(position, phase, 68);
@@ -563,7 +563,7 @@ fn ris_drops_parked_alternate_selection_before_fresh_reentry() {
     let mut terminal = Terminal::new_headless(2, 4);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_bytes(b"\x1b[?47h");
     terminal.put_str("old");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 66);
@@ -589,7 +589,7 @@ fn primary_selection_is_parked_reflowed_and_restored_across_alt_resize() {
     let mut terminal = Terminal::new_headless(2, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("primary");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 69);
     terminal
@@ -621,7 +621,7 @@ fn conpty_deferred_primary_resize_preserves_selection_until_alt_exit() {
         let mut terminal = Terminal::new_headless(3, 12);
         terminal
             .pointer
-            .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+            .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
         terminal.put_str("abcdefghijkl\r\n>");
         for (phase, x) in [
             (TerminalPointerPhase::Down, 1.0),
@@ -658,7 +658,7 @@ fn default_blank_insert_reprojects_selection_to_shifted_source_cells() {
     let mut terminal = Terminal::new_headless(1, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcde");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 70);
     terminal
@@ -676,7 +676,7 @@ fn default_blank_insert_reprojects_selection_to_shifted_source_cells() {
     assert_eq!(terminal.selection_text(), "cd");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 3,
             end_row: 0,
@@ -690,7 +690,7 @@ fn margin_insert_drops_margin_tail_without_aliasing_fixed_exterior_selection() {
     let mut terminal = Terminal::new_headless(1, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("ABCDEFGH");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 71);
     terminal
@@ -708,7 +708,7 @@ fn margin_insert_drops_margin_tail_without_aliasing_fixed_exterior_selection() {
     assert_eq!(terminal.selection_text(), "GH");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 6,
             end_row: 0,
@@ -722,7 +722,7 @@ fn output_between_pointer_down_and_up_keeps_click_zero_width() {
     let mut terminal = Terminal::new_headless(1, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcdef");
     let down = left_pointer_event((21.0, 1.0), TerminalPointerPhase::Down, 72);
     terminal.handle_event(down).unwrap();
@@ -966,7 +966,7 @@ fn irm_wide_wrap_does_not_mutate_anchors_on_the_source_row() {
     let mut terminal = Terminal::new_headless(2, 4);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcd");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 67);
     terminal
@@ -986,7 +986,7 @@ fn irm_wide_wrap_does_not_mutate_anchors_on_the_source_row() {
     assert_eq!(terminal.selection_text(), "cd");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 2,
             end_row: 0,
@@ -1000,7 +1000,7 @@ fn width_changing_overwrite_preserves_selection_of_later_content() {
     let mut terminal = Terminal::new_headless(1, 5);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("界xy");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 68);
     terminal
@@ -1018,7 +1018,7 @@ fn width_changing_overwrite_preserves_selection_of_later_content() {
     assert_eq!(terminal.selection_text(), "xy");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 0,
             start_col: 2,
             end_row: 0,
@@ -1057,7 +1057,7 @@ fn trailing_blank_drag_survives_row_movement_and_a_new_commit() {
     let mut terminal = Terminal::new_headless(3, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abc");
     let event = |phase, x, y| left_pointer_event((x, y), phase, 91);
     terminal
@@ -1070,7 +1070,7 @@ fn trailing_blank_drag_survives_row_movement_and_a_new_commit() {
     terminal.put_bytes(b"\x1b[1;1H\x1b[L");
     assert_eq!(
         terminal.pointer.bounds(),
-        Some(crate::SelectionBounds {
+        Some(crate::snapshot::SelectionBounds {
             start_row: 1,
             start_col: 5,
             end_row: 1,
@@ -1081,7 +1081,7 @@ fn trailing_blank_drag_survives_row_movement_and_a_new_commit() {
     terminal
         .handle_event(event(TerminalPointerPhase::Move, 71.0, 21.0))
         .unwrap();
-    let expected = Some(crate::SelectionBounds {
+    let expected = Some(crate::snapshot::SelectionBounds {
         start_row: 1,
         start_col: 6,
         end_row: 1,
@@ -1101,7 +1101,7 @@ fn unchanged_selection_reconciliation_still_invalidates_update_provenance() {
     let mut terminal = Terminal::new_headless(1, 10);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcdefgh");
     for (phase, x) in [
         (TerminalPointerPhase::Down, 11.0),
@@ -1135,7 +1135,7 @@ fn standalone_modifier_and_lock_keys_preserve_selection_while_regular_keys_clear
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abcdefgh");
     for (phase, x) in [
         (TerminalPointerPhase::Down, 11.0),
@@ -1215,8 +1215,8 @@ fn read_only_capture_modes_preserve_selection_and_view_offset() {
         - 1;
     assert!(terminal.pointer.select_range(
         &terminal.screen,
-        crate::GenPos::new(last_gen, 0),
-        crate::GenPos::new(last_gen, 3),
+        crate::selection_model::GenPos::new(last_gen, 0),
+        crate::selection_model::GenPos::new(last_gen, 3),
     ));
     let expected_bounds = terminal.pointer.bounds();
     assert_eq!(terminal.selection_text(), "tail");

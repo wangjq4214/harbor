@@ -30,13 +30,14 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 将下面完整程序保存为该项目的 `src/main.rs` 并运行 `cargo run`。它仅解析受控字节，不会启动 Shell、GPU、窗口或产生剪贴板副作用。
 
 ```rust
-use harbor_terminal::{ClipboardDelivery, Terminal, TerminalOutputEvent};
+use harbor_terminal::events::{ClipboardDelivery, TerminalOutputEvent};
+use harbor_terminal::{Terminal, TerminalSize};
 use std::time::Instant;
 
 fn main() {
-    let mut terminal = Terminal::new_headless(3, 20);
-    // 待传递状态不等于授权；此消费者不需要剪贴板请求。
-    terminal.set_clipboard_delivery(ClipboardDelivery::Discard);
+    let mut terminal = Terminal::builder(TerminalSize { rows: 3, cols: 20 })
+        .clipboard_delivery(ClipboardDelivery::Discard)
+        .build();
     terminal.put_bytes(b"hello\r\n\x1b[31mred\x1b[0m");
 
     let snapshot = terminal.snapshot();

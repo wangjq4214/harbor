@@ -4,7 +4,7 @@
 //! `OSC 9;4` / `OSC 9;4;...` and `OSC 9;9` / `OSC 9;9;...` are strictly reserved;
 //! malformed payloads are consume-ignored and never fall back to a notification message.
 
-use crate::{ProgressState, TerminalNotification, WorkingDirectoryMetadata};
+use crate::events::{ProgressState, TerminalNotification, WorkingDirectoryMetadata};
 
 const MAX_MESSAGE_BYTES: usize = 1024;
 

@@ -1,5 +1,5 @@
 use super::hex;
-use crate::WorkingDirectoryMetadata;
+use crate::events::WorkingDirectoryMetadata;
 
 const SCHEME: &[u8] = b"file://";
 const MAX_HOST_BYTES: usize = 255;

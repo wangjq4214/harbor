@@ -8,7 +8,7 @@ use super::{osc_color, osc_title, osc7, osc8, osc133, osc7577};
 use crate::model::{CharacterProtection, CursorStyleArg};
 use crate::screen::Screen;
 
-use crate::TerminalOutputEvent;
+use crate::events::TerminalOutputEvent;
 use crate::graphics::KittyGraphicsDecoder;
 use harbor_parser::{Params, VtHandler};
 
@@ -23,7 +23,7 @@ pub struct ScreenHandler<'a> {
     pub graphics_decoder: &'a mut KittyGraphicsDecoder,
     pub output_events: &'a mut Vec<TerminalOutputEvent>,
     pub osc7577: &'a mut osc7577::Osc7577State,
-    pub clipboard_delivery: crate::ClipboardDelivery,
+    pub clipboard_delivery: crate::events::ClipboardDelivery,
 }
 
 impl ScreenHandler<'_> {
@@ -320,7 +320,7 @@ impl VtHandler for ScreenHandler<'_> {
                     .push(TerminalOutputEvent::ShellIntegrationReset);
                 self.output_events
                     .push(TerminalOutputEvent::ProgressChanged(
-                        crate::ProgressState::Hidden,
+                        crate::events::ProgressState::Hidden,
                     ));
                 self.output_events
                     .push(TerminalOutputEvent::ProgramStatusReset);
@@ -366,8 +366,8 @@ impl VtHandler for ScreenHandler<'_> {
         }
         // Denied delivery and an occupied First slot need not allocate decoded candidates.
         if command == b"52"
-            && (self.clipboard_delivery == crate::ClipboardDelivery::Discard
-                || (self.clipboard_delivery == crate::ClipboardDelivery::First
+            && (self.clipboard_delivery == crate::events::ClipboardDelivery::Discard
+                || (self.clipboard_delivery == crate::events::ClipboardDelivery::First
                     && self
                         .output_events
                         .iter()
@@ -468,9 +468,9 @@ impl VtHandler for ScreenHandler<'_> {
                 self.output_events
                     .push(TerminalOutputEvent::ProgramStatusChanged(status));
             }
-            Action::Project(project) => self
+            Action::Osc777Extension(payload) => self
                 .output_events
-                .push(TerminalOutputEvent::Project(project)),
+                .push(TerminalOutputEvent::Osc777Extension(payload)),
         }
     }
 

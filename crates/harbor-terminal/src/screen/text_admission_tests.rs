@@ -1,6 +1,7 @@
 //! The ADR 0075 oversized-input exception, not a new Unicode/fallback policy.
+use crate::snapshot::{Cell, SelectionBounds};
 use crate::{
-    Cell, SelectionBounds, Terminal,
+    Terminal,
     literal_search::{LiteralSearch, SearchStatus},
     model::MAX_TEXT_UNIT_BYTES,
     read_model::{ContentRange, ReadBudget, ReadScope},

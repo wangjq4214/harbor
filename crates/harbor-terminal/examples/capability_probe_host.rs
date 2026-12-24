@@ -2,8 +2,9 @@
 //! This exercises real child I/O and terminal input encoding, not rendering or physical keys.
 use anyhow::{Context, bail};
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 use std::collections::HashSet;
 use std::sync::mpsc;

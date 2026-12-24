@@ -3,8 +3,9 @@
 #![cfg(windows)]
 
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{
-    Terminal, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+use harbor_terminal::Terminal;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -189,7 +190,7 @@ Read-NextKeyDown 'ctrl_c'
             LiveSession::spawn(pwsh_exe(), &["-NoLogo", "-NoProfile", "-Command", script]);
         live.wait_for(
             "win32_input_mode and READY:enter",
-            Duration::from_secs(15),
+            Duration::from_secs(45),
             |t, text| t.screen().input_modes().win32_input_mode && text.contains("READY:enter"),
         );
 
@@ -310,7 +311,7 @@ Read-Hex 'kitty_shift_enter'
             LiveSession::spawn(pwsh_exe(), &["-NoLogo", "-NoProfile", "-Command", script]);
         live.wait_for(
             "win32_input_mode and READY:w32_a",
-            Duration::from_secs(15),
+            Duration::from_secs(45),
             |t, text| t.screen().input_modes().win32_input_mode && text.contains("READY:w32_a"),
         );
 

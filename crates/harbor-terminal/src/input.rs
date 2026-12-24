@@ -1,15 +1,20 @@
-//! Terminal keyboard, focus, and mouse event encoding for the direct PTY input path.
+//! Terminal input boundary types and protocol encoding for the direct PTY input path.
 
 mod kitty;
 mod legacy;
 mod mouse;
 mod win32;
 
-use crate::InputModes;
-use crate::model::IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
-use crate::types::{
-    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+pub use crate::model::{
+    InputModes, MouseEncoding, MouseTrackingMode, PasteDisposition, should_confirm_multiline,
 };
+pub use crate::types::{
+    Preedit, TerminalEvent, TerminalEventOutcome, TerminalFocusEvent, TerminalKey,
+    TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+};
+
+use crate::model::IMPLEMENTED_KITTY_KEYBOARD_FLAGS;
 
 pub(super) const fn encode_focus(event: TerminalFocusEvent) -> &'static [u8] {
     match event {

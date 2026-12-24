@@ -8,7 +8,9 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
     ScrollActionDto, ServerMessage, SessionIdDto,
 };
-use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics, UpdateDamage};
+use harbor_terminal::TerminalSize;
+use harbor_terminal::input::TerminalEvent;
+use harbor_terminal::render::{RenderTarget, TextMetrics};
 
 use super::ServerWorkspace;
 
@@ -18,7 +20,7 @@ fn effective_session_flavor(session: &super::ServerSession) -> super::path_escap
         .terminal
         .launch_provenance()
         .and_then(|p| p.program.to_str());
-    let project = session.terminal.project_snapshot();
+    let project = session.project_recognition.snapshot();
     super::path_escape::classify_effective_shell_flavor(
         &live,
         launch_program,
@@ -30,6 +32,7 @@ fn effective_session_flavor(session: &super::ServerSession) -> super::path_escap
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
         if let Some(tab) = self
+            .topology
             .tabs
             .iter()
             .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
@@ -70,13 +73,8 @@ impl ServerWorkspace {
             if let Some(uri) = outcome.hyperlink_activation {
                 effects.push(HostEffectDto::OpenHyperlink(uri));
             }
-            let update = session.terminal.read_update(now);
-            let has_damage = match &update.damage {
-                UpdateDamage::FullUpload => true,
-                UpdateDamage::Ranges(r) => !r.is_empty(),
-            };
-            if outcome.redraw || has_damage || update.frame_demand.redraw_now {
-                updates.push(session.capture_update_msg(update, now));
+            if let Some(msg) = session.capture_update_if_dirty(outcome.redraw, now) {
+                updates.push(msg);
             }
         }
         Ok((updates, effects))
@@ -87,9 +85,7 @@ impl ServerWorkspace {
             let Some(session) = self.sessions.get_mut(&target_id) else {
                 continue;
             };
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(text.as_bytes());
-            session.terminal.write_pty(&bytes)?;
+            session.write_paste(text)?;
         }
         Ok(())
     }
@@ -101,11 +97,11 @@ impl ServerWorkspace {
         pane_id: harbor_ipc::protocol::PaneIdDto,
         paths: &[String],
     ) -> Result<bool> {
-        let Some((tab_idx, session_id)) = self.tabs.iter().enumerate().find_map(|(i, tab)| {
+        let Some(session_id) = self.topology.tabs.iter().find_map(|tab| {
             tab.panes
                 .iter()
                 .find(|p| p.id == pane_id)
-                .map(|p| (i, p.session_id))
+                .map(|p| p.session_id)
         }) else {
             return Ok(false);
         };
@@ -118,28 +114,9 @@ impl ServerWorkspace {
         let formatted = super::path_escape::format_paths_for_shell(flavor, paths)
             .map_err(|err| anyhow!("{err}"))?;
 
-        let tab_id = self.tabs[tab_idx].id;
-        let mut topology_changed = false;
-        if self.active_tab != Some(tab_id) {
-            self.active_tab = Some(tab_id);
-            topology_changed = true;
-        }
-        if self.tabs[tab_idx].focused_pane != pane_id {
-            self.tabs[tab_idx].focused_pane = pane_id;
-            topology_changed = true;
-        }
+        let topology_changed = self.focus_session(session_id);
         if let Some(session) = self.sessions.get_mut(&session_id) {
-            if session.unread || session.needs_attention {
-                session.unread = false;
-                session.needs_attention = false;
-                topology_changed = true;
-            }
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(formatted.as_bytes());
-            session.terminal.write_pty(&bytes)?;
-        }
-        if topology_changed {
-            self.mark_workspace_state_dirty(Instant::now());
+            session.write_paste(&formatted)?;
         }
         Ok(topology_changed)
     }
@@ -171,9 +148,7 @@ impl ServerWorkspace {
             }
             let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
                 .map_err(|err| anyhow!("{err}"))?;
-            let modes = session.terminal.snapshot().input_modes;
-            let bytes = modes.paste(formatted.as_bytes());
-            session.terminal.write_pty(&bytes)?;
+            session.write_paste(&formatted)?;
         }
         Ok(())
     }
@@ -346,10 +321,10 @@ impl ServerWorkspace {
         let prev_restore = self.settings.workspace.restore_session;
         self.settings = loaded.settings;
         let next_restore = self.settings.workspace.restore_session;
-        if !prev_restore && next_restore && !self.tabs.is_empty() {
+        if !prev_restore && next_restore && !self.topology.is_empty() {
             self.mark_workspace_state_dirty(now);
         } else if prev_restore && !next_restore {
-            self.workspace_state_deadline = None;
+            self.persistence.clear_deadline();
         }
         self.config_diagnostics = super::map_config_diagnostics(&loaded.diagnostics);
         let dto = self.config_dto();
@@ -358,13 +333,9 @@ impl ServerWorkspace {
         let delivery = self.clipboard_delivery();
         for session in self.sessions.values_mut() {
             session.terminal.set_clipboard_delivery(delivery);
-            let size = session.committed_size();
-            if let Ok(tx) = session
+            let _ = session
                 .terminal
-                .prepare_configuration_with_history(size, self.settings.history)
-            {
-                tx.commit(self.settings.colors, None, 1.0);
-            }
+                .apply_configuration(self.settings.colors, self.settings.history);
             updates.push(session.capture_terminal_update(now, true));
         }
 
@@ -394,7 +365,7 @@ impl ServerWorkspace {
     }
 
     pub fn earliest_deadline(&self) -> Option<Instant> {
-        let mut earliest: Option<Instant> = self.workspace_state_deadline;
+        let mut earliest: Option<Instant> = self.persistence.deadline();
         for session in self.sessions.values() {
             if let Some(d) = session.terminal.resize_deadline() {
                 earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
@@ -418,8 +389,8 @@ impl ServerWorkspace {
             .launch_provenance()
             .ok_or_else(|| "Source launch unavailable".to_owned())?
             .clone();
-        let project = session.terminal.project_snapshot();
-        let resume_record = self.resume_store.record_for_session(session_id.0);
+        let project = session.project_recognition.snapshot();
+        let resume_record = self.resume.record_for_session(session_id);
         let draft = crate::profile_save::capture_recipe_with_resume(
             session_id,
             &provenance,
@@ -493,17 +464,13 @@ impl ServerWorkspace {
     }
 
     pub fn retire_all(&mut self) {
-        self.workspace_state_deadline = None;
+        self.persistence.clear_deadline();
         self.search.cancel();
         self.pending_quick_save = None;
-        self.groups.clear();
-        self.rail_order.clear();
-        self.tabs.clear();
-        self.active_tab = None;
-        self.scratchpad_session = None;
+        self.topology.clear();
         let session_ids: Vec<_> = self.sessions.keys().copied().collect();
         for sid in session_ids {
-            self.retire_session(sid);
+            self.retire_session(sid, false);
         }
     }
 }

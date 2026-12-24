@@ -32,6 +32,21 @@ impl Terminal {
         self.prepare_configuration_with_history(size, limits)
     }
 
+    /// Applies a same-size palette and history-limit update to a single session.
+    pub fn apply_configuration(
+        &mut self,
+        palette: Palette,
+        history: harbor_config::HistoryLimits,
+    ) -> anyhow::Result<()> {
+        let size = TerminalSize {
+            rows: self.screen.rows(),
+            cols: self.screen.cols(),
+        };
+        let tx = self.prepare_configuration_with_history(size, history)?;
+        tx.commit(palette, None, 1.0);
+        Ok(())
+    }
+
     /// Detached configuration preparation with the same nonblocking acquisition
     /// precondition as prepare_configuration_resize. Same-size palette/history
     /// preparation does not cancel an unrelated ordinary resize.
@@ -177,7 +192,7 @@ impl ConfigurationResize<'_> {
     pub fn commit(
         mut self,
         baseline: Palette,
-        viewport: Option<crate::RenderViewport>,
+        viewport: Option<crate::render::RenderViewport>,
         scale: f32,
     ) {
         assert!(
@@ -404,8 +419,10 @@ mod tests {
         };
         for compensation_fails in [false, true] {
             let make = || {
-                let mut t =
-                    Terminal::new_headless_with_history(2, 8, TerminalAppearance::default(), old);
+                let mut t = Terminal::builder(TerminalSize { rows: 2, cols: 8 })
+                    .appearance(TerminalAppearance::default())
+                    .history(old)
+                    .build();
                 t.put_str(&"marker\r\n".repeat(9));
                 t
             };
@@ -461,5 +478,45 @@ mod tests {
             assert_eq!(a.screen.history_content_bytes(), 0);
             assert_eq!(b.screen.history_content_bytes(), 0);
         }
+    }
+
+    #[test]
+    fn apply_configuration_updates_palette_and_history_and_validates_limits() {
+        let old = harbor_config::HistoryLimits {
+            max_rows: 12,
+            max_bytes: 100,
+        };
+        let mut terminal = Terminal::builder(TerminalSize { rows: 2, cols: 8 })
+            .appearance(TerminalAppearance::default())
+            .history(old)
+            .build();
+        terminal.put_str(&"marker\r\n".repeat(9));
+        assert!(terminal.screen.history_content_bytes() > 0);
+
+        let invalid = harbor_config::HistoryLimits {
+            max_rows: harbor_config::HistoryLimits::MAX_ROWS + 1,
+            max_bytes: 100,
+        };
+        assert!(
+            terminal
+                .apply_configuration(Palette::default(), invalid)
+                .is_err()
+        );
+        assert_eq!(terminal.screen.history_limits(), old);
+
+        let mut next = Palette::default();
+        next.background = Rgba::from_rgb8(4, 5, 6);
+        let shrink = harbor_config::HistoryLimits {
+            max_rows: 0,
+            max_bytes: 0,
+        };
+        terminal.apply_configuration(next, shrink).unwrap();
+        assert_eq!(
+            terminal.read_update(Instant::now()).appearance.palette(),
+            next
+        );
+        assert_eq!(terminal.screen.history_limits(), shrink);
+        assert_eq!(terminal.screen.history_content_bytes(), 0);
+        assert!(terminal.projection_requires_full_update());
     }
 }

@@ -555,6 +555,7 @@ impl SelectionModel {
     /// Returns `(direction, new_cursor)` if auto-scroll should proceed.
     /// The caller executes the returned scroll direction; this method only
     /// calculates what the cursor would become.
+    #[cfg(test)]
     pub fn compute_auto_scroll_cursor(
         &mut self,
         now: Instant,

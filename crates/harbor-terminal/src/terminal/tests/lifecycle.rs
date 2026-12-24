@@ -46,7 +46,7 @@ fn should_return_false_and_preserve_size_when_resize_if_changed_has_same_dimensi
 #[test]
 fn should_derive_grid_size_from_render_target_allocation() {
     // Arrange: allocation is smaller than the full surface.
-    use crate::{RenderTarget, RenderViewport, TextMetrics};
+    use crate::render::{RenderTarget, RenderViewport, TextMetrics};
 
     let metrics = TextMetrics {
         cell_width: 10.0,
@@ -75,7 +75,7 @@ fn should_derive_grid_size_from_render_target_allocation() {
 #[test]
 fn should_not_resize_grid_when_render_target_keeps_same_rows_and_cols() {
     // Arrange: geometry change that preserves qualitative grid size.
-    use crate::{RenderTarget, RenderViewport, TextMetrics};
+    use crate::render::{RenderTarget, RenderViewport, TextMetrics};
 
     let metrics = TextMetrics {
         cell_width: 10.0,
@@ -201,20 +201,22 @@ fn clear_scrollback_clears_history_preserving_live_viewport_and_skips_alt_or_emp
 }
 
 #[test]
-fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recognition() {
+fn hard_reset_recovers_modes_parser_osc_colors_preedit_without_shell_integration_reset() {
     let startup = Palette::default();
-    let mut terminal =
-        Terminal::new_headless_with_appearance(4, 20, TerminalAppearance::from_palette(startup));
+    let mut terminal = Terminal::builder(TerminalSize { rows: 4, cols: 20 })
+        .appearance(TerminalAppearance::from_palette(startup))
+        .build();
 
-    // Record project recognition via OSC 777;harbor;1;context;...
-    let context_osc = format!(
-        "\x1b]777;harbor;1;context;{};{};{}\x07",
-        "77736c", "5562756e7475", "2f686f6d652f75736572"
+    // Host-neutral OSC 777 extension event is surfaced to the host without terminal-side state.
+    let ext_osc = "\x1b]777;vendor;context;1\x07";
+    terminal.put_str(ext_osc);
+    let events = terminal.drain_output_events();
+    assert_eq!(
+        events,
+        vec![crate::events::TerminalOutputEvent::Osc777Extension(
+            b"vendor;context;1".to_vec()
+        )]
     );
-    terminal.put_str(&context_osc);
-    let _ = terminal.drain_output_events();
-    let expected_project = terminal.project_snapshot();
-    assert!(expected_project.is_some());
 
     // Dirty primary scrollback, enter alt screen, override OSC 11/4 colors, set mouse mode & pen,
     // start IME preedit, and leave parser mid-CSI sequence.
@@ -248,11 +250,16 @@ fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recogni
     assert!(!terminal.has_non_empty_selection());
     assert_eq!(
         terminal.snapshot().input_modes.mouse_tracking,
-        crate::MouseTrackingMode::Disabled
+        crate::input::MouseTrackingMode::Disabled
     );
     assert_eq!(terminal.clear_rgba(true), startup.background.components());
     assert_eq!(terminal.screen().active_palette(), startup);
-    assert_eq!(terminal.project_snapshot(), expected_project);
+    assert!(
+        !terminal
+            .drain_output_events()
+            .contains(&crate::events::TerminalOutputEvent::ShellIntegrationReset),
+        "hard_reset must not emit ShellIntegrationReset"
+    );
 
     // Subsequent plain text prints cleanly at (0, 0) instead of being swallowed by stale CSI state.
     terminal.put_str("OK");

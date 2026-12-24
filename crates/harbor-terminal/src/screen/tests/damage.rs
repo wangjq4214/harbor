@@ -1,5 +1,5 @@
 use super::*;
-use crate::DirtyRange;
+use crate::snapshot::DirtyRange;
 
 fn dirty_range(row: usize, columns: std::ops::Range<usize>) -> DirtyRange {
     DirtyRange {

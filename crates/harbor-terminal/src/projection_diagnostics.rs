@@ -2,7 +2,7 @@
 #[path = "projection_diagnostics/perf.rs"]
 mod perf;
 
-use crate::{Screen, TerminalParser};
+use crate::ext::{Screen, TerminalParser};
 use std::cell::Cell;
 use std::hint::black_box;
 use std::time::Instant;

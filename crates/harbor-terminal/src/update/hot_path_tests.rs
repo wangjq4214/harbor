@@ -1,5 +1,6 @@
 //! Allocation measurements use the real connected paths, with setup outside probes.
 use super::super::*;
+use crate::normal_buf::NormalBuf;
 use crate::primary_reflow::allocation_probe::measure;
 use std::hint::black_box;
 
@@ -8,15 +9,13 @@ const ITERATIONS: usize = 128;
 #[test]
 fn hot_path_allocation_measurements() {
     for (rows, cols) in [(24, 80), (80, 240)] {
-        let mut terminal = Terminal::new_headless_with_history(
-            rows,
-            cols,
-            TerminalAppearance::default(),
-            harbor_config::HistoryLimits {
+        let mut terminal = Terminal::builder(TerminalSize { rows, cols })
+            .appearance(TerminalAppearance::default())
+            .history(harbor_config::HistoryLimits {
                 max_rows: 0,
                 max_bytes: 0,
-            },
-        );
+            })
+            .build();
         let now = Instant::now();
         let initial = terminal.read_update(now);
         assert!(terminal.acknowledge_update(&initial));
@@ -102,15 +101,13 @@ fn hot_path_damage_owned_allocation_measurement() {
 
 #[test]
 fn cached_snapshot_reuses_unique_metadata_and_keeps_old_updates_immutable() {
-    let mut terminal = Terminal::new_headless_with_history(
-        3,
-        8,
-        TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let mut terminal = Terminal::builder(TerminalSize { rows: 3, cols: 8 })
+        .appearance(TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 4,
             max_bytes: 8192,
-        },
-    );
+        })
+        .build();
     let now = Instant::now();
     let initial = terminal.read_update(now);
     assert!(terminal.acknowledge_update(&initial));
@@ -189,15 +186,13 @@ fn reusable_damage_matches_cell_oracle_through_churn_and_clear() {
 
 #[test]
 fn hot_path_initial_projection_and_damage_growth_measurements() {
-    let terminal = Terminal::new_headless_with_history(
-        24,
-        80,
-        TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let terminal = Terminal::builder(TerminalSize { rows: 24, cols: 80 })
+        .appearance(TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 0,
             max_bytes: 0,
-        },
-    );
+        })
+        .build();
     let (initial, cold) = measure(|| terminal.read_update(Instant::now()));
     assert_eq!(initial.snapshot.cells.len(), 24 * 80);
     assert!(

@@ -1,6 +1,6 @@
 use super::TerminalParser;
+use crate::events::{ShellIntegrationMarker, TerminalOutputEvent, WorkingDirectoryMetadata};
 use crate::screen::Screen;
-use crate::{ShellIntegrationMarker, TerminalOutputEvent, WorkingDirectoryMetadata};
 
 fn observed(stream: &[u8], chunk_size: usize) -> (Vec<TerminalOutputEvent>, Vec<u8>, String) {
     let mut parser = TerminalParser::default();
@@ -55,7 +55,7 @@ fn empty_payloads_and_ris_keep_reset_order_across_terminators() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
-            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
             TerminalOutputEvent::ProgramStatusReset,
         ]
     );
@@ -122,18 +122,18 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
         \x1b]9;4;5;99\x07\
         \x1b]9;Build complete\x1b\\\
         \x1b]777;notify;Agent;Waiting; yes?\x07\
-        \x1b]777;harbor;project;start\x07\
+        \x1b]777;vendor;hello;world\x07\
         \x1b]7501;waiting_input;Approve command\x1b\\\
         \x1b]7501;unknown_state;ignored\x07";
     assert_eq!(parser.put_bytes(&mut screen, stream).consumed, stream.len());
     assert_eq!(
         screen.progress_state(),
-        crate::ProgressState::Normal(Some(45))
+        crate::events::ProgressState::Normal(Some(45))
     );
     assert_eq!(
         screen.program_status(),
-        Some(&crate::ProgramStatus {
-            kind: crate::ProgramStatusKind::WaitingInput,
+        Some(&crate::events::ProgramStatus {
+            kind: crate::events::ProgramStatusKind::WaitingInput,
             message: Some("Approve command".to_owned()),
         })
     );
@@ -141,27 +141,30 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
     let events = parser.drain_output_events();
     assert_eq!(
         events[0],
-        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Normal(Some(45)))
+        TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Normal(Some(45)))
     );
     assert_eq!(
         events[1],
-        TerminalOutputEvent::Notification(crate::TerminalNotification {
+        TerminalOutputEvent::Notification(crate::events::TerminalNotification {
             title: None,
             body: "Build complete".to_owned(),
         })
     );
     assert_eq!(
         events[2],
-        TerminalOutputEvent::Notification(crate::TerminalNotification {
+        TerminalOutputEvent::Notification(crate::events::TerminalNotification {
             title: Some("Agent".to_owned()),
             body: "Waiting; yes?".to_owned(),
         })
     );
-    assert!(matches!(events[3], TerminalOutputEvent::Project(_)));
+    assert_eq!(
+        events[3],
+        TerminalOutputEvent::Osc777Extension(b"vendor;hello;world".to_vec())
+    );
     assert_eq!(
         events[4],
-        TerminalOutputEvent::ProgramStatusChanged(crate::ProgramStatus {
-            kind: crate::ProgramStatusKind::WaitingInput,
+        TerminalOutputEvent::ProgramStatusChanged(crate::events::ProgramStatus {
+            kind: crate::events::ProgramStatusKind::WaitingInput,
             message: Some("Approve command".to_owned()),
         })
     );
@@ -169,13 +172,39 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
 
     // RIS clears retained progress and OSC 7501 program status.
     parser.put_bytes(&mut screen, b"\x1bc");
-    assert_eq!(screen.progress_state(), crate::ProgressState::Hidden);
+    assert_eq!(
+        screen.progress_state(),
+        crate::events::ProgressState::Hidden
+    );
     assert_eq!(screen.program_status(), None);
     let reset_events = parser.drain_output_events();
     assert!(reset_events.contains(&TerminalOutputEvent::ProgressChanged(
-        crate::ProgressState::Hidden
+        crate::events::ProgressState::Hidden
     )));
     assert!(reset_events.contains(&TerminalOutputEvent::ProgramStatusReset));
+}
+
+#[test]
+fn osc777_extension_bounds_payload_and_ignores_malformed_notify() {
+    let mut parser = TerminalParser::default();
+    let mut screen = Screen::new(3, 80);
+
+    let malformed_notify = b"\x1b]777;notify;missing-separator\x07";
+    let empty_ext = b"\x1b]777;\x07";
+    // harbor-parser caps total OSC bytes (including "777;") at 4096 -> max 4092 payload bytes on the wire.
+    let valid_ext = format!("\x1b]777;{}\x07", "a".repeat(4092));
+    let oversized_ext = format!("\x1b]777;{}\x07", "b".repeat(4093));
+
+    parser.put_bytes(&mut screen, malformed_notify);
+    parser.put_bytes(&mut screen, empty_ext);
+    parser.put_bytes(&mut screen, valid_ext.as_bytes());
+    parser.put_bytes(&mut screen, oversized_ext.as_bytes());
+
+    let events = parser.drain_output_events();
+    assert_eq!(
+        events,
+        vec![TerminalOutputEvent::Osc777Extension(vec![b'a'; 4092])]
+    );
 }
 
 #[test]
@@ -213,7 +242,7 @@ fn osc99_coexists_with_osc7_rejects_malformed_without_notification_and_resets_on
         TerminalOutputEvent::TitleReset,
         TerminalOutputEvent::WorkingDirectoryReset,
         TerminalOutputEvent::ShellIntegrationReset,
-        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+        TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
         TerminalOutputEvent::ProgramStatusReset,
     ];
     let bulk = observed(stream, stream.len());
