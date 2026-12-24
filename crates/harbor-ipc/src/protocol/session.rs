@@ -7,7 +7,7 @@ use harbor_config::{
     ShellSettings,
 };
 use harbor_ipc_macros::{Decode, Encode};
-use harbor_terminal::TerminalEvent;
+use harbor_terminal::input::TerminalEvent;
 
 use super::projection::{SessionSnapshotDto, TerminalProjectionDto};
 use super::topology::{GroupIdDto, PaneIdDto, SessionIdDto, TabIdDto, WorkspaceTopologyDto};

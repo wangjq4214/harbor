@@ -1,6 +1,6 @@
 use super::TerminalParser;
+use crate::events::{ShellIntegrationMarker, TerminalOutputEvent, WorkingDirectoryMetadata};
 use crate::screen::Screen;
-use crate::{ShellIntegrationMarker, TerminalOutputEvent, WorkingDirectoryMetadata};
 
 fn observed(stream: &[u8], chunk_size: usize) -> (Vec<TerminalOutputEvent>, Vec<u8>, String) {
     let mut parser = TerminalParser::default();
@@ -55,7 +55,7 @@ fn empty_payloads_and_ris_keep_reset_order_across_terminators() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
-            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
             TerminalOutputEvent::ProgramStatusReset,
         ]
     );
@@ -128,12 +128,12 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
     assert_eq!(parser.put_bytes(&mut screen, stream).consumed, stream.len());
     assert_eq!(
         screen.progress_state(),
-        crate::ProgressState::Normal(Some(45))
+        crate::events::ProgressState::Normal(Some(45))
     );
     assert_eq!(
         screen.program_status(),
-        Some(&crate::ProgramStatus {
-            kind: crate::ProgramStatusKind::WaitingInput,
+        Some(&crate::events::ProgramStatus {
+            kind: crate::events::ProgramStatusKind::WaitingInput,
             message: Some("Approve command".to_owned()),
         })
     );
@@ -141,18 +141,18 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
     let events = parser.drain_output_events();
     assert_eq!(
         events[0],
-        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Normal(Some(45)))
+        TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Normal(Some(45)))
     );
     assert_eq!(
         events[1],
-        TerminalOutputEvent::Notification(crate::TerminalNotification {
+        TerminalOutputEvent::Notification(crate::events::TerminalNotification {
             title: None,
             body: "Build complete".to_owned(),
         })
     );
     assert_eq!(
         events[2],
-        TerminalOutputEvent::Notification(crate::TerminalNotification {
+        TerminalOutputEvent::Notification(crate::events::TerminalNotification {
             title: Some("Agent".to_owned()),
             body: "Waiting; yes?".to_owned(),
         })
@@ -160,8 +160,8 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
     assert!(matches!(events[3], TerminalOutputEvent::Project(_)));
     assert_eq!(
         events[4],
-        TerminalOutputEvent::ProgramStatusChanged(crate::ProgramStatus {
-            kind: crate::ProgramStatusKind::WaitingInput,
+        TerminalOutputEvent::ProgramStatusChanged(crate::events::ProgramStatus {
+            kind: crate::events::ProgramStatusKind::WaitingInput,
             message: Some("Approve command".to_owned()),
         })
     );
@@ -169,11 +169,14 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
 
     // RIS clears retained progress and OSC 7501 program status.
     parser.put_bytes(&mut screen, b"\x1bc");
-    assert_eq!(screen.progress_state(), crate::ProgressState::Hidden);
+    assert_eq!(
+        screen.progress_state(),
+        crate::events::ProgressState::Hidden
+    );
     assert_eq!(screen.program_status(), None);
     let reset_events = parser.drain_output_events();
     assert!(reset_events.contains(&TerminalOutputEvent::ProgressChanged(
-        crate::ProgressState::Hidden
+        crate::events::ProgressState::Hidden
     )));
     assert!(reset_events.contains(&TerminalOutputEvent::ProgramStatusReset));
 }
@@ -213,7 +216,7 @@ fn osc99_coexists_with_osc7_rejects_malformed_without_notification_and_resets_on
         TerminalOutputEvent::TitleReset,
         TerminalOutputEvent::WorkingDirectoryReset,
         TerminalOutputEvent::ShellIntegrationReset,
-        TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+        TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
         TerminalOutputEvent::ProgramStatusReset,
     ];
     let bulk = observed(stream, stream.len());

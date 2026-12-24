@@ -4,15 +4,15 @@
 use super::{osc_color, osc_title, osc7, osc8, osc9, osc52, osc133, osc777, osc7501};
 
 pub(super) enum Action {
-    ClipboardWrite(crate::ClipboardWrite),
+    ClipboardWrite(crate::events::ClipboardWrite),
     Title(osc_title::Action),
     WorkingDirectory(osc7::Action),
     Hyperlink(osc8::Action),
     Color(osc_color::Action, bool),
     Palette(osc_color::PaletteAction, bool),
     ShellIntegration(osc133::Action),
-    Progress(crate::ProgressState),
-    Notification(crate::TerminalNotification),
+    Progress(crate::events::ProgressState),
+    Notification(crate::events::TerminalNotification),
     ProgramStatus(crate::types::ProgramStatus),
     Project(harbor_config::project::ProjectEvent),
 }

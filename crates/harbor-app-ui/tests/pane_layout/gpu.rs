@@ -1,5 +1,5 @@
 use super::*;
-use harbor_terminal::{TerminalGpuAccess, TerminalRenderPipeline, load_system_fonts};
+use harbor_terminal::render::{TerminalGpuAccess, TerminalRenderPipeline, load_system_fonts};
 use harbor_widget::{renderer::FrameTarget, scene::primitive::ExternalDrawGpu};
 
 fn render(

@@ -1,5 +1,6 @@
 use super::{TerminalParser, osc52};
-use crate::{ClipboardDelivery, ClipboardWrite, Screen, TerminalOutputEvent};
+use crate::events::{ClipboardDelivery, ClipboardWrite, TerminalOutputEvent};
+use crate::ext::Screen;
 
 fn encode(bytes: &[u8]) -> Vec<u8> {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

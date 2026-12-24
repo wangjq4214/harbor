@@ -36,7 +36,7 @@ fn hot_path_sequence_allocation_measurements() {
             ((cols * 9) as u32, (rows * 19) as u32),
             ((cols * 9) as u32, (rows * 19) as u32),
         );
-        let dirty = [crate::DirtyRange {
+        let dirty = [crate::snapshot::DirtyRange {
             row: 0,
             start_col: 0,
             end_col: cols,

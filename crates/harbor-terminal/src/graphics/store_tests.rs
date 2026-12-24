@@ -15,7 +15,7 @@ fn make_image(width: u32, height: u32, fill: u8) -> DecodedImage {
 }
 
 fn feed_kitty_cmd(screen: &mut Screen, cmd: &str) {
-    let mut parser = crate::TerminalParser::default();
+    let mut parser = crate::ext::TerminalParser::default();
     let seq = format!("\x1b_G{cmd}\x1b\\");
     parser.put_bytes(screen, seq.as_bytes());
 }
@@ -381,7 +381,7 @@ fn delete_erase_ris_and_retire_session_reclaim_all_graphics_resources() {
     assert_eq!(screen.image_store_stats().0, 2);
 
     // RIS (`ESC c`) clears remaining images and placements
-    let mut parser = crate::TerminalParser::default();
+    let mut parser = crate::ext::TerminalParser::default();
     parser.put_bytes(&mut screen, b"\x1bc");
     assert_eq!(screen.image_store_stats(), (0, 0));
     assert_eq!(screen.active_placement_count(), 0);

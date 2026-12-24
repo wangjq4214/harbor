@@ -17,10 +17,13 @@ use harbor_ipc::protocol::{
     ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, SessionIdDto,
     SessionSnapshotDto, WorkspaceTopologyDto,
 };
-use harbor_terminal::{
-    SharedTerminalRenderResources, Terminal, TerminalEvent, TerminalGpuAccess, TerminalProjection,
-    TerminalRenderPipeline, TerminalSize, TextMetrics, load_system_fonts, read_model::CellSpan,
+use harbor_terminal::input::TerminalEvent;
+use harbor_terminal::read_model::CellSpan;
+use harbor_terminal::render::{
+    SharedTerminalRenderResources, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
+    load_system_fonts,
 };
+use harbor_terminal::{Terminal, TerminalProjection, TerminalSize};
 use harbor_widget::SplitController;
 use harbor_widget::scene::primitive::ExternalDrawId;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
@@ -717,10 +720,10 @@ impl RemotePaneRegistry {
         "Harbor".to_owned()
     }
 
-    pub(super) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
+    pub(super) fn active_progress_state(&self) -> harbor_terminal::events::ProgressState {
         self.active_tab()
             .map(|tab| tab.progress)
-            .unwrap_or(harbor_terminal::ProgressState::Hidden)
+            .unwrap_or(harbor_terminal::events::ProgressState::Hidden)
     }
 
     pub(super) fn is_session_live(&self, id: SessionId) -> bool {
@@ -1160,7 +1163,7 @@ mod tests {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
-                progress: harbor_terminal::ProgressState::Hidden,
+                progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 broadcast_input: false,
@@ -1341,7 +1344,7 @@ mod tests {
                     title: "scratch".to_owned(),
                     unread: false,
                     command_status: None,
-                    progress: harbor_terminal::ProgressState::Hidden,
+                    progress: harbor_terminal::events::ProgressState::Hidden,
                     program_status: None,
                     needs_attention: false,
                 }),

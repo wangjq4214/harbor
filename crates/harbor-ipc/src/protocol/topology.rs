@@ -1,7 +1,7 @@
 //! Workspace, tab, group, and pane topology wire types.
 
 use harbor_ipc_macros::{Decode, Encode};
-use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 /// Stable workspace (tab) identity on the wire.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]

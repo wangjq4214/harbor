@@ -12,10 +12,10 @@ use harbor_ipc::protocol::{
     SessionSnapshotDto, SplitAxisDto, TerminalProjectionDto,
 };
 use harbor_pty::{PtyEndpoints, ShellCommand};
-use harbor_terminal::{
-    CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalAppearance,
-    TerminalOutputEvent, TerminalSize, TerminalUpdate, UpdateDamage,
+use harbor_terminal::events::{
+    CommandStatus, ProgramStatusKind, ProgressState, TerminalOutputEvent,
 };
+use harbor_terminal::{Terminal, TerminalAppearance, TerminalSize, TerminalUpdate, UpdateDamage};
 
 use super::{
     DEFAULT_COLS, DEFAULT_ROWS, DrainOutcome, MAX_PENDING_UPDATES, ServerSession, ServerWorkspace,
@@ -518,7 +518,7 @@ impl ServerWorkspace {
                     }
                 }
                 TerminalOutputEvent::ProgramResume(resume_event) => match resume_event {
-                    harbor_terminal::Osc7577Event::Report {
+                    harbor_terminal::events::Osc7577Event::Report {
                         pid,
                         time,
                         argv,
@@ -546,8 +546,8 @@ impl ServerWorkspace {
                             );
                         }
                     }
-                    harbor_terminal::Osc7577Event::Clear { pid, .. }
-                    | harbor_terminal::Osc7577Event::Rejected { pid, .. } => {
+                    harbor_terminal::events::Osc7577Event::Clear { pid, .. }
+                    | harbor_terminal::events::Osc7577Event::Rejected { pid, .. } => {
                         self.resume.remove_pid(session_id, pid);
                     }
                 },

@@ -526,7 +526,7 @@ fn alt_screen_reentry_uses_current_session_state_not_parked_state() {
     screen.set_default_color_rgb(DefaultColorSlot::Foreground, [0x12, 0x34, 0x56]);
     screen.set_indexed_color_rgb(200, [0x23, 0x45, 0x67]);
     screen.set_private_mode(1004, true);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Gained));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
     screen.set_private_mode(2026, true);
     screen.push_reply(b"p");
     let initial_palette = screen.active_palette();
@@ -535,18 +535,18 @@ fn alt_screen_reentry_uses_current_session_state_not_parked_state() {
     assert_eq!(screen.active_palette(), initial_palette);
     screen.set_default_color_rgb(DefaultColorSlot::Foreground, [0x34, 0x56, 0x78]);
     screen.set_indexed_color_rgb(200, [0x45, 0x67, 0x89]);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
     screen.set_private_mode(2026, true);
     screen.push_reply(b"a");
     let alternate_palette = screen.active_palette();
 
     screen.exit_alt();
     assert_eq!(screen.active_palette(), alternate_palette);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
     assert!(!screen.ordinary_present_eligible());
     screen.set_default_color_rgb(DefaultColorSlot::Foreground, [0x56, 0x78, 0x9a]);
     screen.set_indexed_color_rgb(200, [0x67, 0x89, 0xab]);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Gained));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
     screen.set_private_mode(2026, false);
     screen.push_reply(b"q");
     let current_palette = screen.active_palette();
@@ -554,8 +554,8 @@ fn alt_screen_reentry_uses_current_session_state_not_parked_state() {
     screen.enter_alt(false);
     assert_eq!(screen.active_palette(), current_palette);
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Set);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Gained));
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
     assert!(!screen.ordinary_present_eligible());
     screen.set_private_mode(2026, false);
     assert!(screen.ordinary_present_eligible());
@@ -563,7 +563,7 @@ fn alt_screen_reentry_uses_current_session_state_not_parked_state() {
 
     screen.exit_alt();
     assert_eq!(screen.active_palette(), current_palette);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
     assert!(screen.ordinary_present_eligible());
     assert_eq!(screen.drain_replies(), b"paqr");
 }
@@ -676,7 +676,7 @@ fn mouse_tracking_modes_remain_buffer_local_across_alt_screen_swaps() {
     screen.set_private_mode(1006, true);
 
     screen.enter_alt(false);
-    assert_eq!(screen.input_modes(), crate::InputModes::default());
+    assert_eq!(screen.input_modes(), crate::input::InputModes::default());
     screen.set_private_mode(1000, true);
 
     screen.exit_alt();
@@ -698,22 +698,22 @@ fn mouse_tracking_modes_remain_buffer_local_across_alt_screen_swaps() {
 fn should_preserve_focus_reporting_state_across_alt_screen_swaps() {
     let mut screen = Screen::new(2, 8);
     screen.set_private_mode(1004, true);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Gained));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
 
     screen.enter_alt(false);
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Set);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Gained));
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.exit_alt();
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Set);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.enter_alt(false);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Gained));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
     screen.exit_alt();
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Gained));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Gained));
 }
 
 #[test]

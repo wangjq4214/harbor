@@ -46,7 +46,7 @@ fn should_return_false_and_preserve_size_when_resize_if_changed_has_same_dimensi
 #[test]
 fn should_derive_grid_size_from_render_target_allocation() {
     // Arrange: allocation is smaller than the full surface.
-    use crate::{RenderTarget, RenderViewport, TextMetrics};
+    use crate::render::{RenderTarget, RenderViewport, TextMetrics};
 
     let metrics = TextMetrics {
         cell_width: 10.0,
@@ -75,7 +75,7 @@ fn should_derive_grid_size_from_render_target_allocation() {
 #[test]
 fn should_not_resize_grid_when_render_target_keeps_same_rows_and_cols() {
     // Arrange: geometry change that preserves qualitative grid size.
-    use crate::{RenderTarget, RenderViewport, TextMetrics};
+    use crate::render::{RenderTarget, RenderViewport, TextMetrics};
 
     let metrics = TextMetrics {
         cell_width: 10.0,
@@ -248,7 +248,7 @@ fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recogni
     assert!(!terminal.has_non_empty_selection());
     assert_eq!(
         terminal.snapshot().input_modes.mouse_tracking,
-        crate::MouseTrackingMode::Disabled
+        crate::input::MouseTrackingMode::Disabled
     );
     assert_eq!(terminal.clear_rgba(true), startup.background.components());
     assert_eq!(terminal.screen().active_palette(), startup);

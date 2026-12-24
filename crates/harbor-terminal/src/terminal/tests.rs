@@ -30,16 +30,18 @@ mod sgr;
 #[path = "tests/text.rs"]
 mod text;
 
+use crate::events::{ShellIntegrationMarker, TerminalOutputEvent, WorkingDirectoryMetadata};
+use crate::ext::safe_preview_line;
 use crate::input::should_confirm_multiline;
+use crate::input::{
+    InputModes, PasteDisposition, Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey,
+    TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+    TerminalPointerPhase,
+};
 use crate::io::PTY_QUEUE_CAPACITY;
 use crate::screen::CellAttrs;
 use crate::screen::Color;
-use crate::{
-    InputModes, PasteDisposition, Preedit, ShellIntegrationMarker, Terminal, TerminalAppearance,
-    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
-    TerminalOutputEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    TerminalSize, WorkingDirectoryMetadata, safe_preview_line,
-};
+use crate::{Terminal, TerminalAppearance, TerminalSize};
 use harbor_config::{Palette, Rgba};
 use std::borrow::Cow;
 use std::time::Instant;
@@ -191,7 +193,7 @@ fn select_visible_viewport(terminal: &mut Terminal, pointer_id: u64) -> String {
     let end = ((cols.saturating_sub(1) as f32 * 10.0) + 5.0, 70.0);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     for (phase, position) in [
         (TerminalPointerPhase::Down, (5.0, 50.0)),
         (TerminalPointerPhase::Move, end),

@@ -2,9 +2,9 @@
 
 use super::{BufferState, Screen};
 use crate::content_anchor::{ContentAnchor, ContentProjection};
+use crate::events::{CommandStatus, ShellIntegrationMarker};
 use crate::model::SelectionBounds;
 use crate::selection_model::GenPos;
-use crate::{CommandStatus, ShellIntegrationMarker};
 
 impl Screen {
     fn primary_buffer(&self) -> &BufferState {

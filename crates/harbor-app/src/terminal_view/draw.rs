@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use harbor_terminal::graphics::DecodedImage;
-use harbor_terminal::{
-    RenderTarget, RenderViewport, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
-    TerminalSize,
+use harbor_terminal::render::{
+    RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline,
 };
+use harbor_terminal::{TerminalProjection, TerminalSize};
 use harbor_widget::ext::ExternalDrawMode;
 
 use super::remote::RemoteTerminalHandle;
@@ -54,7 +54,7 @@ fn prepare_projection_and_images(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_remote_projection<'pass>(
     remote: &RemoteTerminalHandle,
-    hover_underline: &[harbor_terminal::DirtyRange],
+    hover_underline: &[harbor_terminal::snapshot::DirtyRange],
     on_ack: &(dyn Fn(u64) + Send + Sync),
     on_request_sync: &(dyn Fn() + Send + Sync),
     renderer: &mut TerminalRenderPipeline,

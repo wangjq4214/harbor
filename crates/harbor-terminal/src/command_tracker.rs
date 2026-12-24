@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use crate::content_anchor::{
     AnchorMutation, AnchorMutationBatch, ContentAnchor, ContentProjection,
 };
+use crate::events::{CommandStatus, ShellIntegrationMarker};
 use crate::model::SelectionBounds;
 use crate::selection_model::GenPos;
-use crate::{CommandStatus, ShellIntegrationMarker};
 
 /// Maximum number of retained primary-buffer command records per session.
 pub(crate) const MAX_COMMAND_RECORDS: usize = 256;
@@ -494,7 +494,7 @@ impl CommandTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Screen;
+    use crate::ext::Screen;
 
     #[test]
     fn tracker_bounds_records_at_256_and_clears_evicted_focus() {

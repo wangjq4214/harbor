@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::codec::{read_message, write_message};
-use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {

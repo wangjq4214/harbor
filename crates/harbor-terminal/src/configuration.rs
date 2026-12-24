@@ -192,7 +192,7 @@ impl ConfigurationResize<'_> {
     pub fn commit(
         mut self,
         baseline: Palette,
-        viewport: Option<crate::RenderViewport>,
+        viewport: Option<crate::render::RenderViewport>,
         scale: f32,
     ) {
         assert!(

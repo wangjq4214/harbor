@@ -7,9 +7,8 @@ use std::time::Instant;
 use harbor_terminal::graphics::{
     DecodedImage, ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION,
 };
-use harbor_terminal::{
-    CursorBlinkState, RenderViewport, TerminalEvent, TerminalFocusEvent, TerminalKeyboardEvent,
-};
+use harbor_terminal::input::{TerminalEvent, TerminalFocusEvent, TerminalKeyboardEvent};
+use harbor_terminal::render::{CursorBlinkState, RenderViewport};
 use harbor_widget::ext::ExternalScheduleDemand;
 
 /// Shared remote projection handle updated by the frontend IPC client without local PTYs.
@@ -303,7 +302,7 @@ impl RemoteTerminalHandle {
         })
     }
 
-    pub fn input_modes(&self) -> harbor_terminal::InputModes {
+    pub fn input_modes(&self) -> harbor_terminal::input::InputModes {
         self.state
             .lock()
             .ok()

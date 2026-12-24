@@ -5,8 +5,8 @@ use harbor_text::TextMetrics;
 use std::sync::Arc;
 
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
-use crate::CursorShape;
 use crate::render::RenderViewport;
+use crate::snapshot::CursorShape;
 
 // ── Cursor ──────────────────────────────────────────────────────
 
@@ -201,8 +201,8 @@ mod tests {
         now: Instant,
     ) -> FrameDemand {
         terminal
-            .handle_event(crate::TerminalEvent::Focus(
-                crate::TerminalFocusEvent::Gained,
+            .handle_event(crate::input::TerminalEvent::Focus(
+                crate::input::TerminalFocusEvent::Gained,
             ))
             .unwrap();
         // Acknowledge setup output, then install a controlled blink clock.

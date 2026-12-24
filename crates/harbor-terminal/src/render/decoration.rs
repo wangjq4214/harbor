@@ -8,7 +8,7 @@ use super::selection::VisibleSelection;
 use super::text::effective_glyph_color;
 use crate::model::UnderlineStyle;
 use crate::render::RenderViewport;
-use crate::{CellAttrs, Color, DirtyRange};
+use crate::snapshot::{CellAttrs, Color, DirtyRange};
 
 // ── Vertex builders (free fn, testable without GPU handles) ───────────────────
 
@@ -100,7 +100,7 @@ impl<'a> DecorationCell<'a> {
 
 #[cfg(test)]
 fn effective_underline(
-    cell: &crate::Cell,
+    cell: &crate::snapshot::Cell,
     snap: &TerminalSnapshot,
     row: usize,
     col: usize,
@@ -109,7 +109,7 @@ fn effective_underline(
 }
 
 fn effective_underline_with_hover(
-    cell: &crate::Cell,
+    cell: &crate::snapshot::Cell,
     snap: &TerminalSnapshot,
     row: usize,
     col: usize,

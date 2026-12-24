@@ -10,7 +10,7 @@ use harbor_ipc::protocol::{
     ControlPaneLocation, ControlRequest, ControlResponse, ControlSendPayload, ControlSpawnResult,
     GroupIdDto, PaneIdDto, RailItemDto, TabIdDto,
 };
-use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 use crate::cli::CtlCommand;
 

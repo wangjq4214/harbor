@@ -1,8 +1,8 @@
 //! Owned, read-only projection of one terminal engine state for a single renderer.
 use crate::graphics::ImagePlacementDescriptor;
-use crate::{
-    FrameDemand, Preedit, SelectionBounds, TerminalAppearance, TerminalSnapshot, UpdateDamage,
-};
+use crate::input::Preedit;
+use crate::snapshot::SelectionBounds;
+use crate::{FrameDemand, TerminalAppearance, TerminalSnapshot, UpdateDamage};
 
 /// A coherent engine state at one instant. Reading it never acknowledges visual changes.
 ///
@@ -142,7 +142,7 @@ impl PresentationState {
 
     pub(crate) fn project_snapshot(
         &self,
-        screen: &crate::Screen,
+        screen: &crate::ext::Screen,
     ) -> std::sync::Arc<TerminalSnapshot> {
         self.cached_snapshot.borrow_mut().project(screen)
     }
@@ -174,7 +174,10 @@ pub(crate) struct SnapshotCache {
 }
 
 impl SnapshotCache {
-    pub(crate) fn project(&mut self, screen: &crate::Screen) -> std::sync::Arc<TerminalSnapshot> {
+    pub(crate) fn project(
+        &mut self,
+        screen: &crate::ext::Screen,
+    ) -> std::sync::Arc<TerminalSnapshot> {
         let revisions = screen.mutation_revisions();
         if let Some((old, snapshot)) = &mut self.latest {
             if *old == revisions {

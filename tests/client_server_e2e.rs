@@ -17,8 +17,9 @@ use harbor_ipc::protocol::{
     TabActionDto, TabIdDto, WorkspaceTopologyDto,
 };
 use harbor_ipc::transport::{PipeReader, PipeStream, PipeWriter, client_handshake};
-use harbor_terminal::{
-    Preedit, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSnapshot,
+use harbor_terminal::TerminalSnapshot;
+use harbor_terminal::input::{
+    Preedit, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);

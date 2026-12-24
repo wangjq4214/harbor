@@ -638,11 +638,11 @@ fn subset_read_and_matching_leave_source_damage_events_and_parser_state_untouche
     assert!(
         t.drain_output_events()
             .iter()
-            .any(|e| matches!(e, crate::TerminalOutputEvent::ShellIntegration(_)))
+            .any(|e| matches!(e, crate::events::TerminalOutputEvent::ShellIntegration(_)))
     );
     t.put_str("mZ"); // parser still finishes the pending SGR
     assert_eq!(t.screen.cell(2, 5).ch, 'Z');
-    assert_eq!(t.screen.cell(2, 5).fg, crate::Color::Named(1));
+    assert_eq!(t.screen.cell(2, 5).fg, crate::snapshot::Color::Named(1));
 }
 
 #[test]

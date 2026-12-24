@@ -92,8 +92,8 @@ fn host_admission_keeps_acked_work_deferred_and_stream_ordered_through_all_drain
         assert!(terminal.drain_pty());
         terminal.frame_demand(Instant::now());
         terminal
-            .handle_event(crate::TerminalEvent::Focus(
-                crate::TerminalFocusEvent::Gained,
+            .handle_event(crate::input::TerminalEvent::Focus(
+                crate::input::TerminalFocusEvent::Gained,
             ))
             .unwrap();
         assert!(terminal.resize_status().needs_advance());
@@ -394,14 +394,16 @@ fn budgeted_drain_does_not_commit_before_all_old_bytes_or_lose_ack_only_progress
     assert_eq!(terminal.screen().cols(), 20);
     terminal.drain_pty();
     assert_eq!(terminal.screen().cols(), 8);
-    let text = terminal.screen().selected_text(crate::SelectionBounds {
-        start_row: terminal.screen().history_start(),
-        start_col: 0,
-        end_row: terminal.screen().history_start()
-            + (terminal.screen().scroll_count() + terminal.screen().rows()) as u64
-            - 1,
-        end_col: terminal.screen().cols() - 1,
-    });
+    let text = terminal
+        .screen()
+        .selected_text(crate::snapshot::SelectionBounds {
+            start_row: terminal.screen().history_start(),
+            start_col: 0,
+            end_row: terminal.screen().history_start()
+                + (terminal.screen().scroll_count() + terminal.screen().rows()) as u64
+                - 1,
+            end_col: terminal.screen().cols() - 1,
+        });
     assert_eq!(
         text.chars().filter(|ch| *ch == 'a').count(),
         PTY_DRAIN_EVENT_BUDGET + 1

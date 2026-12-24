@@ -6,7 +6,8 @@ use super::{
     text::effective_glyph_color,
 };
 use crate::model::{Cell, TerminalSnapshot};
-use crate::{CellAttrs, RenderViewport};
+use crate::render::RenderViewport;
+use crate::snapshot::CellAttrs;
 use harbor_config::Palette;
 use harbor_text::{
     FontBook, FontSize, GlyphAtlas, PresentationIntent, SEQUENCE_MAX_UTF16, SequenceRequest,

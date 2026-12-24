@@ -3,7 +3,7 @@
 mod gpu;
 
 use super::*;
-use crate::{Screen, TerminalParser};
+use crate::ext::{Screen, TerminalParser};
 
 fn metrics() -> TextMetrics {
     TextMetrics {

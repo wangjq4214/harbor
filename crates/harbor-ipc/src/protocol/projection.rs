@@ -6,10 +6,13 @@ use std::time::{Duration, Instant};
 use harbor_config::{Color, Palette};
 use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::graphics::ImagePlacementDescriptor;
+use harbor_terminal::input::{InputModes, Preedit};
+use harbor_terminal::snapshot::{
+    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, SelectionBounds, SnapshotCells,
+    TextUnitOverflow,
+};
 use harbor_terminal::{
-    Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
-    SelectionBounds, SnapshotCells, TerminalAppearance, TerminalProjection, TerminalSnapshot,
-    TextUnitOverflow, UpdateDamage,
+    FrameDemand, TerminalAppearance, TerminalProjection, TerminalSnapshot, UpdateDamage,
 };
 
 use super::topology::SessionIdDto;
@@ -51,7 +54,7 @@ impl CellDto {
     }
 
     pub fn into_cell(self) -> Cell {
-        let extra = harbor_terminal::CellExtra {
+        let extra = harbor_terminal::snapshot::CellExtra {
             suffix: self.suffix,
             text_overflow: TextUnitOverflow::from_tail_is_zwj(self.overflow_tail_is_zwj),
             underline_color: self.underline_color,

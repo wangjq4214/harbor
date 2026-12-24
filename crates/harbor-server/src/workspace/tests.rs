@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, RailItemDto, SplitAxisDto};
-use harbor_terminal::TerminalOutputEvent;
+use harbor_terminal::events::TerminalOutputEvent;
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -597,7 +597,7 @@ fn add_headless_tab(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -1652,7 +1652,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
-                progress: harbor_terminal::ProgressState::Hidden,
+                progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 unread: false,
@@ -1985,7 +1985,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -2000,7 +2000,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
 #[test]
 fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shuts_off() {
     use harbor_ipc::protocol::PaneActionDto;
-    use harbor_terminal::{
+    use harbor_terminal::input::{
         Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent,
         TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
     };
@@ -2217,7 +2217,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
-                progress: harbor_terminal::ProgressState::Hidden,
+                progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
                 unread: false,
@@ -2659,7 +2659,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -2693,7 +2693,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -2764,7 +2764,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
 
 #[test]
 fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
-    use harbor_terminal::{ProgramStatusKind, ProgressState};
+    use harbor_terminal::events::{ProgramStatusKind, ProgressState};
 
     let mut ws = ServerWorkspace::new(
         None,
@@ -2846,7 +2846,7 @@ fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
 
 #[test]
 fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups() {
-    use harbor_terminal::ProgramStatusKind;
+    use harbor_terminal::events::ProgramStatusKind;
 
     let mut ws = ServerWorkspace::new(
         None,
@@ -2879,7 +2879,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
             unread: false,
@@ -2979,7 +2979,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -3997,7 +3997,7 @@ fn split_focused_selects_new_pane_and_clears_maximized_in_topology() {
 
 #[test]
 fn scratchpad_cwd_inheritance_prefers_active_pane_then_shell_dir_then_home() {
-    fn osc7_wd(uri: &str) -> harbor_terminal::WorkingDirectoryMetadata {
+    fn osc7_wd(uri: &str) -> harbor_terminal::events::WorkingDirectoryMetadata {
         let mut terminal = harbor_terminal::Terminal::new_headless(4, 80);
         terminal.put_str(&format!("\x1b]7;{uri}\x1b\\"));
         terminal
@@ -4255,7 +4255,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: true,
             unread: true,
@@ -4311,7 +4311,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             shell_fallback: "scratchpad".to_owned(),
             working_directory: None,
             command_status: None,
-            progress: harbor_terminal::ProgressState::Hidden,
+            progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,

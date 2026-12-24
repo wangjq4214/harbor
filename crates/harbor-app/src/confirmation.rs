@@ -1,6 +1,6 @@
 //! Application confirmation request and overlay state for paste and clipboard-write gates.
 
-use harbor_terminal::safe_preview_line;
+use harbor_terminal::ext::safe_preview_line;
 use harbor_widget::{FocusHandle, ScrollController};
 use std::sync::Arc;
 

@@ -19,9 +19,8 @@ pub mod graphics;
 mod implicit_link;
 pub mod input;
 mod io;
-// Transitional module path (removed in Unit 3; canonical home is `render`).
 #[path = "render/layout.rs"]
-pub mod layout;
+mod layout;
 pub mod literal_search;
 mod logical_content;
 mod model;
@@ -100,45 +99,27 @@ pub mod prelude {
 }
 
 // Layer 0 core root exports.
-use events::ProgramStatus;
+use events::{ClipboardDelivery, CommandStatus, ProgramStatus, ProgressState};
 use harbor_pty::PtyEndpoints;
+use harbor_text::TextMetrics;
 use host::ConfigurationBarrier;
+use input::{
+    MouseTrackingMode, Preedit, TerminalEvent, TerminalEventOutcome, TerminalFocusEvent,
+    TerminalKey, TerminalKeyboardEvent, TerminalPointerEvent,
+};
 use io::TerminalIo;
+use layout::RenderViewport;
 pub use model::{TerminalSize, TerminalSnapshot, UpdateDamage};
 use pointer::PointerInteraction;
+use render::CursorBlinkState;
 use revision::Revisioned;
-use screen::Screen;
+use screen::{Screen, SelectionBounds};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Instant;
 pub use types::{FrameDemand, TerminalAppearance};
+use types::{RenderTarget, TerminalOutputEvent};
 pub use update::{TerminalProjection, TerminalUpdate};
-
-// Transitional root re-exports (removed in Unit 3 after workspace crates migrate).
-pub use harbor_config::Color;
-pub use harbor_text::{FontBook, TextMetrics, load_system_fonts};
-pub use implicit_link::{implicit_url_at, osc8_hyperlink_at, visible_cell_at_position};
-pub use layout::RenderViewport;
-pub use model::{
-    CellExtra, DirtyRange, HyperlinkId, InputModes, MouseTrackingMode, PasteDisposition,
-    TextUnitOverflow, safe_preview_line,
-};
-pub use parser::TerminalParser;
-pub use render::CursorBlinkState;
-#[cfg(feature = "render-pipeline")]
-pub use render::{
-    SharedTerminalRenderResources, TerminalGpuAccess, TerminalRenderPipeline,
-    alpha_mode_supports_transparency,
-};
-pub use screen::{Cell, CellAttrs, CursorShape, SelectionBounds};
-pub use snapshot::SnapshotCells;
-pub use types::{
-    ClipboardDelivery, ClipboardWrite, CommandStatus, Osc7577Event, Preedit, ProgramStatusKind,
-    ProgressState, RenderTarget, ShellIntegrationMarker, TerminalEvent, TerminalEventOutcome,
-    TerminalFocusEvent, TerminalKey, TerminalKeyLocation, TerminalKeyMetadata,
-    TerminalKeyboardEvent, TerminalModifiers, TerminalNotification, TerminalOutputEvent,
-    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase, WorkingDirectoryMetadata,
-};
 
 /// Builder-style configuration for constructing a [`Terminal`] without post-creation ordering traps.
 #[derive(Clone, Copy, Debug, PartialEq)]

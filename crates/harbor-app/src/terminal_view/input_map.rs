@@ -1,6 +1,6 @@
 //! Pure UI-to-terminal event mapping and host input gating helpers.
 
-use harbor_terminal::{
+use harbor_terminal::input::{
     Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyLocation,
     TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
     TerminalPointerEvent, TerminalPointerPhase,

@@ -1,4 +1,5 @@
-use crate::{Preedit, Terminal, TerminalEvent, UpdateDamage};
+use crate::input::{Preedit, TerminalEvent};
+use crate::{Terminal, UpdateDamage};
 use harbor_config::BLINK_INTERVAL_MS;
 use std::time::{Duration, Instant};
 
@@ -108,7 +109,9 @@ fn core_blink_and_preedit_work_without_gpu() {
     let mut engine = Terminal::new_headless(3, 8);
     let now = Instant::now();
     engine
-        .handle_event(TerminalEvent::Focus(crate::TerminalFocusEvent::Gained))
+        .handle_event(TerminalEvent::Focus(
+            crate::input::TerminalFocusEvent::Gained,
+        ))
         .unwrap();
     assert!(engine.acknowledge_update(&engine.read_update(now)));
     let demand = engine.frame_demand(now);
@@ -167,9 +170,8 @@ fn synchronized_output_eligibility_is_readable_without_consumption() {
 
 #[test]
 fn update_includes_selection_and_effective_appearance() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     let mut engine = Terminal::new_headless(2, 10);
     engine
         .pointer
@@ -200,7 +202,7 @@ fn update_includes_selection_and_effective_appearance() {
 
 #[test]
 fn host_live_preparation_replays_skipped_output_and_geometry_without_gpu() {
-    use crate::{RenderTarget, RenderViewport, TextMetrics};
+    use crate::render::{RenderTarget, RenderViewport, TextMetrics};
     let metrics = TextMetrics {
         cell_width: 10.0,
         line_height: 20.0,

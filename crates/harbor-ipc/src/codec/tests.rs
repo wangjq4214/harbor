@@ -4,10 +4,11 @@ use harbor_config::{
     AccessibilityOverride, AppearanceMode, AppearanceSettings, Color, Palette, RawKeybinding,
     RawKeybindings,
 };
-use harbor_terminal::{
-    CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalEvent, TerminalFocusEvent,
-    TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
-    TerminalPointerEvent, TerminalPointerPhase,
+use harbor_terminal::Terminal;
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::input::{
+    TerminalEvent, TerminalFocusEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
 
 use super::*;
@@ -380,12 +381,12 @@ fn client_and_server_messages_round_trip_all_variants() {
         assert_eq!(decoded, msg);
     }
 
-    let mut cell = harbor_terminal::Cell::default();
+    let mut cell = harbor_terminal::snapshot::Cell::default();
     cell.set(
         'X',
         Color::Rgb(1, 2, 3),
         Color::Indexed(42),
-        harbor_terminal::CellAttrs::default(),
+        harbor_terminal::snapshot::CellAttrs::default(),
         true,
     );
     let mut term = Terminal::new_headless(2, 4);
@@ -512,7 +513,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 
 #[test]
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
-    use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
+    use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
     assert_eq!(crate::PROTOCOL_VERSION, 19);
 

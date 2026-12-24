@@ -3,11 +3,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harbor_terminal::{
-    DirtyRange, MouseTrackingMode, RenderTarget, RenderViewport, TerminalEvent, TerminalFocusEvent,
-    TerminalGpuAccess, TerminalRenderPipeline, TerminalSize, TerminalSnapshot, TextMetrics,
-    implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
+use harbor_terminal::ext::{implicit_url_at, osc8_hyperlink_at, visible_cell_at_position};
+use harbor_terminal::input::{MouseTrackingMode, TerminalEvent, TerminalFocusEvent};
+use harbor_terminal::render::{
+    RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
 };
+use harbor_terminal::snapshot::DirtyRange;
+use harbor_terminal::{TerminalSize, TerminalSnapshot};
 use harbor_widget::effects::{CursorShape, ImeEffect};
 use harbor_widget::ext::{
     EventCtx, EventHandled, ExternalCursorFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawId,
@@ -462,7 +464,7 @@ impl TerminalWidgetBridge {
                 let state = ime_handle.state.lock().ok()?;
                 let (_, proj, _) = state.projection.as_ref()?;
                 let viewport = RenderViewport::from_target(target, &metrics);
-                let (x, y) = harbor_terminal::layout::ime_anchor_position(
+                let (x, y) = harbor_terminal::render::ime_anchor_position(
                     proj.preedit.as_ref(),
                     (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
                     proj.snapshot.rows,

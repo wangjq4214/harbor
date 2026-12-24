@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::Osc7577Event;
+use crate::events::Osc7577Event;
 
 const MAX_CLOCK_SKEW_SECS: u64 = 60;
 const MAX_ARGV_ELEMENTS: usize = 128;
@@ -566,7 +566,7 @@ pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TerminalOutputEvent;
+    use crate::events::TerminalOutputEvent;
     use crate::parser::TerminalParser;
     use crate::screen::Screen;
 

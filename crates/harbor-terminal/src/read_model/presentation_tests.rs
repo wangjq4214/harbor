@@ -180,7 +180,7 @@ fn projection_rejects_changed_rows_and_does_not_consume_damage_events_or_transie
     assert!(
         t.drain_output_events()
             .iter()
-            .any(|e| matches!(e, crate::TerminalOutputEvent::ShellIntegration(_)))
+            .any(|e| matches!(e, crate::events::TerminalOutputEvent::ShellIntegration(_)))
     );
     t.put_str("\rX");
     assert!(t.project_content_ranges(&ranges).is_empty());

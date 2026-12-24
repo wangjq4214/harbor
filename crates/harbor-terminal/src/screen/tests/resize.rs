@@ -157,7 +157,7 @@ fn conpty_resize_keeps_partial_history_line_outside_live_viewport() {
     assert_eq!(screen.row_text(2), ">     ");
     assert_eq!((screen.cursor_y(), screen.cursor_x()), (2, 1));
     assert_eq!(screen.scroll_count(), 0);
-    let text = screen.selected_text(crate::SelectionBounds {
+    let text = screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: screen.history_start(),
         start_col: 0,
         end_row: screen.history_start() + (screen.scroll_count() + screen.rows()) as u64 - 1,
@@ -309,7 +309,7 @@ fn prepared_alt_resize_is_rectangular_repairs_wide_edge_and_keeps_zero_history()
     assert_eq!(screen.cell(0, 2), &Cell::default());
     assert_eq!(
         screen.dirty_ranges(),
-        vec![crate::DirtyRange {
+        vec![crate::snapshot::DirtyRange {
             row: 0,
             start_col: 0,
             end_col: 3,

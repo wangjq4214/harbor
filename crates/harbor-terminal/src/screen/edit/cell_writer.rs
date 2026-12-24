@@ -156,7 +156,7 @@ impl CellWriter {
         Self::promotes_width(base, ch).then_some((row, col))
     }
 
-    fn promotes_width(base: &crate::Cell, ch: char) -> bool {
+    fn promotes_width(base: &crate::snapshot::Cell, ch: char) -> bool {
         base.grid_width() == 1
             && ((ch == '\u{fe0f}' && Self::is_emoji(base.ch))
                 || (base.suffix().ends_with('\u{200d}') && Self::is_emoji(ch)))
@@ -264,7 +264,7 @@ impl CellWriter {
                 return false;
             }
             let mut cell = normal.cell(row, col).clone();
-            normal.erase_cell(row, col, crate::Cell::default());
+            normal.erase_cell(row, col, crate::snapshot::Cell::default());
             cursor.cursor.x = col;
             cursor.modes.pending_wrap = false;
             cursor.last_clamped_write = false;
@@ -280,7 +280,7 @@ impl CellWriter {
             normal.write_meaningful_cell(
                 cursor.cursor.y,
                 cursor.cursor.x + 1,
-                crate::Cell::wide_continuation_of(&cell),
+                crate::snapshot::Cell::wide_continuation_of(&cell),
             );
             Self::advance_cursor(cursor, 2, right);
         } else {
@@ -299,7 +299,11 @@ impl CellWriter {
             let mut cell = normal.cell(row, col).clone();
             cell.width = 2;
             normal.write_meaningful_cell(row, col, cell.clone());
-            normal.write_meaningful_cell(row, col + 1, crate::Cell::wide_continuation_of(&cell));
+            normal.write_meaningful_cell(
+                row,
+                col + 1,
+                crate::snapshot::Cell::wide_continuation_of(&cell),
+            );
             Self::advance_cursor(cursor, 1, right);
         }
         true
@@ -429,7 +433,7 @@ impl CellWriter {
         if cursor.cursor.x < left_limit || cursor.cursor.x > right_limit {
             return 0;
         }
-        let template = crate::Cell {
+        let template = crate::snapshot::Cell {
             ch: 'a',
             width: 1,
             isolated_mark: false,
@@ -456,14 +460,14 @@ impl CellWriter {
     }
 
     #[inline]
-    fn pen_cell_extra(pen_state: &PenState) -> Option<Box<crate::CellExtra>> {
+    fn pen_cell_extra(pen_state: &PenState) -> Option<Box<crate::snapshot::CellExtra>> {
         if pen_state.pen.underline_color != harbor_config::Color::Default
             || pen_state.active_hyperlink.is_some()
         {
-            Some(Box::new(crate::CellExtra {
+            Some(Box::new(crate::snapshot::CellExtra {
                 underline_color: pen_state.pen.underline_color,
                 hyperlink: pen_state.active_hyperlink,
-                ..crate::CellExtra::default()
+                ..crate::snapshot::CellExtra::default()
             }))
         } else {
             None
@@ -519,7 +523,7 @@ impl CellWriter {
         }
 
         let extra = Self::pen_cell_extra(pen_state);
-        let cell = crate::Cell {
+        let cell = crate::snapshot::Cell {
             ch,
             width: width as u8,
             isolated_mark: false,
@@ -531,7 +535,7 @@ impl CellWriter {
             extra,
         };
         let continuation = (width == 2 && cursor.cursor.x < right_limit)
-            .then(|| crate::Cell::wide_continuation_of(&cell));
+            .then(|| crate::snapshot::Cell::wide_continuation_of(&cell));
         normal.write_meaningful_cell(cursor.cursor.y, cursor.cursor.x, cell);
         if let Some(continuation) = continuation {
             normal.write_meaningful_cell(cursor.cursor.y, cursor.cursor.x + 1, continuation);
@@ -583,11 +587,11 @@ impl CellWriter {
             if base < left || continuation > right {
                 return;
             }
-            normal.erase_cell(row, base, crate::Cell::default());
-            normal.erase_cell(row, continuation, crate::Cell::default());
+            normal.erase_cell(row, base, crate::snapshot::Cell::default());
+            normal.erase_cell(row, continuation, crate::snapshot::Cell::default());
             return;
         }
 
-        normal.erase_cell(row, col, crate::Cell::default());
+        normal.erase_cell(row, col, crate::snapshot::Cell::default());
     }
 }

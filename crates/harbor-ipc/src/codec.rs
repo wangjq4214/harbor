@@ -9,15 +9,16 @@ use harbor_config::{
     ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba,
     SessionProfile, ShellSettings,
 };
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::graphics::{
     ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION, PlacementZBand,
 };
-use harbor_terminal::{
-    CommandStatus, CursorShape, DirtyRange, InputModes, MouseTrackingMode, Preedit,
-    ProgramStatusKind, ProgressState, SelectionBounds, TerminalEvent, TerminalFocusEvent,
-    TerminalKey, TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent,
-    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+use harbor_terminal::input::{
+    InputModes, MouseTrackingMode, Preedit, TerminalEvent, TerminalFocusEvent, TerminalKey,
+    TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
+use harbor_terminal::snapshot::{CursorShape, DirtyRange, SelectionBounds};
 
 use crate::protocol::RgbaImagePayload;
 use crate::{IpcError, MAX_FRAME_BYTES};

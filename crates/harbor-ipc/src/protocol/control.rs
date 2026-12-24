@@ -1,7 +1,7 @@
 //! One-shot CLI control-plane (harbor ctl) wire messages.
 
 use harbor_ipc_macros::{Decode, Encode};
-use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 use super::topology::{
     GroupIdDto, PaneIdDto, RailItemDto, SessionIdDto, SplitAxisDto, TabGroupDto, TabIdDto,

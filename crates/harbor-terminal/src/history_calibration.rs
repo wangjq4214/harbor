@@ -4,7 +4,8 @@
 mod perf;
 
 use super::{CellState, NormalBuf, RowMetadata};
-use crate::{Cell, Terminal};
+use crate::Terminal;
+use crate::snapshot::Cell;
 use std::hint::black_box;
 use std::mem::size_of;
 use std::time::Instant;

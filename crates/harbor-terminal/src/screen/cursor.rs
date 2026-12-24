@@ -4,8 +4,8 @@
 //! visible grid take `&NormalBuf`; methods that also modify the grid or call
 //! into the edit engine live on `Screen` (the coordinator).
 
-use crate::InputModes;
 use crate::content_anchor::ContentAnchor;
+use crate::input::InputModes;
 use crate::model::{CursorShape, IMPLEMENTED_KITTY_KEYBOARD_FLAGS, KITTY_KEYBOARD_FLAGS_MASK};
 use crate::normal_buf::NormalBuf;
 

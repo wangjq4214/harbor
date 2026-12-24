@@ -3,7 +3,7 @@ use super::*;
 fn retained_text(terminal: &Terminal) -> String {
     let screen = terminal.screen();
     let retained_rows = screen.scroll_count() + screen.rows();
-    screen.selected_text(crate::SelectionBounds {
+    screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: screen.history_start(),
         start_col: 0,
         end_row: screen.history_start() + retained_rows as u64 - 1,
@@ -19,7 +19,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
     let before = terminal.screen();
     let before_top = before.history_start() + before.scroll_count() as u64;
     assert_eq!(
-        before.selected_text(crate::SelectionBounds {
+        before.selected_text(crate::snapshot::SelectionBounds {
             start_row: before_top,
             start_col: 0,
             end_row: before_top,
@@ -34,7 +34,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
     let screen = terminal.screen();
     let top = screen.history_start() + screen.scroll_count() as u64;
     assert_eq!(
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: top,
             start_col: 0,
             end_row: top + 2,
@@ -49,7 +49,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
     let screen = terminal.screen();
     let top = screen.history_start() + screen.scroll_count() as u64;
     assert_eq!(
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: top,
             start_col: 0,
             end_row: top + 2,
@@ -69,7 +69,7 @@ fn tail_space_cursor_keeps_original_insertion_after_resize() {
     terminal.put_str("Z");
     let screen = terminal.screen();
     let top = screen.history_start() + screen.scroll_count() as u64;
-    let text = screen.selected_text(crate::SelectionBounds {
+    let text = screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: top,
         start_col: 0,
         end_row: top + screen.rows() as u64 - 1,
@@ -92,7 +92,7 @@ fn resize_trims_only_logical_tail_not_interior_spaces_or_each_wrapped_row() {
     let screen = terminal.screen();
     let top = screen.history_start() + screen.scroll_count() as u64;
     assert_eq!(
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: top,
             start_col: 0,
             end_row: top + 2,
@@ -112,7 +112,7 @@ fn saved_cursor_inside_tail_retains_insertion_but_trims_later_spaces() {
     let screen = terminal.screen();
     let top = screen.history_start() + screen.scroll_count() as u64;
     assert_eq!(
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: top,
             start_col: 0,
             end_row: top + 1,
@@ -161,7 +161,7 @@ fn selection_of_discarded_tail_does_not_alias_other_rows_after_resize() {
     terminal.put_str("a       \r\nb");
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     for (phase, position) in [
         (TerminalPointerPhase::Down, (5.0, 10.0)),
         (TerminalPointerPhase::Move, (75.0, 10.0)),
@@ -254,7 +254,7 @@ fn pty_failure_preserves_active_selection_state() {
     let mut terminal = Terminal::new_headless(1, 8);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_str("abc");
     let event = |phase, x| left_pointer_event((x, 1.0), phase, 65);
     terminal
@@ -311,7 +311,7 @@ fn repeated_mixed_resize_preserves_selection_and_primary_across_alt_and_retry() 
     let mut terminal = Terminal::new_headless(4, 12);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     terminal.put_bytes(b"\x1b[31mABC\x1b[0m");
     terminal.put_str("界DEF  \r\n\r\nTAIL");
 
@@ -388,7 +388,7 @@ fn live_bottom_resize_round_trip_preserves_every_scrollback_view() {
     fn reviewed_text(terminal: &Terminal) -> String {
         let screen = terminal.screen();
         let top = screen.history_start() + (screen.scroll_count() - screen.view_offset()) as u64;
-        screen.selected_text(crate::SelectionBounds {
+        screen.selected_text(crate::snapshot::SelectionBounds {
             start_row: top,
             start_col: 0,
             end_row: top + screen.rows() as u64 - 1,

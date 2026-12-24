@@ -4,13 +4,13 @@ use harbor_config::HistoryLimits;
 
 fn left_pointer_event(
     position: (f32, f32),
-    phase: crate::TerminalPointerPhase,
+    phase: crate::input::TerminalPointerPhase,
     pointer_id: u64,
-) -> crate::TerminalEvent {
-    crate::TerminalEvent::Pointer(crate::TerminalPointerEvent::new(
+) -> crate::input::TerminalEvent {
+    crate::input::TerminalEvent::Pointer(crate::input::TerminalPointerEvent::new(
         position,
         phase,
-        crate::TerminalPointerButton::Left,
+        crate::input::TerminalPointerButton::Left,
         pointer_id,
     ))
 }
@@ -273,8 +273,9 @@ fn history_resize_height_width_and_ring_churn_always_agree_with_source_bytes() {
 
 #[test]
 fn history_lost_endpoint_clears_whole_active_or_saved_selection_and_read_targets() {
+    use crate::input::TerminalPointerPhase;
     use crate::read_model::{ReadBudget, ReadScope};
-    use crate::{RenderViewport, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     for saved in [false, true] {
         let mut t = terminal(2, 8, 20, 100);
         t.pointer
@@ -536,7 +537,8 @@ fn csi_3j_preserves_saved_primary_and_private_3j_does_not_erase_history() {
 
 #[test]
 fn csi_3j_reconciles_history_and_live_selection_endpoints() {
-    use crate::{RenderViewport, TerminalPointerPhase};
+    use crate::input::TerminalPointerPhase;
+    use crate::render::RenderViewport;
 
     // Independent hard lines and one soft line spanning history/live must agree.
     for (cols, text, output) in [

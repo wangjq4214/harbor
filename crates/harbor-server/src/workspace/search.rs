@@ -143,7 +143,7 @@ impl ServerWorkspace {
         &self,
         session_id: SessionIdDto,
         query: &str,
-        options: harbor_terminal::literal_search::SearchOptions,
+        options: harbor_terminal::search::SearchOptions,
     ) -> Result<ActiveScan, QueryError> {
         let session = self.sessions.get(&session_id).ok_or(QueryError::Empty)?;
         let mut gate = LiteralSearch::default();

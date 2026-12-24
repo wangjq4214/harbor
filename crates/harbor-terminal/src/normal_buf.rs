@@ -284,7 +284,7 @@ impl NormalBuf {
         )
     }
 
-    pub(crate) fn snapshot_cells(&self) -> crate::SnapshotCells {
+    pub(crate) fn snapshot_cells(&self) -> crate::snapshot::SnapshotCells {
         self.snapshot_cache.borrow_mut().project(self)
     }
 

@@ -417,7 +417,7 @@ impl TerminalIo {
             .map_or_else(Vec::new, PtyControl::live_job_process_names)
     }
 
-    pub(crate) fn drain_output_events(&mut self) -> Vec<crate::TerminalOutputEvent> {
+    pub(crate) fn drain_output_events(&mut self) -> Vec<crate::events::TerminalOutputEvent> {
         self.parser.drain_output_events()
     }
     pub(crate) fn shell_process_exited(&self) -> bool {
@@ -444,14 +444,14 @@ impl TerminalIo {
                 .is_some_and(|pty| pty.reader.as_ref().is_some_and(JoinHandle::is_finished))
     }
 
-    pub(crate) fn clipboard_delivery(&self) -> crate::ClipboardDelivery {
+    pub(crate) fn clipboard_delivery(&self) -> crate::events::ClipboardDelivery {
         self.parser.clipboard_delivery()
     }
 
-    pub(crate) fn set_clipboard_delivery(&mut self, delivery: crate::ClipboardDelivery) {
+    pub(crate) fn set_clipboard_delivery(&mut self, delivery: crate::events::ClipboardDelivery) {
         self.parser
             .set_clipboard_delivery(if self.is_session_closed() {
-                crate::ClipboardDelivery::Discard
+                crate::events::ClipboardDelivery::Discard
             } else {
                 delivery
             });
@@ -593,7 +593,7 @@ impl TerminalIo {
     pub(crate) fn write_mouse_event(
         &mut self,
         event: crate::types::TerminalPointerEvent,
-        modes: crate::InputModes,
+        modes: crate::input::InputModes,
     ) -> anyhow::Result<bool> {
         let Some(bytes) = input::encode(&TerminalEvent::Pointer(event), modes) else {
             return Ok(false);

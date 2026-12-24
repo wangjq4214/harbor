@@ -436,7 +436,7 @@ impl WorkspaceUiController {
         &self,
         scale: f32,
         surface: (u32, u32),
-        metrics: harbor_terminal::TextMetrics,
+        metrics: harbor_terminal::render::TextMetrics,
     ) {
         self.pane_allocations
             .set_input_metrics(scale, surface, metrics);

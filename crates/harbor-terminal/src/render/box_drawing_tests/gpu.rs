@@ -383,7 +383,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     let mut text = Text::new(gpu, fonts, metrics, &snap, &view, Palette::default()).unwrap();
     // Ensure boxes really exist in the scalar atlas via the unchanged preedit
     // path, then remove preedit. Base suppression must not depend on atlas misses.
-    let preedit = crate::Preedit::new("─", None);
+    let preedit = crate::input::Preedit::new("─", None);
     text.prepare_with_dirty(gpu, &snap, &[], &view, Some(&preedit));
     text.prepare_preedit(gpu, Some(&preedit), &snap, &view);
     assert!(
@@ -427,7 +427,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     TerminalParser::default().put_bytes(&mut screen, "─\u{301}╬".as_bytes());
     let before = screen.terminal_snapshot();
     assert_eq!(before.cursor_x, 2);
-    let copy = screen.selected_text(crate::SelectionBounds {
+    let copy = screen.selected_text(crate::snapshot::SelectionBounds {
         start_row: 0,
         start_col: 0,
         end_row: 0,

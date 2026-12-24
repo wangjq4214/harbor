@@ -2,7 +2,9 @@
 mod gpu;
 
 use super::*;
-use crate::{Color, Screen, Terminal, TerminalParser};
+use crate::Terminal;
+use crate::ext::{Screen, TerminalParser};
+use crate::snapshot::Color;
 use std::time::Instant;
 
 fn viewport() -> RenderViewport {

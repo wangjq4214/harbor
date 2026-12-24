@@ -12,10 +12,10 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, ServerMessage,
     SessionIdDto, TabGroupDto, TabIdDto,
 };
-use harbor_terminal::{
-    ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
-    TerminalUpdate, WorkingDirectoryMetadata,
+use harbor_terminal::events::{
+    ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, WorkingDirectoryMetadata,
 };
+use harbor_terminal::{Terminal, TerminalSize, TerminalUpdate};
 
 use crate::notification_rate_limit::NotificationRateLimiter;
 

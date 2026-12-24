@@ -1,7 +1,7 @@
 //! Shared workspace, tab group, pane, and session identity/snapshot types.
 
-pub use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
-use harbor_terminal::{ShellIntegrationMarker, WorkingDirectoryMetadata};
+pub use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::events::{ShellIntegrationMarker, WorkingDirectoryMetadata};
 use harbor_widget::ext::ExternalDrawId;
 
 /// Stable workspace (tab rail) identity; never a session or external draw identity.

@@ -8,7 +8,9 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
     ScrollActionDto, ServerMessage, SessionIdDto,
 };
-use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics};
+use harbor_terminal::TerminalSize;
+use harbor_terminal::input::TerminalEvent;
+use harbor_terminal::render::{RenderTarget, TextMetrics};
 
 use super::ServerWorkspace;
 
@@ -331,13 +333,9 @@ impl ServerWorkspace {
         let delivery = self.clipboard_delivery();
         for session in self.sessions.values_mut() {
             session.terminal.set_clipboard_delivery(delivery);
-            let size = session.committed_size();
-            if let Ok(tx) = session
+            let _ = session
                 .terminal
-                .prepare_configuration_with_history(size, self.settings.history)
-            {
-                tx.commit(self.settings.colors, None, 1.0);
-            }
+                .apply_configuration(self.settings.colors, self.settings.history);
             updates.push(session.capture_terminal_update(now, true));
         }
 

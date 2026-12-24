@@ -8,7 +8,7 @@ fn vt_mouse_release_consumes_pending_local_capture_after_alt_transition() {
     let (mut terminal, _written, _wake_rx) = terminal_with_io(reader);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     let event = |phase| {
         TerminalEvent::Pointer(TerminalPointerEvent::new(
             (1.0, 1.0),
@@ -43,7 +43,7 @@ fn legacy_tracking_reports_wheel_without_local_scroll_until_tracking_is_disabled
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     for line in 0..8 {
         terminal.process_output(format!("line {line}\r\n").as_bytes());
     }
@@ -82,7 +82,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
     let (mut terminal, written, _wake_rx) = terminal_with_io(reader);
     terminal
         .pointer
-        .set_viewport(crate::RenderViewport::with_padding(10.0, 20.0, 0.0));
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
     let event = |phase, button, pointer_id| {
         TerminalEvent::Pointer(TerminalPointerEvent::new(
             (1.0, 1.0),
@@ -493,7 +493,7 @@ fn kitty_ime_preedit_suppresses_character_release_and_commits_once() {
         .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp {
             key: TerminalKey::Character('n'),
             modifiers: TerminalModifiers::default(),
-            metadata: crate::TerminalKeyMetadata::default(),
+            metadata: crate::input::TerminalKeyMetadata::default(),
         }))
         .unwrap();
     assert!(
@@ -547,7 +547,7 @@ fn focus_loss_does_not_mutate_kitty_keyboard_stack_and_alt_screen_isolates_it() 
 #[test]
 fn ime_candidate_position_tracks_live_cursor_before_preedit_and_advances_with_preedit() {
     let mut terminal = Terminal::new_headless(10, 20);
-    let metrics = crate::TextMetrics {
+    let metrics = crate::render::TextMetrics {
         cell_width: 10.0,
         line_height: 20.0,
         ascent: 16.0,
@@ -556,7 +556,7 @@ fn ime_candidate_position_tracks_live_cursor_before_preedit_and_advances_with_pr
         strikethrough_position: 10.0,
         strikethrough_thickness: 2.0,
     };
-    let target = crate::RenderTarget::new((10.0, 5.0), (240, 220), (800, 600));
+    let target = crate::render::RenderTarget::new((10.0, 5.0), (240, 220), (800, 600));
     let pad = harbor_config::TEXT_PADDING;
 
     assert_eq!(

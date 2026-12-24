@@ -54,7 +54,7 @@ fn mouse_tracking_modes_are_independent_prioritized_and_reset_by_ris() {
     );
 
     screen.reset_display();
-    assert_eq!(screen.input_modes(), crate::InputModes::default());
+    assert_eq!(screen.input_modes(), crate::input::InputModes::default());
     for mode in [1000, 1002, 1003, 1006] {
         assert_eq!(screen.mode_status(true, mode), ModeStatus::Reset);
     }
@@ -64,17 +64,17 @@ fn mouse_tracking_modes_are_independent_prioritized_and_reset_by_ris() {
 fn should_reset_focus_reporting_only_on_hard_reset() {
     let mut screen = Screen::new(2, 8);
     screen.set_private_mode(1004, true);
-    assert!(screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.soft_reset();
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Set);
-    assert!(!screen.observe_focus(crate::TerminalFocusEvent::Lost));
+    assert!(!screen.observe_focus(crate::input::TerminalFocusEvent::Lost));
 
     screen.reset_display();
     assert_eq!(screen.mode_status(true, 1004), ModeStatus::Reset);
     screen.set_private_mode(1004, true);
     assert!(
-        screen.observe_focus(crate::TerminalFocusEvent::Lost),
+        screen.observe_focus(crate::input::TerminalFocusEvent::Lost),
         "RIS must clear the observed focus baseline"
     );
 }

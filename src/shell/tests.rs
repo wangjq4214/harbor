@@ -11,7 +11,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         terminal_view::TerminalWidgetBridge,
         workspace::WorkspaceUiController,
     };
-    use harbor_terminal::{TerminalEvent, TerminalKey, TerminalKeyboardEvent};
+    use harbor_terminal::input::{TerminalEvent, TerminalKey, TerminalKeyboardEvent};
     use harbor_widget::{
         input::event::{Key, KeyboardEvent, UiEvent},
         renderer::Viewport,
@@ -71,7 +71,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         matches!(
             captured.as_slice(),
             [
-                TerminalEvent::Focus(harbor_terminal::TerminalFocusEvent::Gained),
+                TerminalEvent::Focus(harbor_terminal::input::TerminalFocusEvent::Gained),
                 TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
                     key: TerminalKey::Character('x'),
                     ..

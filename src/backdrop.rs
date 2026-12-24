@@ -20,7 +20,7 @@ use windows_core::w;
 
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_config::WindowBackdropStyle;
-use harbor_terminal::alpha_mode_supports_transparency;
+use harbor_terminal::render::alpha_mode_supports_transparency;
 use harbor_widget::winit::{WindowPlatformHooks, WindowSurfaceInfo};
 use winit::{
     dpi::LogicalSize,

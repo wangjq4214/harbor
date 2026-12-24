@@ -521,7 +521,7 @@ impl RemoteSessionCoordinator {
         self.panes.active_window_title()
     }
 
-    pub(crate) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
+    pub(crate) fn active_progress_state(&self) -> harbor_terminal::events::ProgressState {
         self.panes.active_progress_state()
     }
 
@@ -1008,18 +1008,18 @@ mod tests {
 
     #[test]
     fn system_font_reload_updates_text_metrics_without_gpu() {
-        let small = harbor_terminal::load_system_fonts(&FontSettings {
+        let small = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 12.0,
         })
         .expect("load 12pt fonts");
-        let large = harbor_terminal::load_system_fonts(&FontSettings {
+        let large = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 24.0,
         })
         .expect("load 24pt fonts");
-        let m1 = harbor_terminal::TextMetrics::from_font_metrics(small.font_metrics());
-        let m2 = harbor_terminal::TextMetrics::from_font_metrics(large.font_metrics());
+        let m1 = harbor_terminal::render::TextMetrics::from_font_metrics(small.font_metrics());
+        let m2 = harbor_terminal::render::TextMetrics::from_font_metrics(large.font_metrics());
         assert!(m2.line_height > m1.line_height);
     }
 

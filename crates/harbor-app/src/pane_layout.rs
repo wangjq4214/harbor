@@ -57,7 +57,7 @@ struct AllocationState {
     generation: u64,
     visible: Vec<(PaneBinding, ExternalDrawId)>,
     observed: Vec<PaneAllocation>,
-    input_metrics: Option<(f32, (u32, u32), harbor_terminal::TextMetrics)>,
+    input_metrics: Option<(f32, (u32, u32), harbor_terminal::render::TextMetrics)>,
 }
 #[derive(Clone, Default)]
 #[doc(hidden)]
@@ -79,14 +79,17 @@ impl PaneAllocations {
         &self,
         scale: f32,
         surface: (u32, u32),
-        metrics: harbor_terminal::TextMetrics,
+        metrics: harbor_terminal::render::TextMetrics,
     ) {
         self.0.lock().expect("pane allocations").input_metrics = Some((scale, surface, metrics));
     }
     pub fn input_geometry(
         &self,
         binding: PaneBinding,
-    ) -> Option<(harbor_terminal::RenderTarget, harbor_terminal::TextMetrics)> {
+    ) -> Option<(
+        harbor_terminal::render::RenderTarget,
+        harbor_terminal::render::TextMetrics,
+    )> {
         let state = self.0.lock().ok()?;
         let (scale, surface, metrics) = state.input_metrics?;
         let allocation = state

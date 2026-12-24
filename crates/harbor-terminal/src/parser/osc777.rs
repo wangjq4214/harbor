@@ -1,6 +1,6 @@
 //! Bounded parser for `OSC 777;notify;<title>;<body>` terminal notifications.
 
-use crate::TerminalNotification;
+use crate::events::TerminalNotification;
 
 const MAX_TITLE_BYTES: usize = 256;
 const MAX_BODY_BYTES: usize = 1024;

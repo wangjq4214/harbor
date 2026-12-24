@@ -2,7 +2,7 @@
 
 use super::legacy::encode_key;
 use super::non_lock_modifier_bits;
-use crate::InputModes;
+use crate::input::InputModes;
 use crate::model::{
     KITTY_KEYBOARD_FLAG_DISAMBIGUATE, KITTY_KEYBOARD_FLAG_REPORT_ALL_KEYS,
     KITTY_KEYBOARD_FLAG_REPORT_ALTERNATES, KITTY_KEYBOARD_FLAG_REPORT_EVENTS,

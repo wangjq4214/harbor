@@ -1,7 +1,7 @@
 //! Legacy VT keyboard and `modifyOtherKeys` encoding.
 
 use super::{ctrl_key_to_byte, modifier_code, non_lock_modifier_bits};
-use crate::InputModes;
+use crate::input::InputModes;
 use crate::types::{TerminalKey, TerminalModifiers};
 
 pub(super) fn encode_modify_other_keys(

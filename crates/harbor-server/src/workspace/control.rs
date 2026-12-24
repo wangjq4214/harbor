@@ -10,8 +10,9 @@ use harbor_ipc::protocol::{
     ControlLsPayload, ControlPaneDto, ControlSendPayload, ControlSpawnResult, ControlTabDto,
     GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabIdDto,
 };
-use harbor_terminal::{
-    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalSize,
+use harbor_terminal::TerminalSize;
+use harbor_terminal::input::{
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 
 use super::launch::validate_explicit_directory;

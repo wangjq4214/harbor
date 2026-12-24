@@ -5,8 +5,9 @@ use harbor_config::Palette;
 use anyhow::Result;
 
 use super::gpu::{self, TerminalGpuAccess, TexturedVertex, UploadMode, VertexBuffer};
+use crate::input::Preedit;
 use crate::render::{RenderViewport, layout_preedit};
-use crate::{CellAttrs, Color, DirtyRange, Preedit};
+use crate::snapshot::{CellAttrs, Color, DirtyRange};
 #[cfg(test)]
 use harbor_config::BACKGROUND;
 use harbor_text::{FontBook, GlyphAtlas, TextMetrics};

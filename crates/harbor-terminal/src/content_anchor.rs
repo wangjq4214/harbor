@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn generated_wide_edge_padding_round_trips_on_current_geometry() {
-        let mut screen = crate::Screen::new(2, 3);
+        let mut screen = crate::ext::Screen::new(2, 3);
         screen.write_char('a');
         screen.write_char('b');
         screen.write_char('界');
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(adjusted.offset, LogicalAtomOffset(3));
         assert_eq!(projection.resolve_selection(adjusted), Some(padding));
 
-        let mut screen = crate::Screen::new(2, 3);
+        let mut screen = crate::ext::Screen::new(2, 3);
         screen.write_char('a');
         screen.write_char('b');
         screen.write_char('界');
@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn equal_atom_count_width_change_requires_reprojection() {
-        let mut screen = crate::Screen::new(1, 4);
+        let mut screen = crate::ext::Screen::new(1, 4);
         screen.write_char('a');
         screen.write_char('b');
         let (_, before) = screen.finish_anchor_mutations(None).unwrap();

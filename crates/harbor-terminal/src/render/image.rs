@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use wgpu::util::DeviceExt;
 
-use crate::RenderViewport;
 use crate::graphics::{DecodedImage, ImagePlacementDescriptor, PlacementZBand};
+use crate::render::RenderViewport;
 
 use super::gpu::{
     TerminalGpuAccess, TexturedVertex, VertexBuffer, create_texture_bind_group_layout,
@@ -517,8 +517,9 @@ impl ImageLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TerminalProjection;
+    use crate::render::RenderTarget;
     use crate::render::TerminalRenderPipeline;
-    use crate::{RenderTarget, TerminalProjection};
     use harbor_config::FontSettings;
     use harbor_text::{TextMetrics, load_system_fonts};
 

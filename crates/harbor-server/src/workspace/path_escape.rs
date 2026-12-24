@@ -79,7 +79,7 @@ pub(super) fn classify_effective_shell_flavor(
     live_processes_newest_first: &[String],
     launch_program: Option<&str>,
     project_env: Option<&harbor_config::ProjectEnvironment>,
-    working_dir: Option<&harbor_terminal::WorkingDirectoryMetadata>,
+    working_dir: Option<&harbor_terminal::events::WorkingDirectoryMetadata>,
 ) -> ShellPathFlavor {
     if let Some(flavor) = live_processes_newest_first
         .iter()
@@ -553,7 +553,9 @@ mod tests {
             .drain_output_events()
             .into_iter()
             .find_map(|event| match event {
-                harbor_terminal::TerminalOutputEvent::WorkingDirectoryChanged(meta) => Some(meta),
+                harbor_terminal::events::TerminalOutputEvent::WorkingDirectoryChanged(meta) => {
+                    Some(meta)
+                }
                 _ => None,
             })
             .expect("expected parsed WSL OSC 9;9 metadata");

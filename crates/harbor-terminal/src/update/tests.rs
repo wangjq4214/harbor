@@ -1,5 +1,6 @@
 //! Update-boundary regression contracts; full cell walks here are test oracles only.
-use crate::{Preedit, Terminal, TerminalAppearance, TerminalEvent, UpdateDamage};
+use crate::input::{Preedit, TerminalEvent};
+use crate::{Terminal, TerminalAppearance, UpdateDamage};
 use std::time::Instant;
 
 fn terminal(rows: usize, cols: usize) -> Terminal {
@@ -193,9 +194,8 @@ fn update_proof_rejects_another_engine_and_tampered_damage() {
 
 #[test]
 fn selection_a_b_a_has_independent_mutation_provenance() {
-    use crate::{
-        RenderViewport, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
-    };
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::render::RenderViewport;
     let mut t = terminal(3, 12);
     t.put_str("selectable");
     t.pointer

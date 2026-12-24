@@ -12,7 +12,7 @@ use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, ScratchpadActionDto, ScrollActionDto,
     SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionIdDto,
 };
-use harbor_terminal::{
+use harbor_terminal::input::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 use harbor_widget::effects::ControlFlowEffect;
@@ -878,7 +878,7 @@ impl RemoteSessionCoordinator {
                 PasteDisposition::Confirm { raw_text } => {
                     let preview_lines: Vec<String> = raw_text
                         .lines()
-                        .map(harbor_terminal::safe_preview_line)
+                        .map(harbor_terminal::ext::safe_preview_line)
                         .collect();
                     let preview = preview_lines.join("\n");
                     let req = harbor_app::confirmation::ConfirmationRequest::paste(

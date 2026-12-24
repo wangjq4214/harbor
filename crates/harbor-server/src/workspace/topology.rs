@@ -11,7 +11,8 @@ use harbor_ipc::protocol::{
     TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
-use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
+use harbor_terminal::TerminalSize;
+use harbor_terminal::events::{ProgramStatusKind, ProgressState};
 
 use super::pane_tree::{
     collect_preorder, dock_pane, remove_from_tree, resize_split_direction, select_directional_pane,

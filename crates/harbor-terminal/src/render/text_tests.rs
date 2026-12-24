@@ -5,7 +5,8 @@ mod gpu;
 mod native;
 
 use super::*;
-use crate::{Terminal, TerminalRenderPipeline};
+use crate::Terminal;
+use crate::render::TerminalRenderPipeline;
 use std::time::Instant;
 
 pub(crate) use crate::test_gpu::device as test_gpu;

@@ -222,10 +222,10 @@ fn programmatic_terminal_focus_reaches_ime_provider_and_preedit_input() {
 #[test]
 #[allow(clippy::arc_with_non_send_sync)]
 fn ctrl_c_and_ctrl_shift_c_preserve_selection_across_real_modifier_key_down_before_copy() {
-    use harbor_terminal::{
-        RenderTarget, TerminalEvent, TerminalPointerButton, TerminalPointerEvent,
-        TerminalPointerPhase, TextMetrics,
+    use harbor_terminal::input::{
+        TerminalEvent, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
     };
+    use harbor_terminal::render::{RenderTarget, TextMetrics};
     use harbor_widget::winit::WinitAdapter;
     use winit::{
         event::{ElementState, WindowEvent},

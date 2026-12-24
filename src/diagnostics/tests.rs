@@ -255,7 +255,7 @@ fn bundle_export_with_active_terminal_scrollback_and_clipboard_sentinels_never_l
     let mut terminal = harbor_terminal::Terminal::new_headless(4, 48);
     terminal.put_bytes(format!("{terminal_sentinel}\r\n").as_bytes());
     let _clipboard_payload =
-        harbor_terminal::ClipboardWrite::new(clipboard_sentinel.to_owned()).unwrap();
+        harbor_terminal::events::ClipboardWrite::new(clipboard_sentinel.to_owned()).unwrap();
 
     let input = DiagnosticBundleInput {
         log_dir: Some(log_dir),

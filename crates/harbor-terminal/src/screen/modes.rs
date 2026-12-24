@@ -111,7 +111,7 @@ impl Screen {
         self.synchronized_output.ordinary_present_eligible()
     }
 
-    pub(crate) fn observe_focus(&mut self, event: crate::TerminalFocusEvent) -> bool {
+    pub(crate) fn observe_focus(&mut self, event: crate::input::TerminalFocusEvent) -> bool {
         self.focus_reporting.observe(event)
     }
 

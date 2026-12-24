@@ -71,7 +71,7 @@ fn osc7_reset_and_invalid_sequence_semantics_match_contract() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
-            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
             TerminalOutputEvent::ProgramStatusReset,
         ]
     );
@@ -119,7 +119,7 @@ fn osc_empty_and_ris_reset_title_and_cwd_but_cancellation_and_decstr_do_not() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
-            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
             TerminalOutputEvent::ProgramStatusReset,
         ]
     );
@@ -213,7 +213,7 @@ fn osc133_reset_and_cancellation_semantics() {
             TerminalOutputEvent::TitleReset,
             TerminalOutputEvent::WorkingDirectoryReset,
             TerminalOutputEvent::ShellIntegrationReset,
-            TerminalOutputEvent::ProgressChanged(crate::ProgressState::Hidden),
+            TerminalOutputEvent::ProgressChanged(crate::events::ProgressState::Hidden),
             TerminalOutputEvent::ProgramStatusReset,
         ]
     );

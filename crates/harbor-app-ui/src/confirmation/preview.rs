@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use harbor_terminal::safe_preview_line;
+use harbor_terminal::ext::safe_preview_line;
 use harbor_widget::ext::{
     BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics, WrappedLineRow, wrap_lines_to_width,
 };

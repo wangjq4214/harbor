@@ -1,5 +1,5 @@
 use super::*;
-use crate::TerminalOutputEvent;
+use crate::events::TerminalOutputEvent;
 use std::time::Instant;
 
 fn retained(start_row: usize, row_count: usize) -> ReadScope {
