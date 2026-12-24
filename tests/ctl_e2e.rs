@@ -127,7 +127,7 @@ impl Drop for RunningServer {
         if let Ok(mut stream) = PipeStream::connect(&self.pipe_name, Duration::from_millis(200)) {
             let _ = client_handshake(&mut stream, ConnectMode::RequestQuit);
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if self.child.try_wait().ok().flatten().is_some() {
                 return;
@@ -627,7 +627,7 @@ fn ctl_respects_named_instance_and_portable_mode_isolation() {
         &[],
     );
     for child in [&mut srv_alpha, &mut srv_beta] {
-        let d = Instant::now() + Duration::from_secs(5);
+        let d = Instant::now() + Duration::from_secs(10);
         while Instant::now() < d && child.try_wait().ok().flatten().is_none() {
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -683,7 +683,7 @@ fn ctl_respects_named_instance_and_portable_mode_isolation() {
     assert_eq!(miss.status.code(), Some(1));
 
     let _ = run_harbor(&p_client, &["--quit-server"], &[]);
-    let quit_deadline = Instant::now() + Duration::from_secs(5);
+    let quit_deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < quit_deadline {
         if child.try_wait().ok().flatten().is_some() {
             break;

@@ -165,6 +165,19 @@ impl IsolatedAppDir {
             pipe_name: pipe_name.to_owned(),
         }
     }
+
+    fn spawn_server_for_kill(&self, pipe_name: &str) -> ServerGuard {
+        // Redirect coverage output outside CARGO_TARGET_DIR and app_dir so an
+        // intentional TerminateProcess never leaves a truncated .profraw for
+        // llvm-profdata merge or pollutes app_dir with default.profraw.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            let discard_profile = self._temp.path().join("killed-server-%p-%m.profraw");
+            let discard_str = discard_profile.to_string_lossy();
+            self.spawn_server(pipe_name, &[("LLVM_PROFILE_FILE", discard_str.as_ref())])
+        } else {
+            self.spawn_server(pipe_name, &[])
+        }
+    }
 }
 
 struct ServerGuard {
@@ -206,9 +219,16 @@ impl Drop for ServerGuard {
         if let Some(mut child) = self.child.take()
             && let Ok(None) = child.try_wait()
         {
-            if let Ok(mut stream) = PipeStream::connect(&self.pipe_name, Duration::ZERO) {
+            if let Ok(mut stream) = PipeStream::connect(&self.pipe_name, Duration::from_millis(500))
+            {
                 let _ = client_handshake(&mut stream, ConnectMode::RequestQuit);
-                std::thread::sleep(Duration::from_millis(50));
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if child.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
             }
             if let Ok(None) = child.try_wait() {
                 let _ = child.kill();
@@ -688,7 +708,7 @@ fn installed_and_portable_instances_stay_isolated() {
 fn unexpected_server_exit_surfaces_disconnect_and_allows_relaunch() {
     let app = IsolatedAppDir::new(true);
     let pipe = next_unique_pipe("unexpected-exit");
-    let mut server = app.spawn_server(&pipe, &[]);
+    let mut server = app.spawn_server_for_kill(&pipe);
 
     let (client, _snapshot) = TestClient::attach(&pipe);
     server.kill_and_wait();
@@ -1065,7 +1085,7 @@ fn tab_groups_e2e_persistence_and_portable_isolation() {
 
     // Portable B runs isolated and must not see Portable A's persisted groups.
     let pipe_b = next_unique_pipe("tab-groups-persist-b");
-    let mut server_b = portable_b.spawn_server(&pipe_b, &[]);
+    let server_b = portable_b.spawn_server(&pipe_b, &[]);
     let (client_b, snap_b) = TestClient::attach(&pipe_b);
     match snap_b {
         ServerMessage::WorkspaceSnapshot { topology, .. } => {
@@ -1074,7 +1094,7 @@ fn tab_groups_e2e_persistence_and_portable_isolation() {
         other => panic!("expected WorkspaceSnapshot for portable_b, got {other:?}"),
     }
     client_b.detach();
-    server_b.kill_and_wait();
+    drop(server_b);
 
     // Restart server A cleanly and verify only the persistent group returns (collapsed + default_directory, empty).
     client_a.send(&ClientMessage::QuitServer);
