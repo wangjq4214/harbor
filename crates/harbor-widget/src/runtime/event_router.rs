@@ -96,6 +96,7 @@ pub(crate) struct EventRouter {
     last_focus_scope: Option<FiberId>,
     pending_external_input: Vec<(ExternalDrawId, UiEvent)>,
     pending_layout_fibers: Vec<FiberId>,
+    pending_paint_fibers: Vec<FiberId>,
     // A consumed key-down owns its repeats and release even after shortcut rebuild.
     consumed_shortcuts: Vec<ConsumedShortcut>,
 }
@@ -118,6 +119,7 @@ impl EventRouter {
             last_focus_scope: None,
             pending_external_input: Vec::new(),
             pending_layout_fibers: Vec::new(),
+            pending_paint_fibers: Vec::new(),
             consumed_shortcuts: Vec::new(),
         }
     }
@@ -207,6 +209,10 @@ impl EventRouter {
 
     pub(crate) fn take_layout_fibers(&mut self) -> Vec<FiberId> {
         std::mem::take(&mut self.pending_layout_fibers)
+    }
+
+    pub(crate) fn take_paint_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.pending_paint_fibers)
     }
 
     /// Snapshot the public identity before reconciliation can unmount its Fiber.
@@ -560,11 +566,8 @@ impl EventRouter {
         if let Some(text) = ctx.take_clipboard_write() {
             self.pending_clipboard = Some(text);
         }
-        if ctx.needs_layout()
-            && let Some(fiber) = ctx.current_fiber()
-        {
-            self.pending_layout_fibers.push(fiber);
-        }
+        self.pending_layout_fibers.extend(ctx.take_layout_fibers());
+        self.pending_paint_fibers.extend(ctx.take_paint_fibers());
         let external = ctx.take_external_input();
         if !external.is_empty() {
             self.pending_external_input.extend(external);
@@ -622,6 +625,10 @@ impl EventRouter {
                             )),
                             &mut cancel_ctx,
                         );
+                        self.pending_layout_fibers
+                            .extend(cancel_ctx.take_layout_fibers());
+                        self.pending_paint_fibers
+                            .extend(cancel_ctx.take_paint_fibers());
                         cancel_inv.merge(EventInvalidation {
                             layout: cancel_ctx.needs_layout(),
                             paint: cancel_ctx.needs_paint(),

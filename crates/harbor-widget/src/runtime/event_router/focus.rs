@@ -145,6 +145,12 @@ impl EventRouter {
         focus_depth: u8,
     ) -> EventInvalidation {
         let mut inv = if previous != next {
+            if let Some(prev) = previous {
+                self.pending_paint_fibers.push(prev);
+            }
+            if let Some(next_id) = next {
+                self.pending_paint_fibers.push(next_id);
+            }
             EventInvalidation::PAINT
         } else {
             EventInvalidation::NONE

@@ -523,23 +523,29 @@ pub(crate) fn layout_fiber_with_scratch(
             )?;
         }
         for (node_id, rect, layout) in scratch.commits.drain(..) {
-            let fiber = arena.get_mut(node_id).expect("validated live fiber");
-            let changed = fiber.layout_rect != Some(rect);
+            let changed = {
+                let fiber = arena.get_mut(node_id).expect("validated live fiber");
+                let changed = fiber.layout_rect != Some(rect);
+                if changed {
+                    any_rect_changed = true;
+                    fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+                }
+                fiber.layout_rect = Some(rect);
+                fiber.layout_diagnostics.clone_from(&layout.diagnostics);
+                fiber.layout_error = None;
+                fiber.cached_layout = Some(CachedLayout {
+                    constraints: layout.constraints,
+                    provisional: layout.provisional,
+                    metrics: *metrics,
+                    metrics_stamp,
+                    measured: layout,
+                });
+                fiber.flags.remove(DirtyFlags::LAYOUT_DIRTY);
+                changed
+            };
             if changed {
-                any_rect_changed = true;
-                fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+                super::propagate_dirty(arena, node_id, DirtyFlags::PAINT_DIRTY);
             }
-            fiber.layout_rect = Some(rect);
-            fiber.layout_diagnostics.clone_from(&layout.diagnostics);
-            fiber.layout_error = None;
-            fiber.cached_layout = Some(CachedLayout {
-                constraints: layout.constraints,
-                provisional: layout.provisional,
-                metrics: *metrics,
-                metrics_stamp,
-                measured: layout,
-            });
-            fiber.flags.remove(DirtyFlags::LAYOUT_DIRTY);
         }
         Ok(())
     });

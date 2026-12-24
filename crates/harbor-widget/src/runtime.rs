@@ -14,9 +14,9 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, ReconcileChanges,
-    layout_fiber_with_scratch, paint_fiber_with_portals, propagate_dirty, rebuild_deferred_fiber,
-    rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, PaintScratch,
+    ReconcileChanges, layout_fiber_with_scratch, paint_fiber_with_scratch, propagate_dirty,
+    rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -188,6 +188,7 @@ pub struct Runtime {
     pending_layout_notifications: Vec<PendingLayoutNotification>,
     reconcile_changes: ReconcileChanges,
     layout_scratch: LayoutScratch,
+    paint_scratch: PaintScratch,
     metrics_stamp: u64,
     geometry_stamp: u64,
     traverse_scratch: Vec<FiberId>,
@@ -226,6 +227,7 @@ impl Runtime {
             pending_layout_notifications: Vec::new(),
             reconcile_changes: ReconcileChanges::default(),
             layout_scratch: LayoutScratch::default(),
+            paint_scratch: PaintScratch::default(),
             metrics_stamp: 1,
             geometry_stamp: 0,
             traverse_scratch: Vec::new(),
@@ -274,6 +276,7 @@ impl Runtime {
         self.animations.clear();
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
         self.layout_scratch.clear();
+        self.paint_scratch.clear();
         self.geometry_stamp = 0;
         let mut next_events = EventRouter::new();
         next_events.retire_ime_from(&self.events);
@@ -406,6 +409,24 @@ impl Runtime {
         }
     }
 
+    /// Marks every portal subtree paint-dirty so sibling-driven portal state
+    /// (such as Tooltip's shared Hover cell) never serves stale cached paint.
+    fn invalidate_portal_paint(&mut self) {
+        self.traverse_scratch.clear();
+        self.traverse_scratch
+            .extend_from_slice(self.layout_scratch.portals());
+        while let Some(id) = self.traverse_scratch.pop() {
+            if let Some(fiber) = self.arena.get_mut(id) {
+                fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+                self.traverse_scratch.extend_from_slice(&fiber.children);
+            }
+        }
+        for i in 0..self.layout_scratch.portals().len() {
+            let portal = self.layout_scratch.portals()[i];
+            propagate_dirty(&mut self.arena, portal, DirtyFlags::PAINT_DIRTY);
+        }
+    }
+
     /// Paint-only invalidation skips both Component rebuild and layout.
     fn invalidate_paint(&mut self) {
         if let Some(root_id) = self.root_id
@@ -413,6 +434,7 @@ impl Runtime {
         {
             fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
         }
+        self.invalidate_portal_paint();
     }
 
     fn apply_reconcile_changes(&mut self) {
@@ -537,13 +559,15 @@ impl Runtime {
 
     /// Only the current focused target can keep a local animation deadline alive.
     fn collect_focused_animation(&mut self, now: Instant) -> RuntimeEffects {
-        let (repaint, deadline) = self
-            .events
-            .focused_event_target(&self.arena)
+        let focused = self.events.focused_event_target(&self.arena);
+        let (repaint, deadline) = focused
             .and_then(|id| self.arena.get(id))
             .and_then(|fiber| fiber.view.as_ref())
             .map_or((false, None), |view| view.focused_animation(now));
         if repaint {
+            if let Some(target) = focused {
+                propagate_dirty(&mut self.arena, target, DirtyFlags::PAINT_DIRTY);
+            }
             self.run_paint_pass();
         }
         RuntimeEffects {
@@ -896,6 +920,7 @@ impl Runtime {
     /// effects; prior work committed for routing is retained for the next update.
     fn apply_event_invalidation(&mut self, inv: crate::runtime::event_router::EventInvalidation) {
         let layout_fibers = self.events.take_layout_fibers();
+        let paint_fibers = self.events.take_paint_fibers();
         if !layout_fibers.is_empty() {
             for fiber in layout_fibers {
                 propagate_dirty(
@@ -906,7 +931,13 @@ impl Runtime {
             }
         } else if inv.layout {
             self.invalidate_layout();
-        } else if inv.paint {
+        }
+        if !paint_fibers.is_empty() {
+            for fiber in paint_fibers {
+                propagate_dirty(&mut self.arena, fiber, DirtyFlags::PAINT_DIRTY);
+            }
+            self.invalidate_portal_paint();
+        } else if inv.paint && !inv.layout {
             self.invalidate_paint();
         }
     }
@@ -994,15 +1025,18 @@ impl Runtime {
             return;
         };
 
-        let items = paint_fiber_with_portals(
+        let items = paint_fiber_with_scratch(
             &mut self.arena,
             root_id,
             self.layout_scratch.portals(),
             0,
             &mut self.next_scene_item_id,
             &self.text_metrics,
+            true,
+            &mut self.paint_scratch,
         );
-        let delta = self.scene_graph.diff(items);
+        let (delta, recycled) = self.scene_graph.diff_reuse(items);
+        self.paint_scratch.return_items(recycled);
 
         if let Some(pending_delta) = &mut self.pending_delta {
             pending_delta.coalesce(delta);
@@ -1236,13 +1270,15 @@ impl Runtime {
         let Some(root_id) = self.root_id else {
             return Vec::new();
         };
-        paint_fiber_with_portals(
+        paint_fiber_with_scratch(
             &mut self.arena,
             root_id,
             self.layout_scratch.portals(),
             0,
             &mut self.next_scene_item_id,
             &self.text_metrics,
+            true,
+            &mut self.paint_scratch,
         )
     }
 }

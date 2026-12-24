@@ -1,4 +1,5 @@
 use super::layout::CachedLayout;
+use super::paint::CachedPaint;
 use super::reconcile::ReconcileDiagnostic;
 use crate::layout::{LayoutDiagnostic, LayoutError, Rect};
 use crate::signal::Hook;
@@ -84,6 +85,8 @@ pub struct Fiber {
     pub(crate) layout_rect: Option<Rect>,
     /// Cached clean measurement for incremental layout reuse across frames.
     pub(crate) cached_layout: Option<CachedLayout>,
+    /// Cached clean subtree paint output for incremental paint reuse.
+    pub(crate) cached_paint: Option<CachedPaint>,
     /// Last valid allocation delivered for this reconciliation identity.
     pub(crate) last_layout_notification: Option<Rect>,
     pub(crate) layout_diagnostics: Vec<LayoutDiagnostic>,
@@ -124,6 +127,7 @@ impl Fiber {
             flags: DirtyFlags::NONE,
             layout_rect: None,
             cached_layout: None,
+            cached_paint: None,
             last_layout_notification: None,
             layout_diagnostics: Vec::new(),
             layout_error: None,
