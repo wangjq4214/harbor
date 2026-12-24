@@ -1,0 +1,289 @@
+//! Terminal cell, projection diff/patch, and initial snapshot wire types.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use harbor_config::{Color, Palette};
+use harbor_ipc_macros::{Decode, Encode};
+use harbor_terminal::graphics::ImagePlacementDescriptor;
+use harbor_terminal::{
+    Cell, CellAttrs, CursorShape, DirtyRange, FrameDemand, HyperlinkId, InputModes, Preedit,
+    SelectionBounds, SnapshotCells, TerminalAppearance, TerminalProjection, TerminalSnapshot,
+    TextUnitOverflow, UpdateDamage,
+};
+
+use super::topology::SessionIdDto;
+use crate::IpcError;
+
+/// Wire representation of one terminal grid cell.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct CellDto {
+    pub ch: char,
+    pub suffix: String,
+    pub overflow_tail_is_zwj: Option<bool>,
+    pub width: u8,
+    pub isolated_mark: bool,
+    pub wide_continuation: bool,
+    pub fg: Color,
+    pub bg: Color,
+    pub attrs: u16,
+    pub underline_color: Color,
+    pub protected: bool,
+    pub hyperlink: Option<u32>,
+}
+
+impl CellDto {
+    pub fn from_cell(cell: &Cell) -> Self {
+        Self {
+            ch: cell.ch,
+            suffix: cell.suffix().to_owned(),
+            overflow_tail_is_zwj: cell.text_overflow().tail_is_zwj(),
+            width: cell.width,
+            isolated_mark: cell.isolated_mark,
+            wide_continuation: cell.wide_continuation,
+            fg: cell.fg,
+            bg: cell.bg,
+            attrs: cell.attrs.raw(),
+            underline_color: cell.underline_color(),
+            protected: cell.protected,
+            hyperlink: cell.hyperlink().map(HyperlinkId::get),
+        }
+    }
+
+    pub fn into_cell(self) -> Cell {
+        let extra = harbor_terminal::CellExtra {
+            suffix: self.suffix,
+            text_overflow: TextUnitOverflow::from_tail_is_zwj(self.overflow_tail_is_zwj),
+            underline_color: self.underline_color,
+            hyperlink: self.hyperlink.and_then(HyperlinkId::from_u32),
+        }
+        .into_option();
+        Cell {
+            ch: self.ch,
+            width: self.width,
+            isolated_mark: self.isolated_mark,
+            wide_continuation: self.wide_continuation,
+            fg: self.fg,
+            bg: self.bg,
+            attrs: CellAttrs::from_raw(self.attrs),
+            protected: self.protected,
+            extra,
+        }
+    }
+}
+
+/// Contiguous run of dirty cells within one visible terminal row.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct DirtyCellRunDto {
+    pub row: usize,
+    pub start_col: usize,
+    pub cells: Vec<CellDto>,
+}
+
+/// Either a complete visible grid or only the damaged cell runs since the last acknowledged update.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ProjectionCellsDto {
+    Full(Vec<CellDto>),
+    Delta(Vec<DirtyCellRunDto>),
+}
+
+/// Serializable snapshot or incremental delta of a `TerminalProjection`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct TerminalProjectionDto {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: ProjectionCellsDto,
+    pub cursor_x: usize,
+    pub cursor_y: usize,
+    pub cursor_visible: bool,
+    pub cursor_blink: bool,
+    pub cursor_shape: CursorShape,
+    pub scroll_count: usize,
+    pub view_offset: usize,
+    pub history_start: u64,
+    pub wrapped: Vec<bool>,
+    pub is_alt: bool,
+    pub input_modes: InputModes,
+    pub dirty_ranges: Vec<DirtyRange>,
+    pub selection: Option<SelectionBounds>,
+    pub preedit: Option<Preedit>,
+    pub palette: Palette,
+    pub backdrop_available: bool,
+    pub redraw_now: bool,
+    pub deadline_after_ms: Option<u64>,
+    pub ordinary_present_eligible: bool,
+    pub blink_visible: bool,
+    pub image_placements: Vec<ImagePlacementDescriptor>,
+    pub image_inventory_revision: u64,
+}
+
+impl TerminalProjectionDto {
+    /// Converts an engine `TerminalProjection` into a wire DTO (full or incremental delta).
+    pub fn from_projection(
+        projection: &TerminalProjection,
+        blink_visible: bool,
+        now: Instant,
+    ) -> Self {
+        let snap = &projection.snapshot;
+        let cells = match &projection.damage {
+            UpdateDamage::FullUpload => {
+                let mut cells = Vec::with_capacity(snap.cells.len());
+                cells.extend(snap.cells.iter().map(CellDto::from_cell));
+                ProjectionCellsDto::Full(cells)
+            }
+            UpdateDamage::Ranges(ranges) => {
+                let mut runs = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    if range.row >= snap.rows || range.start_col >= range.end_col {
+                        continue;
+                    }
+                    let end = range.end_col.min(snap.cols);
+                    let row_cells = snap.row(range.row);
+                    let cells = row_cells[range.start_col..end]
+                        .iter()
+                        .map(CellDto::from_cell)
+                        .collect();
+                    runs.push(DirtyCellRunDto {
+                        row: range.row,
+                        start_col: range.start_col,
+                        cells,
+                    });
+                }
+                ProjectionCellsDto::Delta(runs)
+            }
+        };
+        let deadline_after_ms = projection.frame_demand.deadline.map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64
+        });
+        Self {
+            rows: snap.rows,
+            cols: snap.cols,
+            cells,
+            cursor_x: snap.cursor_x,
+            cursor_y: snap.cursor_y,
+            cursor_visible: snap.cursor_visible,
+            cursor_blink: snap.cursor_blink,
+            cursor_shape: snap.cursor_shape,
+            scroll_count: snap.scroll_count,
+            view_offset: snap.view_offset,
+            history_start: snap.history_start,
+            wrapped: snap.wrapped.clone(),
+            is_alt: snap.is_alt,
+            input_modes: snap.input_modes,
+            dirty_ranges: match &projection.damage {
+                UpdateDamage::FullUpload => Vec::new(),
+                UpdateDamage::Ranges(ranges) => ranges.clone(),
+            },
+            selection: projection.selection,
+            preedit: projection.preedit.clone(),
+            palette: projection.appearance.palette(),
+            backdrop_available: projection.backdrop_available,
+            redraw_now: projection.frame_demand.redraw_now,
+            deadline_after_ms,
+            ordinary_present_eligible: projection.frame_demand.ordinary_present_eligible,
+            blink_visible,
+            image_placements: projection.image_placements.to_vec(),
+            image_inventory_revision: projection.image_inventory_revision,
+        }
+    }
+
+    /// Reconstructs a `TerminalProjection` (and `blink_visible`) on the client by either
+    /// building a full grid or patching `previous`.
+    pub fn into_projection(
+        self,
+        previous: Option<&TerminalSnapshot>,
+        now: Instant,
+    ) -> Result<(TerminalProjection, bool), IpcError> {
+        let (cells, damage) = match self.cells {
+            ProjectionCellsDto::Full(raw_cells) => {
+                let expected = self.rows.saturating_mul(self.cols);
+                if raw_cells.len() != expected {
+                    return Err(IpcError::Codec(format!(
+                        "full projection cell count {} does not match {}x{}",
+                        raw_cells.len(),
+                        self.rows,
+                        self.cols
+                    )));
+                }
+                (
+                    SnapshotCells::map_grid(raw_cells, self.cols, CellDto::into_cell),
+                    UpdateDamage::FullUpload,
+                )
+            }
+            ProjectionCellsDto::Delta(runs) => {
+                let Some(prev) = previous else {
+                    return Err(IpcError::Codec(
+                        "received incremental delta without a prior full snapshot".to_owned(),
+                    ));
+                };
+                if prev.rows != self.rows || prev.cols != self.cols {
+                    return Err(IpcError::Codec(format!(
+                        "delta dimensions {}x{} do not match prior snapshot {}x{}",
+                        self.rows, self.cols, prev.rows, prev.cols
+                    )));
+                }
+                let mut patched = prev.cells.clone();
+                for run in runs {
+                    if run.row >= self.rows || run.start_col + run.cells.len() > self.cols {
+                        return Err(IpcError::Codec(
+                            "dirty cell run exceeds snapshot bounds".to_owned(),
+                        ));
+                    }
+                    let row_slice = patched.row_mut(run.row, self.cols);
+                    for (offset, cell) in run.cells.into_iter().enumerate() {
+                        row_slice[run.start_col + offset] = cell.into_cell();
+                    }
+                }
+                (patched, UpdateDamage::Ranges(self.dirty_ranges.clone()))
+            }
+        };
+
+        let snapshot = Arc::new(TerminalSnapshot {
+            rows: self.rows,
+            cols: self.cols,
+            cells,
+            cursor_x: self.cursor_x,
+            cursor_y: self.cursor_y,
+            cursor_visible: self.cursor_visible,
+            cursor_blink: self.cursor_blink,
+            cursor_shape: self.cursor_shape,
+            scroll_count: self.scroll_count,
+            view_offset: self.view_offset,
+            history_start: self.history_start,
+            wrapped: self.wrapped,
+            is_alt: self.is_alt,
+            input_modes: self.input_modes,
+            dirty_ranges: self.dirty_ranges,
+        });
+
+        let projection = TerminalProjection {
+            snapshot,
+            damage,
+            selection: self.selection,
+            preedit: self.preedit,
+            appearance: TerminalAppearance::from_palette(self.palette),
+            backdrop_available: self.backdrop_available,
+            frame_demand: FrameDemand {
+                redraw_now: self.redraw_now,
+                deadline: self
+                    .deadline_after_ms
+                    .map(|ms| now + Duration::from_millis(ms)),
+                ordinary_present_eligible: self.ordinary_present_eligible,
+            },
+            image_placements: self.image_placements.into(),
+            image_inventory_revision: self.image_inventory_revision,
+        };
+        Ok((projection, self.blink_visible))
+    }
+}
+
+/// Initial session payload delivered in `ServerMessage::WorkspaceSnapshot`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct SessionSnapshotDto {
+    pub session_id: SessionIdDto,
+    pub update_id: u64,
+    pub projection: TerminalProjectionDto,
+}

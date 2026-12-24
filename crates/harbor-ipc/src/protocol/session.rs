@@ -1,0 +1,417 @@
+//! Interactive client-server session, action, search, and config messages.
+
+use std::collections::BTreeMap;
+
+use harbor_config::{
+    AppearanceSettings, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
+    ShellSettings,
+};
+use harbor_ipc_macros::{Decode, Encode};
+use harbor_terminal::TerminalEvent;
+
+use super::projection::{SessionSnapshotDto, TerminalProjectionDto};
+use super::topology::{GroupIdDto, PaneIdDto, SessionIdDto, TabIdDto, WorkspaceTopologyDto};
+
+/// Tab control actions sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum TabActionDto {
+    New,
+    Close(TabIdDto),
+    CloseActive,
+    Activate(TabIdDto),
+    Next,
+    Previous,
+    Numeric(u8),
+    NewInGroup(GroupIdDto),
+}
+
+/// Tab group lifecycle and membership actions sent by the frontend.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum GroupActionDto {
+    Create {
+        name: String,
+        default_directory: Option<String>,
+        persistent: bool,
+    },
+    Update {
+        group_id: GroupIdDto,
+        name: String,
+        default_directory: Option<String>,
+    },
+    SetCollapsed {
+        group_id: GroupIdDto,
+        collapsed: bool,
+    },
+    SetPersistent {
+        group_id: GroupIdDto,
+        persistent: bool,
+    },
+    Delete {
+        group_id: GroupIdDto,
+    },
+    MoveTab {
+        tab_id: TabIdDto,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    },
+    CreateFromTabs {
+        dragged_tab: TabIdDto,
+        target_tab: TabIdDto,
+    },
+}
+
+/// Branch selector along a path in `PaneNodeDto`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum SplitBranchDto {
+    First,
+    Second,
+}
+
+/// Cardinal direction for spatial pane focus and divider resizing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum PaneDirectionDto {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Pane control actions sent by the frontend.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub enum PaneActionDto {
+    SplitHorizontal,
+    SplitVertical,
+    Close,
+    Next,
+    Previous,
+    Maximize,
+    FocusDirection(PaneDirectionDto),
+    ResizeDirection(PaneDirectionDto),
+    SetSplitRatio {
+        path: Vec<SplitBranchDto>,
+        ratio: f32,
+    },
+    ToggleBroadcastInput,
+    Focus(PaneIdDto),
+    MaximizePane(PaneIdDto),
+    ClosePane(PaneIdDto),
+    SwapPanes {
+        source: PaneIdDto,
+        target: PaneIdDto,
+    },
+    DockPane {
+        source: PaneIdDto,
+        target: PaneIdDto,
+        side: PaneDirectionDto,
+    },
+    DetachPaneToNewTab {
+        pane: PaneIdDto,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    },
+    MergePaneIntoTab {
+        pane: PaneIdDto,
+        target_tab: TabIdDto,
+    },
+}
+
+/// Floating scratchpad lifecycle actions sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ScratchpadActionDto {
+    EnsureOpen,
+    Close,
+    PromoteToTab,
+    ClearAttention,
+}
+
+/// Scrollback commands sent by the frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ScrollActionDto {
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+/// Search navigation step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum SearchStepDto {
+    Next,
+    Previous,
+}
+
+/// Case-sensitivity and regex options for scrollback search.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct SearchOptionsDto {
+    pub case_sensitive: bool,
+    pub regex: bool,
+}
+
+impl Default for SearchOptionsDto {
+    fn default() -> Self {
+        Self {
+            case_sensitive: true,
+            regex: false,
+        }
+    }
+}
+
+/// Target scope for cooperative scrollback search.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Encode, Decode)]
+pub enum SearchScopeDto {
+    #[default]
+    CurrentPane,
+    CurrentTab,
+    AllTabs,
+}
+
+/// Structured status/error reported for the active search query.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Encode, Decode)]
+pub enum SearchStatusDto {
+    #[default]
+    Idle,
+    Searching,
+    Complete,
+    Partial,
+    InvalidRegex,
+    RegexTooLarge,
+    TooLong,
+}
+
+/// Projected match highlight spans for one session.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct SessionSearchSpansDto {
+    pub session_id: SessionIdDto,
+    pub spans: Vec<(u64, usize, usize)>,
+}
+
+/// Transactional pane resize entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct PaneResizeDto {
+    pub session_id: SessionIdDto,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+/// Client-observed physical geometry and font metrics used for server-side pointer hit-testing.
+#[derive(Clone, Copy, Debug, PartialEq, Encode, Decode)]
+pub struct PaneGeometryDto {
+    pub session_id: SessionIdDto,
+    pub allocation_origin: (f32, f32),
+    pub allocation_size: (u32, u32),
+    pub surface_size: (u32, u32),
+    pub scale_factor: f32,
+    pub cell_width: f32,
+    pub line_height: f32,
+    pub ascent: f32,
+    pub underline_position: f32,
+    pub underline_thickness: f32,
+    pub strikethrough_position: f32,
+    pub strikethrough_thickness: f32,
+}
+
+/// Messages sent from `harbor.exe` to `harbor-server.exe`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub enum ClientMessage {
+    Detach,
+    QuitServer,
+    TerminalInput {
+        session_id: SessionIdDto,
+        event: TerminalEvent,
+    },
+    PasteText {
+        session_id: SessionIdDto,
+        text: String,
+    },
+    DropPaths {
+        pane_id: PaneIdDto,
+        paths: Vec<String>,
+    },
+    PasteImagePath {
+        session_id: SessionIdDto,
+        path: String,
+    },
+    ResizePanes(Vec<PaneResizeDto>),
+    AcknowledgeUpdate {
+        session_id: SessionIdDto,
+        update_id: u64,
+    },
+    RequestFullSync {
+        session_id: SessionIdDto,
+    },
+    TabAction(TabActionDto),
+    PaneAction(PaneActionDto),
+    ScratchpadAction(ScratchpadActionDto),
+    LaunchProfile {
+        profile_id: String,
+        in_new_tab: bool,
+        source_session: Option<SessionIdDto>,
+        target_group: Option<GroupIdDto>,
+    },
+    CopySelection {
+        session_id: SessionIdDto,
+    },
+    ScrollAction {
+        session_id: SessionIdDto,
+        action: ScrollActionDto,
+    },
+    SearchQuery {
+        session_id: SessionIdDto,
+        query: Option<String>,
+        options: SearchOptionsDto,
+        scope: SearchScopeDto,
+        step: Option<SearchStepDto>,
+    },
+    ReloadConfiguration,
+    SetBackdropAvailable(bool),
+    Ping {
+        seq: u64,
+    },
+    SetPaneGeometry(Vec<PaneGeometryDto>),
+    RequestImageData {
+        session_id: SessionIdDto,
+        image_id: u32,
+        image_revision: u64,
+    },
+    PreviousPrompt {
+        session_id: SessionIdDto,
+    },
+    NextPrompt {
+        session_id: SessionIdDto,
+    },
+    CopyCommandOutput {
+        session_id: SessionIdDto,
+    },
+    CaptureQuickSave {
+        session_id: SessionIdDto,
+    },
+    RefreshQuickSaveBaseline,
+    CommitQuickSave {
+        generation: u64,
+        profile: SessionProfile,
+    },
+    CancelQuickSave,
+    GroupAction(GroupActionDto),
+    ClearScrollback {
+        session_id: SessionIdDto,
+    },
+    ResetTerminal {
+        session_id: SessionIdDto,
+    },
+    SetWindowFocused(bool),
+    NextAttentionPane,
+    RequestPendingResumes,
+    ResumeRecord {
+        record_id: u64,
+    },
+    ResumeAllRecords,
+    DiscardResumeRecord {
+        record_id: u64,
+    },
+    DiscardAllResumeRecords,
+}
+
+/// Token-free, display-escaped summary of a persisted OSC 7577 resume record.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct PendingResumeRecordDto {
+    pub id: u64,
+    pub escaped_command: String,
+    pub program: String,
+    pub arg_count: usize,
+    pub cwd: Option<String>,
+    pub report_time: u64,
+    pub suspected_credentials: bool,
+    pub warning: Option<String>,
+}
+
+/// Captured session draft sent from `harbor-server.exe` to populate the Quick Save overlay.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct QuickSaveDraftDto {
+    pub session_id: SessionIdDto,
+    pub launch: ShellSettings,
+    pub project: Option<ProjectRecipe>,
+}
+
+/// Host-side effects forwarded from `harbor-server.exe` to `harbor.exe`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum HostEffectDto {
+    SetClipboard(String),
+    OpenHyperlink(String),
+    SetWindowTitle(String),
+    Notice { is_error: bool, message: String },
+    TerminalNotification { title: Option<String>, body: String },
+}
+
+/// Serializable subset of `harbor_config::Settings` needed by the frontend UI.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub struct ConfigUpdateDto {
+    pub font_family: Option<String>,
+    pub font_size: f32,
+    pub palette: Palette,
+    pub appearance: AppearanceSettings,
+    pub raw_keybindings: RawKeybindings,
+    pub profiles: BTreeMap<ProfileId, SessionProfile>,
+    pub paste_image_path: bool,
+    pub diagnostics: Vec<(bool, String)>,
+}
+
+/// Bounds-checked RGBA8 image payload transferred in `ServerMessage::TerminalImageData`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RgbaImagePayload {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Messages sent from `harbor-server.exe` to `harbor.exe`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub enum ServerMessage {
+    WorkspaceSnapshot {
+        topology: WorkspaceTopologyDto,
+        sessions: Vec<SessionSnapshotDto>,
+        config: ConfigUpdateDto,
+    },
+    WorkspaceTopologyChanged(WorkspaceTopologyDto),
+    TerminalUpdate {
+        session_id: SessionIdDto,
+        update_id: u64,
+        projection: TerminalProjectionDto,
+    },
+    HostEffect(HostEffectDto),
+    FocusWindow,
+    LastTabClosed,
+    ServerQuitting,
+    ConfigReloaded(ConfigUpdateDto),
+    SearchMatches {
+        session_id: SessionIdDto,
+        status: SearchStatusDto,
+        active_session_id: Option<SessionIdDto>,
+        active_index: Option<usize>,
+        total: usize,
+        session_spans: Vec<SessionSearchSpansDto>,
+    },
+    Pong {
+        seq: u64,
+    },
+    TerminalImageData {
+        session_id: SessionIdDto,
+        image_id: u32,
+        image_revision: u64,
+        image: RgbaImagePayload,
+    },
+    TerminalImageEvict {
+        session_id: SessionIdDto,
+        image_ids: Vec<u32>,
+    },
+    QuickSaveCaptured {
+        result: Result<QuickSaveDraftDto, String>,
+    },
+    QuickSaveFinished {
+        generation: u64,
+        result: Result<(), String>,
+    },
+    PendingResumes {
+        records: Vec<PendingResumeRecordDto>,
+        open_overlay: bool,
+    },
+}

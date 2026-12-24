@@ -160,53 +160,31 @@ impl Decode for u8 {
     }
 }
 
-impl Encode for u16 {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        out.extend_from_slice(&self.to_le_bytes());
-        Ok(())
-    }
-}
-impl Decode for u16 {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        Ok(u16::from_le_bytes(input.read_bytes(2)?.try_into().unwrap()))
-    }
-}
-
-impl Encode for u32 {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        out.extend_from_slice(&self.to_le_bytes());
-        Ok(())
-    }
-}
-impl Decode for u32 {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        Ok(u32::from_le_bytes(input.read_bytes(4)?.try_into().unwrap()))
-    }
+macro_rules! impl_le_primitive {
+    ($($ty:ty => $bytes:literal),+ $(,)?) => {
+        $(
+            impl Encode for $ty {
+                fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
+                    out.extend_from_slice(&self.to_le_bytes());
+                    Ok(())
+                }
+            }
+            impl Decode for $ty {
+                fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
+                    Ok(<$ty>::from_le_bytes(input.read_bytes($bytes)?.try_into().unwrap()))
+                }
+            }
+        )+
+    };
 }
 
-impl Encode for i32 {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        out.extend_from_slice(&self.to_le_bytes());
-        Ok(())
-    }
-}
-impl Decode for i32 {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        Ok(i32::from_le_bytes(input.read_bytes(4)?.try_into().unwrap()))
-    }
-}
-
-impl Encode for u64 {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        out.extend_from_slice(&self.to_le_bytes());
-        Ok(())
-    }
-}
-impl Decode for u64 {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        Ok(u64::from_le_bytes(input.read_bytes(8)?.try_into().unwrap()))
-    }
-}
+impl_le_primitive!(
+    u16 => 2,
+    u32 => 4,
+    i32 => 4,
+    u64 => 8,
+    f32 => 4,
+);
 
 impl Encode for usize {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
@@ -220,15 +198,24 @@ impl Decode for usize {
     }
 }
 
-impl Encode for f32 {
+/// Encodes/decodes fixed-size arrays with NO length prefix (exact N elements on the wire).
+impl<T: Encode, const N: usize> Encode for [T; N] {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        out.extend_from_slice(&self.to_le_bytes());
+        for item in self {
+            item.encode(out)?;
+        }
         Ok(())
     }
 }
-impl Decode for f32 {
+impl<T: Decode, const N: usize> Decode for [T; N] {
     fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        Ok(f32::from_le_bytes(input.read_bytes(4)?.try_into().unwrap()))
+        let mut items = Vec::with_capacity(N);
+        for _ in 0..N {
+            items.push(T::decode(input)?);
+        }
+        items
+            .try_into()
+            .map_err(|_| IpcError::Codec("fixed array length mismatch".to_owned()))
     }
 }
 
@@ -568,56 +555,16 @@ impl Decode for Rgba {
     }
 }
 
-impl Encode for Palette {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), IpcError> {
-        self.foreground.encode(out)?;
-        self.background.encode(out)?;
-        self.cursor.encode(out)?;
-        self.selection.encode(out)?;
-        self.selection_foreground.encode(out)?;
-        for c in self.normal {
-            c.encode(out)?;
-        }
-        for c in self.bright {
-            c.encode(out)?;
-        }
-        for c in self.extended {
-            c.encode(out)?;
-        }
-        Ok(())
-    }
-}
-impl Decode for Palette {
-    fn decode(input: &mut Cursor<'_>) -> Result<Self, IpcError> {
-        let foreground = Rgba::decode(input)?;
-        let background = Rgba::decode(input)?;
-        let cursor = Rgba::decode(input)?;
-        let selection = Rgba::decode(input)?;
-        let selection_foreground = Option::<Rgba>::decode(input)?;
-        let mut normal = [Rgba::new(0.0, 0.0, 0.0, 1.0); 8];
-        for slot in &mut normal {
-            *slot = Rgba::decode(input)?;
-        }
-        let mut bright = [Rgba::new(0.0, 0.0, 0.0, 1.0); 8];
-        for slot in &mut bright {
-            *slot = Rgba::decode(input)?;
-        }
-        let mut extended = [Rgba::new(0.0, 0.0, 0.0, 1.0); 240];
-        for slot in &mut extended {
-            *slot = Rgba::decode(input)?;
-        }
-        Ok(Palette {
-            foreground,
-            background,
-            cursor,
-            selection,
-            selection_foreground,
-            normal,
-            bright,
-            extended,
-        })
-    }
-}
+impl_struct_codec!(Palette {
+    foreground: Rgba,
+    background: Rgba,
+    cursor: Rgba,
+    selection: Rgba,
+    selection_foreground: Option<Rgba>,
+    normal: [Rgba; 8],
+    bright: [Rgba; 8],
+    extended: [Rgba; 240],
+});
 
 impl_enum_codec!(CursorShape, "CursorShape" {
     0 => Block,

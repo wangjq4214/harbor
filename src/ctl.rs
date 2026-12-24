@@ -6,8 +6,8 @@ use std::io::{self, Read as _, Write as _};
 use harbor_config::state_json::push_json_string;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ControlCaptureMode, ControlCapturePayload, ControlFocusResult, ControlFocusTarget,
-    ControlLsPayload, ControlRequest, ControlResponse, ControlSendPayload, ControlSpawnResult,
+    ControlCaptureMode, ControlCapturePayload, ControlFocusTarget, ControlLsPayload,
+    ControlPaneLocation, ControlRequest, ControlResponse, ControlSendPayload, ControlSpawnResult,
     GroupIdDto, PaneIdDto, RailItemDto, TabIdDto,
 };
 use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
@@ -468,15 +468,21 @@ fn format_ls_human(payload: &ControlLsPayload) -> String {
     out
 }
 
-pub(crate) fn format_spawn_json(action: &str, result: &ControlSpawnResult) -> String {
+fn write_pane_location_fields(out: &mut String, loc: &ControlPaneLocation) {
+    let _ = write!(
+        out,
+        "\"tab_id\":{},\"pane_id\":{},\"session_id\":{}",
+        loc.tab_id.0, loc.pane_id.0, loc.session_id.0
+    );
+}
+
+pub(crate) fn format_spawn_json(action: &str, result: &ControlPaneLocation) -> String {
     let mut out = String::new();
     out.push_str("{\"action\":");
     push_json_string(&mut out, action);
-    let _ = writeln!(
-        out,
-        ",\"tab_id\":{},\"pane_id\":{},\"session_id\":{}}}",
-        result.tab_id.0, result.pane_id.0, result.session_id.0
-    );
+    out.push(',');
+    write_pane_location_fields(&mut out, result);
+    out.push_str("}\n");
     out
 }
 
@@ -523,11 +529,11 @@ pub(crate) fn format_capture_json(payload: &ControlCapturePayload, lines: Option
     out
 }
 
-pub(crate) fn format_focused_json(result: &ControlFocusResult) -> String {
-    format!(
-        "{{\"tab_id\":{},\"pane_id\":{},\"session_id\":{}}}\n",
-        result.tab_id.0, result.pane_id.0, result.session_id.0
-    )
+pub(crate) fn format_focused_json(result: &ControlPaneLocation) -> String {
+    let mut out = String::from("{");
+    write_pane_location_fields(&mut out, result);
+    out.push_str("}\n");
+    out
 }
 
 #[cfg(test)]
@@ -612,7 +618,7 @@ mod tests {
         );
         assert!(
             parse_json(
-                &format_focused_json(&ControlFocusResult {
+                &format_focused_json(&ControlPaneLocation {
                     tab_id: TabIdDto(1),
                     pane_id: PaneIdDto(2),
                     session_id: SessionIdDto(3),
