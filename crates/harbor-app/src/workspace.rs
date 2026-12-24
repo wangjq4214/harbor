@@ -99,6 +99,7 @@ pub struct WorkspaceUiState {
     pub(crate) profiles_revision: u64,
     pub appearance_config: harbor_config::AppearanceSettings,
     pub appearance_override: AppearanceSessionOverride,
+    pub terminal_palette: harbor_config::Palette,
     pub system_appearance: SystemAppearanceSignals,
     pub window_active: bool,
     pub notices: ConfigurationNotices,
@@ -114,6 +115,7 @@ impl Default for WorkspaceUiState {
             profiles_revision: 0,
             appearance_config: harbor_config::AppearanceSettings::default(),
             appearance_override: AppearanceSessionOverride::default(),
+            terminal_palette: harbor_config::Palette::default(),
             system_appearance: SystemAppearanceSignals::default(),
             window_active: true,
             notices: ConfigurationNotices::default(),
@@ -193,6 +195,7 @@ pub struct WorkspaceUiController {
     pub pane_allocations: crate::pane_layout::PaneAllocations,
     pane_drag: crate::pane_drag::PaneDragController,
     pending_split_ratios: SplitRatioQueue,
+    scratchpad: crate::scratchpad::ScratchpadController,
 }
 
 impl WorkspaceUiController {
@@ -212,7 +215,23 @@ impl WorkspaceUiController {
             pane_allocations: Default::default(),
             pane_drag: crate::pane_drag::PaneDragController::new(),
             pending_split_ratios: Default::default(),
+            scratchpad: crate::scratchpad::ScratchpadController::new(),
         }
+    }
+
+    pub fn scratchpad(&self) -> &crate::scratchpad::ScratchpadController {
+        &self.scratchpad
+    }
+
+    pub fn scratchpad_focus(&self) -> FocusHandle {
+        self.scratchpad.focus_handle()
+    }
+
+    pub fn advance_scratchpad_idle(
+        &self,
+        now: std::time::Instant,
+    ) -> (bool, Option<std::time::Instant>) {
+        self.scratchpad.advance_idle(now)
     }
 
     pub fn pane_drag(&self) -> &crate::pane_drag::PaneDragController {
@@ -399,6 +418,13 @@ impl WorkspaceUiController {
         self.store.drain_actions()
     }
     pub fn terminal_focus(&self) -> FocusHandle {
+        if self.scratchpad.is_expanded() {
+            return self.scratchpad.focus_handle();
+        }
+        self.workspace_terminal_focus()
+    }
+
+    pub fn workspace_terminal_focus(&self) -> FocusHandle {
         self.tabs
             .state
             .read()
@@ -506,6 +532,20 @@ impl WorkspaceUiController {
 
     pub fn appearance_config(&self) -> harbor_config::AppearanceSettings {
         self.store.state().read().appearance_config
+    }
+
+    pub fn publish_terminal_palette(&self, palette: harbor_config::Palette) {
+        self.update_state_if(
+            |state| state.terminal_palette != palette,
+            |state| {
+                state.terminal_palette = palette;
+                true
+            },
+        );
+    }
+
+    pub fn terminal_palette(&self) -> harbor_config::Palette {
+        self.store.state().read().terminal_palette
     }
 
     pub fn appearance_override(&self) -> AppearanceSessionOverride {

@@ -65,6 +65,8 @@ fn explicit_link_text_resize_and_drag_cursors_remain_available() {
         CursorShape::Text,
         CursorShape::ResizeHorizontal,
         CursorShape::ResizeVertical,
+        CursorShape::ResizeNesw,
+        CursorShape::ResizeNwse,
         CursorShape::Grab,
         CursorShape::Grabbing,
     ] {

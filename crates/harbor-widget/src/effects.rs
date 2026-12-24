@@ -79,6 +79,8 @@ pub enum CursorShape {
     NotAllowed,
     ResizeHorizontal,
     ResizeVertical,
+    ResizeNesw,
+    ResizeNwse,
 }
 
 /// A cursor selection or reset request.

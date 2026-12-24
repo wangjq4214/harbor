@@ -51,6 +51,10 @@ pub enum AppCommand {
     Tab(TabCommand),
     ToggleTabRailCompact,
     ToggleTabRailHidden,
+    ToggleScratchpad,
+    MinimizeScratchpad,
+    PromoteScratchpadToTab,
+    CloseScratchpad,
     Pane(PaneCommand),
     Group(TabGroupCommand),
     Appearance(AppearanceCommand),
@@ -118,6 +122,7 @@ enum AvailabilityPolicy {
     TabNumeric(TabIndex),
     TabMultiple,
     ActiveTabGroup,
+    ScratchpadAlive,
     Internal,
 }
 
@@ -130,6 +135,7 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::ResumeSessions
         | AppCommand::ToggleTabRailCompact
         | AppCommand::ToggleTabRailHidden
+        | AppCommand::ToggleScratchpad
         | AppCommand::Appearance(_)
         | AppCommand::ZoomIn
         | AppCommand::ZoomOut
@@ -207,7 +213,11 @@ fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         | AppCommand::ResetTerminal
         | AppCommand::NextAttentionPane
         | AppCommand::SearchOpen => AvailabilityPolicy::ActiveTerminal,
-        AppCommand::AdvanceQuickSave
+        AppCommand::PromoteScratchpadToTab | AppCommand::CloseScratchpad => {
+            AvailabilityPolicy::ScratchpadAlive
+        }
+        AppCommand::MinimizeScratchpad
+        | AppCommand::AdvanceQuickSave
         | AppCommand::CommitQuickSave
         | AppCommand::EditQuickSave
         | AppCommand::CancelQuickSave
@@ -496,6 +506,27 @@ fn build_command_registry() -> Vec<CommandDescriptor> {
             "Toggle hide tab rail",
             AppCommand::ToggleTabRailHidden,
             cs('b'),
+            true,
+        ),
+        spec(
+            "app.toggle-scratchpad",
+            "Toggle scratchpad",
+            AppCommand::ToggleScratchpad,
+            cs('j'),
+            true,
+        ),
+        spec(
+            "app.promote-scratchpad-to-tab",
+            "Promote scratchpad to tab",
+            AppCommand::PromoteScratchpadToTab,
+            None,
+            true,
+        ),
+        spec(
+            "app.close-scratchpad",
+            "Close scratchpad",
+            AppCommand::CloseScratchpad,
+            None,
             true,
         ),
         spec(
@@ -1116,6 +1147,7 @@ pub fn palette_command_supported(command: AppCommand) -> bool {
 pub struct CommandContext {
     pub alternate_screen: bool,
     pub search_open: bool,
+    pub has_scratchpad: bool,
 }
 
 /// Shared availability facts used by palette presentation and authoritative Host revalidation.
@@ -1185,6 +1217,10 @@ pub fn command_availability(
             .and_then(|tab| tab.group_id)
             .map(|_| ())
             .ok_or("Active tab is not in a tab group"),
+        AvailabilityPolicy::ScratchpadAlive => context
+            .has_scratchpad
+            .then_some(())
+            .ok_or("No active scratchpad"),
         AvailabilityPolicy::Internal => Err("Command is not available in the palette"),
     }
 }
@@ -1288,7 +1324,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 71);
+        assert_eq!(registry.len(), 74);
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")
@@ -1494,6 +1530,7 @@ mod tests {
                 CommandContext {
                     alternate_screen: true,
                     search_open: false,
+                    ..CommandContext::default()
                 },
             ),
             Ok(())
@@ -1588,6 +1625,7 @@ mod tests {
                     CommandContext {
                         alternate_screen: false,
                         search_open: false,
+                        ..CommandContext::default()
                     },
                 )
                 .is_err()
@@ -1650,6 +1688,7 @@ mod tests {
                     CommandContext {
                         alternate_screen: true,
                         search_open: true,
+                        ..CommandContext::default()
                     },
                 ),
                 Ok(())
@@ -1741,6 +1780,7 @@ mod tests {
                     CommandContext {
                         alternate_screen: true,
                         search_open: true,
+                        ..CommandContext::default()
                     },
                 ),
                 Ok(())
@@ -1758,6 +1798,7 @@ mod tests {
                 CommandContext {
                     alternate_screen: false,
                     search_open: false,
+                    ..CommandContext::default()
                 },
             )
             .is_err()
@@ -1769,6 +1810,7 @@ mod tests {
                 CommandContext {
                     alternate_screen: false,
                     search_open: false,
+                    ..CommandContext::default()
                 },
             )
             .is_err()
@@ -2082,5 +2124,86 @@ mod tests {
                 .map(|(_, cmd)| cmd),
             Some(AppCommand::ToggleTabRailHidden)
         );
+    }
+
+    #[test]
+    fn scratchpad_commands_are_registered_configurable_and_availability_gated() {
+        let registry = command_registry();
+        let toggle = registry
+            .iter()
+            .find(|e| e.id == "app.toggle-scratchpad")
+            .expect("app.toggle-scratchpad registered");
+        assert_eq!(toggle.command, AppCommand::ToggleScratchpad);
+        assert!(toggle.palette_visible);
+        assert_eq!(
+            toggle.default_chords,
+            vec![chord(Key::Character('j'), true, true)]
+        );
+        assert_eq!(
+            availability_policy(toggle.command),
+            AvailabilityPolicy::Always
+        );
+
+        for (id, cmd) in [
+            (
+                "app.promote-scratchpad-to-tab",
+                AppCommand::PromoteScratchpadToTab,
+            ),
+            ("app.close-scratchpad", AppCommand::CloseScratchpad),
+        ] {
+            let entry = registry
+                .iter()
+                .find(|e| e.id == id)
+                .expect("scratchpad lifecycle command registered");
+            assert_eq!(entry.command, cmd);
+            assert!(entry.palette_visible);
+            assert!(entry.default_chords.is_empty());
+            assert!(
+                command_availability(cmd, &[], CommandContext::default()).is_err(),
+                "{id} requires a live scratchpad"
+            );
+            assert_eq!(
+                command_availability(
+                    cmd,
+                    &[],
+                    CommandContext {
+                        has_scratchpad: true,
+                        ..CommandContext::default()
+                    }
+                ),
+                Ok(())
+            );
+        }
+
+        // Default Ctrl+Shift+J and TOML override support.
+        let defaults = resolve_keybindings(&RawKeybindings::default());
+        assert!(
+            defaults
+                .keybindings
+                .bindings()
+                .any(|(c, cmd)| c == chord(Key::Character('j'), true, true)
+                    && cmd == AppCommand::ToggleScratchpad)
+        );
+        let mut raw_overrides = RawKeybindings::default();
+        raw_overrides.entries.insert(
+            "app.toggle-scratchpad".to_owned(),
+            vec![binding(&["ctrl", "alt"], "j")],
+        );
+        let resolved = resolve_keybindings(&raw_overrides);
+        assert!(
+            resolved.diagnostics.is_empty(),
+            "{:?}",
+            resolved.diagnostics
+        );
+        assert!(resolved.keybindings.bindings().any(|(c, cmd)| c
+            == KeyChord::new(
+                Key::Character('j'),
+                Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Modifiers::default()
+                }
+            )
+            && cmd == AppCommand::ToggleScratchpad));
     }
 }

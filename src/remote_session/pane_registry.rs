@@ -347,7 +347,7 @@ impl RemotePaneRegistry {
         surface_size: (u32, u32),
         logical_width: f64,
         workspace_ui: &WorkspaceUiController,
-    ) -> Result<()> {
+    ) -> Result<harbor_app::scratchpad::ScratchpadSyncOutcome> {
         let now = Instant::now();
         let mut session_map: HashMap<SessionIdDto, SessionSnapshotDto> =
             sessions.into_iter().map(|s| (s.session_id, s)).collect();
@@ -368,8 +368,8 @@ impl RemotePaneRegistry {
 
         self.topology = topology;
         self.sync_active_tab_renderers(surface_size);
-        self.sync_ui_from_topology(workspace_ui, logical_width);
-        Ok(())
+        let sync_outcome = self.sync_ui_from_topology(workspace_ui, logical_width, now);
+        Ok(sync_outcome)
     }
 
     pub(super) fn apply_topology_changed(
@@ -378,7 +378,7 @@ impl RemotePaneRegistry {
         surface_size: (u32, u32),
         logical_width: f64,
         workspace_ui: &WorkspaceUiController,
-    ) {
+    ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
         let live_ids = collect_topology_session_ids(&topology);
         self.retain_live_panes(&live_ids);
         for sid in &live_ids {
@@ -386,7 +386,7 @@ impl RemotePaneRegistry {
         }
         self.topology = topology;
         self.sync_active_tab_renderers(surface_size);
-        self.sync_ui_from_topology(workspace_ui, logical_width);
+        self.sync_ui_from_topology(workspace_ui, logical_width, Instant::now())
     }
 
     fn retain_live_panes(&mut self, live_ids: &[SessionIdDto]) {
@@ -516,7 +516,12 @@ impl RemotePaneRegistry {
         );
     }
 
-    fn sync_ui_from_topology(&self, workspace_ui: &WorkspaceUiController, logical_width: f64) {
+    fn sync_ui_from_topology(
+        &self,
+        workspace_ui: &WorkspaceUiController,
+        logical_width: f64,
+        now: Instant,
+    ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
         let mut snapshots = Vec::with_capacity(self.topology.tabs.len());
         let mut active_bridge = None;
         let mut active_layout = None;
@@ -602,6 +607,21 @@ impl RemotePaneRegistry {
             &live_sessions,
             logical_width,
         );
+
+        if let Some(sp) = &self.topology.scratchpad {
+            let meta = harbor_app::scratchpad::ScratchpadMetadata {
+                session_id: SessionId(sp.session_id.0),
+                title: sp.title.clone(),
+                unread: sp.unread,
+                needs_attention: sp.needs_attention,
+            };
+            let bridge = self.panes.get(&sp.session_id).map(|p| p.bridge.clone());
+            workspace_ui
+                .scratchpad()
+                .sync_session(Some(meta), bridge, now)
+        } else {
+            workspace_ui.scratchpad().sync_session(None, None, now)
+        }
     }
 
     pub(super) fn sync_pane_allocations(
@@ -623,14 +643,27 @@ impl RemotePaneRegistry {
         let mut geometries = Vec::new();
         let mut earliest_deadline: Option<Instant> = None;
 
-        for alloc in allocations {
-            let sid = SessionIdDto(alloc.binding.session.0);
+        for (sid, rect) in allocations
+            .into_iter()
+            .map(|alloc| (SessionIdDto(alloc.binding.session.0), alloc.rect))
+            .chain(
+                workspace_ui
+                    .scratchpad()
+                    .is_expanded()
+                    .then(|| {
+                        let sp_sid = self.scratchpad_session_id()?;
+                        let (draw_id, rect) = workspace_ui.scratchpad().terminal_allocation()?;
+                        let entry = self.panes.get(&sp_sid)?;
+                        (entry.draw_id == draw_id).then_some((sp_sid, rect))
+                    })
+                    .flatten(),
+            )
+        {
             visible_sids.insert(sid);
             let Some(entry) = self.panes.get_mut(&sid) else {
                 continue;
             };
-            let Some((target, size)) =
-                terminal_target_and_size(alloc.rect, scale, surface, &metrics)
+            let Some((target, size)) = terminal_target_and_size(rect, scale, surface, &metrics)
             else {
                 continue;
             };
@@ -650,7 +683,7 @@ impl RemotePaneRegistry {
             if let Some(deadline) = deadline {
                 earliest_deadline = Some(earliest_deadline.map_or(deadline, |d| d.min(deadline)));
             }
-            let geom_key = (scale, surface, alloc.rect);
+            let geom_key = (scale, surface, rect);
             if entry.last_sent_geom != Some(geom_key) {
                 entry.last_sent_geom = Some(geom_key);
                 geometries.push(PaneGeometryDto {
@@ -693,6 +726,22 @@ impl RemotePaneRegistry {
     pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
         let tab = self.active_tab()?;
         find_session_for_pane(&tab.tree, tab.focused_pane)
+    }
+
+    pub(super) fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
+        self.topology.scratchpad.as_ref().map(|s| s.session_id)
+    }
+
+    pub(super) fn target_terminal_session_id(
+        &self,
+        workspace_ui: &WorkspaceUiController,
+    ) -> Option<SessionIdDto> {
+        if workspace_ui.scratchpad().is_expanded()
+            && let Some(sid) = self.scratchpad_session_id()
+        {
+            return Some(sid);
+        }
+        self.active_session_id()
     }
 
     pub(super) fn active_window_title(&self) -> String {
@@ -795,21 +844,24 @@ fn default_projection(backdrop_available: bool) -> TerminalProjection {
 }
 
 fn collect_active_tab_session_ids(topology: &WorkspaceTopologyDto) -> HashSet<SessionIdDto> {
-    let Some(active_tab) = topology.active_tab else {
-        return HashSet::new();
-    };
-    topology
-        .tabs
-        .iter()
-        .find(|tab| tab.id == active_tab)
+    let mut ids: HashSet<SessionIdDto> = topology
+        .active_tab
+        .and_then(|active_tab| topology.tabs.iter().find(|tab| tab.id == active_tab))
         .map(|tab| collect_tree_sessions(&tab.tree).into_iter().collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(sp) = &topology.scratchpad {
+        ids.insert(sp.session_id);
+    }
+    ids
 }
 
 fn collect_topology_session_ids(topology: &WorkspaceTopologyDto) -> Vec<SessionIdDto> {
     let mut ids = Vec::new();
     for tab in &topology.tabs {
         ids.extend(collect_tree_sessions(&tab.tree));
+    }
+    if let Some(sp) = &topology.scratchpad {
+        ids.push(sp.session_id);
     }
     ids
 }

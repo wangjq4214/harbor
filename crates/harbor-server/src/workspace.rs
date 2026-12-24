@@ -190,6 +190,7 @@ pub struct ServerWorkspace {
     tabs: Vec<ServerTab>,
     sessions: HashMap<SessionIdDto, ServerSession>,
     active_tab: Option<TabIdDto>,
+    scratchpad_session: Option<SessionIdDto>,
     next_group_id: u64,
     next_tab_id: u64,
     next_pane_id: u64,
@@ -262,6 +263,7 @@ impl ServerWorkspace {
             tabs: Vec::new(),
             sessions: HashMap::new(),
             active_tab: None,
+            scratchpad_session: None,
             next_group_id: max_group_id.saturating_add(1).max(1),
             next_tab_id: 1,
             next_pane_id: 1,
@@ -289,6 +291,10 @@ impl ServerWorkspace {
 
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
+    }
+
+    pub fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
+        self.scratchpad_session
     }
 
     pub fn config_dto(&self) -> ConfigUpdateDto {

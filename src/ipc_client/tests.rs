@@ -54,6 +54,7 @@ fn sample_snapshot() -> ServerMessage {
                 },
             }],
             active_tab: Some(TabIdDto(1)),
+            scratchpad: None,
         },
         sessions: vec![SessionSnapshotDto {
             session_id: SessionIdDto(1),

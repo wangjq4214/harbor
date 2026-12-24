@@ -1,6 +1,7 @@
 //! Integrated application workspace regressions.
 mod input;
 mod notifications;
+mod scratchpad;
 mod search;
 mod tab_groups;
 mod tabs;

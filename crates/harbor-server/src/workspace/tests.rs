@@ -3908,3 +3908,167 @@ fn split_focused_selects_new_pane_and_clears_maximized_in_topology() {
     assert_eq!(topo.tabs[0].focused_pane, PaneIdDto(3));
     assert_eq!(topo.tabs[0].maximized_pane, None);
 }
+
+#[test]
+fn scratchpad_cwd_inheritance_prefers_active_pane_then_shell_dir_then_home() {
+    fn osc7_wd(uri: &str) -> harbor_terminal::WorkingDirectoryMetadata {
+        let mut terminal = harbor_terminal::Terminal::new_headless(4, 80);
+        terminal.put_str(&format!("\x1b]7;{uri}\x1b\\"));
+        terminal
+            .drain_output_events()
+            .into_iter()
+            .find_map(|event| match event {
+                TerminalOutputEvent::WorkingDirectoryChanged(meta) => Some(meta),
+                _ => None,
+            })
+            .expect("expected WorkingDirectoryChanged from OSC 7")
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let shell_dir_raw = temp.path().join("shell-dir");
+    let pane_dir_raw = temp.path().join("pane-dir");
+    std::fs::create_dir_all(&shell_dir_raw).unwrap();
+    std::fs::create_dir_all(&pane_dir_raw).unwrap();
+    let shell_dir = canonical_dos_path(&shell_dir_raw);
+    let pane_dir = canonical_dos_path(&pane_dir_raw);
+
+    let (mut ws, active_sid) = test_workspace_with_headless_session();
+    ws.settings.shell.directory = Some(shell_dir.clone());
+
+    // Without active-pane CWD, falls back to [shell].directory.
+    let (cmd, pinned) = ws.resolve_scratchpad_command();
+    assert!(pinned.is_none());
+    assert_eq!(cmd.directory.as_deref(), Some(shell_dir.as_path()));
+
+    // With validated local CWD on active pane, inherits active pane's CWD.
+    let local_uri = format!("file:///{}", pane_dir.to_string_lossy().replace('\\', "/"));
+    ws.sessions.get_mut(&active_sid).unwrap().working_directory = Some(osc7_wd(&local_uri));
+    let (cmd, pinned) = ws.resolve_scratchpad_command();
+    assert!(pinned.is_some());
+    assert_eq!(cmd.directory.as_deref(), Some(pane_dir.as_path()));
+
+    // Non-local active pane CWD falls back to [shell].directory -> ~.
+    ws.sessions.get_mut(&active_sid).unwrap().working_directory =
+        Some(osc7_wd("file://remote-host/srv/work"));
+    let (cmd, _) = ws.resolve_scratchpad_command();
+    assert_eq!(cmd.directory.as_deref(), Some(shell_dir.as_path()));
+
+    ws.settings.shell.directory = None;
+    let (cmd, _) = ws.resolve_scratchpad_command();
+    assert_eq!(
+        cmd.directory,
+        harbor_config::default_launch_directory().ok()
+    );
+}
+
+#[test]
+fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
+    use harbor_ipc::protocol::ScratchpadActionDto;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut loaded = harbor_config::SettingsLoad {
+        settings: harbor_config::Settings::default(),
+        diagnostics: Vec::new(),
+    };
+    loaded.settings.workspace.restore_session = true;
+    let mut ws = ServerWorkspace::new(Some(temp.path().join("config.toml")), loaded);
+    let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
+
+    // Seed one regular tab with headless session and a second tab.
+    let (tab1_id, _) = ws.create_tab(None, &wake_tx).unwrap();
+    let (tab2_id, _) = ws.create_tab(None, &wake_tx).unwrap();
+    ws.activate_tab(tab1_id);
+    ws.workspace_state_deadline = None;
+
+    // EnsureOpen spawns a single server-owned scratchpad outside tabs/rail_order.
+    let (changed, spawned) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::EnsureOpen, &wake_tx)
+        .unwrap();
+    assert!(changed);
+    let sp_sid = spawned.expect("scratchpad session spawned");
+    assert_eq!(ws.scratchpad_session_id(), Some(sp_sid));
+    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(ws.rail_order.len(), 2);
+    assert!(
+        ws.workspace_state_deadline.is_none(),
+        "opening scratchpad must not mark workspace state dirty"
+    );
+
+    let topo = ws.topology();
+    assert_eq!(topo.tabs.len(), 2);
+    assert_eq!(topo.scratchpad.as_ref().map(|s| s.session_id), Some(sp_sid));
+
+    // Persisted workspace snapshot omits scratchpad.
+    let persisted = ws.capture_persisted_workspace();
+    assert_eq!(persisted.tabs.len(), 2);
+
+    // Tab switching leaves scratchpad alive and untouched.
+    assert!(ws.activate_tab(tab2_id));
+    assert_eq!(ws.scratchpad_session_id(), Some(sp_sid));
+
+    // Output on scratchpad sets unread without SetWindowTitle or workspace_state_deadline.
+    ws.workspace_state_deadline = None;
+    ws.sessions
+        .get_mut(&sp_sid)
+        .unwrap()
+        .terminal
+        .put_str("scratchpad output");
+    let drain = ws.drain_session_output(sp_sid, true, true, Instant::now());
+    assert!(
+        !drain
+            .host_effects
+            .iter()
+            .any(|e| matches!(e, harbor_ipc::protocol::HostEffectDto::SetWindowTitle(_)))
+    );
+    assert!(ws.workspace_state_deadline.is_none());
+
+    // EnsureOpen on existing scratchpad does not spawn a second session and clears unread/attention.
+    if let Some(s) = ws.sessions.get_mut(&sp_sid) {
+        s.unread = true;
+        s.needs_attention = true;
+    }
+    let (changed, second_spawn) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::EnsureOpen, &wake_tx)
+        .unwrap();
+    assert!(changed);
+    assert!(second_spawn.is_none());
+    assert_eq!(ws.scratchpad_session_id(), Some(sp_sid));
+    let s = ws.sessions.get(&sp_sid).unwrap();
+    assert!(!s.unread && !s.needs_attention);
+
+    // PromoteToTab moves exact live SessionIdDto into a new active tab and marks dirty.
+    ws.workspace_state_deadline = None;
+    let (changed, _) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::PromoteToTab, &wake_tx)
+        .unwrap();
+    assert!(changed);
+    assert!(ws.scratchpad_session_id().is_none());
+    assert_eq!(ws.tabs.len(), 3);
+    assert!(ws.workspace_state_deadline.is_some());
+    let promoted_tab = ws.tabs.last().unwrap();
+    assert_eq!(ws.active_tab, Some(promoted_tab.id));
+    assert_eq!(promoted_tab.focused_session_id(), Some(sp_sid));
+    assert_eq!(ws.capture_persisted_workspace().tabs.len(), 3);
+
+    // Open another scratchpad and verify shell exit (remove_session_pane) and Close cleanup.
+    let (_, sp_sid2) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::EnsureOpen, &wake_tx)
+        .unwrap();
+    let sp_sid2 = sp_sid2.unwrap();
+    let (removed, last_closed) = ws.remove_session_pane(sp_sid2);
+    assert!(removed);
+    assert!(!last_closed);
+    assert!(ws.scratchpad_session_id().is_none());
+    assert!(!ws.sessions.contains_key(&sp_sid2));
+
+    let (_, sp_sid3) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::EnsureOpen, &wake_tx)
+        .unwrap();
+    let sp_sid3 = sp_sid3.unwrap();
+    let (changed, _) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::Close, &wake_tx)
+        .unwrap();
+    assert!(changed);
+    assert!(ws.scratchpad_session_id().is_none());
+    assert!(!ws.sessions.contains_key(&sp_sid3));
+}

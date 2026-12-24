@@ -1933,3 +1933,96 @@ fn workspace_restore_missing_profile_emits_notice_and_isolates_instances() {
     server_b.join().unwrap();
     assert!(state_b.is_file());
 }
+
+#[test]
+fn scratchpad_survives_hot_reattach_and_promotes_or_closes_cleanly() {
+    use harbor_ipc::protocol::ScratchpadActionDto;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "[workspace]\nrestore_session = true\n").unwrap();
+    let instance = format!("sp-rt-{}", std::process::id());
+    let pipe = unique_pipe("scratchpad-lifecycle");
+
+    let server = spawn_server_in_process(ServerOptions {
+        instance_override: Some(instance),
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+
+    let (rx1, mut writer1, topo1) = attach_with_snapshot(&pipe);
+    assert!(topo1.scratchpad.is_none());
+    assert_eq!(topo1.tabs.len(), 1);
+
+    // Open scratchpad over IPC.
+    write_message(
+        &mut writer1,
+        &ClientMessage::ScratchpadAction(ScratchpadActionDto::EnsureOpen),
+    )
+    .unwrap();
+    let topo_opened =
+        wait_for_topology_match(&rx1, Duration::from_secs(5), |t| t.scratchpad.is_some())
+            .expect("scratchpad opened");
+    let sp_sid = topo_opened.scratchpad.as_ref().unwrap().session_id;
+    assert_eq!(topo_opened.tabs.len(), 1);
+
+    // Detach client 1 and hot-reattach client 2: scratchpad SessionIdDto survives.
+    write_message(&mut writer1, &ClientMessage::Detach).unwrap();
+    writer1.close();
+    drop(writer1);
+    drop(rx1);
+
+    let (rx2, mut writer2, topo2) = attach_with_snapshot(&pipe);
+    assert_eq!(
+        topo2.scratchpad.as_ref().map(|s| s.session_id),
+        Some(sp_sid)
+    );
+
+    // Promote scratchpad to regular tab without changing SessionIdDto.
+    write_message(
+        &mut writer2,
+        &ClientMessage::ScratchpadAction(ScratchpadActionDto::PromoteToTab),
+    )
+    .unwrap();
+    let topo_promoted = wait_for_topology_match(&rx2, Duration::from_secs(5), |t| {
+        t.scratchpad.is_none() && t.tabs.len() == 2
+    })
+    .expect("scratchpad promoted");
+    assert_eq!(
+        find_focused_session(&topo_promoted),
+        Some(sp_sid),
+        "promoted tab must retain exact scratchpad SessionIdDto"
+    );
+
+    // Open a new scratchpad and explicitly close it.
+    write_message(
+        &mut writer2,
+        &ClientMessage::ScratchpadAction(ScratchpadActionDto::EnsureOpen),
+    )
+    .unwrap();
+    let topo_reopened =
+        wait_for_topology_match(&rx2, Duration::from_secs(5), |t| t.scratchpad.is_some())
+            .expect("scratchpad reopened");
+    assert_ne!(
+        topo_reopened.scratchpad.as_ref().unwrap().session_id,
+        sp_sid
+    );
+
+    write_message(
+        &mut writer2,
+        &ClientMessage::ScratchpadAction(ScratchpadActionDto::Close),
+    )
+    .unwrap();
+    let topo_closed =
+        wait_for_topology_match(&rx2, Duration::from_secs(5), |t| t.scratchpad.is_none())
+            .expect("scratchpad closed");
+    assert_eq!(topo_closed.tabs.len(), 2);
+
+    write_message(&mut writer2, &ClientMessage::QuitServer).unwrap();
+    writer2.close();
+    drop(writer2);
+    drop(rx2);
+    server.join().unwrap();
+}
