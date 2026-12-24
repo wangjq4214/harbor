@@ -1,6 +1,8 @@
 use super::{DirtyFlags, Fiber, FiberArena, FiberId};
 use crate::theme::Theme;
-use crate::view::{BuildCx, ExternalRegistrations, Key, View, ViewContents, materialize_for_fiber};
+use crate::view::{
+    BuildCx, Component, ExternalRegistrations, Key, View, ViewContents, materialize_for_fiber,
+};
 use hashbrown::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -31,19 +33,48 @@ pub enum ReconcileDiagnostic {
     },
 }
 
+/// Side-channel registry updates collected during reconciliation or unmounting.
+#[derive(Default)]
+pub(crate) struct ReconcileChanges {
+    pub(crate) replaced: Vec<(FiberId, ExternalRegistrations)>,
+    pub(crate) cleared_externals: Vec<FiberId>,
+    pub(crate) cleared_animations: Vec<FiberId>,
+    pub(crate) unmounted: Vec<FiberId>,
+}
+
+impl ReconcileChanges {
+    pub(crate) fn clear(&mut self) {
+        self.replaced.clear();
+        self.cleared_externals.clear();
+        self.cleared_animations.clear();
+        self.unmounted.clear();
+    }
+}
+
 /// Recursively unmounts a fiber and its entire subtree.
 ///
 /// Unsubscribes all hooks and removes all fibers from the arena.
 pub(crate) fn unmount_fiber(arena: &mut FiberArena, id: FiberId) {
-    // Clone children before borrowing mutably below
+    let mut changes = ReconcileChanges::default();
+    unmount_fiber_tracked(arena, id, &mut changes);
+}
+
+pub(crate) fn unmount_fiber_tracked(
+    arena: &mut FiberArena,
+    id: FiberId,
+    changes: &mut ReconcileChanges,
+) {
     let children = arena
-        .get(id)
-        .map(|f| f.children.clone())
+        .get_mut(id)
+        .map(|f| std::mem::take(&mut f.children))
         .unwrap_or_default();
     for child_id in children {
-        unmount_fiber(arena, child_id);
+        unmount_fiber_tracked(arena, child_id, changes);
     }
     if let Some(fiber) = arena.remove(id) {
+        if fiber.has_externals || fiber.has_animations {
+            changes.unmounted.push(id);
+        }
         if let Some(view) = &fiber.view {
             view.unmount();
         }
@@ -68,7 +99,7 @@ pub(crate) fn create_fiber_from_view(
         arena,
         parent_id,
         view,
-        &mut ExternalRegistrations::default(),
+        &mut ReconcileChanges::default(),
         Arc::new(Theme::default()),
     )
 }
@@ -77,7 +108,7 @@ fn create_fiber_from_view_with_externals(
     arena: &mut FiberArena,
     parent_id: Option<FiberId>,
     view: View,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
     inherited_theme: Arc<Theme>,
 ) -> FiberId {
     let key = view.key().cloned();
@@ -88,9 +119,10 @@ fn create_fiber_from_view_with_externals(
     fiber.theme = inherited_theme;
     fiber.flags.insert(DirtyFlags::BUILD_DIRTY);
     fiber.flags.insert(DirtyFlags::LAYOUT_DIRTY);
+    fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
     let id = arena.insert(fiber);
 
-    reconcile_fiber(arena, id, view, externals);
+    reconcile_fiber(arena, id, view, changes);
     id
 }
 
@@ -99,16 +131,37 @@ pub(crate) fn rebuild_root_fiber(
     arena: &mut FiberArena,
     id: FiberId,
     view: View,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
 ) {
     let key = view.key().cloned();
     let widget_type = view.widget_type();
+    let component = match &view.contents {
+        ViewContents::Deferred { component, .. } => Some(Arc::clone(component)),
+        ViewContents::Concrete(_) => None,
+    };
     if let Some(fiber) = arena.get_mut(id) {
         fiber.key = key;
         fiber.widget_type = widget_type;
+        fiber.component = component;
         fiber.theme = Arc::new(Theme::default());
     }
-    reconcile_deferred_fiber(arena, id, externals, |cx| materialize_for_fiber(view, cx));
+    reconcile_deferred_fiber(arena, id, changes, |cx| materialize_for_fiber(view, cx));
+}
+
+/// Rebuilds a single deferred fiber in place using its retained `Component`,
+/// preserving its inherited theme and sibling fibers.
+pub(crate) fn rebuild_deferred_fiber(
+    arena: &mut FiberArena,
+    id: FiberId,
+    component: Arc<dyn Component>,
+    changes: &mut ReconcileChanges,
+) {
+    if let Some(fiber) = arena.get_mut(id) {
+        fiber.component = Some(Arc::clone(&component));
+    }
+    reconcile_deferred_fiber(arena, id, changes, |cx| {
+        materialize_for_fiber(component.build(cx), cx)
+    });
 }
 
 /// Builds a deferred view in its assigned Fiber, then reconciles the concrete
@@ -118,15 +171,21 @@ fn reconcile_fiber(
     arena: &mut FiberArena,
     id: FiberId,
     view: View,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
 ) {
     let (contents, children, _key) = view.into_parts();
     match contents {
         ViewContents::Concrete(inner) => {
-            reconcile_concrete_fiber(arena, id, inner, children, None, externals);
+            if let Some(fiber) = arena.get_mut(id) {
+                fiber.component = None;
+            }
+            reconcile_concrete_fiber(arena, id, inner, children, None, changes);
         }
         ViewContents::Deferred { component, .. } => {
-            reconcile_deferred_fiber(arena, id, externals, |cx| {
+            if let Some(fiber) = arena.get_mut(id) {
+                fiber.component = Some(Arc::clone(&component));
+            }
+            reconcile_deferred_fiber(arena, id, changes, |cx| {
                 materialize_for_fiber(component.build(cx), cx)
             });
         }
@@ -136,12 +195,19 @@ fn reconcile_fiber(
 fn reconcile_deferred_fiber(
     arena: &mut FiberArena,
     id: FiberId,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
     materialize: impl FnOnce(&mut BuildCx) -> (Arc<dyn crate::view::AnyView>, Vec<View>, Option<Key>),
 ) {
-    let theme = arena.get(id).unwrap().theme.clone();
-    let hooks = std::mem::take(&mut arena.get_mut(id).unwrap().hooks);
-    let subscriptions = std::mem::take(&mut arena.get_mut(id).unwrap().subscriptions);
+    let (theme, had_externals, had_animations, hooks, subscriptions) = {
+        let fiber = arena.get_mut(id).unwrap();
+        (
+            fiber.theme.clone(),
+            fiber.has_externals,
+            fiber.has_animations,
+            std::mem::take(&mut fiber.hooks),
+            std::mem::take(&mut fiber.subscriptions),
+        )
+    };
     for subscription in subscriptions {
         subscription.unsubscribe_all(id);
     }
@@ -154,20 +220,35 @@ fn reconcile_deferred_fiber(
         theme,
     };
     let (inner, materialized_children, _key) = materialize(&mut cx);
-    externals.append(&mut cx.externals);
     let hooks = cx.hooks;
     let subscriptions = cx.subscriptions;
+    let has_externals = cx.externals.has_externals();
+    let has_animations = !cx.externals.animations.is_empty();
+    if has_externals || has_animations {
+        changes.replaced.push((id, cx.externals));
+    }
+    if had_externals && !has_externals {
+        changes.cleared_externals.push(id);
+    }
+    if had_animations && !has_animations {
+        changes.cleared_animations.push(id);
+    }
     reconcile_concrete_fiber(
         arena,
         id,
         inner,
         materialized_children,
         Some(hooks),
-        externals,
+        changes,
     );
     if let Some(fiber) = arena.get_mut(id) {
+        fiber.has_externals = has_externals;
+        fiber.has_animations = has_animations;
         fiber.subscriptions = subscriptions;
         fiber.flags.remove(DirtyFlags::BUILD_DIRTY);
+        fiber
+            .flags
+            .insert(DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY);
     }
 }
 
@@ -177,17 +258,13 @@ fn reconcile_concrete_fiber(
     inner: Arc<dyn crate::view::AnyView>,
     children: Vec<View>,
     hooks: Option<Vec<Box<dyn crate::signal::Hook>>>,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
 ) {
-    let old_children = arena
-        .get(id)
-        .map(|fiber| fiber.children.clone())
-        .unwrap_or_default();
+    let (old_children, inherited_theme) = arena
+        .get_mut(id)
+        .map(|fiber| (std::mem::take(&mut fiber.children), fiber.theme.clone()))
+        .unwrap_or_else(|| (Vec::new(), Arc::new(Theme::default())));
 
-    let inherited_theme = arena
-        .get(id)
-        .map(|fiber| fiber.theme.clone())
-        .unwrap_or_else(|| Arc::new(Theme::default()));
     let effective_theme = inner
         .as_themed()
         .and_then(|t| t.theme_override())
@@ -198,10 +275,13 @@ fn reconcile_concrete_fiber(
         if let Some(hooks) = hooks {
             fiber.hooks = hooks;
         }
+        fiber
+            .flags
+            .insert(DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY);
     }
 
     let new_children =
-        reconcile_children_with_externals(arena, id, &old_children, children, externals);
+        reconcile_children_with_externals(arena, id, &old_children, children, changes);
     if let Some(fiber) = arena.get_mut(id) {
         fiber.children = new_children;
     }
@@ -223,7 +303,7 @@ pub(crate) fn reconcile_children(
         parent_id,
         old_children,
         new_views,
-        &mut ExternalRegistrations::default(),
+        &mut ReconcileChanges::default(),
     )
 }
 
@@ -279,12 +359,55 @@ pub(crate) fn reconcile_children_with_externals(
     parent_id: FiberId,
     old_children: &[FiberId],
     new_views: Vec<View>,
-    externals: &mut ExternalRegistrations,
+    changes: &mut ReconcileChanges,
 ) -> Vec<FiberId> {
     let parent_theme = arena
         .get(parent_id)
         .map(|fiber| fiber.theme.clone())
         .unwrap_or_else(|| Arc::new(Theme::default()));
+
+    let any_keyed = new_views.iter().any(|view| view.key().is_some())
+        || old_children
+            .iter()
+            .any(|&id| arena.get(id).is_some_and(|fiber| fiber.key.is_some()));
+
+    if !any_keyed {
+        let mut new_child_ids = Vec::with_capacity(new_views.len());
+        for (index, view) in new_views.into_iter().enumerate() {
+            let reusable = old_children.get(index).copied().filter(|old_id| {
+                arena.get(*old_id).is_some_and(|old_fiber| {
+                    old_fiber.widget_type == view.widget_type() && old_fiber.key.is_none()
+                })
+            });
+            if let Some(old_id) = reusable {
+                if let Some(fiber) = arena.get_mut(old_id) {
+                    fiber.theme = parent_theme.clone();
+                }
+                reconcile_fiber(arena, old_id, view, changes);
+                new_child_ids.push(old_id);
+            } else {
+                new_child_ids.push(create_fiber_from_view_with_externals(
+                    arena,
+                    Some(parent_id),
+                    view,
+                    changes,
+                    parent_theme.clone(),
+                ));
+            }
+        }
+        for (index, &old_id) in old_children.iter().enumerate() {
+            if index >= new_child_ids.len() || new_child_ids[index] != old_id {
+                unmount_fiber_tracked(arena, old_id, changes);
+            }
+        }
+        if let Some(parent) = arena.get_mut(parent_id)
+            && !parent.reconcile_diagnostics.is_empty()
+        {
+            parent.reconcile_diagnostics.clear();
+        }
+        return new_child_ids;
+    }
+
     let old_keys: Vec<Option<Key>> = old_children
         .iter()
         .map(|&id| arena.get(id).and_then(|fiber| fiber.key.clone()))
@@ -335,14 +458,14 @@ pub(crate) fn reconcile_children_with_externals(
             if let Some(fiber) = arena.get_mut(old_id) {
                 fiber.theme = parent_theme.clone();
             }
-            reconcile_fiber(arena, old_id, view, externals);
+            reconcile_fiber(arena, old_id, view, changes);
             new_child_ids.push(old_id);
         } else {
             new_child_ids.push(create_fiber_from_view_with_externals(
                 arena,
                 Some(parent_id),
                 view,
-                externals,
+                changes,
                 parent_theme.clone(),
             ));
         }
@@ -350,7 +473,7 @@ pub(crate) fn reconcile_children_with_externals(
 
     for &old_id in old_children {
         if !consumed.contains(&old_id) {
-            unmount_fiber(arena, old_id);
+            unmount_fiber_tracked(arena, old_id, changes);
         }
     }
     if let Some(parent) = arena.get_mut(parent_id) {

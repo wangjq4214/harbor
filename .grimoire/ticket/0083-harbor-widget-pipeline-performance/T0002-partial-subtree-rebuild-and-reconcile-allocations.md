@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [0083-harbor-widget-pipeline-performance.md](../../spec/0083-harbor-widget-pipeline-performance.md) (Issue `#376`)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -32,11 +32,11 @@ Replace unconditional full-root rebuilds with partial-subtree reactive rebuild b
 
 ## Acceptance
 
-- [ ] A localized `Signal` update rebuilds only the subscribed dirty `Deferred` subtree (deduplicated top-down), leaving unrelated sibling subtrees un-rebuilt.
-- [ ] Rebuilding or unmounting a subtree replaces/removes only that subtree's external draw, schedule, IME, and animation registrations; live sibling registrations, focus, and animation settlement continue working as before.
-- [ ] Paint-only events (`EventCtx::needs_paint` / focused animation ticks) bypass component rebuild.
-- [ ] Unkeyed sibling reconciliation avoids `HashMap`, `HashSet`, and `Vec<Option<Key>>` allocations while keyed reconciliation preserves `ReconcileDiagnostic::DuplicateSiblingKey` ordering, fail-closed duplicate-key behavior, and `Theme` inheritance.
-- [ ] Unit/integration tests cover localized rebuild, sibling external/animation survival, unmount cleanup, paint-only event bypass, and duplicate-key invariants; `cargo test -p harbor-widget` and `cargo test -p harbor-app-ui` pass.
+- [x] A localized `Signal` update rebuilds only the subscribed dirty `Deferred` subtree (deduplicated top-down), leaving unrelated sibling subtrees un-rebuilt.
+- [x] Rebuilding or unmounting a subtree replaces/removes only that subtree's external draw, schedule, IME, and animation registrations; live sibling registrations, focus, and animation settlement continue working as before.
+- [x] Paint-only events (`EventCtx::needs_paint` / focused animation ticks) bypass component rebuild.
+- [x] Unkeyed sibling reconciliation avoids `HashMap`, `HashSet`, and `Vec<Option<Key>>` allocations while keyed reconciliation preserves `ReconcileDiagnostic::DuplicateSiblingKey` ordering, fail-closed duplicate-key behavior, and `Theme` inheritance.
+- [x] Unit/integration tests cover localized rebuild, sibling external/animation survival, unmount cleanup, paint-only event bypass, and duplicate-key invariants; `cargo test -p harbor-widget` and `cargo test -p harbor-app-ui` pass.
 
 ## Out of Scope
 

@@ -151,6 +151,7 @@ pub(crate) fn render_with_appearance(
         });
         input.build(cx)
     };
+    palette.input.track(cx);
     let (entries, profiles_revision, snapshots, context) =
         controller.palette_view_snapshot(palette);
     let foreground = tokens.foreground;

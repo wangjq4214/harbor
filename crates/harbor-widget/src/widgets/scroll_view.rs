@@ -425,7 +425,7 @@ impl AnyView for ScrollViewport {
         if let UiEvent::Pointer(pointer) = event
             && self.handle_scrollbar(pointer, ctx, rect)
         {
-            ctx.invalidate_paint();
+            ctx.invalidate_layout();
             return EventHandled::Handled;
         }
         if ctx.is_capture_phase() {
@@ -477,7 +477,7 @@ impl AnyView for ScrollViewport {
             None => false,
         };
         if changed {
-            ctx.invalidate_paint();
+            ctx.invalidate_layout();
             EventHandled::Handled
         } else {
             EventHandled::Ignored

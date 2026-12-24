@@ -1,7 +1,7 @@
 //! Focus transition, reveal, notification, and keyboard traversal for [`EventRouter`].
 
-use super::EventRouter;
 use super::hit_test::valid_non_empty_rect;
+use super::{EventInvalidation, EventRouter};
 use crate::fiber::{FiberArena, FiberId};
 use crate::input::event::{FocusEvent, UiEvent};
 use crate::input::event_ctx::EventCtx;
@@ -9,7 +9,11 @@ use crate::layout::{Point, Rect};
 use crate::view::EnsureVisibleResult;
 
 impl EventRouter {
-    pub(crate) fn transition_focus(&mut self, arena: &FiberArena, next: Option<FiberId>) -> bool {
+    pub(crate) fn transition_focus(
+        &mut self,
+        arena: &FiberArena,
+        next: Option<FiberId>,
+    ) -> EventInvalidation {
         self.transition_focus_with_visibility(arena, next, false)
     }
 
@@ -18,7 +22,7 @@ impl EventRouter {
         arena: &FiberArena,
         next: Option<FiberId>,
         next_visible: bool,
-    ) -> bool {
+    ) -> EventInvalidation {
         self.transition_focus_inner(arena, next, next_visible, 0)
     }
 
@@ -28,11 +32,11 @@ impl EventRouter {
         next: Option<FiberId>,
         next_visible: bool,
         focus_depth: u8,
-    ) -> bool {
+    ) -> EventInvalidation {
         let previous = self.input.focused;
         let previous_visible = self.input.focus_visible;
         if previous == next && previous_visible == next_visible {
-            return false;
+            return EventInvalidation::NONE;
         }
         self.input.focused = next;
         self.input.focus_visible = next_visible;
@@ -44,9 +48,12 @@ impl EventRouter {
                 press.editor = None;
             }
             self.last_focus_scope = next.and_then(|target| Self::focus_scope_for(arena, target));
-            let notified =
+            let mut inv =
                 self.notify_focus_transition(arena, previous, next, next_visible, focus_depth);
-            notified | self.ensure_focus_visible(arena)
+            if self.ensure_focus_visible(arena) {
+                inv.merge(EventInvalidation::LAYOUT);
+            }
+            inv
         } else if let Some(fiber) = next {
             self.notify_focus(
                 arena,
@@ -55,7 +62,7 @@ impl EventRouter {
                 focus_depth,
             )
         } else {
-            false
+            EventInvalidation::NONE
         }
     }
 
@@ -131,10 +138,14 @@ impl EventRouter {
         next: Option<FiberId>,
         focus_visible: bool,
         focus_depth: u8,
-    ) -> bool {
-        let mut needs_paint = previous != next;
+    ) -> EventInvalidation {
+        let mut inv = if previous != next {
+            EventInvalidation::PAINT
+        } else {
+            EventInvalidation::NONE
+        };
         if let Some(fiber) = previous {
-            needs_paint |= self.notify_focus(arena, fiber, FocusEvent::Lost, focus_depth);
+            inv.merge(self.notify_focus(arena, fiber, FocusEvent::Lost, focus_depth));
         }
         if let Some(fiber) = next {
             let gained = if focus_visible {
@@ -142,9 +153,9 @@ impl EventRouter {
             } else {
                 FocusEvent::Gained
             };
-            needs_paint |= self.notify_focus(arena, fiber, gained, focus_depth);
+            inv.merge(self.notify_focus(arena, fiber, gained, focus_depth));
         }
-        needs_paint
+        inv
     }
 
     fn notify_focus(
@@ -153,9 +164,9 @@ impl EventRouter {
         fiber: FiberId,
         event: FocusEvent,
         focus_depth: u8,
-    ) -> bool {
+    ) -> EventInvalidation {
         if !self.window_focused {
-            return false;
+            return EventInvalidation::NONE;
         }
         let fiber = Self::resolve_focused_event_target(arena, fiber);
         let mut ctx = EventCtx::new();
@@ -218,7 +229,7 @@ impl EventRouter {
         arena: &FiberArena,
         root: FiberId,
         forward: bool,
-    ) -> bool {
+    ) -> EventInvalidation {
         let scope = self
             .input
             .focused

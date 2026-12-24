@@ -14,8 +14,8 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, layout_fiber, paint_fiber,
-    rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, ReconcileChanges, layout_fiber,
+    paint_fiber, propagate_dirty, rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -52,6 +52,7 @@ struct PendingLayoutNotification {
 /// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
 #[derive(Default)]
 struct ExternalRegistry {
+    by_fiber: HashMap<FiberId, ExternalRegistrations>,
     draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
     ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
@@ -61,13 +62,29 @@ struct ExternalRegistry {
 }
 
 impl ExternalRegistry {
-    fn install(&mut self, externals: &mut ExternalRegistrations) {
+    fn replace_fiber(&mut self, id: FiberId, regs: ExternalRegistrations) {
+        self.by_fiber.insert(id, regs);
+    }
+
+    fn remove_fiber(&mut self, id: FiberId) -> bool {
+        self.by_fiber.remove(&id).is_some()
+    }
+
+    fn rebuild_maps(&mut self) {
         self.draws.clear();
-        self.draws.extend(externals.draws.drain(..));
         self.schedules.clear();
-        self.schedules.extend(externals.schedules.drain(..));
         self.ime.clear();
-        self.ime.extend(externals.ime.drain(..));
+        for regs in self.by_fiber.values() {
+            for (id, handler) in &regs.draws {
+                self.draws.insert(*id, Arc::clone(handler));
+            }
+            for (id, schedule) in &regs.schedules {
+                self.schedules.insert(*id, Arc::clone(schedule));
+            }
+            for (id, provider) in &regs.ime {
+                self.ime.insert(*id, Arc::clone(provider));
+            }
+        }
     }
 
     fn collect_schedule(&mut self, now: Instant) -> RuntimeEffects {
@@ -168,6 +185,7 @@ pub struct Runtime {
     encoder: FrameEncoder,
     pending_effects: RuntimeEffects,
     pending_layout_notifications: Vec<PendingLayoutNotification>,
+    reconcile_changes: ReconcileChanges,
 }
 
 impl Default for Runtime {
@@ -200,6 +218,7 @@ impl Runtime {
             encoder: FrameEncoder::new(),
             pending_effects: RuntimeEffects::default(),
             pending_layout_notifications: Vec::new(),
+            reconcile_changes: ReconcileChanges::default(),
         }
     }
 
@@ -366,8 +385,95 @@ impl Runtime {
         if let Some(root_id) = self.root_id
             && let Some(fiber) = self.arena.get_mut(root_id)
         {
-            fiber.flags.insert(DirtyFlags::LAYOUT_DIRTY);
+            fiber
+                .flags
+                .insert(DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY);
         }
+    }
+
+    /// Paint-only invalidation skips both Component rebuild and layout.
+    fn invalidate_paint(&mut self) {
+        if let Some(root_id) = self.root_id
+            && let Some(fiber) = self.arena.get_mut(root_id)
+        {
+            fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+        }
+    }
+
+    fn apply_reconcile_changes(&mut self) {
+        let mut externals_dirty = false;
+        for id in self.reconcile_changes.unmounted.drain(..) {
+            self.animations.remove_fiber(id);
+            externals_dirty |= self.externals.remove_fiber(id);
+        }
+        for id in self.reconcile_changes.cleared_externals.drain(..) {
+            externals_dirty |= self.externals.remove_fiber(id);
+        }
+        for id in self.reconcile_changes.cleared_animations.drain(..) {
+            self.animations.remove_fiber(id);
+        }
+        for (id, mut regs) in self.reconcile_changes.replaced.drain(..) {
+            self.animations
+                .replace_fiber(id, std::mem::take(&mut regs.animations));
+            if regs.has_externals() {
+                self.externals.replace_fiber(id, regs);
+                externals_dirty = true;
+            } else {
+                externals_dirty |= self.externals.remove_fiber(id);
+            }
+        }
+        if externals_dirty {
+            self.externals.rebuild_maps();
+        }
+    }
+
+    fn collect_rebuild_targets(
+        &self,
+        dirty: hashbrown::HashSet<FiberId>,
+        root_id: FiberId,
+    ) -> Vec<FiberId> {
+        let mut deferred_set = hashbrown::HashSet::new();
+        for id in dirty {
+            if !self.arena.contains(id) {
+                continue;
+            }
+            let mut cursor = Some(id);
+            let target = loop {
+                let Some(cid) = cursor else {
+                    break Some(root_id);
+                };
+                let Some(fiber) = self.arena.get(cid) else {
+                    break None;
+                };
+                if cid == root_id || fiber.component.is_some() {
+                    break Some(cid);
+                }
+                cursor = fiber.parent;
+            };
+            if let Some(target) = target {
+                deferred_set.insert(target);
+            }
+        }
+        if deferred_set.is_empty() {
+            return Vec::new();
+        }
+        if deferred_set.contains(&root_id) {
+            return vec![root_id];
+        }
+        deferred_set
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let mut cursor = self.arena.get(id).and_then(|fiber| fiber.parent);
+                while let Some(ancestor) = cursor {
+                    if deferred_set.contains(&ancestor) {
+                        return false;
+                    }
+                    cursor = self.arena.get(ancestor).and_then(|fiber| fiber.parent);
+                }
+                true
+            })
+            .collect()
     }
 
     /// Commits geometry before either painting or routing subsequent input.
@@ -376,10 +482,17 @@ impl Runtime {
         let dirty = take_dirty(self.runtime_id);
         let mut did_tree_work = false;
         if let Some(root_id) = self.root_id {
-            if !dirty.is_empty() {
-                // Signals only enqueue fibers (without setting flags). Rebuild the
-                // full root conservatively: changed content/factors affect siblings.
-                self.rebuild_root(root_id);
+            let targets = if dirty.is_empty() {
+                Vec::new()
+            } else {
+                self.collect_rebuild_targets(dirty, root_id)
+            };
+            if !targets.is_empty() {
+                if targets.len() == 1 && targets[0] == root_id {
+                    self.rebuild_root(root_id);
+                } else {
+                    self.rebuild_subtrees(root_id, &targets);
+                }
                 did_tree_work = true;
             } else if self
                 .arena
@@ -387,6 +500,16 @@ impl Runtime {
                 .is_some_and(|fiber| fiber.flags.contains(DirtyFlags::LAYOUT_DIRTY))
             {
                 self.layout_and_paint(root_id);
+                did_tree_work = true;
+            } else if self
+                .arena
+                .get(root_id)
+                .is_some_and(|fiber| fiber.flags.contains(DirtyFlags::PAINT_DIRTY))
+            {
+                self.run_paint_pass();
+                if let Some(root) = self.arena.get_mut(root_id) {
+                    root.flags.remove(DirtyFlags::PAINT_DIRTY);
+                }
                 did_tree_work = true;
             }
         }
@@ -439,13 +562,47 @@ impl Runtime {
             .as_ref()
             .unwrap_or_else(|| panic!("rebuild_root called without a stored root description"))
             .clone();
-        let mut externals = ExternalRegistrations::default();
-        rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
-        self.animations.install(&mut externals.animations);
-        self.externals.install(&mut externals);
+        self.reconcile_changes.clear();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
+        self.apply_reconcile_changes();
 
         // Resolve stale input identities before painting so fallback focus and
         // cursor state are reflected in the same frame.
+        self.events
+            .clear_dead_targets(&self.arena, self.root_id, focused_handle);
+
+        self.layout_and_paint(root_id);
+    }
+
+    /// Rebuilds only the deduplicated dirty deferred subtrees, preserving
+    /// sibling fibers, external handlers, and animations.
+    fn rebuild_subtrees(&mut self, root_id: FiberId, targets: &[FiberId]) {
+        let focused_handle = self.events.focused_handle(&self.arena);
+        self.events.set_layout_available(false);
+        let _scope = RuntimeScope::enter(self.runtime_id);
+        self.reconcile_changes.clear();
+        for &target_id in targets {
+            let Some(component) = self
+                .arena
+                .get(target_id)
+                .and_then(|fiber| fiber.component.clone())
+            else {
+                continue;
+            };
+            rebuild_deferred_fiber(
+                &mut self.arena,
+                target_id,
+                component,
+                &mut self.reconcile_changes,
+            );
+            propagate_dirty(
+                &mut self.arena,
+                target_id,
+                DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY,
+            );
+        }
+        self.apply_reconcile_changes();
+
         self.events
             .clear_dead_targets(&self.arena, self.root_id, focused_handle);
 
@@ -707,11 +864,13 @@ impl Runtime {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
         let _scope = RuntimeScope::enter(self.runtime_id);
-        let needs_redraw = self.events.route_event(&self.arena, self.root_id, &event);
-        if needs_redraw && let Some(root_id) = self.root_id {
-            mark_dirty_for(self.runtime_id, root_id);
+        let inv = self.events.route_event(&self.arena, self.root_id, &event);
+        if inv.layout {
+            self.invalidate_layout();
+        } else if inv.paint {
+            self.invalidate_paint();
         }
-        let mut effects = RuntimeEffects::from_redraw(needs_redraw);
+        let mut effects = RuntimeEffects::from_redraw(inv.any());
         if let Some(text) = self.events.take_clipboard() {
             effects.clipboard = Some(ClipboardEffect::write(text));
         }
@@ -737,11 +896,13 @@ impl Runtime {
     ) -> RuntimeEffects {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
-        let redraw = self.events.complete_clipboard(&self.arena, request, result);
-        if redraw && let Some(root) = self.root_id {
-            mark_dirty_for(self.runtime_id, root);
+        let inv = self.events.complete_clipboard(&self.arena, request, result);
+        if inv.layout {
+            self.invalidate_layout();
+        } else if inv.paint {
+            self.invalidate_paint();
         }
-        RuntimeEffects::from_redraw(redraw)
+        RuntimeEffects::from_redraw(inv.any())
     }
 
     /// Cancel input actions when a host gates/replaces an input-owning subtree.
@@ -882,12 +1043,14 @@ impl Runtime {
     /// reconciliation creates a matching enabled Focus wrapper.
     pub fn request_focus(&mut self, handle: &crate::widgets::FocusHandle) -> RuntimeEffects {
         let _scope = RuntimeScope::enter(self.runtime_id);
-        let changed = self
+        let inv = self
             .events
             .request_focus_handle(&self.arena, self.root_id, handle.0);
-        if changed {
-            if let Some(root_id) = self.root_id {
-                mark_dirty_for(self.runtime_id, root_id);
+        if inv.any() {
+            if inv.layout {
+                self.invalidate_layout();
+            } else {
+                self.invalidate_paint();
             }
             let mut effects = RuntimeEffects::request_redraw();
             effects.merge(self.sync_focused_ime());
@@ -934,10 +1097,13 @@ impl Runtime {
     /// Applies a programmatic focus transition and notifies both endpoints.
     fn transition_focus(&mut self, next: Option<FiberId>) {
         let _scope = RuntimeScope::enter(self.runtime_id);
-        if self.events.transition_focus(&self.arena, next)
-            && let Some(root_id) = self.root_id
-        {
-            mark_dirty_for(self.runtime_id, root_id);
+        let inv = self.events.transition_focus(&self.arena, next);
+        if inv.any() {
+            if inv.layout {
+                self.invalidate_layout();
+            } else {
+                self.invalidate_paint();
+            }
             self.pending_effects.merge(RuntimeEffects::request_redraw());
             let ime = self.sync_focused_ime();
             self.pending_effects.merge(ime);
@@ -958,17 +1124,21 @@ impl Runtime {
 
     #[cfg(test)]
     fn route_event(&mut self, event: &UiEvent) -> bool {
-        self.events.route_event(&self.arena, self.root_id, event)
+        self.events
+            .route_event(&self.arena, self.root_id, event)
+            .any()
     }
 
     #[cfg(test)]
     fn route_to_single(&mut self, fiber_id: FiberId, event: &UiEvent) -> bool {
-        self.events.route_to_single(&self.arena, fiber_id, event)
+        self.events
+            .route_to_single(&self.arena, fiber_id, event)
+            .any()
     }
 
     #[cfg(test)]
     fn finish_event(&mut self, ctx: EventCtx) -> bool {
-        self.events.finish_event(&self.arena, ctx)
+        self.events.finish_event(&self.arena, ctx).any()
     }
 
     #[cfg(test)]
@@ -997,10 +1167,9 @@ impl Runtime {
             .as_ref()
             .expect("bench_reconcile_only called without root view")
             .clone();
-        let mut externals = ExternalRegistrations::default();
-        rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
-        self.animations.install(&mut externals.animations);
-        self.externals.install(&mut externals);
+        self.reconcile_changes.clear();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
+        self.apply_reconcile_changes();
     }
 
     #[doc(hidden)]

@@ -49,6 +49,7 @@ pub(crate) enum EventCommand {
 pub struct EventCtx {
     commands: Vec<EventCommand>,
     needs_paint: bool,
+    needs_layout: bool,
     clipboard_write: Option<String>,
     editor_clipboard: Option<crate::effects::EditorClipboardRequest>,
     clipboard_request_id: u64,
@@ -67,6 +68,7 @@ impl EventCtx {
         EventCtx {
             commands: Vec::new(),
             needs_paint: false,
+            needs_layout: false,
             clipboard_write: None,
             editor_clipboard: None,
             clipboard_request_id,
@@ -178,6 +180,13 @@ impl EventCtx {
         self.needs_paint = true;
     }
 
+    /// Mark the current widget as needing re-layout and repaint (e.g., scroll
+    /// offset, split ratio, or editable text geometry changed without a Signal).
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.needs_layout = true;
+        self.needs_paint = true;
+    }
+
     /// Drain accumulated commands for post-walk application.
     pub(crate) fn take_commands(&mut self) -> Vec<EventCommand> {
         std::mem::take(&mut self.commands)
@@ -186,6 +195,11 @@ impl EventCtx {
     /// Whether any handler requested a paint invalidation.
     pub fn needs_paint(&self) -> bool {
         self.needs_paint
+    }
+
+    /// Whether any handler requested a layout invalidation.
+    pub(crate) fn needs_layout(&self) -> bool {
+        self.needs_layout
     }
 
     /// Queues an input event targeting an external draw handler for deferred delivery.

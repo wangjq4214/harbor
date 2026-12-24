@@ -534,28 +534,35 @@ impl Hook for AnimationHandle {
     }
 }
 
-/// Runtime-owned collection of mounted animation tracks.
+/// Runtime-owned collection of mounted animation tracks, indexed by owning fiber.
 #[derive(Default)]
 pub(crate) struct AnimationRegistry {
-    tracks: Vec<Rc<RefCell<AnimationTrack>>>,
+    by_fiber: hashbrown::HashMap<FiberId, Vec<Rc<RefCell<AnimationTrack>>>>,
     had_active: bool,
 }
 
 impl AnimationRegistry {
-    pub(crate) fn install(&mut self, tracks: &mut Vec<Rc<RefCell<AnimationTrack>>>) {
-        self.tracks.clear();
-        self.tracks.append(tracks);
+    pub(crate) fn replace_fiber(&mut self, id: FiberId, tracks: Vec<Rc<RefCell<AnimationTrack>>>) {
+        if tracks.is_empty() {
+            self.by_fiber.remove(&id);
+        } else {
+            self.by_fiber.insert(id, tracks);
+        }
+    }
+
+    pub(crate) fn remove_fiber(&mut self, id: FiberId) {
+        self.by_fiber.remove(&id);
     }
 
     pub(crate) fn clear(&mut self) {
-        self.tracks.clear();
+        self.by_fiber.clear();
         self.had_active = false;
     }
 
     /// Advances all running tracks to `now` and marks affected fibers dirty.
     pub(crate) fn advance(&mut self, runtime_id: RuntimeId, now: Instant) -> bool {
         let mut any_changed = false;
-        for track in &self.tracks {
+        for track in self.by_fiber.values().flatten() {
             let (changed, fiber_id) = track.borrow_mut().advance(now);
             if changed {
                 any_changed = true;
@@ -571,7 +578,7 @@ impl AnimationRegistry {
     /// still active.
     pub(crate) fn anchor_and_check_active(&mut self, now: Instant) -> bool {
         let mut any_active = false;
-        for track in &self.tracks {
+        for track in self.by_fiber.values().flatten() {
             any_active |= track.borrow_mut().anchor_if_pending(now);
         }
         any_active

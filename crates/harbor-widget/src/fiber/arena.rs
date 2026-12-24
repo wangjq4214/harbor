@@ -2,7 +2,7 @@ use super::reconcile::ReconcileDiagnostic;
 use crate::layout::{LayoutDiagnostic, LayoutError, Rect};
 use crate::signal::Hook;
 use crate::theme::Theme;
-use crate::view::{AnyView, Key};
+use crate::view::{AnyView, Component, Key};
 use slotmap::SlotMap;
 use std::any::TypeId;
 use std::sync::Arc;
@@ -58,6 +58,14 @@ impl DirtyFlags {
     }
 }
 
+impl std::ops::BitOr for DirtyFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
 // ── Fiber ────────────────────────────────────────────────────────────────────
 
 /// A long-lived component instance with hooks, state, and children.
@@ -81,6 +89,13 @@ pub struct Fiber {
     pub(crate) reconcile_diagnostics: Vec<ReconcileDiagnostic>,
     /// The type-erased widget data for layout and rebuild.
     pub(crate) view: Option<Arc<dyn AnyView>>,
+    /// Retained component description for deferred fibers so dirty subtrees
+    /// can be re-materialized without rebuilding the root.
+    pub(crate) component: Option<Arc<dyn Component>>,
+    /// Whether this fiber currently owns entries in `ExternalRegistry`.
+    pub(crate) has_externals: bool,
+    /// Whether this fiber currently owns entries in `AnimationRegistry`.
+    pub(crate) has_animations: bool,
     /// Effective theme inherited during reconciliation.
     pub(crate) theme: Arc<Theme>,
     /// Primitive-slot keys keep filtered shadows from renumbering later items.
@@ -110,6 +125,9 @@ impl Fiber {
             layout_error: None,
             reconcile_diagnostics: Vec::new(),
             view,
+            component: None,
+            has_externals: false,
+            has_animations: false,
             theme: Arc::new(Theme::default()),
             scene_item_slots: Vec::new(),
             after_scene_item_slots: Vec::new(),
@@ -215,5 +233,21 @@ impl FiberArena {
     /// Returns true if the arena contains a live fiber for the given key.
     pub fn contains(&self, id: FiberId) -> bool {
         self.fibers.contains_key(id)
+    }
+}
+
+/// Marks `start` and its ancestor chain with `flags`, stopping early once an
+/// ancestor already contains every requested flag.
+pub(crate) fn propagate_dirty(arena: &mut FiberArena, start: FiberId, flags: DirtyFlags) {
+    let mut current = Some(start);
+    while let Some(id) = current {
+        let Some(fiber) = arena.get_mut(id) else {
+            break;
+        };
+        if fiber.flags.contains(flags) {
+            break;
+        }
+        fiber.flags.insert(flags);
+        current = fiber.parent;
     }
 }
