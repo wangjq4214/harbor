@@ -514,7 +514,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 18);
+    assert_eq!(crate::PROTOCOL_VERSION, 19);
 
     for progress in [
         ProgressState::Hidden,

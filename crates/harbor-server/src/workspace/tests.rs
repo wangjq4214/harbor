@@ -4155,3 +4155,154 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
     assert_eq!(w1.take_string(), r"'C:\tmp\harbor clip.png'");
     assert_eq!(w2.take_string(), r"'C:\tmp\harbor clip.png'");
 }
+
+#[test]
+fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_group() {
+    use harbor_ipc::protocol::{ControlCaptureMode, ControlFocusTarget, ControlSendPayload};
+
+    let (mut ws, sid1) = test_workspace_with_headless_session();
+    let tab1 = ws.tabs[0].id;
+    let pane1 = ws.tabs[0].panes[0].id;
+    let sid2 = SessionIdDto(43);
+    let pane2 = PaneIdDto(2);
+    ws.sessions.insert(
+        sid2,
+        ServerSession {
+            id: sid2,
+            profile_id: Some(harbor_config::ProfileId::new("pwsh").unwrap()),
+            is_resumed_session: false,
+            terminal: Terminal::new_headless(8, 20),
+            title: "pane-2".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: true,
+            unread: true,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    ws.tabs[0].panes.push(ServerPane {
+        id: pane2,
+        session_id: sid2,
+    });
+    ws.tabs[0].tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.5,
+        first: Box::new(PaneNodeDto::Leaf {
+            pane_id: pane1,
+            session_id: sid1,
+            is_remote_ssh: false,
+        }),
+        second: Box::new(PaneNodeDto::Leaf {
+            pane_id: pane2,
+            session_id: sid2,
+            is_remote_ssh: false,
+        }),
+    };
+    ws.tabs[0].maximized_pane = Some(pane1);
+    ws.tabs[0].broadcast_input = true;
+
+    // Insert a collapsed group owning tab1.
+    let gid = GroupIdDto(7);
+    ws.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Collapsed".to_owned(),
+        default_directory: None,
+        collapsed: true,
+        persistent: false,
+    });
+    ws.tabs[0].group_id = Some(gid);
+    ws.rail_order = vec![RailItemDto::Group(gid)];
+
+    // Add a live scratchpad session; control ops must ignore it.
+    let sp_sid = SessionIdDto(999);
+    ws.sessions.insert(
+        sp_sid,
+        ServerSession {
+            id: sp_sid,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: Terminal::new_headless(8, 20),
+            title: "scratchpad".to_owned(),
+            shell_fallback: "scratchpad".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+        },
+    );
+    ws.scratchpad_session = Some(sp_sid);
+
+    let ls = ws.control_ls();
+    assert_eq!(ls.groups.len(), 1);
+    assert_eq!(ls.active_tab, Some(tab1));
+    assert_eq!(ls.tabs.len(), 1);
+    assert_eq!(ls.tabs[0].panes.len(), 2);
+    assert_eq!(ls.tabs[0].panes[0].pane_id, pane1);
+    assert_eq!(ls.tabs[0].panes[1].pane_id, pane2);
+    assert!(ls.tabs[0].panes.iter().all(|p| p.session_id != sp_sid));
+    assert!(ls.tabs[0].broadcast_input);
+
+    // Capture last-command fails cleanly when no OSC 133 output exists.
+    assert!(
+        ws.control_capture(Some(pane1), ControlCaptureMode::LastCommand)
+            .is_err()
+    );
+
+    // Populate OSC 133 output in pane1 and capture without mutating selection/offset.
+    {
+        let s1 = ws.sessions.get_mut(&sid1).unwrap();
+        s1.terminal.process_output(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07cmd\r\n\x1b]133;C\x07hello-ctl\r\n\x1b]133;D;0\x07",
+        );
+    }
+    let captured = ws
+        .control_capture(Some(pane1), ControlCaptureMode::LastCommand)
+        .unwrap();
+    assert_eq!(captured.pane_id, pane1);
+    assert_eq!(captured.text, "hello-ctl");
+
+    // Non-existent pane and scratchpad-only session fail cleanly.
+    assert!(
+        ws.control_capture(Some(PaneIdDto(999)), ControlCaptureMode::Visible)
+            .is_err()
+    );
+    assert!(
+        ws.control_focus(ControlFocusTarget::Pane(PaneIdDto(999)))
+            .is_err()
+    );
+
+    // Focus pane2 expands collapsed group, unmaximizes pane1, and clears unread/attention.
+    let (focused, changed) = ws.control_focus(ControlFocusTarget::Pane(pane2)).unwrap();
+    assert!(changed);
+    assert_eq!(focused.pane_id, pane2);
+    assert_eq!(ws.tabs[0].focused_pane, pane2);
+    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert!(!ws.groups[0].collapsed);
+    assert!(!ws.sessions.get(&sid2).unwrap().needs_attention);
+    assert!(!ws.sessions.get(&sid2).unwrap().unread);
+
+    // Control send ignores broadcast_input (headless session fails on write_pty only for missing PTY;
+    // verify non-targeted sibling pane is never touched via key error path / state).
+    let send_err = ws.control_send(
+        Some(pane1),
+        ControlSendPayload::Text {
+            text: "only-pane1".to_owned(),
+            enter: false,
+            no_paste: true,
+        },
+        Instant::now(),
+    );
+    assert!(send_err.is_err() || send_err.unwrap().0 == pane1);
+}

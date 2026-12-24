@@ -109,7 +109,13 @@ impl ServerWorkspace {
                     ppane.cwd.as_deref(),
                     group_default_dir,
                 );
-                match self.spawn_session_with_profile(size, &cmd, profile_id, wake_tx) {
+                match self.spawn_session_with_profile(
+                    size,
+                    &cmd,
+                    profile_id,
+                    Some(ppane.id),
+                    wake_tx,
+                ) {
                     Ok(session_id) => {
                         pane_sessions.insert(ppane.id, session_id);
                         restored_panes.push(ServerPane {
@@ -266,6 +272,7 @@ impl ServerWorkspace {
             environment: profile.launch.environment.clone(),
             directory,
             inject_osc7577_token,
+            pane_id: None,
         };
         (command, ProfileId::new(raw_pid))
     }

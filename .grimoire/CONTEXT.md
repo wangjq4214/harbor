@@ -312,10 +312,20 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Harbor Server
 
 ### Floating Scratchpad Terminal
-- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0138](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
+- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0137](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
 - **Relationships:**
   - belongs to Harbor Server
   - depends on Portal
   - references Native Glass Material
   - references Workspace Session Persistence
   - references Application Keybindings
+
+### CLI Control Plane
+- **Definition:** Scriptable `harbor.exe ctl` subcommand suite (`ls`, `new`, `split`, `send`, `capture`, `focus`, with `--json` output) issuing non-displacing one-shot `ConnectMode::Control` requests over `Local IPC Transport` (`harbor-ipc` v19) to manage regular tabs, groups, and panes without starting `Harbor Server` or spawning a GUI window ([ADR 0139](./adr/0139-cli-control-plane-over-harbor-ipc.md)). Uses `HARBOR_PANE_ID` child-PTY injection for default targeting, surgical single-pane `send` ignoring `Broadcast Input` and paste confirmation, strictly read-only plain-text `capture`, and excludes `Floating Scratchpad Terminal` in v1.
+- **Synonyms:** harbor ctl
+- **Relationships:**
+  - belongs to Harbor Client
+  - communicates with Harbor Server
+  - depends on Local IPC Transport
+  - references Broadcast Input
+  - references Floating Scratchpad Terminal

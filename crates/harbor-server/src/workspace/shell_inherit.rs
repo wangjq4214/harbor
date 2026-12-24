@@ -37,6 +37,7 @@ pub(super) fn base_split_command(
                     environment: profile.launch.environment.clone(),
                     directory: default_cmd.directory,
                     inject_osc7577_token: false,
+                    pane_id: None,
                 },
                 None,
             ),
@@ -48,6 +49,7 @@ pub(super) fn base_split_command(
                     environment: profile.launch.environment.clone(),
                     directory: default_cmd.directory,
                     inject_osc7577_token: false,
+                    pane_id: None,
                 },
                 None,
             ),
@@ -62,6 +64,7 @@ pub(super) fn base_split_command(
             environment: profile.launch.environment.clone(),
             directory: default_cmd.directory,
             inject_osc7577_token: false,
+            pane_id: None,
         },
         Some(id.clone()),
     )

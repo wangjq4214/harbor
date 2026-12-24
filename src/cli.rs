@@ -1,9 +1,78 @@
-//! Frontend command-line argument parser (`--instance`, `--pipe`, `--diagnostics`, `--quit-server`).
+//! Frontend command-line argument parser (`--instance`, `--pipe`, `--diagnostics`, `--quit-server`, `ctl`).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use harbor_ipc::endpoint::{PipeEndpoint, resolve_pipe_name_with_overrides};
+use harbor_ipc::protocol::{ControlKey, SplitAxisDto};
+
+/// Top-level CLI help text printed for `harbor -h` / `harbor --help`.
+pub(crate) const TOP_HELP_TEXT: &str = "\
+Harbor terminal frontend and CLI control plane
+
+Usage:
+  harbor.exe [OPTIONS]
+  harbor.exe ctl [OPTIONS] <SUBCOMMAND> [ARGS]
+
+Options:
+  --instance <name>    Select a named Harbor server instance
+  --pipe <name>        Override the local Windows Named Pipe path
+  --diagnostics        Export a redacted diagnostic bundle and exit
+  --output <dir>       Output directory for --diagnostics
+  --quit-server        Stop the matching harbor-server instance and exit
+  -h, --help           Show this help message and exit
+
+Control subcommands:
+  ls                   List regular groups, tabs, panes, CWD, and status
+  new                  Create a new regular tab
+  split                Split a pane horizontally or vertically
+  send                 Send text or a named key to a single pane
+  capture              Read plain text or latest OSC 133 command output
+  focus                Focus a regular pane or tab
+
+Run 'harbor.exe ctl --help' for control-plane flags and exit codes.
+";
+
+/// Control-plane help text printed for `harbor ctl -h` / `harbor ctl --help`.
+pub(crate) const CTL_HELP_TEXT: &str = "\
+Harbor CLI control plane over local harbor-ipc Named Pipe
+
+Usage:
+  harbor.exe ctl [GLOBAL OPTIONS] <SUBCOMMAND> [SUBCOMMAND OPTIONS]
+
+Global options (accepted before or after subcommand):
+  --instance <name>    Select a named Harbor server instance
+  --pipe <name>        Override the local Windows Named Pipe path
+  --json               Emit one valid JSON object to stdout on success
+  -h, --help           Show this help message and exit
+
+Subcommands:
+  ls
+      List regular tab groups, rail order, tabs, and panes (excludes scratchpad).
+
+  new [--group <id>] [--profile <id>] [--dir <abs-path>]
+      Create a new regular workspace tab.
+
+  split [--pane <id>] [--direction horizontal|vertical] [--profile <id>] [--dir <abs-path>]
+      Split target pane (default: --pane -> $HARBOR_PANE_ID -> active pane; direction horizontal).
+
+  send [--pane <id>] [--stdin] [--enter] [--no-paste] [--key <name>] [TEXT...]
+      Send text or a named key strictly to one pane (ignores Broadcast Input and paste confirm).
+      Keys: enter, tab, esc|escape, backspace, up, down, left, right, home, end,
+            pageup, pagedown, ctrl+<a-z>.
+
+  capture [--pane <id>] [--lines <N> | --last-command]
+      Capture read-only plain UTF-8 text without mutating selection or scrollback.
+
+  focus (--pane <id> | --tab <id>)
+      Update server focus (falls back to $HARBOR_PANE_ID if neither flag is given).
+      Never auto-spawns harbor.exe when headless.
+
+Exit codes:
+  0  Success
+  1  IPC, server, or runtime error
+  2  CLI usage or argument error
+";
 
 /// Optional CLI endpoint overrides passed to `harbor.exe` (`--instance` / `--pipe`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +88,40 @@ impl CliEndpointArgs {
     }
 }
 
+/// Parsed `harbor ctl <subcommand>` action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CtlCommand {
+    Ls,
+    New {
+        group_id: Option<u64>,
+        profile_id: Option<String>,
+        directory: Option<String>,
+    },
+    Split {
+        pane_id: Option<u64>,
+        direction: SplitAxisDto,
+        profile_id: Option<String>,
+        directory: Option<String>,
+    },
+    Send {
+        pane_id: Option<u64>,
+        text: Option<String>,
+        stdin: bool,
+        enter: bool,
+        no_paste: bool,
+        key: Option<ControlKey>,
+    },
+    Capture {
+        pane_id: Option<u64>,
+        lines: Option<usize>,
+        last_command: bool,
+    },
+    Focus {
+        pane_id: Option<u64>,
+        tab_id: Option<u64>,
+    },
+}
+
 /// Parsed CLI intent for Harbor's main entry point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CliAction {
@@ -32,6 +135,14 @@ pub(crate) enum CliAction {
     QuitServer {
         endpoint: CliEndpointArgs,
     },
+    Ctl {
+        endpoint: CliEndpointArgs,
+        json: bool,
+        command: CtlCommand,
+    },
+    PrintHelp {
+        text: &'static str,
+    },
 }
 
 fn parse_non_empty_cli_value(flag: &str, value: Option<OsString>) -> Result<String, String> {
@@ -44,6 +155,390 @@ fn parse_non_empty_cli_value(flag: &str, value: Option<OsString>) -> Result<Stri
     Ok(trimmed.to_owned())
 }
 
+fn parse_u64_cli_value(flag: &str, value: Option<OsString>) -> Result<u64, String> {
+    let raw = parse_non_empty_cli_value(flag, value)?;
+    raw.parse::<u64>()
+        .map_err(|_| format!("{flag} requires an unsigned integer value, got '{raw}'"))
+}
+
+fn parse_usize_cli_value(flag: &str, value: Option<OsString>) -> Result<usize, String> {
+    let raw = parse_non_empty_cli_value(flag, value)?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("{flag} requires a non-negative integer value, got '{raw}'"))
+}
+
+fn parse_direction(raw: &str) -> Result<SplitAxisDto, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "horizontal" => Ok(SplitAxisDto::Horizontal),
+        "vertical" => Ok(SplitAxisDto::Vertical),
+        other => Err(format!(
+            "--direction must be 'horizontal' or 'vertical', got '{other}'"
+        )),
+    }
+}
+
+pub(crate) fn parse_control_key(raw: &str) -> Result<ControlKey, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "enter" | "return" => Ok(ControlKey::Enter),
+        "tab" => Ok(ControlKey::Tab),
+        "esc" | "escape" => Ok(ControlKey::Escape),
+        "backspace" | "bs" => Ok(ControlKey::Backspace),
+        "up" => Ok(ControlKey::Up),
+        "down" => Ok(ControlKey::Down),
+        "left" => Ok(ControlKey::Left),
+        "right" => Ok(ControlKey::Right),
+        "home" => Ok(ControlKey::Home),
+        "end" => Ok(ControlKey::End),
+        "pageup" | "page-up" => Ok(ControlKey::PageUp),
+        "pagedown" | "page-down" => Ok(ControlKey::PageDown),
+        other => {
+            if let Some(rest) = other.strip_prefix("ctrl+") {
+                let mut chars = rest.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next())
+                    && ch.is_ascii_alphabetic()
+                {
+                    return Ok(ControlKey::Ctrl(ch.to_ascii_lowercase()));
+                }
+            }
+            Err(format!("unsupported key name: '{raw}'"))
+        }
+    }
+}
+
+fn take_inline_or_next(
+    text: &str,
+    flag: &str,
+    iter: &mut impl Iterator<Item = OsString>,
+) -> Option<Result<OsString, String>> {
+    if text == flag {
+        Some(
+            iter.next()
+                .ok_or_else(|| format!("{flag} requires a value")),
+        )
+    } else {
+        text.strip_prefix(flag)
+            .and_then(|s| s.strip_prefix('='))
+            .map(|rest| Ok(OsString::from(rest)))
+    }
+}
+
+fn try_consume_global_flag(
+    text: &str,
+    iter: &mut impl Iterator<Item = OsString>,
+    endpoint: &mut CliEndpointArgs,
+    json: Option<&mut bool>,
+    help: &mut bool,
+) -> Result<bool, String> {
+    if text == "-h" || text == "--help" {
+        *help = true;
+        return Ok(true);
+    }
+    if let Some(value) = take_inline_or_next(text, "--instance", iter) {
+        endpoint.instance = Some(parse_non_empty_cli_value("--instance", Some(value?))?);
+        return Ok(true);
+    }
+    if let Some(value) = take_inline_or_next(text, "--pipe", iter) {
+        endpoint.pipe = Some(parse_non_empty_cli_value("--pipe", Some(value?))?);
+        return Ok(true);
+    }
+    if text == "--json"
+        && let Some(json_flag) = json
+    {
+        *json_flag = true;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn parse_ctl_args(
+    iter: impl Iterator<Item = OsString>,
+    mut endpoint: CliEndpointArgs,
+    mut json: bool,
+) -> Result<CliAction, String> {
+    let mut help = false;
+    let mut subcommand: Option<String> = None;
+    let mut remaining: Vec<OsString> = Vec::new();
+    let mut iter = iter;
+
+    while let Some(arg) = iter.next() {
+        let text = arg.to_string_lossy();
+        if subcommand.is_none() {
+            if try_consume_global_flag(&text, &mut iter, &mut endpoint, Some(&mut json), &mut help)?
+            {
+                continue;
+            }
+            if text.starts_with('-') {
+                return Err(format!("unknown ctl option: {text}"));
+            }
+            subcommand = Some(text.into_owned());
+        } else {
+            remaining.push(arg);
+        }
+    }
+
+    if help {
+        return Ok(CliAction::PrintHelp {
+            text: CTL_HELP_TEXT,
+        });
+    }
+    let Some(sub) = subcommand else {
+        return Err(
+            "missing ctl subcommand (expected ls, new, split, send, capture, or focus)".to_owned(),
+        );
+    };
+
+    let command = match sub.as_str() {
+        "ls" => {
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut it,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                return Err(format!("unexpected argument for 'ctl ls': {text}"));
+            }
+            CtlCommand::Ls
+        }
+        "new" => {
+            let mut group_id = None;
+            let mut profile_id = None;
+            let mut directory = None;
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut it,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                if let Some(value) = take_inline_or_next(&text, "--group", &mut it) {
+                    group_id = Some(parse_u64_cli_value("--group", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut it) {
+                    profile_id = Some(parse_non_empty_cli_value("--profile", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut it) {
+                    directory = Some(parse_non_empty_cli_value("--dir", Some(value?))?);
+                } else {
+                    return Err(format!("unknown argument for 'ctl new': {text}"));
+                }
+            }
+            CtlCommand::New {
+                group_id,
+                profile_id,
+                directory,
+            }
+        }
+        "split" => {
+            let mut pane_id = None;
+            let mut direction = SplitAxisDto::Horizontal;
+            let mut profile_id = None;
+            let mut directory = None;
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut it,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                    pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--direction", &mut it) {
+                    let raw = parse_non_empty_cli_value("--direction", Some(value?))?;
+                    direction = parse_direction(&raw)?;
+                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut it) {
+                    profile_id = Some(parse_non_empty_cli_value("--profile", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut it) {
+                    directory = Some(parse_non_empty_cli_value("--dir", Some(value?))?);
+                } else {
+                    return Err(format!("unknown argument for 'ctl split': {text}"));
+                }
+            }
+            CtlCommand::Split {
+                pane_id,
+                direction,
+                profile_id,
+                directory,
+            }
+        }
+        "send" => {
+            let mut pane_id = None;
+            let mut stdin = false;
+            let mut enter = false;
+            let mut no_paste = false;
+            let mut key = None;
+            let mut positionals: Vec<String> = Vec::new();
+            let mut after_double_dash = false;
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if !after_double_dash {
+                    if text == "--" {
+                        after_double_dash = true;
+                        continue;
+                    }
+                    if try_consume_global_flag(
+                        &text,
+                        &mut it,
+                        &mut endpoint,
+                        Some(&mut json),
+                        &mut help,
+                    )? {
+                        continue;
+                    }
+                    if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                        pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
+                        continue;
+                    }
+                    if let Some(value) = take_inline_or_next(&text, "--key", &mut it) {
+                        let raw = parse_non_empty_cli_value("--key", Some(value?))?;
+                        key = Some(parse_control_key(&raw)?);
+                        continue;
+                    }
+                    match text.as_ref() {
+                        "--stdin" => {
+                            stdin = true;
+                            continue;
+                        }
+                        "--enter" => {
+                            enter = true;
+                            continue;
+                        }
+                        "--no-paste" => {
+                            no_paste = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            return Err(format!("unknown argument for 'ctl send': {other}"));
+                        }
+                        _ => {}
+                    }
+                }
+                positionals.push(text.into_owned());
+            }
+            if !help {
+                let has_text = !positionals.is_empty();
+                if key.is_some() && (has_text || stdin || enter || no_paste) {
+                    return Err(
+                        "--key cannot be combined with text, --stdin, --enter, or --no-paste"
+                            .to_owned(),
+                    );
+                }
+                if stdin && has_text {
+                    return Err("--stdin cannot be combined with positional text".to_owned());
+                }
+                if key.is_none() && !stdin && !has_text && !enter {
+                    return Err(
+                        "'ctl send' requires text, --stdin, --enter, or --key <name>".to_owned(),
+                    );
+                }
+            }
+            let text = (!positionals.is_empty()).then(|| positionals.join(" "));
+            CtlCommand::Send {
+                pane_id,
+                text,
+                stdin,
+                enter,
+                no_paste,
+                key,
+            }
+        }
+        "capture" => {
+            let mut pane_id = None;
+            let mut lines = None;
+            let mut last_command = false;
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut it,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                    pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--lines", &mut it) {
+                    lines = Some(parse_usize_cli_value("--lines", Some(value?))?);
+                } else if text == "--last-command" {
+                    last_command = true;
+                } else {
+                    return Err(format!("unknown argument for 'ctl capture': {text}"));
+                }
+            }
+            if !help && lines.is_some() && last_command {
+                return Err("--lines cannot be combined with --last-command".to_owned());
+            }
+            CtlCommand::Capture {
+                pane_id,
+                lines,
+                last_command,
+            }
+        }
+        "focus" => {
+            let mut pane_id = None;
+            let mut tab_id = None;
+            let mut it = remaining.into_iter();
+            while let Some(arg) = it.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut it,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                    pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--tab", &mut it) {
+                    tab_id = Some(parse_u64_cli_value("--tab", Some(value?))?);
+                } else {
+                    return Err(format!("unknown argument for 'ctl focus': {text}"));
+                }
+            }
+            if !help && pane_id.is_some() && tab_id.is_some() {
+                return Err("--pane cannot be combined with --tab".to_owned());
+            }
+            CtlCommand::Focus { pane_id, tab_id }
+        }
+        other => {
+            return Err(format!(
+                "unknown ctl subcommand: '{other}' (expected ls, new, split, send, capture, or focus)"
+            ));
+        }
+    };
+
+    if help {
+        return Ok(CliAction::PrintHelp {
+            text: CTL_HELP_TEXT,
+        });
+    }
+    Ok(CliAction::Ctl {
+        endpoint,
+        json,
+        command,
+    })
+}
+
 /// Parses command-line arguments prior to creating a GUI window, GPU, or PTY.
 pub(crate) fn parse_cli_args<I>(args: I) -> Result<CliAction, String>
 where
@@ -53,12 +548,30 @@ where
     let mut quit_server = false;
     let mut output: Option<PathBuf> = None;
     let mut endpoint = CliEndpointArgs::default();
+    let mut json = false;
+    let mut help = false;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         let text = arg.to_string_lossy();
         match text.as_ref() {
+            "ctl" => {
+                if diagnostics || quit_server || output.is_some() {
+                    return Err(
+                        "ctl cannot be combined with --diagnostics, --output, or --quit-server"
+                            .to_owned(),
+                    );
+                }
+                if help {
+                    return Ok(CliAction::PrintHelp {
+                        text: CTL_HELP_TEXT,
+                    });
+                }
+                return parse_ctl_args(iter, endpoint, json);
+            }
             "--diagnostics" => diagnostics = true,
             "--quit-server" => quit_server = true,
+            "--json" => json = true,
+            "-h" | "--help" => help = true,
             "--output" => {
                 let value = iter
                     .next()
@@ -99,6 +612,14 @@ where
                 return Err(format!("unknown argument: {other}"));
             }
         }
+    }
+    if help {
+        return Ok(CliAction::PrintHelp {
+            text: TOP_HELP_TEXT,
+        });
+    }
+    if json {
+        return Err("--json can only be used together with 'ctl'".to_owned());
     }
     if output.is_some() && !diagnostics {
         return Err("--output can only be used together with --diagnostics".to_owned());
@@ -186,5 +707,162 @@ mod tests {
         assert!(parse_cli_args(args(&["--pipe"])).is_err());
         assert!(parse_cli_args(args(&["--pipe="])).is_err());
         assert!(parse_cli_args(args(&["--unknown-flag"])).is_err());
+        assert!(parse_cli_args(args(&["--json"])).is_err());
+    }
+
+    #[test]
+    fn cli_parser_supports_ctl_subcommands_global_flags_and_errors() {
+        let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+        assert_eq!(
+            parse_cli_args(args(&["--help"])),
+            Ok(CliAction::PrintHelp {
+                text: TOP_HELP_TEXT
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "-h"])),
+            Ok(CliAction::PrintHelp {
+                text: CTL_HELP_TEXT
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "split", "-h"])),
+            Ok(CliAction::PrintHelp {
+                text: CTL_HELP_TEXT
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["--json", "--instance", "a", "ctl", "ls"])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs {
+                    instance: Some("a".to_owned()),
+                    pipe: None,
+                },
+                json: true,
+                command: CtlCommand::Ls,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&[
+                "ctl",
+                "new",
+                "--group=3",
+                "--profile",
+                "pwsh",
+                "--dir",
+                r"C:\work",
+                "--json"
+            ])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: true,
+                command: CtlCommand::New {
+                    group_id: Some(3),
+                    profile_id: Some("pwsh".to_owned()),
+                    directory: Some(r"C:\work".to_owned()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&[
+                "ctl",
+                "split",
+                "--pane",
+                "7",
+                "--direction",
+                "vertical",
+                "--pipe=custom"
+            ])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs {
+                    instance: None,
+                    pipe: Some("custom".to_owned()),
+                },
+                json: false,
+                command: CtlCommand::Split {
+                    pane_id: Some(7),
+                    direction: SplitAxisDto::Vertical,
+                    profile_id: None,
+                    directory: None,
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&[
+                "ctl",
+                "send",
+                "--pane",
+                "2",
+                "--enter",
+                "--no-paste",
+                "--",
+                "-flag",
+                "val"
+            ])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: false,
+                command: CtlCommand::Send {
+                    pane_id: Some(2),
+                    text: Some("-flag val".to_owned()),
+                    stdin: false,
+                    enter: true,
+                    no_paste: true,
+                    key: None,
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "send", "--key", "Ctrl+C"])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: false,
+                command: CtlCommand::Send {
+                    pane_id: None,
+                    text: None,
+                    stdin: false,
+                    enter: false,
+                    no_paste: false,
+                    key: Some(ControlKey::Ctrl('c')),
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "capture", "--lines", "50", "--json"])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: true,
+                command: CtlCommand::Capture {
+                    pane_id: None,
+                    lines: Some(50),
+                    last_command: false,
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "focus", "--tab=4"])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: false,
+                command: CtlCommand::Focus {
+                    pane_id: None,
+                    tab_id: Some(4),
+                },
+            })
+        );
+
+        assert!(parse_cli_args(args(&["ctl"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "bogus"])).is_err());
+        assert!(parse_cli_args(args(&["--quit-server", "ctl", "ls"])).is_err());
+        assert!(
+            parse_cli_args(args(&["ctl", "capture", "--lines", "5", "--last-command"])).is_err()
+        );
+        assert!(parse_cli_args(args(&["ctl", "focus", "--pane", "1", "--tab", "2"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "send"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "send", "--stdin", "hi"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "send", "--key", "enter", "hi"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "send", "--key", "ctrl+1"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "split", "--direction", "diag"])).is_err());
     }
 }

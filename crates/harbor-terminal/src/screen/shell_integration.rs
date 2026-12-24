@@ -107,4 +107,18 @@ impl Screen {
             live_pending_wrap,
         )
     }
+
+    pub(crate) fn resolve_latest_command_output_range(&self) -> Option<(GenPos, GenPos)> {
+        if self.active.is_alternate() {
+            return None;
+        }
+        let projection = self.content_projection().ok()?;
+        let live_cursor = self.active.live_cursor_position();
+        let live_pending_wrap = self.active.cursor.modes.pending_wrap;
+        self.active.command_tracker.resolve_latest_output_range(
+            &projection,
+            live_cursor,
+            live_pending_wrap,
+        )
+    }
 }

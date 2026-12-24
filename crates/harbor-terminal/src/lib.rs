@@ -911,6 +911,23 @@ impl Terminal {
         Some(text)
     }
 
+    /// Captures plain UTF-8 text from the visible viewport without mutating selection or `view_offset`.
+    pub fn capture_visible_text(&self) -> String {
+        self.screen.capture_visible_text()
+    }
+
+    /// Captures the last `lines` physical rows (including retained primary scrollback)
+    /// without mutating selection or `view_offset`.
+    pub fn capture_tail_lines(&self, lines: usize) -> String {
+        self.screen.capture_tail_lines(lines)
+    }
+
+    /// Captures the latest retained `OSC 133` command output without mutating selection,
+    /// prompt navigation focus, or `view_offset`.
+    pub fn capture_latest_command_output(&self) -> Option<String> {
+        self.screen.capture_latest_command_output()
+    }
+
     // ── viewport scroll ───────────────────────────────────────────────
 
     pub fn scroll_viewport_up(&mut self, n: usize) {
