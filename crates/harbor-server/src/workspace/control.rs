@@ -1,10 +1,9 @@
 //! Server-side handlers for one-shot `harbor ctl` requests over `ConnectMode::Control`.
 
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     ControlCaptureMode, ControlCapturePayload, ControlFocusResult, ControlFocusTarget, ControlKey,
@@ -16,22 +15,10 @@ use harbor_terminal::{
     UpdateDamage,
 };
 
+use super::launch::validate_explicit_directory;
 use super::pane_tree::collect_preorder;
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerWorkspace};
 use crate::runtime::ServerControl;
-
-fn validate_explicit_directory(raw: &str) -> Result<PathBuf> {
-    ensure!(!raw.is_empty(), "launch directory must not be empty");
-    ensure!(!raw.contains('\0'), "launch directory contains NUL");
-    let path = PathBuf::from(raw);
-    ensure!(path.is_absolute(), "launch directory must be absolute");
-    ensure!(
-        path.is_dir(),
-        "selected launch directory is unavailable or not a directory: {}",
-        path.display()
-    );
-    Ok(path)
-}
 
 fn map_control_key(key: ControlKey) -> (TerminalKey, TerminalModifiers) {
     let default = TerminalModifiers::default();
@@ -177,17 +164,11 @@ impl ServerWorkspace {
         directory: Option<&str>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<ControlSpawnResult> {
-        if let Some(gid) = group_id
-            && !self.groups.iter().any(|g| g.id == gid)
-        {
-            return Err(anyhow!("tab group {} does not exist", gid.0));
+        if let Some(gid) = group_id {
+            let _ = self.require_group(gid)?;
         }
         let explicit_dir = directory.map(validate_explicit_directory).transpose()?;
-        let effective_group = group_id.or_else(|| {
-            self.active_tab
-                .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-                .and_then(|t| t.group_id)
-        });
+        let effective_group = group_id.or_else(|| self.active_tab_group());
 
         let (cmd, profile_key) = if let Some(pid) = profile_id {
             let (cmd, _) = self.resolve_profile_launch_in_group(
@@ -272,7 +253,6 @@ impl ServerWorkspace {
             size,
             wake_tx,
         )?;
-        self.mark_workspace_state_dirty(Instant::now());
         Ok(ControlSpawnResult {
             tab_id,
             pane_id: new_pane,

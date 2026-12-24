@@ -101,11 +101,11 @@ impl ServerWorkspace {
         pane_id: harbor_ipc::protocol::PaneIdDto,
         paths: &[String],
     ) -> Result<bool> {
-        let Some((tab_idx, session_id)) = self.tabs.iter().enumerate().find_map(|(i, tab)| {
+        let Some(session_id) = self.tabs.iter().find_map(|tab| {
             tab.panes
                 .iter()
                 .find(|p| p.id == pane_id)
-                .map(|p| (i, p.session_id))
+                .map(|p| p.session_id)
         }) else {
             return Ok(false);
         };
@@ -118,28 +118,11 @@ impl ServerWorkspace {
         let formatted = super::path_escape::format_paths_for_shell(flavor, paths)
             .map_err(|err| anyhow!("{err}"))?;
 
-        let tab_id = self.tabs[tab_idx].id;
-        let mut topology_changed = false;
-        if self.active_tab != Some(tab_id) {
-            self.active_tab = Some(tab_id);
-            topology_changed = true;
-        }
-        if self.tabs[tab_idx].focused_pane != pane_id {
-            self.tabs[tab_idx].focused_pane = pane_id;
-            topology_changed = true;
-        }
+        let topology_changed = self.focus_session(session_id);
         if let Some(session) = self.sessions.get_mut(&session_id) {
-            if session.unread || session.needs_attention {
-                session.unread = false;
-                session.needs_attention = false;
-                topology_changed = true;
-            }
             let modes = session.terminal.snapshot().input_modes;
             let bytes = modes.paste(formatted.as_bytes());
             session.terminal.write_pty(&bytes)?;
-        }
-        if topology_changed {
-            self.mark_workspace_state_dirty(Instant::now());
         }
         Ok(topology_changed)
     }
@@ -503,7 +486,7 @@ impl ServerWorkspace {
         self.scratchpad_session = None;
         let session_ids: Vec<_> = self.sessions.keys().copied().collect();
         for sid in session_ids {
-            self.retire_session(sid);
+            self.retire_session(sid, false);
         }
     }
 }

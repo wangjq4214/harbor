@@ -12,7 +12,6 @@ use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
     SessionIdDto, TabIdDto,
 };
-use harbor_pty::{LocalDirectory, ShellCommand};
 use harbor_terminal::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, Terminal, TerminalSize,
     TerminalUpdate, WorkingDirectoryMetadata,
@@ -22,6 +21,7 @@ use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
 mod control;
+mod launch;
 mod pane_tree;
 mod path_escape;
 mod project_launch;
@@ -124,6 +124,25 @@ struct ServerSession {
 impl ServerSession {
     pub(super) fn window_title(&self) -> String {
         format!("{} — Harbor", self.title)
+    }
+
+    pub(super) fn clear_attention(&mut self) -> bool {
+        if self.needs_attention {
+            self.needs_attention = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn clear_unread_and_attention(&mut self) -> bool {
+        let mut changed = false;
+        if self.unread {
+            self.unread = false;
+            changed = true;
+        }
+        changed |= self.clear_attention();
+        changed
     }
 
     pub(super) fn reset_metadata(&mut self) -> bool {
@@ -647,130 +666,6 @@ impl ServerWorkspace {
         }
     }
 
-    pub(super) fn default_shell_in_dir(&self, directory: Option<PathBuf>) -> ShellCommand {
-        let program = self.settings.shell.program.clone();
-        let inject_osc7577_token = self.should_inject_osc7577_token(program.as_deref());
-        ShellCommand {
-            program,
-            args: self.settings.shell.args.clone(),
-            environment: self.settings.shell.environment.clone(),
-            directory,
-            inject_osc7577_token,
-            ..ShellCommand::default()
-        }
-    }
-
-    fn default_shell_command(&self) -> ShellCommand {
-        let directory = self
-            .settings
-            .shell
-            .directory
-            .clone()
-            .or_else(|| harbor_config::default_launch_directory().ok());
-        self.default_shell_in_dir(directory)
-    }
-
-    pub(super) fn resolve_group_directory(&self, raw: &str) -> anyhow::Result<PathBuf> {
-        resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
-    }
-
-    pub(super) fn session_program_hint(&self, session_id: SessionIdDto) -> Option<String> {
-        let session = self.sessions.get(&session_id)?;
-        session
-            .terminal
-            .launch_provenance()
-            .map(|p| p.program.to_string_lossy().into_owned())
-            .or_else(|| {
-                session
-                    .profile_id
-                    .as_ref()
-                    .and_then(|id| self.settings.profiles.get(id.as_str()))
-                    .and_then(|p| p.launch.program.clone())
-            })
-            .or_else(|| self.settings.shell.program.clone())
-    }
-
-    pub(super) fn validated_session_local_directory(
-        &self,
-        session_id: SessionIdDto,
-    ) -> Option<LocalDirectory> {
-        let meta = self.sessions.get(&session_id)?.working_directory.as_ref()?;
-        harbor_pty::local_directory(meta.host(), meta.path())
-    }
-
-    pub(super) fn validated_session_local_directory_for_program(
-        &self,
-        session_id: SessionIdDto,
-        program_override: Option<&str>,
-    ) -> Option<LocalDirectory> {
-        if let Some(local) = self.validated_session_local_directory(session_id) {
-            return Some(local);
-        }
-        let program = program_override
-            .map(str::to_owned)
-            .or_else(|| self.session_program_hint(session_id));
-        if !shell_inherit::is_posix_windows_shell(program.as_deref()) {
-            return None;
-        }
-        let meta = self.sessions.get(&session_id)?.working_directory.as_ref()?;
-        let win_path = shell_inherit::translate_msys_drive_path(meta.path())?;
-        harbor_pty::local_directory(meta.host(), &win_path)
-    }
-
-    pub(super) fn session_group_id(&self, session_id: SessionIdDto) -> Option<GroupIdDto> {
-        self.tabs
-            .iter()
-            .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
-            .and_then(|t| t.group_id)
-    }
-
-    pub(super) fn active_session_in_group(&self, group_id: GroupIdDto) -> Option<SessionIdDto> {
-        let active_id = self.active_tab?;
-        let tab = self.tabs.iter().find(|t| t.id == active_id)?;
-        (tab.group_id == Some(group_id))
-            .then(|| tab.focused_session_id())
-            .flatten()
-    }
-
-    pub(super) fn shell_command_for_group_fallback(
-        &self,
-        group_id: Option<GroupIdDto>,
-    ) -> anyhow::Result<ShellCommand> {
-        if let Some(gid) = group_id {
-            let group = self
-                .groups
-                .iter()
-                .find(|g| g.id == gid)
-                .ok_or_else(|| anyhow::anyhow!("tab group {} does not exist", gid.0))?;
-            if let Some(raw) = group.default_directory.as_deref() {
-                let directory = self.resolve_group_directory(raw)?;
-                return Ok(self.default_shell_in_dir(Some(directory)));
-            }
-        }
-        Ok(self.default_shell_command())
-    }
-
-    pub(super) fn shell_command_for_group(
-        &self,
-        group_id: Option<GroupIdDto>,
-    ) -> anyhow::Result<(ShellCommand, Option<LocalDirectory>)> {
-        if let Some(gid) = group_id {
-            if !self.groups.iter().any(|g| g.id == gid) {
-                return Err(anyhow::anyhow!("tab group {} does not exist", gid.0));
-            }
-            if let Some(active_sid) = self.active_session_in_group(gid)
-                && let Some(local) =
-                    self.validated_session_local_directory_for_program(active_sid, None)
-            {
-                let mut cmd = self.default_shell_command();
-                cmd.directory = Some(local.path().to_path_buf());
-                return Ok((cmd, Some(local)));
-            }
-            return Ok((self.shell_command_for_group_fallback(Some(gid))?, None));
-        }
-        Ok((self.default_shell_command(), None))
-    }
-
     fn clipboard_delivery(&self) -> ClipboardDelivery {
         match self.settings.clipboard.osc52_write {
             Osc52WritePolicy::Deny => ClipboardDelivery::Discard,
@@ -779,23 +674,8 @@ impl ServerWorkspace {
     }
 }
 
-fn resolve_group_directory_with(
-    raw: &str,
-    expand: impl FnOnce(&str) -> Result<PathBuf, &'static str>,
-) -> anyhow::Result<PathBuf> {
-    harbor_config::validate_directory_string(raw, expand)
-        .map_err(|msg| anyhow::anyhow!("group default directory invalid: {msg}"))
-}
-
 #[cfg(test)]
-fn resolve_group_directory_with_home(
-    raw: &str,
-    home: Option<&std::path::Path>,
-) -> anyhow::Result<PathBuf> {
-    resolve_group_directory_with(raw, |path| {
-        harbor_config::expand_tilde_path_with(path, home)
-    })
-}
+use launch::resolve_group_directory_with_home;
 
 #[cfg(test)]
 mod tests;

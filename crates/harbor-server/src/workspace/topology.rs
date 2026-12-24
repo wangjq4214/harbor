@@ -10,14 +10,17 @@ use harbor_ipc::protocol::{
     ScratchpadActionDto, ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto,
     TabGroupDto, TabIdDto, TabSummaryDto, WorkspaceTopologyDto,
 };
-use harbor_pty::{LocalDirectory, ShellCommand};
+use harbor_pty::ShellCommand;
 use harbor_terminal::{ProgramStatusKind, ProgressState, TerminalSize};
 
 use super::pane_tree::{
     collect_preorder, dock_pane, remove_from_tree, resize_split_direction, select_directional_pane,
     set_split_ratio, split_tree, swap_leaves,
 };
-use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
+use super::{
+    DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerSession, ServerTab, ServerTabGroup,
+    ServerWorkspace,
+};
 use crate::group_state::{normalize_group_directory, normalize_group_name};
 use crate::runtime::ServerControl;
 
@@ -64,10 +67,8 @@ impl ServerWorkspace {
         profile_id: Option<ProfileId>,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
-        if let Some(gid) = group_id
-            && !self.groups.iter().any(|g| g.id == gid)
-        {
-            return Err(anyhow!("tab group {} does not exist", gid.0));
+        if let Some(gid) = group_id {
+            let _ = self.require_group(gid)?;
         }
         let size = self.active_tab_session_size().unwrap_or(TerminalSize {
             rows: DEFAULT_ROWS,
@@ -192,7 +193,10 @@ impl ServerWorkspace {
             .focused_session_id()
     }
 
-    pub(super) fn retire_session(&mut self, session_id: SessionIdDto) {
+    pub(super) fn retire_session(&mut self, session_id: SessionIdDto, discard_resume: bool) {
+        if discard_resume {
+            self.discard_resume_session(session_id);
+        }
         self.notification_limiter.remove_session(session_id);
         self.prune_search_session(session_id);
         if let Some(mut session) = self.sessions.remove(&session_id) {
@@ -249,11 +253,11 @@ impl ServerWorkspace {
         let new_session =
             self.spawn_session_with_profile(size, cmd, profile_id, Some(new_pane), wake_tx)?;
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
-            self.retire_session(new_session);
+            self.retire_session(new_session, true);
             return Err(anyhow!("tab {} missing", tab_id.0));
         };
         if !split_tree(&mut tab.tree, target_pane, new_pane, new_session, axis) {
-            self.retire_session(new_session);
+            self.retire_session(new_session, true);
             return Err(anyhow!("failed to split pane {}", target_pane.0));
         }
         tab.panes.push(ServerPane {
@@ -262,6 +266,7 @@ impl ServerWorkspace {
         });
         tab.focused_pane = new_pane;
         tab.maximized_pane = None;
+        self.mark_workspace_state_dirty(Instant::now());
         Ok((new_pane, new_session))
     }
 
@@ -284,8 +289,7 @@ impl ServerWorkspace {
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
-            self.discard_resume_session(pane.session_id);
-            self.retire_session(pane.session_id);
+            self.retire_session(pane.session_id, true);
         }
         if self.active_tab == Some(tab_id) {
             self.active_tab = if self.tabs.is_empty() {
@@ -335,9 +339,8 @@ impl ServerWorkspace {
                         session.unread = false;
                         changed = true;
                     }
-                    if pane.id == focused_pane && session.needs_attention {
-                        session.needs_attention = false;
-                        changed = true;
+                    if pane.id == focused_pane {
+                        changed |= session.clear_attention();
                     }
                 }
             }
@@ -349,13 +352,9 @@ impl ServerWorkspace {
         let Some(sid) = self.active_session_id() else {
             return false;
         };
-        if let Some(session) = self.sessions.get_mut(&sid)
-            && session.needs_attention
-        {
-            session.needs_attention = false;
-            return true;
-        }
-        false
+        self.sessions
+            .get_mut(&sid)
+            .is_some_and(ServerSession::clear_attention)
     }
 
     /// Focuses the pane owning `session_id`, expanding a collapsed group if needed,
@@ -449,10 +448,7 @@ impl ServerWorkspace {
         // Returns (topology_changed, last_tab_closed)
         match action {
             TabActionDto::New => {
-                let active_group = self
-                    .active_tab
-                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-                    .and_then(|t| t.group_id);
+                let active_group = self.active_tab_group();
                 let _ = self.create_tab_in_group(active_group, None, wake_tx)?;
                 Ok((true, false))
             }
@@ -630,10 +626,8 @@ impl ServerWorkspace {
                 let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
                     return Err(anyhow!("tab {} does not exist", tab_id.0));
                 };
-                if let Some(gid) = group_id
-                    && !self.groups.iter().any(|g| g.id == gid)
-                {
-                    return Err(anyhow!("tab group {} does not exist", gid.0));
+                if let Some(gid) = group_id {
+                    let _ = self.require_group(gid)?;
                 }
                 let prev_group = self.tabs[tab_pos].group_id;
                 if prev_group.is_none() {
@@ -766,8 +760,12 @@ impl ServerWorkspace {
     ) -> Result<(bool, bool)> {
         let is_broadcast_toggle = matches!(action, PaneActionDto::ToggleBroadcastInput);
         let is_close = matches!(action, PaneActionDto::Close | PaneActionDto::ClosePane(_));
+        let is_split = matches!(
+            action,
+            PaneActionDto::SplitHorizontal | PaneActionDto::SplitVertical
+        );
         let (changed, last_closed) = self.execute_pane_action_inner(action, wake_tx)?;
-        if changed && !is_broadcast_toggle && !is_close {
+        if changed && !is_broadcast_toggle && !is_close && !is_split {
             self.mark_workspace_state_dirty(Instant::now());
         }
         Ok((changed, last_closed))
@@ -823,7 +821,6 @@ impl ServerWorkspace {
                 else {
                     return Ok((false, false));
                 };
-                self.discard_resume_session(session_id);
                 let (removed, last_closed) = self.remove_session_pane(session_id);
                 Ok((removed, last_closed))
             }
@@ -847,7 +844,7 @@ impl ServerWorkspace {
                 tab.focused_pane = tab.panes[next].id;
                 let sid = tab.panes[next].session_id;
                 if let Some(session) = self.sessions.get_mut(&sid) {
-                    session.needs_attention = false;
+                    session.clear_attention();
                 }
                 Ok((true, false))
             }
@@ -881,7 +878,7 @@ impl ServerWorkspace {
                     if let Some(sid) = tab.focused_session_id()
                         && let Some(session) = self.sessions.get_mut(&sid)
                     {
-                        session.needs_attention = false;
+                        session.clear_attention();
                     }
                 }
                 tab.clear_broadcast_if_single_or_maximized();
@@ -897,7 +894,6 @@ impl ServerWorkspace {
                 else {
                     return Ok((false, false));
                 };
-                self.discard_resume_session(session_id);
                 let (removed, last_closed) = self.remove_session_pane(session_id);
                 Ok((removed, last_closed))
             }
@@ -917,7 +913,7 @@ impl ServerWorkspace {
                 if let Some(sid) = tab.focused_session_id()
                     && let Some(session) = self.sessions.get_mut(&sid)
                 {
-                    session.needs_attention = false;
+                    session.clear_attention();
                 }
                 Ok((true, false))
             }
@@ -959,7 +955,7 @@ impl ServerWorkspace {
                 if let Some(sid) = tab.focused_session_id()
                     && let Some(session) = self.sessions.get_mut(&sid)
                 {
-                    session.needs_attention = false;
+                    session.clear_attention();
                 }
                 Ok((true, false))
             }
@@ -1117,7 +1113,7 @@ impl ServerWorkspace {
                 }
                 self.active_tab = Some(new_tab_id);
                 if let Some(session) = self.sessions.get_mut(&moved_session_id) {
-                    session.needs_attention = false;
+                    session.clear_attention();
                 }
                 Ok((true, false))
             }
@@ -1189,24 +1185,11 @@ impl ServerWorkspace {
                 }
                 self.active_tab = Some(target_tab);
                 if let Some(session) = self.sessions.get_mut(&moved_pane.session_id) {
-                    session.needs_attention = false;
+                    session.clear_attention();
                 }
                 Ok((true, false))
             }
         }
-    }
-
-    pub(super) fn resolve_scratchpad_command(&self) -> (ShellCommand, Option<LocalDirectory>) {
-        let mut cmd = self.default_shell_command();
-        let pinned = self.active_session_id().and_then(|active_sid| {
-            let local = self.validated_session_local_directory_for_program(
-                active_sid,
-                cmd.program.as_deref(),
-            )?;
-            cmd.directory = Some(local.path().to_path_buf());
-            Some(local)
-        });
-        (cmd, pinned)
     }
 
     pub fn execute_scratchpad_action(
@@ -1217,17 +1200,10 @@ impl ServerWorkspace {
         match action {
             ScratchpadActionDto::EnsureOpen => {
                 if let Some(sid) = self.scratchpad_session {
-                    let mut changed = false;
-                    if let Some(session) = self.sessions.get_mut(&sid) {
-                        if session.unread {
-                            session.unread = false;
-                            changed = true;
-                        }
-                        if session.needs_attention {
-                            session.needs_attention = false;
-                            changed = true;
-                        }
-                    }
+                    let changed = self
+                        .sessions
+                        .get_mut(&sid)
+                        .is_some_and(ServerSession::clear_unread_and_attention);
                     return Ok((changed, None));
                 }
 
@@ -1246,8 +1222,7 @@ impl ServerWorkspace {
                 let Some(sid) = self.scratchpad_session.take() else {
                     return Ok((false, None));
                 };
-                self.discard_resume_session(sid);
-                self.retire_session(sid);
+                self.retire_session(sid, true);
                 Ok((true, None))
             }
             ScratchpadActionDto::PromoteToTab => {
@@ -1276,8 +1251,7 @@ impl ServerWorkspace {
                 self.normalize_tab_order();
                 self.active_tab = Some(tab_id);
                 if let Some(session) = self.sessions.get_mut(&sid) {
-                    session.unread = false;
-                    session.needs_attention = false;
+                    session.clear_unread_and_attention();
                 }
                 self.mark_workspace_state_dirty(Instant::now());
                 Ok((true, None))
@@ -1286,17 +1260,10 @@ impl ServerWorkspace {
                 let Some(sid) = self.scratchpad_session else {
                     return Ok((false, None));
                 };
-                let mut changed = false;
-                if let Some(session) = self.sessions.get_mut(&sid) {
-                    if session.unread {
-                        session.unread = false;
-                        changed = true;
-                    }
-                    if session.needs_attention {
-                        session.needs_attention = false;
-                        changed = true;
-                    }
-                }
+                let changed = self
+                    .sessions
+                    .get_mut(&sid)
+                    .is_some_and(ServerSession::clear_unread_and_attention);
                 Ok((changed, None))
             }
         }
@@ -1305,8 +1272,7 @@ impl ServerWorkspace {
     pub fn remove_session_pane(&mut self, session_id: SessionIdDto) -> (bool, bool) {
         if self.scratchpad_session == Some(session_id) {
             self.scratchpad_session = None;
-            self.discard_resume_session(session_id);
-            self.retire_session(session_id);
+            self.retire_session(session_id, true);
             return (true, false);
         }
         let Some(tab_idx) = self
@@ -1316,7 +1282,7 @@ impl ServerWorkspace {
         else {
             return (false, self.tabs.is_empty());
         };
-        self.retire_session(session_id);
+        self.retire_session(session_id, true);
         let tab = &mut self.tabs[tab_idx];
         let Some(pane_idx) = tab.panes.iter().position(|p| p.session_id == session_id) else {
             return (false, self.tabs.is_empty());

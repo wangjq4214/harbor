@@ -1,17 +1,16 @@
 //! Server session lifecycle, projection capture, image sync, and PTY draining.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use harbor_config::{Osc52WritePolicy, ProfileId};
 use harbor_ipc::protocol::{
     GroupIdDto, HostEffectDto, PaneIdDto, RgbaImagePayload, ServerMessage, SessionIdDto,
     SessionSnapshotDto, SplitAxisDto, TerminalProjectionDto,
 };
-use harbor_pty::{ExecutablePolicy, LocalDirectory, PtyEndpoints, ShellCommand};
+use harbor_pty::{PtyEndpoints, ShellCommand};
 use harbor_terminal::{
     ProgramStatusKind, ProgressState, Terminal, TerminalAppearance, TerminalOutputEvent,
     TerminalSize, TerminalUpdate, UpdateDamage,
@@ -201,111 +200,6 @@ impl ServerWorkspace {
         Ok(session_id)
     }
 
-    fn resolve_target_group(
-        &self,
-        source_session: Option<SessionIdDto>,
-        target_group: Option<GroupIdDto>,
-    ) -> Option<GroupIdDto> {
-        target_group
-            .or_else(|| {
-                source_session.and_then(|sid| {
-                    self.tabs
-                        .iter()
-                        .find(|t| t.panes.iter().any(|p| p.session_id == sid))
-                        .and_then(|t| t.group_id)
-                })
-            })
-            .or_else(|| {
-                self.active_tab
-                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-                    .and_then(|t| t.group_id)
-            })
-    }
-
-    #[cfg(test)]
-    pub(super) fn resolve_profile_launch(
-        &self,
-        profile_id: &str,
-        source_session: Option<SessionIdDto>,
-        target_group: Option<GroupIdDto>,
-        explicit_directory: Option<&Path>,
-    ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
-        let effective_group = self.resolve_target_group(source_session, target_group);
-        self.resolve_profile_launch_in_group(
-            profile_id,
-            source_session,
-            effective_group,
-            explicit_directory,
-        )
-    }
-
-    pub(super) fn resolve_profile_launch_in_group(
-        &self,
-        profile_id: &str,
-        source_session: Option<SessionIdDto>,
-        effective_group: Option<GroupIdDto>,
-        explicit_directory: Option<&Path>,
-    ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
-        let profile = self
-            .settings
-            .profiles
-            .get(profile_id)
-            .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
-        if let Some(gid) = effective_group
-            && !self.groups.iter().any(|g| g.id == gid)
-        {
-            return Err(anyhow!("tab group {} does not exist", gid.0));
-        }
-        if let Some(recipe) = &profile.project {
-            anyhow::ensure!(
-                explicit_directory.is_none(),
-                "project presets use their reviewed project directory"
-            );
-            return Ok((super::project_launch::resolve(profile, recipe)?, None));
-        }
-        let mut command = ShellCommand {
-            executable_policy: ExecutablePolicy::Strict,
-            program: profile.launch.program.clone(),
-            args: profile.launch.args.clone(),
-            environment: profile.launch.environment.clone(),
-            directory: None,
-            inject_osc7577_token: false,
-            pane_id: None,
-        };
-        let mut pinned = None;
-        let directory =
-            if let Some(dir) = explicit_directory.or(profile.launch.directory.as_deref()) {
-                anyhow::ensure!(dir.is_absolute(), "launch directory must be absolute");
-                anyhow::ensure!(
-                    !dir.as_os_str().to_string_lossy().contains('\0'),
-                    "launch directory contains NUL"
-                );
-                anyhow::ensure!(
-                    dir.is_dir(),
-                    "selected launch directory is unavailable or not a directory"
-                );
-                dir.to_path_buf()
-            } else if let Some(raw_group_dir) = effective_group
-                .and_then(|gid| self.groups.iter().find(|g| g.id == gid))
-                .and_then(|g| g.default_directory.as_deref())
-            {
-                self.resolve_group_directory(raw_group_dir)?
-            } else if let Some(meta) = source_session
-                .or_else(|| self.active_session_id())
-                .and_then(|sid| self.sessions.get(&sid))
-                .and_then(|s| s.working_directory.as_ref())
-                && let Some(local) = harbor_pty::local_directory(meta.host(), meta.path())
-            {
-                let path = local.path().to_path_buf();
-                pinned = Some(local);
-                path
-            } else {
-                harbor_config::default_launch_directory()?
-            };
-        command.directory = Some(directory);
-        Ok((command, pinned))
-    }
-
     pub fn launch_profile(
         &mut self,
         profile_id: &str,
@@ -342,75 +236,8 @@ impl ServerWorkspace {
                 size,
                 wake_tx,
             )?;
-            self.mark_workspace_state_dirty(Instant::now());
         }
         Ok(())
-    }
-
-    pub(super) fn resolve_split_command(
-        &self,
-        source_session_id: SessionIdDto,
-    ) -> Result<(ShellCommand, Option<LocalDirectory>, Option<ProfileId>)> {
-        let session = self.sessions.get(&source_session_id);
-        let source_profile_id = session.and_then(|s| s.profile_id.as_ref());
-        let source_profile =
-            source_profile_id.and_then(|id| self.settings.profiles.get(id.as_str()));
-        let is_resumed = session.is_some_and(|s| s.is_resumed_session);
-        let provenance = session.and_then(|s| s.terminal.launch_provenance());
-        let meta = session.and_then(|s| s.working_directory.as_ref());
-        let (mut cmd, split_profile_id) = super::shell_inherit::base_split_command(
-            source_profile_id,
-            source_profile,
-            is_resumed,
-            self.default_shell_command(),
-        );
-        cmd.inject_osc7577_token = self.should_inject_osc7577_token(cmd.program.as_deref());
-
-        if super::shell_inherit::is_wsl_program(cmd.program.as_deref()) {
-            if let Some(meta) = meta
-                && super::shell_inherit::apply_wsl_working_directory(&mut cmd.args, meta)
-            {
-                return Ok((cmd, None, split_profile_id));
-            }
-            if let Some(local) = self.validated_session_local_directory(source_session_id) {
-                super::shell_inherit::strip_wsl_cd_args(&mut cmd.args);
-                cmd.directory = Some(local.path().to_path_buf());
-                return Ok((cmd, Some(local), split_profile_id));
-            }
-        } else if let Some(local) = self.validated_session_local_directory_for_program(
-            source_session_id,
-            cmd.program.as_deref(),
-        ) {
-            cmd.directory = Some(local.path().to_path_buf());
-            return Ok((cmd, Some(local), split_profile_id));
-        }
-
-        // Owning group.default_directory takes precedence over source initial_directory
-        // (and fails visibly when explicitly configured but invalid per ADR 0123 / 0128).
-        let group_id = self.session_group_id(source_session_id);
-        if let Some(gid) = group_id {
-            let group = self
-                .groups
-                .iter()
-                .find(|g| g.id == gid)
-                .ok_or_else(|| anyhow!("tab group {} does not exist", gid.0))?;
-            if let Some(raw) = group.default_directory.as_deref() {
-                let directory = self.resolve_group_directory(raw)?;
-                cmd.directory = Some(directory);
-                return Ok((cmd, None, split_profile_id));
-            }
-        }
-
-        if let Some(prov) = provenance
-            && let Some(local) = harbor_pty::inspect_local_directory(prov.initial_directory.clone())
-        {
-            cmd.directory = Some(local.path().to_path_buf());
-            return Ok((cmd, Some(local), split_profile_id));
-        }
-
-        let fallback = self.default_shell_command();
-        cmd.directory = fallback.directory;
-        Ok((cmd, None, split_profile_id))
     }
 
     pub fn build_workspace_snapshot(&mut self, now: Instant) -> ServerMessage {

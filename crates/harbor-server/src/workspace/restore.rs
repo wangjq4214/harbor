@@ -1,14 +1,14 @@
 //! Cold-start workspace layout restoration and safe CWD/profile fallback.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, SessionIdDto, TabIdDto,
 };
-use harbor_pty::{ExecutablePolicy, ShellCommand};
+use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
 
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerTab, ServerTabGroup, ServerWorkspace};
@@ -145,7 +145,7 @@ impl ServerWorkspace {
             }
             let Some(tree) = prune_and_map_tree(&ptab.tree, &pane_sessions) else {
                 for pane in restored_panes {
-                    self.retire_session(pane.session_id);
+                    self.retire_session(pane.session_id, true);
                 }
                 continue;
             };
@@ -265,33 +265,9 @@ impl ServerWorkspace {
 
         let program = profile.launch.program.clone();
         let inject_osc7577_token = self.should_inject_osc7577_token(program.as_deref());
-        let command = ShellCommand {
-            executable_policy: ExecutablePolicy::Strict,
-            program,
-            args: profile.launch.args.clone(),
-            environment: profile.launch.environment.clone(),
-            directory,
-            inject_osc7577_token,
-            pane_id: None,
-        };
+        let command =
+            super::launch::profile_shell_command(profile, directory, inject_osc7577_token);
         (command, ProfileId::new(raw_pid))
-    }
-
-    pub(super) fn resolve_fallback_directory(
-        &self,
-        group_default_dir: Option<&str>,
-    ) -> Option<PathBuf> {
-        group_default_dir
-            .and_then(|raw| self.resolve_group_directory(raw).ok())
-            .or_else(|| {
-                self.settings
-                    .shell
-                    .directory
-                    .as_deref()
-                    .filter(|p| p.is_absolute() && p.is_dir())
-                    .map(Path::to_path_buf)
-            })
-            .or_else(|| harbor_config::default_launch_directory().ok())
     }
 }
 
