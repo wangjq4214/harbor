@@ -1196,7 +1196,11 @@ mod clipboard_image_paste_tests {
         match decide_clipboard_image_paste(true, false, &dir, 2, 2, &rgba, now) {
             ClipboardImagePasteOutcome::Inject(path) => {
                 assert!(path.exists());
-                assert!(path.starts_with(&dir));
+                let long_dir = crate::clipboard_image::to_long_path(dir.clone());
+                assert!(
+                    path.starts_with(&long_dir),
+                    "expected {path:?} to start with {long_dir:?}"
+                );
             }
             other => panic!("expected inject outcome, got {other:?}"),
         }

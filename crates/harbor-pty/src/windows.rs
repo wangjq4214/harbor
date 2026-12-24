@@ -14,8 +14,8 @@ use std::{
 use ::windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, HANDLE, WAIT_FAILED,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, HANDLE,
+            WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Storage::FileSystem::{ReadFile, WriteFile},
         System::{
@@ -23,7 +23,8 @@ use ::windows::{
             IO::CancelSynchronousIo,
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
                 SetInformationJobObject, TerminateJobObject,
             },
             Pipes::CreatePipe,
@@ -31,9 +32,9 @@ use ::windows::{
                 CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
                 InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
-                STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-                WaitForSingleObject,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+                QueryFullProcessImageNameW, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -135,6 +136,12 @@ impl Pty {
     pub(crate) fn inspect_job_process(&self, pid: u32) -> Option<crate::ProcessSnapshot> {
         let job = self._job.as_ref()?;
         inspect_job_process_in(job.handle(), pid)
+    }
+    pub(crate) fn live_job_process_names(&self) -> Vec<String> {
+        let Some(job) = self._job.as_ref() else {
+            return Vec::new();
+        };
+        live_job_process_names_in(job.handle())
     }
     pub fn spawn_shell(
         size: PtySize,
@@ -1264,6 +1271,86 @@ fn inspect_job_process_in(job: HANDLE, pid: u32) -> Option<crate::ProcessSnapsho
         start_time_100ns,
         cwd,
     })
+}
+
+fn live_job_process_names_in(job: HANDLE) -> Vec<String> {
+    const MAX_PIDS: usize = 256;
+    const HEADER_WORDS: usize = 1; // Two u32 fields packed into one 64-bit word (or 2 on 32-bit).
+    let header_bytes = size_of::<u32>() * 2;
+    let align_offset = header_bytes.next_multiple_of(size_of::<usize>());
+    let header_usize_words = align_offset / size_of::<usize>();
+    debug_assert!(header_usize_words >= HEADER_WORDS);
+
+    let mut cap_pids = 32usize;
+    let pids = loop {
+        let mut buf = vec![0usize; header_usize_words + cap_pids];
+        let byte_len = (buf.len() * size_of::<usize>()) as u32;
+        let res = unsafe {
+            QueryInformationJobObject(
+                Some(job),
+                JobObjectBasicProcessIdList,
+                buf.as_mut_ptr().cast(),
+                byte_len,
+                None,
+            )
+        };
+        let header_ptr = buf.as_ptr().cast::<u32>();
+        let assigned = unsafe { *header_ptr } as usize;
+        let in_list = unsafe { *header_ptr.add(1) } as usize;
+        if let Err(err) = res {
+            if err.code() == ERROR_MORE_DATA.to_hresult() && cap_pids < MAX_PIDS {
+                cap_pids = assigned.clamp(cap_pids * 2, MAX_PIDS);
+                continue;
+            }
+            if in_list == 0 {
+                return Vec::new();
+            }
+        }
+        let count = in_list.min(cap_pids);
+        break buf[header_usize_words..header_usize_words + count]
+            .iter()
+            .filter_map(|&raw| u32::try_from(raw).ok().filter(|&pid| pid != 0))
+            .collect::<Vec<_>>();
+    };
+
+    let mut entries: Vec<(u64, u32, String)> = Vec::with_capacity(pids.len());
+    for pid in pids {
+        let Some(handle) = open_process_limited(pid) else {
+            continue;
+        };
+        let Some(start_time) = process_start_time_100ns(handle.handle()) else {
+            continue;
+        };
+        let Some(name) = query_process_image_basename(handle.handle()) else {
+            continue;
+        };
+        entries.push((start_time, pid, name));
+    }
+    // Newest process first so an interactive child shell (e.g. wsl.exe inside pwsh.exe) wins.
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    entries.into_iter().map(|(_, _, name)| name).collect()
+}
+
+fn query_process_image_basename(process: HANDLE) -> Option<String> {
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            ::windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    if ok.is_err() || len == 0 {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let base = full
+        .rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(&full);
+    Some(base.to_owned())
 }
 
 fn read_remote_bytes(process: HANDLE, address: usize, buf: &mut [u8]) -> bool {

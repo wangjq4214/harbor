@@ -179,7 +179,7 @@ fn save_rgba_png_with_limits(
                     let _ = fs::remove_file(&path);
                     return Err(ClipboardImageError::IoFailed);
                 }
-                return Ok(path);
+                return Ok(to_long_path(path));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(ClipboardImageError::IoFailed),
@@ -392,6 +392,30 @@ fn apply_owner_only_dir_dacl(dir: &Path) -> Result<(), ClipboardImageError> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn to_long_path(path: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let needed = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), None) };
+    if needed == 0 {
+        return path;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+    if written == 0 || (written as usize) > buf.len() {
+        return path;
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&buf[..written as usize]))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn to_long_path(path: PathBuf) -> PathBuf {
+    path
+}
+
 #[cfg(not(windows))]
 fn apply_owner_only_dir_dacl(dir: &Path) -> Result<(), ClipboardImageError> {
     use std::os::unix::fs::PermissionsExt;
@@ -543,5 +567,23 @@ mod tests {
         assert!(!expired.exists());
         assert!(recent.exists());
         assert!(unmanaged.exists());
+    }
+
+    #[test]
+    fn to_long_path_preserves_existing_file_and_expands_windows_short_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("long-file-name-check.png");
+        fs::write(&file, b"ok").unwrap();
+        let expanded = to_long_path(file.clone());
+        assert!(expanded.exists());
+        assert_eq!(expanded.file_name(), file.file_name());
+        #[cfg(windows)]
+        {
+            let text = expanded.to_string_lossy();
+            assert!(
+                !text.contains("ADMINI~1"),
+                "expected expanded long path without 8.3 short segment, got {text}"
+            );
+        }
     }
 }

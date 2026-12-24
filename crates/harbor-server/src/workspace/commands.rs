@@ -12,6 +12,21 @@ use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics, Up
 
 use super::ServerWorkspace;
 
+fn effective_session_flavor(session: &super::ServerSession) -> super::path_escape::ShellPathFlavor {
+    let live = session.terminal.live_job_process_names();
+    let launch_program = session
+        .terminal
+        .launch_provenance()
+        .and_then(|p| p.program.to_str());
+    let project = session.terminal.project_snapshot();
+    super::path_escape::classify_effective_shell_flavor(
+        &live,
+        launch_program,
+        project.as_ref().map(|r| &r.environment),
+        session.working_directory.as_ref(),
+    )
+}
+
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
         if let Some(tab) = self
@@ -98,12 +113,7 @@ impl ServerWorkspace {
             let Some(session) = self.sessions.get(&session_id) else {
                 return Ok(false);
             };
-            super::path_escape::classify_shell_flavor(
-                session
-                    .terminal
-                    .launch_provenance()
-                    .and_then(|p| p.program.to_str()),
-            )
+            effective_session_flavor(session)
         };
         let formatted = super::path_escape::format_paths_for_shell(flavor, paths)
             .map_err(|err| anyhow!("{err}"))?;
@@ -141,12 +151,7 @@ impl ServerWorkspace {
             let Some(session) = self.sessions.get(&session_id) else {
                 return Ok(());
             };
-            super::path_escape::classify_shell_flavor(
-                session
-                    .terminal
-                    .launch_provenance()
-                    .and_then(|p| p.program.to_str()),
-            )
+            effective_session_flavor(session)
         };
         if origin_flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
             return Err(anyhow!(
@@ -160,12 +165,7 @@ impl ServerWorkspace {
             let Some(session) = self.sessions.get_mut(&target_id) else {
                 continue;
             };
-            let flavor = super::path_escape::classify_shell_flavor(
-                session
-                    .terminal
-                    .launch_provenance()
-                    .and_then(|p| p.program.to_str()),
-            );
+            let flavor = effective_session_flavor(session);
             if flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
                 continue;
             }

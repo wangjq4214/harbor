@@ -35,6 +35,9 @@ impl Pty {
     pub(crate) fn inspect_job_process(&self, _pid: u32) -> Option<crate::ProcessSnapshot> {
         None
     }
+    pub(crate) fn live_job_process_names(&self) -> Vec<String> {
+        Vec::new()
+    }
     pub fn spawn_shell(
         _size: PtySize,
         _command: &ShellCommand,

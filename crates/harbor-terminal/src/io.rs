@@ -409,6 +409,14 @@ impl TerminalIo {
             .and_then(|control| control.inspect_job_process(pid))
     }
 
+    pub(crate) fn live_job_process_names(&self) -> Vec<String> {
+        self.session
+            .pty
+            .as_ref()
+            .and_then(|pty| pty.control.as_ref())
+            .map_or_else(Vec::new, PtyControl::live_job_process_names)
+    }
+
     pub(crate) fn drain_output_events(&mut self) -> Vec<crate::TerminalOutputEvent> {
         self.parser.drain_output_events()
     }

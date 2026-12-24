@@ -512,6 +512,13 @@ impl PtyControl {
             .as_ref()
             .and_then(|pty| pty.inspect_job_process(pid))
     }
+
+    /// Returns executable basenames of live processes in this PTY's job, ordered newest-first.
+    pub fn live_job_process_names(&self) -> Vec<String> {
+        self.pty
+            .as_ref()
+            .map_or_else(Vec::new, RawPty::live_job_process_names)
+    }
     /// Interrupts the reader thread's current blocking read without terminating the PTY.
     ///
     /// The reader protocol decides whether the interruption is a resize barrier or shutdown.

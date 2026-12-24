@@ -534,11 +534,18 @@ fn inspect_job_process_rejects_unrelated_pid_and_accepts_job_member() {
     let snapshot = inspect_job_process_in(job.handle(), child.id());
     let parent_snapshot = inspect_job_process_in(job.handle(), std::process::id());
     let zero_snapshot = inspect_job_process_in(job.handle(), 0);
+    let live_names = live_job_process_names_in(job.handle());
 
     let _ = child.kill();
     let _ = child.wait();
 
     assert!(snapshot.is_some(), "direct job member must be accepted");
+    assert!(
+        live_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("cmd.exe")),
+        "expected cmd.exe in live job process names, got {live_names:?}"
+    );
     assert!(
         parent_snapshot.is_none(),
         "parent outside job must not be accepted as a descendant"

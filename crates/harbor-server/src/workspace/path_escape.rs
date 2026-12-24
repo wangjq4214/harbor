@@ -52,19 +52,53 @@ pub(super) fn is_ssh_program(program: Option<&str>) -> bool {
     })
 }
 
-/// Classifies the shell path formatting rules from the session's launched executable.
-pub(super) fn classify_shell_flavor(program: Option<&str>) -> ShellPathFlavor {
-    let Some(program) = program else {
-        return ShellPathFlavor::PowerShell;
-    };
+/// Matches only recognized interactive shell/remote launcher executables.
+fn classify_known_shell_program(program: &str) -> Option<ShellPathFlavor> {
     let base = program_basename(program).to_ascii_lowercase();
     match base.as_str() {
-        "ssh" | "ssh.exe" => ShellPathFlavor::RemoteSsh,
-        "wsl" | "wsl.exe" => ShellPathFlavor::Wsl,
-        "bash" | "bash.exe" | "sh" | "sh.exe" | "zsh" | "zsh.exe" => ShellPathFlavor::GitBash,
-        "cmd" | "cmd.exe" => ShellPathFlavor::Cmd,
-        _ => ShellPathFlavor::PowerShell,
+        "ssh" | "ssh.exe" => Some(ShellPathFlavor::RemoteSsh),
+        "wsl" | "wsl.exe" | "wslhost" | "wslhost.exe" => Some(ShellPathFlavor::Wsl),
+        "bash" | "bash.exe" | "sh" | "sh.exe" | "zsh" | "zsh.exe" => Some(ShellPathFlavor::GitBash),
+        "cmd" | "cmd.exe" => Some(ShellPathFlavor::Cmd),
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => Some(ShellPathFlavor::PowerShell),
+        _ => None,
     }
+}
+
+/// Classifies the shell path formatting rules from the session's launched executable.
+pub(super) fn classify_shell_flavor(program: Option<&str>) -> ShellPathFlavor {
+    program
+        .and_then(classify_known_shell_program)
+        .unwrap_or(ShellPathFlavor::PowerShell)
+}
+
+/// Classifies the effective shell flavor for path injection, preferring the newest
+/// recognized interactive shell inside the live PTY Job Object so sub-shells like
+/// `wsl` or `ssh` started inside `pwsh` are handled accurately.
+pub(super) fn classify_effective_shell_flavor(
+    live_processes_newest_first: &[String],
+    launch_program: Option<&str>,
+    project_env: Option<&harbor_config::ProjectEnvironment>,
+    working_dir: Option<&harbor_terminal::WorkingDirectoryMetadata>,
+) -> ShellPathFlavor {
+    if let Some(flavor) = live_processes_newest_first
+        .iter()
+        .find_map(|p| classify_known_shell_program(p))
+    {
+        return flavor;
+    }
+    match project_env {
+        Some(harbor_config::ProjectEnvironment::Ssh { .. }) => return ShellPathFlavor::RemoteSsh,
+        Some(harbor_config::ProjectEnvironment::Wsl { .. }) => return ShellPathFlavor::Wsl,
+        _ => {}
+    }
+    if working_dir.is_some_and(|wd| {
+        wd.host()
+            .is_some_and(|h| h.eq_ignore_ascii_case("wsl.localhost"))
+    }) {
+        return ShellPathFlavor::Wsl;
+    }
+    classify_shell_flavor(launch_program)
 }
 
 /// Validates, translates, escapes, and joins one or more local paths with single spaces.
@@ -433,6 +467,99 @@ mod tests {
         assert_eq!(
             format_paths_for_shell(ShellPathFlavor::RemoteSsh, &[r"C:\tmp\a.png".into()]),
             Err(PathEscapeError::RemoteSshUnsupported)
+        );
+    }
+
+    #[test]
+    fn effective_flavor_prefers_newest_live_shell_and_falls_back_cleanly() {
+        let s = |v: &str| v.to_owned();
+        // pwsh launching wsl.exe (with OpenConsole/node also alive) -> Wsl
+        assert_eq!(
+            classify_effective_shell_flavor(
+                &[
+                    s("node.exe"),
+                    s("OpenConsole.exe"),
+                    s("wsl.exe"),
+                    s("pwsh.exe")
+                ],
+                Some("pwsh.exe"),
+                None,
+                None,
+            ),
+            ShellPathFlavor::Wsl
+        );
+        // wsl.exe exited -> falls back to pwsh.exe
+        assert_eq!(
+            classify_effective_shell_flavor(&[s("pwsh.exe")], Some("pwsh.exe"), None, None),
+            ShellPathFlavor::PowerShell
+        );
+        // pwsh launching ssh.exe -> RemoteSsh
+        assert_eq!(
+            classify_effective_shell_flavor(
+                &[s("ssh.exe"), s("pwsh.exe")],
+                Some("pwsh.exe"),
+                None,
+                None,
+            ),
+            ShellPathFlavor::RemoteSsh
+        );
+        // pwsh launching bash.exe / cmd.exe
+        assert_eq!(
+            classify_effective_shell_flavor(
+                &[s("bash.exe"), s("pwsh.exe")],
+                Some("pwsh.exe"),
+                None,
+                None,
+            ),
+            ShellPathFlavor::GitBash
+        );
+        assert_eq!(
+            classify_effective_shell_flavor(
+                &[s("cmd.exe"), s("pwsh.exe")],
+                Some("pwsh.exe"),
+                None,
+                None,
+            ),
+            ShellPathFlavor::Cmd
+        );
+        // Non-shell child inside pwsh keeps PowerShell
+        assert_eq!(
+            classify_effective_shell_flavor(
+                &[s("node.exe"), s("pwsh.exe")],
+                Some("pwsh.exe"),
+                None,
+                None,
+            ),
+            ShellPathFlavor::PowerShell
+        );
+        // Empty live list falls back to ProjectEnvironment::Wsl / wsl.localhost CWD / launch_program
+        let wsl_env = harbor_config::ProjectEnvironment::Wsl {
+            distribution: "Ubuntu".to_owned(),
+        };
+        assert_eq!(
+            classify_effective_shell_flavor(&[], Some("pwsh.exe"), Some(&wsl_env), None),
+            ShellPathFlavor::Wsl
+        );
+        let ssh_env = harbor_config::ProjectEnvironment::Ssh {
+            destination: "user@host".to_owned(),
+        };
+        assert_eq!(
+            classify_effective_shell_flavor(&[], Some("pwsh.exe"), Some(&ssh_env), None),
+            ShellPathFlavor::RemoteSsh
+        );
+        let mut term = harbor_terminal::Terminal::new_headless(4, 40);
+        term.put_str("\x1b]9;9;\\\\wsl.localhost\\Ubuntu\\home\\alice\x07");
+        let wsl_cwd = term
+            .drain_output_events()
+            .into_iter()
+            .find_map(|event| match event {
+                harbor_terminal::TerminalOutputEvent::WorkingDirectoryChanged(meta) => Some(meta),
+                _ => None,
+            })
+            .expect("expected parsed WSL OSC 9;9 metadata");
+        assert_eq!(
+            classify_effective_shell_flavor(&[], Some("pwsh.exe"), None, Some(&wsl_cwd)),
+            ShellPathFlavor::Wsl
         );
     }
 }
