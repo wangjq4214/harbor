@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [Spec 0083](../../spec/0083-primary-buffer-resize-reflow-optimization.md), [Issue #377](https://github.com/wangjq4214/harbor/issues/377)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,11 +28,11 @@ Change `Cell.extra` ownership from `Option<Box<CellExtra>>` to `Option<Arc<CellE
 
 ## Acceptance
 
-- [ ] `Cell.extra` is `Option<Arc<CellExtra>>` with copy-on-write mutation via `Arc::make_mut`.
-- [ ] `size_of::<Cell>()` remains `32` bytes (verified by test and `pr_performance` `memory` output).
-- [ ] Tests verify COW isolation for suffix, underline color, text overflow, and hyperlink mutations after cell cloning and primary reflow, plus unchanged `PartialEq` semantics (including default-collapsed `None` vs `Some(default)`).
-- [ ] Before/after `resize_unicode_80`, `resize_unicode_200`, `memory`, and `ingest_*` numbers are recorded on identical hardware with no unexplained `ingest_*` regression.
-- [ ] `cargo test --workspace` passes.
+- [x] `Cell.extra` is `Option<Arc<CellExtra>>` with copy-on-write mutation via `Arc::make_mut`.
+- [x] `size_of::<Cell>()` remains `32` bytes (verified by test and `pr_performance` `memory` output).
+- [x] Tests verify COW isolation for suffix, underline color, text overflow, and hyperlink mutations after cell cloning and primary reflow, plus unchanged `PartialEq` semantics (including default-collapsed `None` vs `Some(default)`).
+- [x] Before/after `resize_unicode_80`, `resize_unicode_200`, `memory`, and `ingest_*` numbers are recorded on identical hardware with no unexplained `ingest_*` regression.
+- [x] `cargo test --workspace` passes.
 
 ## Out of Scope
 

@@ -316,7 +316,7 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
         .filter(|cell| matches!(cell, ProjectedCell::Source(_)))
         .count();
     assert!(source_count > 0);
-    let detached = NormalBuf::from_prepared_flat(
+    let mut detached = NormalBuf::from_prepared_flat(
         &rows.cells,
         &rows.cell_state,
         &rows.metadata,
@@ -334,6 +334,7 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
     .unwrap();
     assert_eq!(SOURCE_COPIES.get(), source_count);
     let mut suffixes = 0;
+    let mut first_suffix_pos: Option<(usize, usize)> = None;
     for (row_idx, retained) in detached.retained_rows().enumerate() {
         let start = row_idx * rows.cols;
         let projected_cells = &rows.cells[start..start + rows.cols];
@@ -345,13 +346,16 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
             NormalBuf::row_source_bytes(projected_cells, projected_meta.meaningful_extent),
             NormalBuf::row_source_bytes(retained.cells, retained.metadata.meaningful_extent)
         );
-        for (location, cell) in projected_cells.iter().zip(retained.cells) {
+        for (col_idx, (location, cell)) in projected_cells.iter().zip(retained.cells).enumerate() {
             match location {
                 ProjectedCell::Source(source) => {
                     assert_eq!(cell, *source);
                     if !source.suffix().is_empty() {
                         suffixes += 1;
-                        assert_ne!(cell.suffix().as_ptr(), source.suffix().as_ptr());
+                        assert_eq!(cell.suffix().as_ptr(), source.suffix().as_ptr());
+                        if first_suffix_pos.is_none() {
+                            first_suffix_pos = Some((row_idx, col_idx));
+                        }
                     }
                 }
                 ProjectedCell::Continuation(lead) => {
@@ -362,6 +366,18 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
         }
     }
     assert!(suffixes > 0);
+    // Verify COW mutation isolation on a reflowed cell sharing Arc<CellExtra>.
+    let (mut_row, mut_col) = first_suffix_pos.unwrap();
+    let ProjectedCell::Source(orig_cell) = rows.cells[mut_row * rows.cols + mut_col] else {
+        panic!("expected source cell");
+    };
+    let orig_suffix = orig_cell.suffix().to_owned();
+    detached.cell_mut(mut_row, mut_col).push_suffix('!');
+    assert_eq!(orig_cell.suffix(), orig_suffix);
+    assert_eq!(
+        detached.cell(mut_row, mut_col).suffix(),
+        format!("{orig_suffix}!")
+    );
     drop(rows);
     drop(lines);
     drop(normal);

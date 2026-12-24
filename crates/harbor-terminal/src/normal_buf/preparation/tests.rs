@@ -45,30 +45,35 @@ fn retention_and_rectangular_allocate_suffixes_only_once_in_final_storage() {
         .filter(|c| !c.suffix().is_empty())
         .count();
     assert!(count > 0);
-    // One Box<CellExtra> + one String buffer per retained cell with suffix.
-    assert_eq!(cost.calls - plain_cost.calls, count * 2);
+    // Arc<CellExtra> clones share cold metadata with zero extra heap allocations.
+    assert_eq!(cost.calls - plain_cost.calls, 0);
     assert_eq!(source, before);
     for (old, new) in source.retained_rows().skip(2).zip(retained.retained_rows()) {
         assert_eq!(old.cells, new.cells);
         for (a, b) in old.cells.iter().zip(new.cells) {
             if !a.suffix().is_empty() {
-                assert_ne!(a.suffix().as_ptr(), b.suffix().as_ptr());
+                assert_eq!(a.suffix().as_ptr(), b.suffix().as_ptr());
             }
         }
     }
 
     let (_, plain_cost) = measure(|| plain.prepare_rectangular_resize(3, 3).unwrap());
-    let (rect, cost) = measure(|| source.prepare_rectangular_resize(3, 3).unwrap());
+    let (mut rect, cost) = measure(|| source.prepare_rectangular_resize(3, 3).unwrap());
     let count = rect
         .retained_rows()
         .flat_map(|r| r.cells)
         .filter(|c| !c.suffix().is_empty())
         .count();
     assert!(count > 0);
-    assert_eq!(cost.calls - plain_cost.calls, count * 2);
+    assert_eq!(cost.calls - plain_cost.calls, 0);
     assert_eq!(source, before);
+    // Mutating the detached copy isolates it via COW.
+    let original_suffix = source.cell(0, 0).suffix().to_owned();
+    rect.cell_mut(0, 0).push_suffix('!');
+    assert_eq!(source.cell(0, 0).suffix(), original_suffix);
+    assert_eq!(rect.cell(0, 0).suffix(), format!("{original_suffix}!"));
     drop(source);
-    assert_eq!(rect.cell(0, 0).suffix(), "\u{301}".repeat(32));
+    assert_eq!(rect.cell(0, 0).suffix(), format!("{original_suffix}!"));
 }
 
 #[test]
