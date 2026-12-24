@@ -985,6 +985,57 @@ impl Runtime {
     fn tree_has_modal(&self, fiber_id: FiberId) -> bool {
         EventRouter::tree_has_modal(&self.arena, fiber_id)
     }
+
+    #[doc(hidden)]
+    pub fn bench_reconcile_only(&mut self) {
+        let Some(root_id) = self.root_id else {
+            return;
+        };
+        let _scope = RuntimeScope::enter(self.runtime_id);
+        let view = self
+            .root_view
+            .as_ref()
+            .expect("bench_reconcile_only called without root view")
+            .clone();
+        let mut externals = ExternalRegistrations::default();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
+        self.animations.install(&mut externals.animations);
+        self.externals.install(&mut externals);
+    }
+
+    #[doc(hidden)]
+    pub fn bench_layout_only(&mut self) {
+        let Some(root_id) = self.root_id else {
+            return;
+        };
+        let viewport_size = self
+            .current_viewport
+            .as_ref()
+            .map(|v| v.logical_size)
+            .unwrap_or(Size::new(800.0, 600.0));
+        let constraints = BoxConstraints::loose(viewport_size);
+        let _ = layout_fiber(
+            &mut self.arena,
+            root_id,
+            constraints,
+            Point::ZERO,
+            &self.text_metrics,
+        );
+    }
+
+    #[doc(hidden)]
+    pub fn bench_paint_only(&mut self) -> Vec<crate::scene::SceneItem> {
+        let Some(root_id) = self.root_id else {
+            return Vec::new();
+        };
+        paint_fiber(
+            &mut self.arena,
+            root_id,
+            0,
+            &mut self.next_scene_item_id,
+            &self.text_metrics,
+        )
+    }
 }
 
 impl Drop for Runtime {

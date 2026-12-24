@@ -54,6 +54,7 @@ winresource = "0.1"
 
 # ── single-crate deps (centralized version management) ────────────────────────
 bitvec = "1.0"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 dhat = "0.3.3"
 flate2 = "1.1"
 libloading = "0.8.9"
