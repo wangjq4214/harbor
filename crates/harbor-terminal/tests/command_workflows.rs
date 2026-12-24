@@ -257,15 +257,13 @@ fn copy_output_prefers_navigated_or_selected_command_and_handles_single_cell_and
 
 #[test]
 fn scrollback_eviction_and_csi_3j_invalidate_evicted_records_safely() {
-    let mut term = Terminal::new_headless_with_history(
-        4,
-        20,
-        TerminalAppearance::default(),
-        HistoryLimits {
+    let mut term = Terminal::builder(harbor_terminal::TerminalSize { rows: 4, cols: 20 })
+        .appearance(TerminalAppearance::default())
+        .history(HistoryLimits {
             max_rows: 4,
             max_bytes: 4096,
-        },
-    );
+        })
+        .build();
 
     emit_command(&mut term, "$ ", "cmd0", "a0\r\na1\r\n", Some(0));
     emit_command(&mut term, "$ ", "cmd1", "b0\r\nb1\r\nb2\r\nb3\r\n", Some(0));

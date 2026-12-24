@@ -122,7 +122,7 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
         \x1b]9;4;5;99\x07\
         \x1b]9;Build complete\x1b\\\
         \x1b]777;notify;Agent;Waiting; yes?\x07\
-        \x1b]777;harbor;project;start\x07\
+        \x1b]777;vendor;hello;world\x07\
         \x1b]7501;waiting_input;Approve command\x1b\\\
         \x1b]7501;unknown_state;ignored\x07";
     assert_eq!(parser.put_bytes(&mut screen, stream).consumed, stream.len());
@@ -157,7 +157,10 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
             body: "Waiting; yes?".to_owned(),
         })
     );
-    assert!(matches!(events[3], TerminalOutputEvent::Project(_)));
+    assert_eq!(
+        events[3],
+        TerminalOutputEvent::Osc777Extension(b"vendor;hello;world".to_vec())
+    );
     assert_eq!(
         events[4],
         TerminalOutputEvent::ProgramStatusChanged(crate::events::ProgramStatus {
@@ -179,6 +182,29 @@ fn osc9_777_and_7501_coexist_with_harbor_project_events_and_reset_on_ris() {
         crate::events::ProgressState::Hidden
     )));
     assert!(reset_events.contains(&TerminalOutputEvent::ProgramStatusReset));
+}
+
+#[test]
+fn osc777_extension_bounds_payload_and_ignores_malformed_notify() {
+    let mut parser = TerminalParser::default();
+    let mut screen = Screen::new(3, 80);
+
+    let malformed_notify = b"\x1b]777;notify;missing-separator\x07";
+    let empty_ext = b"\x1b]777;\x07";
+    // harbor-parser caps total OSC bytes (including "777;") at 4096 -> max 4092 payload bytes on the wire.
+    let valid_ext = format!("\x1b]777;{}\x07", "a".repeat(4092));
+    let oversized_ext = format!("\x1b]777;{}\x07", "b".repeat(4093));
+
+    parser.put_bytes(&mut screen, malformed_notify);
+    parser.put_bytes(&mut screen, empty_ext);
+    parser.put_bytes(&mut screen, valid_ext.as_bytes());
+    parser.put_bytes(&mut screen, oversized_ext.as_bytes());
+
+    let events = parser.drain_output_events();
+    assert_eq!(
+        events,
+        vec![TerminalOutputEvent::Osc777Extension(vec![b'a'; 4092])]
+    );
 }
 
 #[test]

@@ -31,12 +31,13 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 
 ```rust
 use harbor_terminal::events::{ClipboardDelivery, TerminalOutputEvent};
-use harbor_terminal::{Terminal, TerminalOptions};
+use harbor_terminal::{Terminal, TerminalSize};
 use std::time::Instant;
 
 fn main() {
-    let options = TerminalOptions::new().clipboard_delivery(ClipboardDelivery::Discard);
-    let mut terminal = Terminal::with_options(3, 20, options);
+    let mut terminal = Terminal::builder(TerminalSize { rows: 3, cols: 20 })
+        .clipboard_delivery(ClipboardDelivery::Discard)
+        .build();
     terminal.put_bytes(b"hello\r\n\x1b[31mred\x1b[0m");
 
     let snapshot = terminal.snapshot();

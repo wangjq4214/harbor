@@ -4,15 +4,15 @@ use crate::{Terminal, TerminalAppearance, UpdateDamage};
 use std::time::Instant;
 
 fn terminal(rows: usize, cols: usize) -> Terminal {
-    Terminal::new_headless_with_history(
-        rows,
-        cols,
-        TerminalAppearance::from_palette(harbor_config::Palette::default()),
-        harbor_config::HistoryLimits {
+    Terminal::builder(crate::TerminalSize { rows, cols })
+        .appearance(TerminalAppearance::from_palette(
+            harbor_config::Palette::default(),
+        ))
+        .history(harbor_config::HistoryLimits {
             max_rows: 4,
             max_bytes: 16384,
-        },
-    )
+        })
+        .build()
 }
 
 fn assert_current(terminal: &Terminal) {
@@ -223,10 +223,14 @@ fn selection_a_b_a_has_independent_mutation_provenance() {
 }
 
 #[test]
-fn appearance_rgba_keeps_startup_tint_while_accepted_projection_advances() {
+fn clear_rgba_and_projection_track_accepted_palette_after_configuration_commit() {
     let mut t = terminal(2, 8);
-    let startup = t.appearance_rgba();
-    let mut palette = t.read_update(Instant::now()).appearance.palette();
+    let startup_palette = t.read_update(Instant::now()).appearance.palette();
+    assert_eq!(
+        t.clear_rgba(false),
+        TerminalAppearance::from_palette(startup_palette).clear_rgba(false)
+    );
+    let mut palette = startup_palette;
     palette.background = harbor_config::Rgba::from_rgb8(1, 2, 3);
     let tx = t
         .prepare_configuration_resize(crate::TerminalSize { rows: 2, cols: 8 })
@@ -234,7 +238,6 @@ fn appearance_rgba_keeps_startup_tint_while_accepted_projection_advances() {
     let candidate = tx.update(palette);
     assert_eq!(candidate.appearance.palette(), palette);
     tx.commit(palette, None, 1.0);
-    assert_eq!(t.appearance_rgba(), startup);
     assert_eq!(t.read_update(Instant::now()).appearance.palette(), palette);
     assert_eq!(
         t.clear_rgba(false),

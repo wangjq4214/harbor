@@ -197,14 +197,15 @@ impl ServerWorkspace {
             let _ = exit_tx.send(ServerControl::PtyExited(session_id));
         })?;
 
-        let mut terminal = Terminal::new_headless_with_history(
-            size.rows,
-            size.cols,
-            TerminalAppearance::from_palette(self.settings.colors),
-            self.settings.history,
-        );
-        terminal.set_backdrop_available(self.backdrop_available);
-        terminal.set_clipboard_delivery(self.clipboard_delivery());
+        let terminal = Terminal::builder(TerminalSize {
+            rows: size.rows,
+            cols: size.cols,
+        })
+        .appearance(TerminalAppearance::from_palette(self.settings.colors))
+        .history(self.settings.history)
+        .backdrop_available(self.backdrop_available)
+        .clipboard_delivery(self.clipboard_delivery())
+        .build();
 
         let output_tx = wake_tx.clone();
         let terminal = terminal.start_session_from_endpoints(endpoints, move || {
@@ -230,6 +231,7 @@ impl ServerWorkspace {
                 next_update_id: 1,
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
+                project_recognition: Default::default(),
             },
         );
         Ok(session_id)
@@ -551,9 +553,17 @@ impl ServerWorkspace {
                         self.resume.remove_pid(session_id, pid);
                     }
                 },
-                TerminalOutputEvent::ShellIntegration(_)
-                | TerminalOutputEvent::ShellIntegrationReset
-                | TerminalOutputEvent::Project(_) => {}
+                TerminalOutputEvent::ShellIntegration(_) => {}
+                TerminalOutputEvent::ShellIntegrationReset => {
+                    session.project_recognition = Default::default();
+                }
+                TerminalOutputEvent::Osc777Extension(payload) => {
+                    if payload.starts_with(b"harbor;") {
+                        session
+                            .project_recognition
+                            .apply(harbor_config::project::ProjectEvent::parse(&payload));
+                    }
+                }
             }
         }
 

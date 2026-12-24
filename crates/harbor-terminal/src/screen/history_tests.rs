@@ -16,15 +16,13 @@ fn left_pointer_event(
 }
 
 fn terminal(rows: usize, cols: usize, max_rows: usize, max_bytes: usize) -> Terminal {
-    Terminal::new_headless_with_history(
-        rows,
-        cols,
-        TerminalAppearance::default(),
-        HistoryLimits {
+    Terminal::builder(crate::TerminalSize { rows, cols })
+        .appearance(TerminalAppearance::default())
+        .history(HistoryLimits {
             max_rows,
             max_bytes,
-        },
-    )
+        })
+        .build()
 }
 
 fn accounting(screen: &Screen) {

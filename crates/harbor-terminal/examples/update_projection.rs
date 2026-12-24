@@ -8,15 +8,15 @@ fn main() {
     println!("grid,workload,iterations,mutation_us,read_us,ack_us");
     for (rows, cols) in [(24, 80), (80, 240), (160, 400)] {
         for local in [false, true] {
-            let mut terminal = Terminal::new_headless_with_history(
-                rows,
-                cols,
-                TerminalAppearance::from_palette(harbor_config::Palette::default()),
-                harbor_config::HistoryLimits {
+            let mut terminal = Terminal::builder(harbor_terminal::TerminalSize { rows, cols })
+                .appearance(TerminalAppearance::from_palette(
+                    harbor_config::Palette::default(),
+                ))
+                .history(harbor_config::HistoryLimits {
                     max_rows: 0,
                     max_bytes: 0,
-                },
-            );
+                })
+                .build();
             let now = Instant::now();
             let initial = terminal.read_update(now);
             assert!(terminal.acknowledge_update(&initial));

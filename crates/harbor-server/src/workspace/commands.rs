@@ -20,7 +20,7 @@ fn effective_session_flavor(session: &super::ServerSession) -> super::path_escap
         .terminal
         .launch_provenance()
         .and_then(|p| p.program.to_str());
-    let project = session.terminal.project_snapshot();
+    let project = session.project_recognition.snapshot();
     super::path_escape::classify_effective_shell_flavor(
         &live,
         launch_program,
@@ -389,7 +389,7 @@ impl ServerWorkspace {
             .launch_provenance()
             .ok_or_else(|| "Source launch unavailable".to_owned())?
             .clone();
-        let project = session.terminal.project_snapshot();
+        let project = session.project_recognition.snapshot();
         let resume_record = self.resume.record_for_session(session_id);
         let draft = crate::profile_save::capture_recipe_with_resume(
             session_id,

@@ -4,6 +4,12 @@ use crate::events::TerminalNotification;
 
 const MAX_TITLE_BYTES: usize = 256;
 const MAX_BODY_BYTES: usize = 1024;
+pub(super) const MAX_EXTENSION_BYTES: usize = 4096;
+
+/// Returns a bounded copy of a non-`notify;` `OSC 777` extension payload.
+pub(super) fn parse_extension(payload: &[u8]) -> Option<Vec<u8>> {
+    (!payload.is_empty() && payload.len() <= MAX_EXTENSION_BYTES).then(|| payload.to_vec())
+}
 
 /// Parses the slice following `777;notify;`.
 ///
@@ -77,5 +83,15 @@ mod tests {
         assert!(parse_notify(&exact_body).is_some());
         let over_body = [b"t;".to_vec(), vec![b'b'; MAX_BODY_BYTES + 1]].concat();
         assert_eq!(parse_notify(&over_body), None);
+    }
+
+    #[test]
+    fn bounds_osc777_extension_payloads() {
+        assert_eq!(parse_extension(b""), None);
+        assert_eq!(parse_extension(b"vendor;ok"), Some(b"vendor;ok".to_vec()));
+        let exact = vec![b'x'; MAX_EXTENSION_BYTES];
+        assert_eq!(parse_extension(&exact), Some(exact));
+        let oversized = vec![b'x'; MAX_EXTENSION_BYTES + 1];
+        assert_eq!(parse_extension(&oversized), None);
     }
 }

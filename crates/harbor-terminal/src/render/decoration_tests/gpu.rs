@@ -327,14 +327,12 @@ fn gpu_osc_palette_retained_layers_recolor_and_replay() {
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
-    let mut terminal = Terminal::new_headless_with_appearance(
-        6,
-        8,
-        TerminalAppearance::from_palette(Palette {
+    let mut terminal = Terminal::builder(crate::TerminalSize { rows: 6, cols: 8 })
+        .appearance(TerminalAppearance::from_palette(Palette {
             background: harbor_config::Rgba::from_rgb8(0, 0, 0),
             ..Palette::default()
-        }),
-    );
+        }))
+        .build();
     terminal
         .put_bytes(b"\x1b[?25l\x1b]4;42;#ff0000;43;#00ff00;44;#0000ff;1;#ffff00;15;#00ffff\x07");
     terminal.put_bytes(b"\x1b[38;5;42mXXX\x1b[2;1H\x1b[0;48;5;43m   \x1b[3;1H\x1b[0;4;58;5;44m   \x1b[4;1H\x1b[0;31mXXX\x1b[5;1H\x1b[0;107m   \x1b[6;1H\x1b[0;48;2;17;34;51m   ");

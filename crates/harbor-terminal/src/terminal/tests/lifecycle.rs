@@ -201,20 +201,22 @@ fn clear_scrollback_clears_history_preserving_live_viewport_and_skips_alt_or_emp
 }
 
 #[test]
-fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recognition() {
+fn hard_reset_recovers_modes_parser_osc_colors_preedit_without_shell_integration_reset() {
     let startup = Palette::default();
-    let mut terminal =
-        Terminal::new_headless_with_appearance(4, 20, TerminalAppearance::from_palette(startup));
+    let mut terminal = Terminal::builder(TerminalSize { rows: 4, cols: 20 })
+        .appearance(TerminalAppearance::from_palette(startup))
+        .build();
 
-    // Record project recognition via OSC 777;harbor;1;context;...
-    let context_osc = format!(
-        "\x1b]777;harbor;1;context;{};{};{}\x07",
-        "77736c", "5562756e7475", "2f686f6d652f75736572"
+    // Host-neutral OSC 777 extension event is surfaced to the host without terminal-side state.
+    let ext_osc = "\x1b]777;vendor;context;1\x07";
+    terminal.put_str(ext_osc);
+    let events = terminal.drain_output_events();
+    assert_eq!(
+        events,
+        vec![crate::events::TerminalOutputEvent::Osc777Extension(
+            b"vendor;context;1".to_vec()
+        )]
     );
-    terminal.put_str(&context_osc);
-    let _ = terminal.drain_output_events();
-    let expected_project = terminal.project_snapshot();
-    assert!(expected_project.is_some());
 
     // Dirty primary scrollback, enter alt screen, override OSC 11/4 colors, set mouse mode & pen,
     // start IME preedit, and leave parser mid-CSI sequence.
@@ -252,7 +254,12 @@ fn hard_reset_recovers_modes_parser_osc_colors_preedit_and_keeps_project_recogni
     );
     assert_eq!(terminal.clear_rgba(true), startup.background.components());
     assert_eq!(terminal.screen().active_palette(), startup);
-    assert_eq!(terminal.project_snapshot(), expected_project);
+    assert!(
+        !terminal
+            .drain_output_events()
+            .contains(&crate::events::TerminalOutputEvent::ShellIntegrationReset),
+        "hard_reset must not emit ShellIntegrationReset"
+    );
 
     // Subsequent plain text prints cleanly at (0, 0) instead of being swallowed by stale CSI state.
     terminal.put_str("OK");

@@ -70,7 +70,7 @@ If the terminal owns a live PTY reader, `drain_and_snapshot()` first consumes cu
 
 ## Create a live rendered terminal
 
-A host creates a `Terminal` engine with `Terminal::with_options(rows, cols, options)` (or `new_headless_with_appearance`), then constructs a separate `TerminalRenderPipeline` from `terminal.read_update(now)`. Construct the renderer **before** calling `terminal.start_session_from_endpoints(endpoints, wake)`: if GPU initialization fails, the intact `PtyEndpoints` bundle shuts down safely without starting a reader.
+A host creates a `Terminal` engine with `Terminal::builder(TerminalSize { rows, cols })...build()` (or `Terminal::with_options(rows, cols, options)`), then constructs a separate `TerminalRenderPipeline` from `terminal.read_update(now)`. Construct the renderer **before** calling `terminal.start_session_from_endpoints(endpoints, wake)`: if GPU initialization fails, the intact `PtyEndpoints` bundle shuts down safely without starting a reader.
 
 `TerminalSize` describes the initial grid; `Terminal::terminal_size_for` derives it from surface dimensions and text metrics. The renderer takes a borrowed `TerminalGpuAccess` (device, queue, target format), surface size, `FontBook`, `TextMetrics`, and the initial update. The host owns the GPU surface and presentation; the session adapter owns the PTY reader, writer, resize barrier, and teardown.
 
@@ -134,7 +134,7 @@ Harbor's reference integration is in [`../harbor-app/src/terminal_view.rs`](../h
 
 `harbor-terminal` uses a progressive 4-layer external API designed for standalone, non-widget embedders:
 
-- **Layer 0 — Root & `prelude`:** `Terminal`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `TerminalUpdate`, `TerminalProjection`, `TerminalSnapshot`, `UpdateDamage`, and `FrameDemand`. Import `harbor_terminal::prelude::*` for everyday embedding.
+- **Layer 0 — Root & `prelude`:** `Terminal`, `TerminalBuilder`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `TerminalUpdate`, `TerminalProjection`, `TerminalSnapshot`, `UpdateDamage`, and `FrameDemand`. Import `harbor_terminal::prelude::*` for everyday embedding.
 - **Layer 1 — Domain modules (`--no-default-features`):**
   - `input`: `TerminalEvent`, `TerminalEventOutcome`, `TerminalKeyboardEvent`, `TerminalPointerEvent`, `TerminalFocusEvent`, `TerminalKey`, `TerminalModifiers`, `Preedit`, `InputModes`, `MouseTrackingMode`, `MouseEncoding`, and `PasteDisposition`.
   - `events`: `TerminalOutputEvent`, `CommandStatus`, `ProgressState`, `ProgramStatus`, `ProgramStatusKind`, `ShellIntegrationMarker`, `WorkingDirectoryMetadata`, `TerminalNotification`, `ClipboardWrite`, `ClipboardDelivery`, and `Osc7577Event`.

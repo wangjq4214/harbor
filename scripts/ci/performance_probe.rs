@@ -10,15 +10,13 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn terminal(rows: usize, cols: usize, history: usize) -> Terminal {
-    Terminal::new_headless_with_history(
-        rows,
-        cols,
-        TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    Terminal::builder(TerminalSize { rows, cols })
+        .appearance(TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: history,
             max_bytes: 4 * 1024 * 1024,
-        },
-    )
+        })
+        .build()
 }
 
 fn emit(case: &str, samples: &[f64]) {

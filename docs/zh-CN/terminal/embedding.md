@@ -21,7 +21,7 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 
 使用渲染器的宿主必须自行准备兼容的 `wgpu` 设备/队列/目标表面格式以及字体/度量配置。在本工作区中，这些能力由 `wgpu`、`harbor-text` 与原生宿主共同提供。若要派生内置的实时后端会话，宿主还会用到 `harbor_pty::PtyEndpoints` 与 `ShellCommand`；宿主项目需自行添加其直接依赖。
 
-渲染管线层为私有实现；独立的层类型位于 `render::layers`。请使用 `presentation_stats()` 获取诊断统计，并通过管线级的视口/调色板/栅格/字体操作进行资源更新。`ScreenReader` 已被移除：请直接使用不可变的 `Screen::terminal_snapshot` 与 `Screen::selected_text`（可通过 `harbor_terminal::ext::Screen` 或 `terminal.screen()` 访问）。`appearance_rgba` 刻意报告构造时的背景着墨色（tint）；`clear_rgba` 与更新中的 `appearance` 暴露当前会话配色。
+渲染管线层为私有实现；独立的层类型位于 `render::layers`。请使用 `presentation_stats()` 获取诊断统计，并通过管线级的视口/调色板/栅格/字体操作进行资源更新。`ScreenReader` 已被移除：请直接使用不可变的 `Screen::terminal_snapshot` 与 `Screen::selected_text`（可通过 `harbor_terminal::ext::Screen` 或 `terminal.screen()` 访问）。`clear_rgba` 与更新中的 `appearance` 暴露当前会话配色（不再保留陈旧的构造期 tint 读取器）。公开视口滚动统一为返回 `TerminalEventOutcome` 的 `command_scroll_up`、`command_scroll_down`、`command_page_up`、`command_page_down`、`command_scroll_to_top` 与 `command_scroll_to_bottom`。非 `notify;` 的 `OSC 777` 载荷（上限 4096 字节）以宿主中立的 `TerminalOutputEvent::Osc777Extension(Vec<u8>)` 暴露给宿主。
 
 Cargo 特性具有叠加性。如果工作区中其他依赖启用了渲染器，请检查完整依赖树：
 
@@ -50,8 +50,8 @@ cargo tree -p harbor-terminal --no-default-features -e normal --prefix none
 
 ```text
 CONSTRUCT
-  通过 TerminalOptions 选定有界的网格尺寸、外观、历史上限与剪贴板策略。
-  调用 Terminal::with_options(rows, cols, options)（默认配置也可使用 new_headless）。
+  通过 Terminal::builder(size)（或 TerminalOptions + Terminal::with_options）配置有界的网格尺寸、外观、历史上限、剪贴板、背景与尺寸策略。
+  调用 .build()（默认配置也可使用 Terminal::new_headless(rows, cols)）。
   若使用内置实时后端，创建完整未拆分的 PtyEndpoints 束。
   若需要渲染：
     初始化宿主设备/队列、目标格式、字体集合与 TextMetrics。

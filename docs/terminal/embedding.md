@@ -21,7 +21,7 @@ harbor-terminal = { path = "../harbor/crates/harbor-terminal", default-features 
 
 A rendered host must arrange compatible wgpu device/queue/target-format access and font/metric setup. In this workspace these are supplied by `wgpu`, `harbor-text` and the native host. To spawn the supplied live backend, the host also uses `harbor_pty::PtyEndpoints` and `ShellCommand`; adding its own direct dependencies is the host project's responsibility.
 
-Pipeline layers are private; standalone layer types live under `render::layers`. Use `presentation_stats()` for diagnostics and pipeline-level viewport/palette/raster/font operations for resource changes. `ScreenReader` was removed: use immutable `Screen::terminal_snapshot` and `Screen::selected_text` directly (available through `harbor_terminal::ext::Screen` or `terminal.screen()`). `appearance_rgba` deliberately reports the construction-time tint; `clear_rgba` and update appearance expose current session colors.
+Pipeline layers are private; standalone layer types live under `render::layers`. Use `presentation_stats()` for diagnostics and pipeline-level viewport/palette/raster/font operations for resource changes. `ScreenReader` was removed: use immutable `Screen::terminal_snapshot` and `Screen::selected_text` directly (available through `harbor_terminal::ext::Screen` or `terminal.screen()`). `clear_rgba` and update `appearance` expose current session colors (there is no stale startup-tint getter). Public viewport scrolling is unified under `command_scroll_up`, `command_scroll_down`, `command_page_up`, `command_page_down`, `command_scroll_to_top`, and `command_scroll_to_bottom`, each returning `TerminalEventOutcome`. Non-`notify;` `OSC 777` payloads (up to 4096 bytes) surface as host-neutral `TerminalOutputEvent::Osc777Extension(Vec<u8>)`.
 
 Cargo features are additive. Check your dependency graph if another dependency may enable the renderer:
 
@@ -50,8 +50,8 @@ This sequence is pseudocode. Backticked terminal method names are public APIs; w
 
 ```text
 CONSTRUCT
-  Choose bounded grid, appearance, history and clipboard policy via TerminalOptions.
-  Create Terminal::with_options(rows, cols, options) (or new_headless for defaults).
+  Configure bounded grid, appearance, history, clipboard, backdrop and resize policy via Terminal::builder(size) (or TerminalOptions + Terminal::with_options).
+  Call .build() (or Terminal::new_headless(rows, cols) for defaults).
   If using the supplied backend, create an intact PtyEndpoints bundle.
   If rendering:
     Initialize host device/queue, target format, fonts and TextMetrics.

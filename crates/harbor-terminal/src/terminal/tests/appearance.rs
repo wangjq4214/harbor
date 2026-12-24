@@ -13,8 +13,9 @@ fn osc_background_updates_live_tint_and_reset_restores_startup_rgba() {
         background: Rgba::from_rgba8(1, 2, 3, 77),
         ..Palette::default()
     };
-    let mut terminal =
-        Terminal::new_headless_with_appearance(2, 4, TerminalAppearance::from_palette(startup));
+    let mut terminal = Terminal::builder(TerminalSize { rows: 2, cols: 4 })
+        .appearance(TerminalAppearance::from_palette(startup))
+        .build();
 
     terminal.put_bytes(b"\x1b]11;#445566\x07");
     assert_eq!(

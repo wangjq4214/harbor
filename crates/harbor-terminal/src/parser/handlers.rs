@@ -468,9 +468,9 @@ impl VtHandler for ScreenHandler<'_> {
                 self.output_events
                     .push(TerminalOutputEvent::ProgramStatusChanged(status));
             }
-            Action::Project(project) => self
+            Action::Osc777Extension(payload) => self
                 .output_events
-                .push(TerminalOutputEvent::Project(project)),
+                .push(TerminalOutputEvent::Osc777Extension(payload)),
         }
     }
 

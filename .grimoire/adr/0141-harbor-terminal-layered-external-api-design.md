@@ -2,6 +2,7 @@
 
 **Status:** Completed
 **Date:** 2026-12-24
+**Amended:** 2026-12-24 (Refined builder entry point, removed legacy constructors, cleaned up `appearance_rgba` and `scroll_viewport_*`, and removed Harbor-specific `project_recognition` leakage from `harbor-terminal`)
 
 ## Context
 
@@ -19,9 +20,9 @@ Adopt a progressive, 4-layer pre-1.0 external API contract for `harbor-terminal`
 ### 1. Progressive 4-Layer External API
 
 - **Layer 0 — Minimal Root & `prelude`:**
-  - **Crate root:** `Terminal`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `TerminalUpdate`, `TerminalProjection`, `TerminalSnapshot`, `UpdateDamage`, `FrameDemand`.
+  - **Crate root:** `Terminal`, `TerminalBuilder`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `TerminalUpdate`, `TerminalProjection`, `TerminalSnapshot`, `UpdateDamage`, `FrameDemand`.
   - **`prelude`:** concise everyday non-widget embedding imports:
-    - `Terminal`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `FrameDemand`, `TerminalUpdate`
+    - `Terminal`, `TerminalBuilder`, `TerminalOptions`, `TerminalSize`, `TerminalAppearance`, `FrameDemand`, `TerminalUpdate`
     - `input::{TerminalEvent, TerminalEventOutcome, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerEvent, TerminalPointerPhase, TerminalPointerButton, TerminalFocusEvent, Preedit}`
     - `events::TerminalOutputEvent`
     - Under `#[cfg(feature = "render-pipeline")]`: `render::{RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline}`
@@ -55,16 +56,22 @@ The following items are narrowed to `pub(crate)` or removed from the public root
 
 ### 3. Ergonomic Engine Entry Points
 
-- **`TerminalOptions` & `Terminal::with_options`:** Introduce a copyable builder-style `TerminalOptions` covering `appearance`, `history`, `clipboard_delivery`, `backdrop_available`, and `host_driven_resize`, so embedders can configure policy before parsing begins without ordering traps. Keep `Terminal::new_headless(rows, cols)` and `Terminal::new_headless_with_io` for minimal setups and tests.
-- **`Terminal::apply_configuration`:** Add `Terminal::apply_configuration(&mut self, palette: Palette, history: HistoryLimits) -> anyhow::Result<()>` for single-session same-size palette and history reloads, avoiding the multi-session `ConfigurationResize` ceremony when atomic cross-terminal rollback is not needed.
+- **`Terminal::builder(TerminalSize)` & constructor consolidation:** Introduce `TerminalBuilder` (`Terminal::builder(size).appearance(...).history(...).clipboard_delivery(...).backdrop_available(...).host_driven_resize(...).build()`) delegating to `Terminal::with_options(rows, cols, options)` so embedders can configure all startup policy in one order-independent expression before PTY attachment and parsing. Keep `Terminal::with_options(rows, cols, options)`, `Terminal::new_headless(rows, cols)`, and `Terminal::new_headless_with_io(...)`. Remove `Terminal::new_headless_with_appearance` and `Terminal::new_headless_with_history` directly (pre-1.0 cleanup) and migrate all workspace callers (including `crates/harbor-server/src/workspace/session.rs`, examples, and tests).
+- **`Terminal::apply_configuration`:** Implemented and adopted by `harbor-server`; remains the single-session same-size palette and history-limit reload entry point, avoiding the multi-session `ConfigurationResize` ceremony when atomic cross-terminal rollback is not needed.
+- **Method surface cleanup (`appearance_rgba`, `scroll_viewport_*` vs `command_*`):**
+  - Remove `Terminal::appearance_rgba()` and the unused `Terminal::appearance` field (zero production callers; eliminates the "construction-time tint vs active palette" trap). `Terminal::clear_rgba(backdrop_available)` and `read_update(now).appearance` remain the sole current-color APIs.
+  - Narrow `scroll_viewport_{up,down,to_top,to_bottom}` to `#[cfg(test)] pub(crate)` (zero production callers). Unify public viewport scrolling under `command_*` returning `TerminalEventOutcome` (`command_page_up`, `command_page_down`, `command_scroll_to_top`, `command_scroll_to_bottom`, plus `command_scroll_up(lines)` and `command_scroll_down(lines)`).
 
-### 4. Future Boundary Note
+### 4. Host-Neutral Extension Boundary (Remove Harbor-Specific `project_recognition`)
 
-Harbor-specific `project_recognition` state (`harbor_config::project::*`, `TerminalOutputEvent::Project`, `Terminal::project_snapshot`) remains on `Terminal` for now to keep this refactor behavior-preserving and focused on the external API surface. Decoupling it into an application-owned observer or optional extension is recorded as a future boundary cleanup candidate.
+- Remove `project_recognition: harbor_config::project::ProjectRecognition`, `Terminal::project_snapshot(&self) -> Option<harbor_config::ProjectRecipe>`, `TerminalOutputEvent::Project(harbor_config::project::ProjectEvent)`, and the hardcoded `b"777" if payload.starts_with(b"harbor;")` parser branch from `harbor-terminal`.
+- Replace them with a generic, host-neutral, bounded `TerminalOutputEvent::Osc777Extension(Vec<u8>)` (bounded at 4096 bytes) emitted for non-empty `OSC 777` payloads that do not start with `b"notify;"` (malformed `notify;` payloads and oversized payloads remain consume-ignored).
+- Move `ProjectRecognition` ownership into `harbor-server`'s `ServerSession`, where `session.rs` applies `harbor_config::project::ProjectEvent::parse(&payload)` on `TerminalOutputEvent::Osc777Extension(payload)` when `payload.starts_with(b"harbor;")` and resets it on `TerminalOutputEvent::ShellIntegrationReset` (preserving existing `RIS` reset vs `hard_reset` retention semantics).
 
 ## Consequences
 
 - Standalone non-widget embedders can start with `harbor_terminal::prelude::*` or the minimal root surface and progressively opt into `input`, `events`, `snapshot`, `render`, `host`, and `ext` as their host complexity grows.
 - Headless `--no-default-features` consumers gain clean access to `render::{RenderTarget, RenderViewport, CursorBlinkState, TextMetrics, FontBook, load_system_fonts}` without pulling in `wgpu` or `pollster`, preserving ADR 0045.
 - Internal render layers and internal state machines no longer leak at the crate root, while `render::layers` and `host` preserve documented standalone-layer and multi-session contracts.
+- `harbor-terminal` no longer depends on Harbor-specific `harbor_config::project::*` business types or hardcoded `"harbor;"` wire prefixes, while external embedders gain a bounded host-neutral `OSC 777` extension hook.
 - Downstream crates (`harbor-ipc`, `harbor-server`, `harbor-app`, `harbor-app-ui`, and root `src/`) import from single canonical module paths and use `Terminal::apply_configuration` for simple reloads.

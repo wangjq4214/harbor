@@ -184,6 +184,7 @@ struct ServerSession {
     next_update_id: u64,
     pending_updates: BTreeMap<u64, TerminalUpdate>,
     synced_images: HashMap<u32, u64>,
+    project_recognition: harbor_config::project::ProjectRecognition,
 }
 
 impl ServerSession {

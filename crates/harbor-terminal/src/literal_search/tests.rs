@@ -189,15 +189,13 @@ fn meaningful_blanks_are_searchable_but_capacity_and_wide_edge_padding_are_not()
 
 #[test]
 fn long_lines_cross_many_batches_and_keep_retained_suffix_absolute_offsets() {
-    let mut t = Terminal::new_headless_with_history(
-        2,
-        3,
-        crate::TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let mut t = Terminal::builder(crate::TerminalSize { rows: 2, cols: 3 })
+        .appearance(crate::TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 1000,
             ..Default::default()
-        },
-    );
+        })
+        .build();
     t.put_str(&"abc".repeat(1002));
     t.put_str("mnopqr");
     let mut gate = LiteralSearch::default();
@@ -324,15 +322,13 @@ fn erase_structural_edits_and_ring_reuse_never_leave_actionable_old_text() {
             Rejection::StaleText
         );
     }
-    let mut t = Terminal::new_headless_with_history(
-        2,
-        3,
-        crate::TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let mut t = Terminal::builder(crate::TerminalSize { rows: 2, cols: 3 })
+        .appearance(crate::TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 1000,
             ..Default::default()
-        },
-    );
+        })
+        .build();
     t.put_str(&"abc".repeat(1002));
     let mut gate = LiteralSearch::default();
     let result = search(&mut gate, &t, "abc", retained(5));
@@ -978,15 +974,13 @@ fn zero_width_regex_matches_never_emit_empty_ranges_or_loop() {
 
 #[test]
 fn regex_enforces_result_limit_and_logical_line_buffer_limit() {
-    let mut t = Terminal::new_headless_with_history(
-        2,
-        200,
-        crate::TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let mut t = Terminal::builder(crate::TerminalSize { rows: 2, cols: 200 })
+        .appearance(crate::TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 1000,
             ..Default::default()
-        },
-    );
+        })
+        .build();
     t.put_str(&"ab".repeat(1200));
     let mut gate = LiteralSearch::default();
     let regex_opts = SearchOptions {
@@ -1010,15 +1004,13 @@ fn regex_enforces_result_limit_and_logical_line_buffer_limit() {
     assert_eq!(job.results.ranges.len(), MAX_SEARCH_RESULTS);
 
     // Oversized single logical line reports Partial(LineBufferLimit) without unbounded allocation.
-    let mut huge = Terminal::new_headless_with_history(
-        2,
-        200,
-        crate::TerminalAppearance::default(),
-        harbor_config::HistoryLimits {
+    let mut huge = Terminal::builder(crate::TerminalSize { rows: 2, cols: 200 })
+        .appearance(crate::TerminalAppearance::default())
+        .history(harbor_config::HistoryLimits {
             max_rows: 1000,
             ..Default::default()
-        },
-    );
+        })
+        .build();
     huge.put_str(&"x".repeat(MAX_LOGICAL_LINE_BYTES + 200));
     huge.put_str("\r\nneedle");
     let mut job = gate

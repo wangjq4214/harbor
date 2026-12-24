@@ -14,7 +14,7 @@ pub(super) enum Action {
     Progress(crate::events::ProgressState),
     Notification(crate::events::TerminalNotification),
     ProgramStatus(crate::types::ProgramStatus),
-    Project(harbor_config::project::ProjectEvent),
+    Osc777Extension(Vec<u8>),
 }
 
 /// `None` means consume-ignore, including unknown or malformed commands.
@@ -35,13 +35,13 @@ pub(super) fn parse(command: &[u8], payload: &[u8], bell_terminated: bool) -> Op
             osc_color::parse(command, payload).map(|action| Action::Color(action, bell_terminated))
         }
         b"133" => osc133::action(payload).map(Action::ShellIntegration),
-        b"777" if payload.starts_with(b"harbor;") => Some(Action::Project(
-            harbor_config::project::ProjectEvent::parse(payload),
-        )),
-        b"777" => payload
-            .strip_prefix(b"notify;")
-            .and_then(osc777::parse_notify)
-            .map(Action::Notification),
+        b"777" => {
+            if let Some(rest) = payload.strip_prefix(b"notify;") {
+                osc777::parse_notify(rest).map(Action::Notification)
+            } else {
+                osc777::parse_extension(payload).map(Action::Osc777Extension)
+            }
+        }
         b"7501" => osc7501::parse(payload).map(Action::ProgramStatus),
         _ => None,
     }

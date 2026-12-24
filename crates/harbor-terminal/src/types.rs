@@ -249,7 +249,8 @@ pub enum TerminalOutputEvent {
     ProgramStatusChanged(ProgramStatus),
     ProgramStatusReset,
     ProgramResume(Osc7577Event),
-    Project(harbor_config::project::ProjectEvent),
+    /// Bounded host-neutral `OSC 777` extension payload (excluding `notify;`), up to 4096 bytes.
+    Osc777Extension(Vec<u8>),
 }
 
 /// Terminal-owned visual policy for the startup palette and backdrop fallback.

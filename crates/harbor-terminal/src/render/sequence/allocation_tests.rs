@@ -15,15 +15,13 @@ fn hot_path_sequence_allocation_measurements() {
     let palette = Palette::default();
     let scalar = GlyphAtlas::new();
     for (rows, cols) in [(24, 80), (80, 240)] {
-        let terminal = crate::Terminal::new_headless_with_history(
-            rows,
-            cols,
-            crate::TerminalAppearance::default(),
-            harbor_config::HistoryLimits {
+        let terminal = crate::Terminal::builder(crate::TerminalSize { rows, cols })
+            .appearance(crate::TerminalAppearance::default())
+            .history(harbor_config::HistoryLimits {
                 max_rows: 0,
                 max_bytes: 0,
-            },
-        );
+            })
+            .build();
         let mut snap = terminal.snapshot();
         snap.cells[0].ch = '1';
         snap.cells[0].set_suffix("\u{fe0f}\u{20e3}".into());

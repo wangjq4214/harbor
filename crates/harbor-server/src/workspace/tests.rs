@@ -42,6 +42,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology.tabs.push(ServerTab {
@@ -605,6 +606,7 @@ fn add_headless_tab(
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology.tabs.push(ServerTab {
@@ -1660,6 +1662,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
                 next_update_id: 1,
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
+                project_recognition: Default::default(),
             },
         );
         panes.push(ServerPane {
@@ -1993,6 +1996,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
 }
@@ -2225,6 +2229,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 next_update_id: 1,
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
+                project_recognition: Default::default(),
             },
         );
     }
@@ -2667,6 +2672,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     let target_tab = ws
@@ -2701,6 +2707,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     let drag_tab = ws
@@ -2887,6 +2894,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology
@@ -2987,6 +2995,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology
@@ -4263,6 +4272,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology.tabs[0].panes.push(ServerPane {
@@ -4319,6 +4329,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             next_update_id: 1,
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
+            project_recognition: Default::default(),
         },
     );
     ws.topology.scratchpad_session = Some(sp_sid);
@@ -4384,4 +4395,127 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
         Instant::now(),
     );
     assert!(send_err.is_err() || send_err.unwrap().0 == pane1);
+}
+
+#[test]
+fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_semantics() {
+    fn emit_and_drain(ws: &mut ServerWorkspace, sid: SessionIdDto, action: &str, fields: &[&str]) {
+        let fields = fields
+            .iter()
+            .map(|field| {
+                field
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let wire = format!("\x1b]777;harbor;1;{action};{fields}\x1b\\");
+        {
+            let session = ws.sessions.get_mut(&sid).unwrap();
+            for byte in wire.as_bytes() {
+                session.terminal.process_output(&[*byte]);
+            }
+        }
+        let _ = ws.drain_session_output(sid, false, false, Instant::now());
+    }
+
+    let (mut ws, sid1) = test_workspace_with_headless_session();
+    let sid2 = SessionIdDto(43);
+    ws.sessions.insert(
+        sid2,
+        ServerSession {
+            id: sid2,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: Terminal::new_headless(8, 20),
+            title: "pwsh-2".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::events::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+            project_recognition: Default::default(),
+        },
+    );
+
+    emit_and_drain(
+        &mut ws,
+        sid1,
+        "agent",
+        &[
+            "ssh", "a", "/old", "pi", "", "a b", "q'\"\\", "名", "--resume",
+        ],
+    );
+    let running = ws.sessions[&sid1].project_recognition.snapshot().unwrap();
+
+    // Non-harbor vendor extension must not clear or alter Harbor project recognition.
+    ws.sessions
+        .get_mut(&sid1)
+        .unwrap()
+        .terminal
+        .process_output(b"\x1b]777;vendor;ignored\x07");
+    let _ = ws.drain_session_output(sid1, false, false, Instant::now());
+    assert_eq!(
+        ws.sessions[&sid1].project_recognition.snapshot(),
+        Some(running.clone())
+    );
+
+    ws.sessions
+        .get_mut(&sid1)
+        .unwrap()
+        .terminal
+        .process_output(b"\x1b]777;harbor;1;busy\x07");
+    let _ = ws.drain_session_output(sid1, false, false, Instant::now());
+    assert!(ws.sessions[&sid1].project_recognition.snapshot().is_none());
+
+    emit_and_drain(&mut ws, sid1, "context", &["ssh", "a", "/new"]);
+    let exited = ws.sessions[&sid1].project_recognition.snapshot().unwrap();
+    assert_eq!(exited.agent, running.agent);
+    assert_eq!(exited.directory, "/new");
+    assert_eq!(running.directory, "/old", "prior snapshot is stable");
+
+    // Separate session has isolated recognition state.
+    emit_and_drain(&mut ws, sid2, "context", &["ssh", "a", "/other-tab"]);
+    assert!(
+        ws.sessions[&sid2]
+            .project_recognition
+            .snapshot()
+            .unwrap()
+            .agent
+            .is_none()
+    );
+
+    // Terminal::hard_reset() keeps server-owned project recognition intact.
+    ws.sessions.get_mut(&sid1).unwrap().terminal.hard_reset();
+    let _ = ws.drain_session_output(sid1, false, false, Instant::now());
+    assert_eq!(
+        ws.sessions[&sid1].project_recognition.snapshot(),
+        Some(exited.clone())
+    );
+
+    // RIS (\x1bc) emits ShellIntegrationReset and clears project recognition.
+    ws.sessions
+        .get_mut(&sid1)
+        .unwrap()
+        .terminal
+        .process_output(b"\x1bc");
+    let _ = ws.drain_session_output(sid1, false, false, Instant::now());
+    assert!(ws.sessions[&sid1].project_recognition.snapshot().is_none());
+    emit_and_drain(&mut ws, sid1, "context", &["ssh", "a", "/reset"]);
+    assert!(
+        ws.sessions[&sid1]
+            .project_recognition
+            .snapshot()
+            .unwrap()
+            .agent
+            .is_none()
+    );
 }

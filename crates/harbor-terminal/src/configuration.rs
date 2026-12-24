@@ -419,8 +419,10 @@ mod tests {
         };
         for compensation_fails in [false, true] {
             let make = || {
-                let mut t =
-                    Terminal::new_headless_with_history(2, 8, TerminalAppearance::default(), old);
+                let mut t = Terminal::builder(TerminalSize { rows: 2, cols: 8 })
+                    .appearance(TerminalAppearance::default())
+                    .history(old)
+                    .build();
                 t.put_str(&"marker\r\n".repeat(9));
                 t
             };
@@ -484,8 +486,10 @@ mod tests {
             max_rows: 12,
             max_bytes: 100,
         };
-        let mut terminal =
-            Terminal::new_headless_with_history(2, 8, TerminalAppearance::default(), old);
+        let mut terminal = Terminal::builder(TerminalSize { rows: 2, cols: 8 })
+            .appearance(TerminalAppearance::default())
+            .history(old)
+            .build();
         terminal.put_str(&"marker\r\n".repeat(9));
         assert!(terminal.screen.history_content_bytes() > 0);
 
