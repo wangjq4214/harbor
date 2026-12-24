@@ -58,19 +58,11 @@ pub(crate) fn configuration_notification_with_appearance(
             .close_button_style(glass_icon_button_style(cx))
             .expect("valid close style");
         harbor_widget::view! {
-            Portal::new() => {
-                harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
-                    .insets(harbor_widget::Insets {
-                        top: top_offset + 12.0,
-                        right: 12.0,
-                        bottom: 12.0,
-                        left: 12.0,
-                    }) => {
-                    appearance.glass_panel() => {
-                        card;
-                    }
-                }
-            }
+            Portal::new()
+                => harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
+                    .insets(harbor_widget::Insets::trbl(top_offset + 12.0, 12.0, 12.0, 12.0))
+                => appearance.glass_panel()
+                => card;
         }
     }
 }

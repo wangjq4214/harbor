@@ -51,11 +51,7 @@ fn correction_fields(
     })
     .keyed("project-environment");
     let environment = harbor_widget::view! {
-        DecoratedBox::new(appearance.input()) => {
-            Padding::all(4.0) => {
-                environment;
-            }
-        }
+        DecoratedBox::new(appearance.input()) => Padding::all(4.0) => environment;
     };
     let target_field = (project.kind != "pwsh").then(|| {
         let target_change = ui.clone();
@@ -261,23 +257,21 @@ pub(super) fn panel(
                                 tokens,
                             );
                         }
-                        {
-                            let change = ui.clone();
-                            Checkbox::new(
-                                "Include last recognized agent",
-                                project_review.include_agent,
-                            )
-                            .style(checkbox_style.clone())
-                            .unwrap()
-                            .disabled(pending)
-                            .on_change(move |checked| {
-                                change.update_quick_save(generation, |s| {
-                                    s.project.include_agent = checked;
-                                    s.project.checked_arguments = false;
-                                })
+                        let change = ui.clone();
+                        Checkbox::new(
+                            "Include last recognized agent",
+                            project_review.include_agent,
+                        )
+                        .style(checkbox_style.clone())
+                        .unwrap()
+                        .disabled(pending)
+                        .on_change(move |checked| {
+                            change.update_quick_save(generation, |s| {
+                                s.project.include_agent = checked;
+                                s.project.checked_arguments = false;
                             })
-                            .keyed("project-agent-include")
-                        };
+                        })
+                        .keyed("project-agent-include");
                         review_message(
                             if project_review.include_agent {
                                 "The displayed invocation will be included only after the required argument review. Secret detection is limited."
@@ -289,22 +283,20 @@ pub(super) fn panel(
                             tokens,
                         );
                         if project_review.include_agent && !suspected_credentials(&agent.args) {
-                            {
-                                let change = ui.clone();
-                                Checkbox::new(
-                                    "I checked agent arguments: no passwords/tokens",
-                                    project_review.checked_arguments,
-                                )
-                                .style(checkbox_style)
-                                .unwrap()
-                                .disabled(pending)
-                                .on_change(move |checked| {
-                                    change.update_quick_save(generation, |s| {
-                                        s.project.checked_arguments = checked
-                                    })
+                            let change = ui.clone();
+                            Checkbox::new(
+                                "I checked agent arguments: no passwords/tokens",
+                                project_review.checked_arguments,
+                            )
+                            .style(checkbox_style)
+                            .unwrap()
+                            .disabled(pending)
+                            .on_change(move |checked| {
+                                change.update_quick_save(generation, |s| {
+                                    s.project.checked_arguments = checked
                                 })
-                                .keyed("project-agent-ack")
-                            };
+                            })
+                            .keyed("project-agent-ack");
                         }
                     } else {
                         review_message(

@@ -190,42 +190,38 @@ fn environment_overrides_section(
                 tokens,
             );
             for (index, key) in save.draft.launch.environment.keys().enumerate() {
-                {
-                    let selected = save.selected.contains(key);
-                    let key = key.clone();
-                    let change = ui.clone();
-                    Checkbox::new(display_value(&key), selected)
-                        .style(checkbox_style.clone())
-                        .unwrap()
-                        .disabled(save.pending())
-                        .on_change(move |checked| {
-                            change.update_quick_save(generation, |save| {
-                                if checked {
-                                    save.selected.insert(key.clone());
-                                } else {
-                                    save.selected.remove(&key);
-                                }
-                                save.acknowledged = false;
-                            });
-                        })
-                        .keyed(format!("environment-{index}"))
-                };
-            }
-            if !save.selected.is_empty() {
-                {
-                    let change = ui.clone();
-                    Checkbox::new(
-                        "Selected variables contain no passwords or tokens",
-                        save.acknowledged,
-                    )
-                    .style(checkbox_style)
+                let selected = save.selected.contains(key);
+                let key = key.clone();
+                let change = ui.clone();
+                Checkbox::new(display_value(&key), selected)
+                    .style(checkbox_style.clone())
                     .unwrap()
                     .disabled(save.pending())
                     .on_change(move |checked| {
-                        change.update_quick_save(generation, |save| save.acknowledged = checked)
+                        change.update_quick_save(generation, |save| {
+                            if checked {
+                                save.selected.insert(key.clone());
+                            } else {
+                                save.selected.remove(&key);
+                            }
+                            save.acknowledged = false;
+                        });
                     })
-                    .keyed("quick-save-ack")
-                };
+                    .keyed(format!("environment-{index}"));
+            }
+            if !save.selected.is_empty() {
+                let change = ui.clone();
+                Checkbox::new(
+                    "Selected variables contain no passwords or tokens",
+                    save.acknowledged,
+                )
+                .style(checkbox_style)
+                .unwrap()
+                .disabled(save.pending())
+                .on_change(move |checked| {
+                    change.update_quick_save(generation, |save| save.acknowledged = checked)
+                })
+                .keyed("quick-save-ack");
                 if !save.acknowledged {
                     review_message(
                         "Check the selected variables and confirm above before saving.",
@@ -433,16 +429,13 @@ fn naming_step(
             ))
         });
     harbor_widget::view! {
-        ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-            Row::new()
+        ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+            => Row::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .gap(4.0) => {
-                Expanded::new() => {
-                    input.keyed(format!("save-editor-{generation}"));
-                }
+                Expanded::new() => input.keyed(format!("save-editor-{generation}"));
                 button.keyed("save-advance");
             }
-        }
     }
 }
 
@@ -509,72 +502,47 @@ fn panel(
         (header, body, footer)
     });
     harbor_widget::view! {
-        Portal::new().keyed(format!("quick-save-{generation}")) => {
-            Align::new(Alignment2D::new(
-                harbor_widget::PositionAlignment::Center,
-                harbor_widget::PositionAlignment::Start,
-            ))
-            .insets(Insets::all(12.0)) => {
-                ConstrainedBox::new()
-                    .max_width(if reviewing { 600.0 } else { 620.0 })
-                    .max_height(720.0) => {
-                    FocusScope::new().modal(true) => {
-                        actions => {
-                            shortcuts => {
-                                appearance.glass_panel() => {
-                                    if let Some((header, body, footer)) = review_sections {
-                                        Padding::new(Insets {
-                                            left: design::PANEL_PADDING,
-                                            right: design::PANEL_PADDING,
-                                            top: design::INPUT_PADDING,
-                                            bottom: design::INPUT_PADDING,
-                                        }) => {
-                                            Column::new()
-                                                .shrink_wrap(true)
-                                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                .gap(design::LABEL_GAP) => {
-                                                header;
-                                                harbor_widget::Flexible::new() => {
-                                                    ScrollView::new()
-                                                        .controller(save.review_scroll.clone())
-                                                        .shrink_wrap(true)
-                                                        .keyed("review-body") => {
-                                                        Padding::new(Insets {
-                                                            right: 10.0,
-                                                            ..Insets::default()
-                                                        }) => {
-                                                            body;
-                                                        }
-                                                    }
-                                                }
-                                                footer;
-                                            }
-                                        }
-                                    } else {
-                                        Padding::all(design::INPUT_PADDING) => {
-                                            ScrollView::new().shrink_wrap(true) => {
-                                                Column::new()
-                                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                                    .gap(design::FIELD_GAP) => {
-                                                    naming_step(
-                                                        save,
-                                                        cx,
-                                                        ui,
-                                                        generation,
-                                                        &appearance,
-                                                        &tokens,
-                                                        &dispatch,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        Portal::new().keyed(format!("quick-save-{generation}"))
+            => Align::new(Alignment2D::TOP_CENTER).insets(Insets::all(12.0))
+            => ConstrainedBox::new()
+                .max_width(if reviewing { 600.0 } else { 620.0 })
+                .max_height(720.0)
+            => FocusScope::new().modal(true)
+            => actions
+            => shortcuts
+            => appearance.glass_panel() => {
+                if let Some((header, body, footer)) = review_sections {
+                    Padding::symmetric(design::PANEL_PADDING, design::INPUT_PADDING)
+                        => Column::new()
+                            .shrink_wrap(true)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .gap(design::LABEL_GAP) => {
+                            header;
+                            harbor_widget::Flexible::new()
+                                => ScrollView::new()
+                                    .controller(save.review_scroll.clone())
+                                    .shrink_wrap(true)
+                                    .keyed("review-body")
+                                => Padding::trbl(0.0, 10.0, 0.0, 0.0)
+                                => body;
+                            footer;
                         }
-                    }
+                } else {
+                    Padding::all(design::INPUT_PADDING)
+                        => ScrollView::new().shrink_wrap(true)
+                        => Column::new()
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .gap(design::FIELD_GAP)
+                        => naming_step(
+                            save,
+                            cx,
+                            ui,
+                            generation,
+                            &appearance,
+                            &tokens,
+                            &dispatch,
+                        );
                 }
             }
-        }
     }
 }

@@ -185,118 +185,83 @@ pub(crate) fn render_with_appearance(
     let row_height = palette.row_height.clone();
     let scroll = palette.scroll.clone();
     harbor_widget::view! {
-    ModalOverlay::new()
-        .alignment(harbor_widget::Alignment2D::new(
-            harbor_widget::PositionAlignment::Center,
-            harbor_widget::PositionAlignment::Start,
-        ))
-        .dismiss_on_escape(false)
-        .on_dismiss(move || {
-            dismiss.dispatch(AppCommandRequest::popup(
-                AppCommand::CloseCommandPalette(generation),
-                generation,
-            ))
-        })
-        .max_width(620.0)
-        .keyed("command-palette") => {
-        harbor_widget::SizedBox::width(620.0) => {
-            appearance.glass_panel() => {
-                Padding::all(8.0) => {
-                            ConstrainedBox::new().max_height_with(move |metrics| {
-                                let editor = metrics.line_height + 12.0;
-                                if visible == 0 {
-                                    editor + 4.0 + metrics.line_height
-                                } else {
-                                    editor
-                                        + 8.0
-                                        + metrics.line_height
-                                        + visible as f32
-                                            * (PaletteRowHeight::height(shortcut_rows, metrics)
-                                                + 12.0)
-                                        + visible.saturating_sub(1) as f32 * 4.0
-                                }
-                            }) => {
-                                Column::new()
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                    .gap(4.0) => {
-                                        if profiles_level {
-                                        profile_input_row(cx, &pctx, &entries, input)
-                                        .keyed(format!("profile-input-row-{generation}"));
-                                    } else {
-                                        input;
-                                    }
-                                    if entries.is_empty() {
-                                        Expanded::new() => {
-                                            ScrollView::new().controller(scroll.clone()) => {
-                                                Column::new()
-                                                    .cross_axis_alignment(
-                                                        CrossAxisAlignment::Stretch,
-                                                    )
-                                                    .gap(4.0) => {
-                                                    TextLabel::new(if profiles_level {
-                                                        "No matching profiles"
-                                                    } else {
-                                                        "No matching commands"
-                                                    })
-                                                    .foreground(foreground)
-                                                    .expect("valid color");
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        Expanded::new() => {
-                                            ScrollView::new().controller(scroll) => {
-                                                // Reserve the 10dp overlay hit target plus a 4dp gap outside row glass.
-                                                // Keep ScrollView's geometry and scrolling behavior unchanged.
-                                                Padding::new(harbor_widget::Insets {
-                                                    top: 0.0,
-                                                    right: 14.0,
-                                                    bottom: 0.0,
-                                                    left: 0.0,
-                                                }) => {
-                                                    // Uniform rows let committed content geometry determine the exact row height.
-                                                    harbor_widget::LayoutObserver::new(move |rect| {
-                                                        row_height.set(
-                                                            (rect.size().height + 4.0)
-                                                                / entries_count as f32
-                                                                - 4.0,
-                                                        );
-                                                    }) => {
-                                                        Column::new()
-                                                            .cross_axis_alignment(
-                                                                CrossAxisAlignment::Stretch,
-                                                            )
-                                                            .gap(4.0) => {
-                                                            for (index, entry) in
-                                                                entries.iter().enumerate()
-                                                            {
-                                                                palette_entry_row(
-                                                                    cx,
-                                                                    &pctx,
-                                                                    index,
-                                                                    entry,
-                                                                );
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        palette_footer(
-                                            cx,
-                                            palette.selected,
-                                            entries.len(),
-                                            profiles_level,
-                                            tokens.secondary,
-                                        );
-                                    }
-                                }
+        ModalOverlay::new()
+            .alignment(harbor_widget::Alignment2D::TOP_CENTER)
+            .dismiss_on_escape(false)
+            .on_dismiss(move || {
+                dismiss.dispatch(AppCommandRequest::popup(
+                    AppCommand::CloseCommandPalette(generation),
+                    generation,
+                ))
+            })
+            .max_width(620.0)
+            .keyed("command-palette")
+            => harbor_widget::SizedBox::width(620.0)
+            => appearance.glass_panel().padding_all(8.0)
+            => ConstrainedBox::new().max_height_with(move |metrics| {
+                let editor = metrics.line_height + 12.0;
+                if visible == 0 {
+                    editor + 4.0 + metrics.line_height
+                } else {
+                    editor
+                        + 8.0
+                        + metrics.line_height
+                        + visible as f32
+                            * (PaletteRowHeight::height(shortcut_rows, metrics) + 12.0)
+                        + visible.saturating_sub(1) as f32 * 4.0
+                }
+            })
+            => Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(4.0) => {
+                if profiles_level {
+                    profile_input_row(cx, &pctx, &entries, input)
+                        .keyed(format!("profile-input-row-{generation}"));
+                } else {
+                    input;
+                }
+                if entries.is_empty() {
+                    Expanded::new()
+                        => ScrollView::new().controller(scroll.clone())
+                        => Column::new()
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .gap(4.0)
+                        => TextLabel::new(if profiles_level {
+                            "No matching profiles"
+                        } else {
+                            "No matching commands"
+                        })
+                        .foreground(foreground)
+                        .expect("valid color");
+                } else {
+                    Expanded::new()
+                        => ScrollView::new().controller(scroll)
+                        // Reserve the 10dp overlay hit target plus a 4dp gap outside row glass.
+                        // Keep ScrollView's geometry and scrolling behavior unchanged.
+                        => Padding::trbl(0.0, 14.0, 0.0, 0.0)
+                        // Uniform rows let committed content geometry determine the exact row height.
+                        => harbor_widget::LayoutObserver::new(move |rect| {
+                            row_height.set(
+                                (rect.size().height + 4.0) / entries_count as f32 - 4.0,
+                            );
+                        })
+                        => Column::new()
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .gap(4.0) => {
+                            for (index, entry) in entries.iter().enumerate() {
+                                palette_entry_row(cx, &pctx, index, entry);
                             }
                         }
-                    }
+                    palette_footer(
+                        cx,
+                        palette.selected,
+                        entries.len(),
+                        profiles_level,
+                        tokens.secondary,
+                    );
                 }
             }
-        }
+    }
 }
 
 fn profile_input_row<I: Component + Clone + 'static>(
@@ -354,16 +319,15 @@ fn profile_input_row<I: Component + Clone + 'static>(
         // Bound the stretch row to one editor line, not the whole results panel.
         // Runtime text metrics can differ from the headless fixture's 20dp line.
         harbor_widget::view! {
-            ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                Row::new()
+            ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+                => Row::new()
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .gap(4.0) => {
                     back.keyed("profile-back");
-                    Expanded::new() => { input.clone(); }
+                    Expanded::new() => input.clone();
                     // Retire a press if reload/navigation changes the selected recipe.
                     confirm.keyed(format!("profile-confirm-{revision}-{selection}"));
                 }
-            }
         }
     }
 }
@@ -438,13 +402,8 @@ fn palette_entry_row(
     let row = harbor_widget::view! {
         Row::new().cross_axis_alignment(CrossAxisAlignment::Center) => {
             View::leaf(PaletteRowHeight { shortcut_rows });
-            Expanded::new() => { label; }
-            Padding::new(harbor_widget::Insets {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 12.0,
-            }) => {
+            Expanded::new() => label;
+            Padding::trbl(0.0, 0.0, 0.0, 12.0) => {
                 if let Some(profile_id_label) = profile_id_label {
                     profile_id_label;
                 } else if let Some(shortcuts) = shortcuts {
@@ -466,18 +425,11 @@ fn palette_entry_row(
         .on_activate(move |_| activate.palette_submit_entry(generation, selected_entry.clone()))
         .child_with(move |_cx, state| {
             let content = harbor_widget::view! {
-                Padding::new(harbor_widget::Insets {
-                    top: 6.0,
-                    right: 8.0,
-                    bottom: 6.0,
-                    left: 8.0,
-                }) => {
-                    row.clone();
-                }
+                Padding::symmetric(8.0, 6.0) => row.clone();
             };
             match GlassAppearance::command_palette_row_for(resolved_appearance, foreground, state) {
                 Some(glass) => harbor_widget::view! {
-                    glass.glass_panel() => { content; }
+                    glass.glass_panel() => content;
                 },
                 None => content,
             }

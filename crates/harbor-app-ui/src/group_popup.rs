@@ -17,8 +17,8 @@ use harbor_app::{
 use harbor_widget::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
     ConstrainedBox, ControlStyle, CrossAxisAlignment, FocusScope, FormField, KeyChord, LucideIcon,
-    MainAxisAlignment, Menu, MenuItem, ModalOverlay, Padding, Row, Separator, ShortcutMap,
-    SizedBox, TextField,
+    MainAxisAlignment, Menu, MenuItem, ModalOverlay, Row, Separator, ShortcutMap, SizedBox,
+    TextField,
     input::event::{Key, Modifiers},
     layout::{Point, Size},
     scene::primitive::Color,
@@ -160,17 +160,11 @@ pub(crate) fn render_context_menu(
                     generation,
                 ));
             })
-            .keyed(format!("group-context-menu-{generation}")) => {
-            SizedBox::width(236.0) => {
-                FocusScope::new().modal(true) => {
-                    glass.glass_panel() => {
-                        Padding::all(6.0) => {
-                            menu_widget;
-                        }
-                    }
-                }
-            }
-        }
+            .keyed(format!("group-context-menu-{generation}"))
+            => SizedBox::width(236.0)
+            => FocusScope::new().modal(true)
+            => glass.glass_panel().padding_all(6.0)
+            => menu_widget;
     }
 }
 
@@ -272,74 +266,64 @@ pub(crate) fn render_group_editor(
                     generation,
                 ));
             })
-            .keyed(format!("group-editor-{generation}")) => {
-            actions => {
-                shortcuts => {
-                    glass.glass_panel() => {
-                        Padding::all(design::PANEL_PADDING) => {
-                            Column::new()
-                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                .gap(design::FIELD_GAP) => {
-                                design::text_with_tokens(title, TextRole::Title, &tokens);
-                                FormField::new(design::text_with_tokens("Group name", TextRole::Label, &tokens))
-                                    .gap(design::LABEL_GAP)
-                                    .expect("valid label gap") => {
-                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                        name_field.keyed(format!("group-editor-name-{generation}"));
-                                    }
-                                }
-                                FormField::new(design::text_with_tokens("Default directory", TextRole::Label, &tokens))
-                                    .gap(design::LABEL_GAP)
-                                    .expect("valid label gap")
-                                    .supporting(design::text_with_tokens(
-                                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
-                                        TextRole::Supporting,
-                                        &tokens,
-                                    )) => {
-                                    ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0) => {
-                                        dir_field.keyed(format!("group-editor-directory-{generation}"));
-                                    }
-                                }
-                                if is_create {
-                                    Checkbox::new("Persist group across restarts", persistent)
-                                        .style(checkbox_style)
-                                        .expect("valid checkbox style")
-                                        .on_change(move |checked| {
-                                            ui_persist.set_group_editor_persistent(generation, checked);
-                                        })
-                                        .keyed("group-editor-persistent");
-                                }
-                                Separator::horizontal().color(tokens.divider).expect("valid divider");
-                                Row::new()
-                                    .main_axis_alignment(MainAxisAlignment::End)
-                                    .gap(10.0) => {
-                                    Button::text("Cancel")
-                                        .style(cancel_style)
-                                        .expect("valid cancel style")
-                                        .on_click(move |_| {
-                                            cancel_dispatch.dispatch(AppCommandRequest::popup(
-                                                AppCommand::Group(TabGroupCommand::ClosePopup),
-                                                generation,
-                                            ));
-                                        })
-                                        .keyed("group-editor-cancel");
-                                    Button::text(confirm_label)
-                                        .style(confirm_style)
-                                        .expect("valid confirm style")
-                                        .on_click(move |_| {
-                                            save_dispatch.dispatch(AppCommandRequest::popup(
-                                                AppCommand::Group(TabGroupCommand::CommitEditor),
-                                                generation,
-                                            ));
-                                        })
-                                        .keyed("group-editor-save");
-                                }
-                            }
-                        }
-                    }
+            .keyed(format!("group-editor-{generation}"))
+            => actions
+            => shortcuts
+            => glass.glass_panel().padding_all(design::PANEL_PADDING)
+            => Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(design::FIELD_GAP) => {
+                design::text_with_tokens(title, TextRole::Title, &tokens);
+                FormField::new(design::text_with_tokens("Group name", TextRole::Label, &tokens))
+                    .gap(design::LABEL_GAP)
+                    .expect("valid label gap")
+                    => ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+                    => name_field.keyed(format!("group-editor-name-{generation}"));
+                FormField::new(design::text_with_tokens("Default directory", TextRole::Label, &tokens))
+                    .gap(design::LABEL_GAP)
+                    .expect("valid label gap")
+                    .supporting(design::text_with_tokens(
+                        "Overrides [shell].directory for tabs opened in this group. Supports ~ expansion.",
+                        TextRole::Supporting,
+                        &tokens,
+                    ))
+                    => ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
+                    => dir_field.keyed(format!("group-editor-directory-{generation}"));
+                if is_create {
+                    Checkbox::new("Persist group across restarts", persistent)
+                        .style(checkbox_style)
+                        .expect("valid checkbox style")
+                        .on_change(move |checked| {
+                            ui_persist.set_group_editor_persistent(generation, checked);
+                        })
+                        .keyed("group-editor-persistent");
+                }
+                Separator::horizontal().color(tokens.divider).expect("valid divider");
+                Row::new()
+                    .main_axis_alignment(MainAxisAlignment::End)
+                    .gap(10.0) => {
+                    Button::text("Cancel")
+                        .style(cancel_style)
+                        .expect("valid cancel style")
+                        .on_click(move |_| {
+                            cancel_dispatch.dispatch(AppCommandRequest::popup(
+                                AppCommand::Group(TabGroupCommand::ClosePopup),
+                                generation,
+                            ));
+                        })
+                        .keyed("group-editor-cancel");
+                    Button::text(confirm_label)
+                        .style(confirm_style)
+                        .expect("valid confirm style")
+                        .on_click(move |_| {
+                            save_dispatch.dispatch(AppCommandRequest::popup(
+                                AppCommand::Group(TabGroupCommand::CommitEditor),
+                                generation,
+                            ));
+                        })
+                        .keyed("group-editor-save");
                 }
             }
-        }
     }
 }
 
