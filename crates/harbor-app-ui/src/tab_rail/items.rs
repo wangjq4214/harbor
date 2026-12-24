@@ -12,14 +12,11 @@ use harbor_app::{
     workspace::ResolvedAppearancePreset,
 };
 use harbor_widget::{
-    Align, Alignment2D, Badge, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure, Dispatcher,
-    Expanded, FlexOptions, Icon, IconButton, Insets, InteractionState, InteractiveRegion,
-    LayoutObserver, LucideIcon, Row, SizedBox, Stack,
-    layout::Size,
-    scene::primitive::Color,
-    view::{BuildCx, Component, View},
-    widgets::{Tooltip, padding::Padding, text_label::TextLabel},
+    Align, Alignment2D, Badge, BoxDecoration, BuildCx, ClipBehavior, Color, Column, Component,
+    ComponentExt as _, ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
+    Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractionState,
+    InteractiveRegion, LayoutObserver, LucideIcon, Padding, Row, Size, SizedBox, Stack, TextLabel,
+    Tooltip, View,
 };
 
 struct GroupRollup {

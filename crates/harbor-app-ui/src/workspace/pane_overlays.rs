@@ -10,15 +10,11 @@ use harbor_app::{
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, Border, ClipBehavior, ComponentExt as _, CrossAxisAlignment, CursorShape,
-    Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions, Icon, IconButton, Insets,
-    LucideIcon, MouseRegion, Portal, Row, Separator, SizedBox, Tooltip, TransitionSpec,
-    decoration::{BorderRadius, BoxDecoration},
-    layout::Size,
-    scene::primitive::Color,
-    signal::Signal,
-    view::{BuildCx, Component, View},
-    widgets::{padding::Padding, text_label::TextLabel},
+    Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color,
+    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, Curve, DecoratedBox,
+    DragRecognizer, Expanded, FlexOptions, Icon, IconButton, Insets, LucideIcon, MouseRegion,
+    Padding, Portal, Row, Separator, Signal, Size, SizedBox, TextLabel, Tooltip, TransitionSpec,
+    View,
 };
 
 use super::{shortcut_tooltip, viewport_layout_observer};

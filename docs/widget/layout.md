@@ -46,7 +46,7 @@ Expressions evaluate once, siblings in source order and children before their pa
 
 ## Recover in handwritten Rust
 
-Requested dimensions, gaps and every individual inset side must be finite and nonnegative (zero is valid). Constructors and raw-numeric setters return `LayoutConfigError`. `Insets` and `FlexOptions` are plain input values, not proof of validation:
+Requested dimensions, gaps and every individual inset side must be finite and nonnegative (zero is valid). Constructors and raw-numeric setters return `LayoutConfigError` (which converts into `ConfigError` via `?`). `Insets` implements `From<f32>` so widget padding/insets setters accept either a scalar or structured `Insets`. `Insets` and `FlexOptions` are plain input values, not proof of validation:
 
 ```rust
 use harbor_widget::{Insets, LayoutConfigError, Padding, SizedBox, view};

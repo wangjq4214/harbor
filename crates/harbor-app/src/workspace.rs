@@ -7,7 +7,7 @@ use crate::{
     tab_view::{TabFocusPolicy, TabUiController},
     terminal_view::TerminalWidgetBridge,
 };
-use harbor_widget::{FocusHandle, Store, TextEditingController, view::BuildCx};
+use harbor_widget::{BuildCx, FocusHandle, Store, TextEditingController};
 mod fuzzy;
 mod palette;
 pub(crate) mod quick_save;
@@ -233,7 +233,7 @@ impl WorkspaceUiController {
     pub fn pane_layout_observer(
         &self,
         binding: crate::tab_manager::PaneBinding,
-        draw_id: harbor_widget::scene::primitive::ExternalDrawId,
+        draw_id: harbor_widget::ext::ExternalDrawId,
     ) -> harbor_widget::LayoutObserver {
         let pane_drag = self.pane_drag.clone();
         let pane_id = binding.pane;

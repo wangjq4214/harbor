@@ -15,14 +15,10 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, AnchoredOverlay, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, ControlStyle, CrossAxisAlignment, FocusScope, FormField, KeyChord, LucideIcon,
-    MainAxisAlignment, Menu, MenuItem, ModalOverlay, Row, Separator, ShortcutMap, SizedBox,
-    TextField,
-    input::event::{Key, Modifiers},
-    layout::{Point, Size},
-    scene::primitive::Color,
-    view::{BuildCx, Component as _, View},
+    ActionHandler, ActionOutcome, AnchoredOverlay, BuildCx, Button, Checkbox, Color, Column,
+    Component as _, ComponentExt as _, ConstrainedBox, ControlStyle, CrossAxisAlignment,
+    FocusScope, FormField, KeyChord, LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay,
+    Modifiers, Point, Row, Separator, ShortcutMap, Size, SizedBox, TextField, View, ext::Key,
 };
 
 pub(crate) fn render_context_menu(

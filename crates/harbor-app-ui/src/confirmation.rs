@@ -8,12 +8,10 @@ use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::confirmation::ConfirmationOverlayState;
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _,
+    ActionHandler, ActionOutcome, BuildCx, Button, ClipBehavior, Column, ComponentExt as _,
     CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, IntoChildView as _, KeyChord,
-    LineNumberedTextView, LucideIcon, MainAxisAlignment, Padding, Row, ScrollView, Separator,
-    ShortcutMap,
-    input::event::{Key, Modifiers},
-    view::{BuildCx, View},
+    LineNumberedTextView, LucideIcon, MainAxisAlignment, Modifiers, Padding, Row, ScrollView,
+    Separator, ShortcutMap, View, ext::Key,
 };
 #[cfg(test)]
 use harbor_widget::{

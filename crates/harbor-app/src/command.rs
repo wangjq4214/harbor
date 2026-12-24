@@ -1057,7 +1057,7 @@ mod tests {
             program_status: None,
             needs_attention: false,
             unread: false,
-            draw_id: harbor_widget::scene::primitive::ExternalDrawId::new(1),
+            draw_id: harbor_widget::ext::ExternalDrawId::new(1),
             active: true,
             pane_count,
             maximized,

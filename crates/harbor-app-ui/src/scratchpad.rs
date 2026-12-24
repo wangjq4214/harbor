@@ -15,18 +15,11 @@ use harbor_app::{
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, Border, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
-    CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions,
-    Icon, IconButton, Insets, InteractiveRegion, LucideIcon, ModalBarrier, MouseRegion,
-    PointerListener, Portal, Row, Separator, SizedBox, Stack, Tooltip, TransitionSpec,
-    decoration::BorderRadius,
-    input::event::PointerPhase,
-    input::event_ctx::EventHandled,
-    layout::{Point, Size},
-    scene::primitive::Color,
-    signal::Signal,
-    view::{BuildCx, View},
-    widgets::{padding::Padding, text_label::TextLabel},
+    Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color, Column,
+    ComponentExt as _, CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer,
+    EventHandled, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
+    ModalBarrier, MouseRegion, Padding, Point, PointerListener, Portal, Row, Separator, Signal,
+    Size, SizedBox, Stack, TextLabel, Tooltip, TransitionSpec, View, ext::PointerPhase,
 };
 
 const SCRATCHPAD_GHOST_TRANSITION: TransitionSpec =

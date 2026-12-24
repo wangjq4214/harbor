@@ -10,7 +10,7 @@ use harbor_terminal::graphics::{
 use harbor_terminal::{
     CursorBlinkState, RenderViewport, TerminalEvent, TerminalFocusEvent, TerminalKeyboardEvent,
 };
-use harbor_widget::scene::primitive::ExternalScheduleDemand;
+use harbor_widget::ext::ExternalScheduleDemand;
 
 /// Shared remote projection handle updated by the frontend IPC client without local PTYs.
 #[derive(Clone)]

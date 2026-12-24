@@ -8,11 +8,7 @@ use harbor_app::{
     tab_drag::TAB_DRAG_THRESHOLD_DP,
     tab_view::{RailPresentation, TabFocusPolicy, TabUiController},
 };
-use harbor_widget::{
-    Dispatcher, DragRecognizer,
-    layout::{Point, Rect},
-    scene::primitive::{Color, Primitive},
-};
+use harbor_widget::{Color, Dispatcher, DragRecognizer, Point, Rect, ext::Primitive};
 
 pub(super) fn rail_drag_listener(
     controller: TabUiController,

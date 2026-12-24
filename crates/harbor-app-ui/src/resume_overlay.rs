@@ -8,12 +8,10 @@ use harbor_app::command::{AppCommand, AppCommandRequest};
 use harbor_app::resume_overlay::{ResumeOverlayState, ResumeRecordView};
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Button, ClipBehavior, Column, ComponentExt as _, ControlStyle,
-    CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, Flexible, Icon, IntoChildView as _,
-    KeyChord, LucideIcon, MainAxisAlignment, Padding, Row, ScrollView, Separator, ShortcutMap,
-    input::event::{Key, Modifiers},
-    view::{BuildCx, View},
-    widgets::text_label::TextLabel,
+    ActionHandler, ActionOutcome, BuildCx, Button, ClipBehavior, Column, ComponentExt as _,
+    ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, Flexible, Icon,
+    IntoChildView as _, KeyChord, LucideIcon, MainAxisAlignment, Modifiers, Padding, Row,
+    ScrollView, Separator, ShortcutMap, TextLabel, View, ext::Key,
 };
 
 pub(crate) fn render_with_appearance(

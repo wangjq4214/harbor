@@ -9,14 +9,10 @@ use harbor_app::{
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, BoxDecoration, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
-    Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
-    MouseRegion, Portal, Presence, Row, ScrollController, SizedBox, Stack,
-    layout::Size,
-    scene::primitive::Color,
-    signal::Signal,
-    view::{BuildCx, View},
-    widgets::{Tooltip, padding::Padding, text_label::TextLabel},
+    Align, Alignment2D, BoxDecoration, BuildCx, Color, Column, ComponentExt as _,
+    CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets,
+    InteractiveRegion, LucideIcon, MouseRegion, Padding, Portal, Presence, Row, ScrollController,
+    Signal, Size, SizedBox, Stack, TextLabel, Tooltip, View,
 };
 
 const HIDDEN_BUTTON_HEIGHT_DP: f32 = 28.0;

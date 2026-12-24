@@ -4,12 +4,10 @@ use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
     BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, BoxShadow, ChildConstructionError, Children, ClipBehavior, ComponentExt as _,
-    ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction, GradientStop, Insets,
-    InteractionState, LinearGradient, ModalOverlay, Padding, Paint, SingleChild, WithChildren,
-    layout::Point,
-    scene::primitive::Color,
-    view::{BuildCx, Component, View},
+    BoxDecoration, BoxShadow, BuildCx, ChildConstructionError, Children, ClipBehavior, Color,
+    Component, ComponentExt as _, ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction,
+    GradientStop, Insets, InteractionState, LinearGradient, ModalOverlay, Padding, Paint, Point,
+    SingleChild, View, WithChildren,
 };
 
 fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {

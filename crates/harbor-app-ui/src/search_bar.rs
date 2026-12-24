@@ -9,11 +9,9 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Align, Alignment2D, Border, BoxDecoration, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
-    Expanded, FlexOptions, IconButton, Insets, LucideIcon, Portal, Row, SizedBox, TextField,
-    Tooltip,
-    layout::Size,
-    view::{BuildCx, View},
+    Align, Alignment2D, Border, BoxDecoration, BuildCx, ComponentExt as _, CrossAxisAlignment,
+    DecoratedBox, Expanded, FlexOptions, IconButton, Insets, LucideIcon, Portal, Row, Size,
+    SizedBox, TextField, TextLabel, Tooltip, View,
 };
 
 #[cfg(test)]
@@ -163,7 +161,7 @@ pub(crate) fn search_bar_with_appearance(
                 // Status text changes frequently; reserve a right-aligned slot instead of resizing the editor.
                 SizedBox::width(108.0)
                     => Align::new(Alignment2D::CENTER_RIGHT)
-                    => harbor_widget::widgets::text_label::TextLabel::new(status)
+                    => TextLabel::new(status)
                         .foreground(status_foreground)
                         .expect("valid color")
                         .scale(0.88)

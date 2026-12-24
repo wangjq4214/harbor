@@ -21,13 +21,10 @@ use harbor_app::{
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, Column, ComponentExt as _, ControlStyle, CrossAxisAlignment, Curve,
-    Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver, LucideIcon, MouseRegion,
-    Portal, ScrollController, ScrollView, Separator, SizedBox, Stack, TransitionSpec,
-    layout::Size,
-    signal::Signal,
-    view::{BuildCx, View},
-    widgets::padding::Padding,
+    Align, Alignment2D, Axis, BuildCx, Column, ComponentExt as _, ControlStyle, CrossAxisAlignment,
+    Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver, LucideIcon,
+    MouseRegion, Padding, Portal, ScrollController, ScrollView, Separator, Signal, Size, SizedBox,
+    Stack, TransitionSpec, View,
 };
 
 /// Snappy non-linear transition for transient tab rail floating overlays.

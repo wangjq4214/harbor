@@ -20,15 +20,10 @@ use harbor_app::{
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
-    CrossAxisAlignment, DecoratedBox, Expanded, FocusScope, Icon, IconButton, Insets, KeyChord,
-    LayoutObserver, LucideIcon, Row, ShortcutMap, SplitPane, ThemeProvider, Tooltip,
-    input::event::{Key, Modifiers},
-    layout::Size,
-    scene::primitive::Color,
-    signal::Signal,
-    view::{BuildCx, Component, View},
-    widgets::{padding::Padding, stack::Stack, text_label::TextLabel},
+    ActionHandler, ActionOutcome, Align, Alignment2D, Border, BuildCx, ClipBehavior, Color,
+    Component, ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded, FocusScope, Icon,
+    IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, Modifiers, Padding, Row, ShortcutMap,
+    Signal, Size, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip, View, ext::Key,
 };
 
 mod pane_overlays;

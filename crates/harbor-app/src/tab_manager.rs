@@ -2,7 +2,7 @@
 
 pub use harbor_terminal::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::{ShellIntegrationMarker, WorkingDirectoryMetadata};
-use harbor_widget::scene::primitive::ExternalDrawId;
+use harbor_widget::ext::ExternalDrawId;
 
 /// Stable workspace (tab rail) identity; never a session or external draw identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

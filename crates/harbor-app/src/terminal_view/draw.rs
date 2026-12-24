@@ -7,7 +7,7 @@ use harbor_terminal::{
     RenderTarget, RenderViewport, TerminalGpuAccess, TerminalProjection, TerminalRenderPipeline,
     TerminalSize,
 };
-use harbor_widget::scene::primitive::ExternalDrawMode;
+use harbor_widget::ext::ExternalDrawMode;
 
 use super::remote::RemoteTerminalHandle;
 

@@ -131,15 +131,23 @@ Bootstrap requires `.with_gpu_wake(wake)`; secondary Hosts inherit the Device's 
 
 See [`tests/native_host_smoke.rs`](tests/native_host_smoke.rs) for a compact lifecycle example and the Harbor application host in [`../../src/shell.rs`](../../src/shell.rs) for production integration.
 
+## API layers
+
+`harbor-widget` organizes its public API into three layers (see [ADR 0140](../../.grimoire/adr/0140-harbor-widget-layered-external-api-design.md)):
+
+- **Layer 1 (UI authoring):** `prelude` (collision-free everyday imports; `Key` is the reconciliation key), `style` (`Color`, `Paint`, `LinearGradient`, `BoxDecoration`, `Border`, `BorderRadius`, backdrop material types, `Theme`, `ControlStyle`, `LucideIcon`), `state` (`Signal`, `Store`, `Dispatcher`, `TextEditingController`), `layout`, `animation`, and categorized `widgets::{layout, display, controls, input, overlay}`.
+- **Layer 2 (custom leaves & external surfaces):** `ext` (`PrimitiveLeaf`, `ExternalSurface`, `ExternalDraw*`, `Primitive`, routed `UiEvent`/`Key`/`EventCtx`/`EventHandled`, `TextMetrics`, `BoxConstraints`, `LayoutError`, `FrameTarget`, `Viewport`).
+- **Layer 3 (host & runtime):** `runtime`, `effects`, and feature-gated `winit`.
+
+Configuration errors unify through `ConfigError` (`error::ConfigError`, re-exported from root, `prelude`, and `style`). `Insets` implements `From<f32>`, so widget padding/insets setters (`Padding::new`, `Align::insets`, `TextField::padding`, `Badge::padding`, `Keycap::padding`, `ShortcutBadge::padding`) accept either a scalar `f32` or structured `Insets`.
+
 ## Common building blocks
 
-- **Layout:** `Row`, `Column`, `Flex`, `Flexible`, `Expanded`, `Padding`, `SizedBox`, `ConstrainedBox`, `Align`, and `Stack`.
-- **Controls and editing:** `Button`, `IconButton`, `InteractiveRegion`, `MouseRegion`, `Focus`, `FocusScope`, `ShortcutMap`, `ActionHandler`, `TextEditingController`, `EditableText`, and `TextField`.
-- **Presentation and overlays:** `TextLabel`, `Icon`, `DecoratedBox`, `Separator`, `ThemeProvider`, `ScrollView`, `NotificationCard`, and `Portal`. `Paint`/`LinearGradient` support fills and border strokes; `BackdropFilter` supports local blur with optional `EdgeRefraction`.
-- **State:** `BuildCx::use_state`, `Signal`, `Store`, and `Dispatcher`.
-- **External rendering:** `ExternalSurface` registers draw, scheduling, IME, input, and unmount callbacks for a renderer owned outside the widget crate.
-
-Prefer root imports for common widgets (including `Stack` and `TextLabel`), `Component`/`BuildCx`/`View`, and the construction/extension traits such as `IntoChildView`, `WithChildren`, and `ComponentExt`. Detailed configuration remains available in its owning `widgets::<module>`; there is no prelude.
+- **Layout (`widgets::layout`):** `Row`, `Column`, `Flex`, `Flexible`, `Expanded`, `Padding`, `SizedBox`, `ConstrainedBox`, `Align`, and `Stack`.
+- **Controls and editing (`widgets::controls` / `widgets::input`):** `Button`, `IconButton`, `InteractiveRegion`, `MouseRegion`, `Focus`, `FocusScope`, `ShortcutMap`, `ActionHandler`, `TextEditingController`, `EditableText`, and `TextField`.
+- **Presentation and overlays (`widgets::display` / `widgets::overlay`):** `TextLabel`, `Icon`, `DecoratedBox`, `Separator`, `ThemeProvider`, `ScrollView`, `NotificationCard`, and `Portal`. `Paint`/`LinearGradient` support fills and border strokes; `BackdropFilter` supports local blur with optional `EdgeRefraction`.
+- **State (`state`):** `BuildCx::use_state`, `Signal`, `Store`, and `Dispatcher`.
+- **External rendering (`ext`):** `ExternalSurface` registers draw, scheduling, IME, input, and unmount callbacks for a renderer owned outside the widget crate.
 
 `TextLabel` measures its natural width and optional `ellipsis()` against the renderer's actual UI-font glyph advances at the current DPI. It adds no implicit padding; use `Padding` explicitly. Truncation preserves grapheme boundaries and the full source for later wider layouts. Without initialized text resources, headless layout uses the same per-Unicode-scalar fallback as text rendering, not UTF-8 byte counts.
 

@@ -13,13 +13,10 @@ use harbor_app::{
     workspace::{QuickSaveLifetime, QuickSaveState, ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Button, Checkbox, Column, ComponentExt as _,
-    ConstrainedBox, CrossAxisAlignment, Disclosure, Expanded, Focus, FocusScope, FormField,
-    IconButton, Insets, IntoChildView as _, KeyChord, LucideIcon, Padding, Portal, Row, ScrollView,
-    SelectableText, ShortcutMap, TextField,
-    input::event::{Key, Modifiers},
-    view::{BuildCx, View},
-    widgets::text_label::TextLabel,
+    ActionHandler, ActionOutcome, Align, Alignment2D, BuildCx, Button, Checkbox, Column,
+    ComponentExt as _, ConstrainedBox, CrossAxisAlignment, Disclosure, Expanded, Focus, FocusScope,
+    FormField, IconButton, Insets, IntoChildView as _, KeyChord, LucideIcon, Modifiers, Padding,
+    Portal, Row, ScrollView, SelectableText, ShortcutMap, TextField, TextLabel, View, ext::Key,
 };
 
 pub(crate) fn render_with_appearance(

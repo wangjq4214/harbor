@@ -3,9 +3,7 @@
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
 use harbor_app::workspace::ResolvedAppearance;
 use harbor_widget::{
-    BorderRadius, NotificationCard, Portal, PositionAlignment,
-    scene::primitive::Color,
-    view::{BuildCx, Component},
+    BorderRadius, BuildCx, Color, Component, NotificationCard, Portal, PositionAlignment,
 };
 
 /// Harbor's root escape, top-right placement and product presentation preset.

@@ -8,9 +8,8 @@ use crate::appearance::{
 use harbor_app::workspace::{ProjectReview, WorkspaceUiController};
 use harbor_config::{ProjectEnvironment, project::suspected_credentials};
 use harbor_widget::{
-    Button, Checkbox, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded,
-    Padding, Row, SegmentedControl, TextField,
-    view::{BuildCx, View},
+    BuildCx, Button, Checkbox, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
+    Expanded, Padding, Row, SegmentedControl, TextField, View,
 };
 
 fn correction_fields(

@@ -10,15 +10,11 @@ use harbor_app::{
     },
 };
 use harbor_widget::{
-    Column, ComponentExt as _, ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment,
-    Expanded, IconButton, InteractiveRegion, LucideIcon, ModalOverlay, Row, ScrollView,
-    ShortcutBadge, TextField,
-    decoration::{Border, BorderRadius, BoxDecoration},
-    layout::{BoxConstraints, Rect, Size},
-    scene::primitive::{Color, Primitive},
-    text::TextMetrics,
-    view::{BuildCx, Component, PrimitiveLeaf, View},
-    widgets::{padding::Padding, text_label::TextLabel},
+    Border, BorderRadius, BoxDecoration, BuildCx, Color, Column, Component, ComponentExt as _,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, Expanded, IconButton,
+    InteractiveRegion, LucideIcon, ModalOverlay, Padding, Rect, Row, ScrollView, ShortcutBadge,
+    Size, TextField, TextLabel, View,
+    ext::{BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics},
 };
 
 // A zero-width sizing leaf keeps all rows equal without adding fake text lines.
