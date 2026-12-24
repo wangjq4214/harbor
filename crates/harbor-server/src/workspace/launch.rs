@@ -62,16 +62,11 @@ pub(super) fn resolve_group_directory_with_home(raw: &str, home: Option<&Path>) 
 
 impl ServerWorkspace {
     pub(super) fn require_group(&self, group_id: GroupIdDto) -> Result<&ServerTabGroup> {
-        self.groups
-            .iter()
-            .find(|g| g.id == group_id)
-            .ok_or_else(|| anyhow!("tab group {} does not exist", group_id.0))
+        self.topology.require_group(group_id)
     }
 
     pub(super) fn active_tab_group(&self) -> Option<GroupIdDto> {
-        self.active_tab
-            .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-            .and_then(|t| t.group_id)
+        self.topology.active_tab_group()
     }
 
     pub(super) fn resolve_group_directory(&self, raw: &str) -> Result<PathBuf> {
@@ -145,18 +140,11 @@ impl ServerWorkspace {
     }
 
     pub(super) fn session_group_id(&self, session_id: SessionIdDto) -> Option<GroupIdDto> {
-        self.tabs
-            .iter()
-            .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
-            .and_then(|t| t.group_id)
+        self.topology.session_group_id(session_id)
     }
 
     pub(super) fn active_session_in_group(&self, group_id: GroupIdDto) -> Option<SessionIdDto> {
-        let active_id = self.active_tab?;
-        let tab = self.tabs.iter().find(|t| t.id == active_id)?;
-        (tab.group_id == Some(group_id))
-            .then(|| tab.focused_session_id())
-            .flatten()
+        self.topology.active_session_in_group(group_id)
     }
 
     pub(super) fn shell_command_for_group_fallback(

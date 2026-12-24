@@ -51,7 +51,7 @@ impl ServerWorkspace {
         target_pane: Option<PaneIdDto>,
     ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
         if let Some(pane_id) = target_pane {
-            for tab in &self.tabs {
+            for tab in &self.topology.tabs {
                 if let Some(pane) = tab.panes.iter().find(|p| p.id == pane_id) {
                     return Ok((tab.id, pane.id, pane.session_id));
                 }
@@ -59,10 +59,10 @@ impl ServerWorkspace {
             return Err(anyhow!("pane {} does not exist", pane_id.0));
         }
 
-        let Some(active_tab_id) = self.active_tab else {
+        let Some(active_tab_id) = self.topology.active_tab else {
             return Err(anyhow!("no active pane"));
         };
-        let Some(tab) = self.tabs.iter().find(|t| t.id == active_tab_id) else {
+        let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active_tab_id) else {
             return Err(anyhow!("no active pane"));
         };
         let session_id = tab
@@ -74,16 +74,18 @@ impl ServerWorkspace {
     /// Returns regular workspace groups, rail order, tabs, and pre-order panes (excluding scratchpad).
     pub fn control_ls(&self) -> ControlLsPayload {
         let groups = self
+            .topology
             .groups
             .iter()
             .map(super::ServerTabGroup::to_dto)
             .collect();
-        let rail_order = self.effective_rail_order();
+        let rail_order = self.topology.effective_rail_order();
         let tabs = self
+            .topology
             .tabs
             .iter()
             .map(|tab| {
-                let is_active_tab = self.active_tab == Some(tab.id);
+                let is_active_tab = self.topology.active_tab == Some(tab.id);
                 let mut ordered_panes = Vec::with_capacity(tab.panes.len());
                 collect_preorder(&tab.tree, &mut ordered_panes);
                 let panes: Vec<ControlPaneDto> = ordered_panes
@@ -141,7 +143,7 @@ impl ServerWorkspace {
         ControlLsPayload {
             groups,
             rail_order,
-            active_tab: self.active_tab,
+            active_tab: self.topology.active_tab,
             tabs,
         }
     }
@@ -201,6 +203,7 @@ impl ServerWorkspace {
         let (tab_id, pane_id, source_session_id) = self.resolve_regular_pane(target_pane)?;
         let explicit_dir = directory.map(validate_explicit_directory).transpose()?;
         let tab_group_id = self
+            .topology
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
@@ -343,7 +346,7 @@ impl ServerWorkspace {
         let (tab_id, pane_id, session_id) = match target {
             ControlFocusTarget::Pane(pid) => self.resolve_regular_pane(Some(pid))?,
             ControlFocusTarget::Tab(tid) => {
-                let Some(tab) = self.tabs.iter().find(|t| t.id == tid) else {
+                let Some(tab) = self.topology.tabs.iter().find(|t| t.id == tid) else {
                     return Err(anyhow!("tab {} does not exist", tid.0));
                 };
                 let sid = tab

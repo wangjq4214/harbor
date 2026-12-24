@@ -30,7 +30,7 @@ impl ServerWorkspace {
         {
             return;
         }
-        if !self.tabs.is_empty() {
+        if !self.topology.tabs.is_empty() {
             return;
         }
 
@@ -41,18 +41,25 @@ impl ServerWorkspace {
             return;
         }
 
-        // Reconcile groups with tab-groups.json (already loaded into self.groups).
-        let existing_group_ids: HashSet<GroupIdDto> = self.groups.iter().map(|g| g.id).collect();
+        // Reconcile groups with tab-groups.json (already loaded into self.topology.groups).
+        let existing_group_ids: HashSet<GroupIdDto> =
+            self.topology.groups.iter().map(|g| g.id).collect();
         let referenced_group_ids: HashSet<GroupIdDto> =
             snapshot.tabs.iter().filter_map(|t| t.group_id).collect();
-        let mut max_group_id = self.groups.iter().map(|g| g.id.0).max().unwrap_or(0);
+        let mut max_group_id = self
+            .topology
+            .groups
+            .iter()
+            .map(|g| g.id.0)
+            .max()
+            .unwrap_or(0);
         for group in &snapshot.groups {
             max_group_id = max_group_id.max(group.id.0);
             if existing_group_ids.contains(&group.id) {
                 continue;
             }
             if referenced_group_ids.contains(&group.id) {
-                self.groups.push(ServerTabGroup {
+                self.topology.groups.push(ServerTabGroup {
                     id: group.id,
                     name: group.name.clone(),
                     default_directory: group.default_directory.clone(),
@@ -65,6 +72,7 @@ impl ServerWorkspace {
         }
 
         let group_dirs: HashMap<GroupIdDto, Option<String>> = self
+            .topology
             .groups
             .iter()
             .map(|g| (g.id, g.default_directory.clone()))
@@ -78,9 +86,15 @@ impl ServerWorkspace {
             .flat_map(|t| t.panes.iter().map(|p| p.id.0))
             .max()
             .unwrap_or(0);
-        self.next_group_id = self.next_group_id.max(max_group_id.saturating_add(1));
-        self.next_tab_id = self.next_tab_id.max(max_tab_id.saturating_add(1));
-        self.next_pane_id = self.next_pane_id.max(max_pane_id.saturating_add(1));
+        self.topology.next_group_id = self
+            .topology
+            .next_group_id
+            .max(max_group_id.saturating_add(1));
+        self.topology.next_tab_id = self.topology.next_tab_id.max(max_tab_id.saturating_add(1));
+        self.topology.next_pane_id = self
+            .topology
+            .next_pane_id
+            .max(max_pane_id.saturating_add(1));
 
         let size = TerminalSize {
             rows: DEFAULT_ROWS,
@@ -170,13 +184,15 @@ impl ServerWorkspace {
             return;
         }
 
-        let valid_group_ids: HashSet<GroupIdDto> = self.groups.iter().map(|g| g.id).collect();
+        let valid_group_ids: HashSet<GroupIdDto> =
+            self.topology.groups.iter().map(|g| g.id).collect();
         let ungrouped_tab_ids: HashSet<TabIdDto> = restored_tabs
             .iter()
             .filter(|t| t.group_id.is_none())
             .map(|t| t.id)
             .collect();
-        let mut rail_order = Vec::with_capacity(snapshot.rail_order.len() + self.groups.len());
+        let mut rail_order =
+            Vec::with_capacity(snapshot.rail_order.len() + self.topology.groups.len());
         for item in snapshot.rail_order {
             match item {
                 RailItemDto::Group(gid) if valid_group_ids.contains(&gid) => {
@@ -191,13 +207,13 @@ impl ServerWorkspace {
             }
         }
 
-        self.rail_order = rail_order;
-        self.tabs = restored_tabs;
-        self.normalize_tab_order();
-        self.active_tab = snapshot
+        self.topology.rail_order = rail_order;
+        self.topology.tabs = restored_tabs;
+        self.topology.normalize_tab_order();
+        self.topology.active_tab = snapshot
             .active_tab
-            .filter(|tid| self.tabs.iter().any(|t| t.id == *tid))
-            .or_else(|| self.tabs.first().map(|t| t.id));
+            .filter(|tid| self.topology.tabs.iter().any(|t| t.id == *tid))
+            .or_else(|| self.topology.tabs.first().map(|t| t.id));
     }
 
     pub(super) fn resolve_restored_pane_command(

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, SplitAxisDto};
+use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, RailItemDto, SplitAxisDto};
 use harbor_terminal::TerminalOutputEvent;
 
 use super::*;
@@ -44,7 +44,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             synced_images: HashMap::new(),
         },
     );
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id: None,
         focused_pane: pane_id,
@@ -60,8 +60,8 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             session_id: sid,
         }],
     });
-    ws.rail_order.push(RailItemDto::Tab(tab_id));
-    ws.active_tab = Some(tab_id);
+    ws.topology.rail_order.push(RailItemDto::Tab(tab_id));
+    ws.topology.active_tab = Some(tab_id);
     (ws, sid)
 }
 
@@ -583,8 +583,8 @@ fn add_headless_tab(
     ws: &mut ServerWorkspace,
     group_id: Option<GroupIdDto>,
 ) -> (TabIdDto, SessionIdDto) {
-    let tab_id = ws.alloc_tab_id();
-    let pane_id = ws.alloc_pane_id();
+    let tab_id = ws.topology.alloc_tab_id();
+    let pane_id = ws.topology.alloc_pane_id();
     let sid = ws.alloc_session_id();
     ws.sessions.insert(
         sid,
@@ -607,7 +607,7 @@ fn add_headless_tab(
             synced_images: HashMap::new(),
         },
     );
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id,
         focused_pane: pane_id,
@@ -624,17 +624,17 @@ fn add_headless_tab(
         }],
     });
     if group_id.is_none() {
-        ws.rail_order.push(RailItemDto::Tab(tab_id));
+        ws.topology.rail_order.push(RailItemDto::Tab(tab_id));
     }
-    ws.normalize_tab_order();
+    ws.topology.normalize_tab_order();
     (tab_id, sid)
 }
 
 #[test]
 fn group_crud_ungrouped_coexistence_empty_retention_and_safe_ungroup_on_delete() {
     let (mut ws, _sid1) = test_workspace_with_headless_session();
-    ws.next_tab_id = 2;
-    ws.next_pane_id = 2;
+    ws.topology.next_tab_id = 2;
+    ws.topology.next_pane_id = 2;
     ws.next_session_id = 100;
 
     // Create two groups with ungrouped tab 1 coexisting.
@@ -710,7 +710,7 @@ fn group_crud_ungrouped_coexistence_empty_retention_and_safe_ungroup_on_delete()
     // Closing the last tab inside Group 1 retains the empty group.
     assert!(!ws.close_tab(t2));
     assert!(!ws.sessions.contains_key(&s2));
-    assert!(ws.groups.iter().any(|g| g.id == GroupIdDto(1)));
+    assert!(ws.topology.groups.iter().any(|g| g.id == GroupIdDto(1)));
 
     // Deleting Group 2 moves t3 and t4 to ungrouped without closing their sessions.
     assert!(
@@ -881,8 +881,8 @@ fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
     std::fs::create_dir_all(&group_dir).unwrap();
 
     let (mut ws, _sid1) = test_workspace_with_headless_session();
-    ws.next_tab_id = 2;
-    ws.next_pane_id = 2;
+    ws.topology.next_tab_id = 2;
+    ws.topology.next_pane_id = 2;
     ws.next_session_id = 100;
     let (t2, s2) = add_headless_tab(&mut ws, None);
     {
@@ -968,8 +968,8 @@ fn junction_uses_logical_path_for_hover_merge_and_canonical_path_for_split_spawn
     assert!(status.success(), "mklink /J failed: {status}");
 
     let (mut ws, _sid1) = test_workspace_with_headless_session();
-    ws.next_tab_id = 2;
-    ws.next_pane_id = 2;
+    ws.topology.next_tab_id = 2;
+    ws.topology.next_pane_id = 2;
     ws.next_session_id = 100;
     let (t2, s2) = add_headless_tab(&mut ws, None);
     {
@@ -1117,8 +1117,8 @@ fn git_bash_msys_translation_is_symmetric_and_wsl_handles_direct_commands_and_lo
     let msys_path = format!("/{drive}{}", &raw[2..]);
 
     let (mut ws, sid) = test_workspace_with_headless_session();
-    ws.next_tab_id = 2;
-    ws.next_pane_id = 2;
+    ws.topology.next_tab_id = 2;
+    ws.topology.next_pane_id = 2;
     ws.next_session_id = 100;
     let (t2, s2) = add_headless_tab(&mut ws, None);
     ws.settings.shell.program = Some(r"C:\Program Files\Git\bin\bash.exe".to_owned());
@@ -1156,7 +1156,7 @@ fn git_bash_msys_translation_is_symmetric_and_wsl_handles_direct_commands_and_lo
     );
 
     // 3. Same-group new tab
-    ws.active_tab = Some(t2);
+    ws.topology.active_tab = Some(t2);
     let (group_cmd, group_pinned) = ws.shell_command_for_group(Some(GroupIdDto(1))).unwrap();
     assert_eq!(group_cmd.directory, Some(canonical_dos_path(&target)));
     assert!(group_pinned.is_some());
@@ -1308,8 +1308,8 @@ fn group_move_tab_and_create_from_tabs_infer_osc7_and_basename() {
     );
 
     let (mut ws, _sid1) = test_workspace_with_headless_session();
-    ws.next_tab_id = 2;
-    ws.next_pane_id = 2;
+    ws.topology.next_tab_id = 2;
+    ws.topology.next_pane_id = 2;
     ws.next_session_id = 100;
     let (t2, s2) = add_headless_tab(&mut ws, None);
     {
@@ -1457,7 +1457,7 @@ fn per_group_persistence_survives_restart_without_mutating_config_or_spawning_ta
     // Add live tabs to Saved A and Temp.
     let (tab_temp, _) = add_headless_tab(&mut ws, Some(GroupIdDto(1)));
     let (tab_saved, sid_saved) = add_headless_tab(&mut ws, Some(GroupIdDto(2)));
-    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(ws.topology.tabs.len(), 2);
     assert_eq!(std::fs::read(&config_path).unwrap(), config_bytes);
     assert!(state_path.is_file());
 
@@ -1505,8 +1505,8 @@ fn per_group_persistence_survives_restart_without_mutating_config_or_spawning_ta
         })
         .unwrap()
     );
-    assert!(ws.tabs.iter().any(|t| t.id == tab_saved));
-    assert!(ws.tabs.iter().any(|t| t.id == tab_temp));
+    assert!(ws.topology.tabs.iter().any(|t| t.id == tab_saved));
+    assert!(ws.topology.tabs.iter().any(|t| t.id == tab_temp));
     assert!(ws.sessions.contains_key(&sid_saved));
     assert!(!ws.topology().groups[1].persistent);
 
@@ -1668,8 +1668,8 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
         });
     }
     let tab_id = TabIdDto(1);
-    ws.next_tab_id = ws.next_tab_id.max(2);
-    ws.tabs.push(ServerTab {
+    ws.topology.next_tab_id = ws.topology.next_tab_id.max(2);
+    ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id: None,
         focused_pane: focused,
@@ -1678,8 +1678,8 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
         tree,
         panes,
     });
-    ws.rail_order.push(RailItemDto::Tab(tab_id));
-    ws.active_tab = Some(tab_id);
+    ws.topology.rail_order.push(RailItemDto::Tab(tab_id));
+    ws.topology.active_tab = Some(tab_id);
     ws
 }
 
@@ -1734,7 +1734,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (false, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::FocusDirection(PaneDirectionDto::Up),
@@ -1743,7 +1743,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (false, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
 
     // Down from P1 goes to P2; right from P2 (0.3..1.0) sees adjacent P3 (0..0.7, overlap 0.4)
     // and P4 (0.7..1.0, overlap 0.3) and picks P3 due to larger perpendicular overlap, never skipping to P5.
@@ -1755,7 +1755,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::FocusDirection(PaneDirectionDto::Right),
@@ -1764,7 +1764,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(3));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(3));
 
     // Right from P3 reaches P5; right from P5 clamps at outer right edge.
     assert_eq!(
@@ -1775,7 +1775,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(5));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(5));
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::FocusDirection(PaneDirectionDto::Right),
@@ -1794,7 +1794,7 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(3));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(3));
 
     // Left from P3 (0..0.7) prefers P2 (0.3..1.0, overlap 0.4) over P1 (0..0.3, overlap 0.3).
     assert_eq!(
@@ -1805,10 +1805,10 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
 
     // Maximized pane auto-restores when directional focus runs.
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(2));
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::FocusDirection(PaneDirectionDto::Up),
@@ -1817,8 +1817,8 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
 
     // Single-pane tab is a no-op.
     let mut single = workspace_with_tree(leaf(1), PaneIdDto(1));
@@ -1873,7 +1873,7 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
         .unwrap(),
         (true, false)
     );
-    match &ws.tabs[0].tree {
+    match &ws.topology.tabs[0].tree {
         PaneNodeDto::Split { ratio, second, .. } => {
             assert!((*ratio - 0.5).abs() < 1e-5);
             let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
@@ -1891,7 +1891,7 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
             &wake_tx,
         );
     }
-    let PaneNodeDto::Split { second, .. } = &ws.tabs[0].tree else {
+    let PaneNodeDto::Split { second, .. } = &ws.topology.tabs[0].tree else {
         unreachable!();
     };
     let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
@@ -1944,7 +1944,7 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
 
     // Closing P3 collapses the inner split while preserving the authoritative 0.72 root ratio.
     assert_eq!(ws.remove_session_pane(SessionIdDto(3)), (true, false));
-    match &ws.tabs[0].tree {
+    match &ws.topology.tabs[0].tree {
         PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.72).abs() < 1e-5),
         _ => panic!("expected surviving root split"),
     }
@@ -2021,7 +2021,7 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
     insert_io_session(&mut ws, SessionIdDto(3), w3.clone());
 
     // Tab 1 has two panes; Tab 2 has one pane.
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
         focused_pane: PaneIdDto(1),
@@ -2044,7 +2044,7 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
             },
         ],
     });
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: TabIdDto(2),
         group_id: None,
         focused_pane: PaneIdDto(3),
@@ -2056,28 +2056,28 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
             session_id: SessionIdDto(3),
         }],
     });
-    ws.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
-    ws.rail_order.push(RailItemDto::Tab(TabIdDto(2)));
+    ws.topology.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
+    ws.topology.rail_order.push(RailItemDto::Tab(TabIdDto(2)));
 
     // Single-pane Tab 2 cannot enable broadcast.
-    ws.active_tab = Some(TabIdDto(2));
+    ws.topology.active_tab = Some(TabIdDto(2));
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
             .unwrap(),
         (false, false)
     );
-    assert!(!ws.tabs[1].broadcast_input);
+    assert!(!ws.topology.tabs[1].broadcast_input);
 
     // Multi-pane Tab 1 cannot enable broadcast while maximized.
-    ws.active_tab = Some(TabIdDto(1));
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.topology.active_tab = Some(TabIdDto(1));
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(1));
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
             .unwrap(),
         (false, false)
     );
-    assert!(!ws.tabs[0].broadcast_input);
-    ws.tabs[0].maximized_pane = None;
+    assert!(!ws.topology.tabs[0].broadcast_input);
+    ws.topology.tabs[0].maximized_pane = None;
 
     // Enable broadcast on Tab 1 and verify topology projection.
     assert_eq!(
@@ -2169,7 +2169,7 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
             .unwrap(),
         (true, false)
     );
-    assert!(!ws.tabs[0].broadcast_input);
+    assert!(!ws.topology.tabs[0].broadcast_input);
     assert!(!ws.topology().tabs[0].broadcast_input);
 
     // Unmaximize, re-enable broadcast, then close a pane to drop to 1 pane -> auto-shutoff.
@@ -2183,9 +2183,9 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
             .unwrap(),
         (true, false)
     );
-    assert!(ws.tabs[0].broadcast_input);
+    assert!(ws.topology.tabs[0].broadcast_input);
     assert_eq!(ws.remove_session_pane(SessionIdDto(2)), (true, false));
-    assert!(!ws.tabs[0].broadcast_input);
+    assert!(!ws.topology.tabs[0].broadcast_input);
     assert!(!ws.topology().tabs[0].broadcast_input);
 }
 
@@ -2233,7 +2233,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
         session_id: SessionIdDto(id),
         is_remote_ssh: false,
     };
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
         focused_pane: pane_2,
@@ -2256,7 +2256,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             },
         ],
     });
-    ws.active_tab = Some(TabIdDto(1));
+    ws.topology.active_tab = Some(TabIdDto(1));
 
     // Invalid and redundant focus requests are no-ops.
     assert_eq!(
@@ -2269,17 +2269,17 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             .unwrap(),
         (false, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, pane_2);
+    assert_eq!(ws.topology.tabs[0].focused_pane, pane_2);
 
     // Hidden pane cannot steal focus while another pane is maximized.
-    ws.tabs[0].maximized_pane = Some(pane_2);
+    ws.topology.tabs[0].maximized_pane = Some(pane_2);
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::Focus(pane_1), &wake_tx)
             .unwrap(),
         (false, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, pane_2);
-    ws.tabs[0].maximized_pane = None;
+    assert_eq!(ws.topology.tabs[0].focused_pane, pane_2);
+    ws.topology.tabs[0].maximized_pane = None;
 
     // Focusing pane 1 updates focused_pane so splitting branches from pane 1, not pane 2.
     assert_eq!(
@@ -2287,11 +2287,11 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, pane_1);
-    assert!(ws.tabs[0].split_focused(pane_3, SessionIdDto(3), SplitAxisDto::Vertical));
-    assert_eq!(ws.tabs[0].focused_pane, pane_3);
+    assert_eq!(ws.topology.tabs[0].focused_pane, pane_1);
+    assert!(ws.topology.tabs[0].split_focused(pane_3, SessionIdDto(3), SplitAxisDto::Vertical));
+    assert_eq!(ws.topology.tabs[0].focused_pane, pane_3);
     assert_eq!(
-        ws.tabs[0].tree,
+        ws.topology.tabs[0].tree,
         PaneNodeDto::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
@@ -2316,7 +2316,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             .unwrap(),
         (true, false)
     );
-    let remaining: Vec<PaneIdDto> = ws.tabs[0].panes.iter().map(|p| p.id).collect();
+    let remaining: Vec<PaneIdDto> = ws.topology.tabs[0].panes.iter().map(|p| p.id).collect();
     assert!(remaining.contains(&pane_2));
     assert!(remaining.contains(&pane_3));
     assert!(!remaining.contains(&pane_1));
@@ -2342,15 +2342,15 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
             .unwrap(),
         (true, false)
     );
-    assert!(ws.tabs[0].broadcast_input);
+    assert!(ws.topology.tabs[0].broadcast_input);
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
-    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
-    assert!(!ws.tabs[0].broadcast_input);
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert!(!ws.topology.tabs[0].broadcast_input);
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
             .unwrap(),
@@ -2363,22 +2363,22 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
 
     // Maximize pane 2 again, then Previous auto-restores and focuses pane 2.
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(2));
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(2));
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::Previous, &wake_tx)
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
 
     // ResizeDirection auto-restores maximized state and resizes the split.
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
-    ws.tabs[0].focused_pane = PaneIdDto(1);
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.topology.tabs[0].focused_pane = PaneIdDto(1);
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
@@ -2387,15 +2387,15 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    match &ws.tabs[0].tree {
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    match &ws.topology.tabs[0].tree {
         PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.55).abs() < 1e-5),
         _ => panic!("expected split"),
     }
 
     // FocusDirection with no neighbor in that direction still exits maximized state.
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
-    ws.tabs[0].focused_pane = PaneIdDto(1);
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.topology.tabs[0].focused_pane = PaneIdDto(1);
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::FocusDirection(PaneDirectionDto::Left),
@@ -2404,7 +2404,7 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
 
     // Invalid targeted MaximizePane / ClosePane are no-ops.
     assert_eq!(
@@ -2417,7 +2417,7 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
             .unwrap(),
         (false, false)
     );
-    assert_eq!(ws.tabs[0].panes.len(), 2);
+    assert_eq!(ws.topology.tabs[0].panes.len(), 2);
 
     // Targeted MaximizePane on the already-maximized pane restores it.
     assert_eq!(
@@ -2425,24 +2425,24 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, Some(PaneIdDto(2)));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, Some(PaneIdDto(2)));
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::MaximizePane(PaneIdDto(2)), &wake_tx)
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
 
     // Targeted ClosePane closes the unfocused pane without touching focused_pane.
-    ws.tabs[0].focused_pane = PaneIdDto(1);
+    ws.topology.tabs[0].focused_pane = PaneIdDto(1);
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::ClosePane(PaneIdDto(2)), &wake_tx)
             .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].panes.len(), 1);
-    assert_eq!(ws.tabs[0].panes[0].id, PaneIdDto(1));
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].panes.len(), 1);
+    assert_eq!(ws.topology.tabs[0].panes[0].id, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
 }
 
 #[test]
@@ -2491,7 +2491,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         .unwrap(),
         (false, false)
     );
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(1));
     assert_eq!(
         ws.execute_pane_action(
             PaneActionDto::SwapPanes {
@@ -2503,7 +2503,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         .unwrap(),
         (false, false)
     );
-    ws.tabs[0].maximized_pane = None;
+    ws.topology.tabs[0].maximized_pane = None;
 
     // Swap P1 and P3 preserves tree structure and non-default ratios (0.30 / 0.65).
     assert_eq!(
@@ -2518,7 +2518,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         (true, false)
     );
     assert_eq!(
-        ws.tabs[0].tree,
+        ws.topology.tabs[0].tree,
         PaneNodeDto::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.30,
@@ -2546,7 +2546,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         (true, false)
     );
     assert_eq!(
-        ws.tabs[0].tree,
+        ws.topology.tabs[0].tree,
         PaneNodeDto::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.65,
@@ -2569,7 +2569,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         })
         .unwrap()
     );
-    let gid = ws.groups[0].id;
+    let gid = ws.topology.groups[0].id;
     assert!(
         ws.execute_group_action(GroupActionDto::SetCollapsed {
             group_id: gid,
@@ -2590,23 +2590,29 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         .unwrap(),
         (true, false)
     );
-    assert!(!ws.groups[0].collapsed);
+    assert!(!ws.topology.groups[0].collapsed);
     assert!(ws.persistence.deadline().is_some());
     assert!(ws.sessions.contains_key(&SessionIdDto(3)));
-    let new_tab_id = ws.active_tab.unwrap();
-    let new_tab = ws.tabs.iter().find(|t| t.id == new_tab_id).unwrap();
+    let new_tab_id = ws.topology.active_tab.unwrap();
+    let new_tab = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == new_tab_id)
+        .unwrap();
     assert_eq!(new_tab.group_id, Some(gid));
     assert_eq!(new_tab.panes[0].session_id, SessionIdDto(3));
 
     // Switch back to source tab (now 2 panes: P2 and P1), enable broadcast, detach P2 ungrouped at index 0.
-    ws.active_tab = Some(TabIdDto(1));
+    ws.topology.active_tab = Some(TabIdDto(1));
     assert_eq!(
         ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
             .unwrap(),
         (true, false)
     );
     assert!(
-        ws.tabs
+        ws.topology
+            .tabs
             .iter()
             .find(|t| t.id == TabIdDto(1))
             .unwrap()
@@ -2626,11 +2632,16 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         (true, false)
     );
     assert!(ws.persistence.deadline().is_some());
-    let source_after = ws.tabs.iter().find(|t| t.id == TabIdDto(1)).unwrap();
+    let source_after = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(1))
+        .unwrap();
     assert_eq!(source_after.panes.len(), 1);
     assert!(!source_after.broadcast_input);
-    let detached_p2_tab = ws.active_tab.unwrap();
-    assert_eq!(ws.rail_order[0], RailItemDto::Tab(detached_p2_tab));
+    let detached_p2_tab = ws.topology.active_tab.unwrap();
+    assert_eq!(ws.topology.rail_order[0], RailItemDto::Tab(detached_p2_tab));
 
     // Merge into a maximized target tab: auto-restores target, splits horizontally beside focused pane,
     // preserves live session, clears source broadcast, and marks workspace state dirty.
@@ -2658,7 +2669,12 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             synced_images: HashMap::new(),
         },
     );
-    let target_tab = ws.tabs.iter_mut().find(|t| t.id == target_tab_id).unwrap();
+    let target_tab = ws
+        .topology
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == target_tab_id)
+        .unwrap();
     assert!(target_tab.split_focused(extra_pane, extra_sid, SplitAxisDto::Vertical));
     target_tab.focused_pane = PaneIdDto(1);
     target_tab.maximized_pane = Some(PaneIdDto(1));
@@ -2688,13 +2704,14 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
         },
     );
     let drag_tab = ws
+        .topology
         .tabs
         .iter_mut()
         .find(|t| t.id == detached_p2_tab)
         .unwrap();
     assert!(drag_tab.split_focused(extra_pane_2, extra_sid_2, SplitAxisDto::Horizontal));
     drag_tab.broadcast_input = true;
-    ws.active_tab = Some(detached_p2_tab);
+    ws.topology.active_tab = Some(detached_p2_tab);
     ws.persistence.set_deadline(None);
 
     assert_eq!(
@@ -2710,11 +2727,21 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     );
     assert!(ws.persistence.deadline().is_some());
     assert!(ws.sessions.contains_key(&extra_sid_2));
-    let drag_tab_after = ws.tabs.iter().find(|t| t.id == detached_p2_tab).unwrap();
+    let drag_tab_after = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == detached_p2_tab)
+        .unwrap();
     assert_eq!(drag_tab_after.panes.len(), 1);
     assert!(!drag_tab_after.broadcast_input);
-    assert_eq!(ws.active_tab, Some(target_tab_id));
-    let target_after = ws.tabs.iter().find(|t| t.id == target_tab_id).unwrap();
+    assert_eq!(ws.topology.active_tab, Some(target_tab_id));
+    let target_after = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == target_tab_id)
+        .unwrap();
     assert_eq!(target_after.maximized_pane, None);
     assert_eq!(target_after.focused_pane, extra_pane_2);
     assert!(matches!(
@@ -2748,7 +2775,7 @@ fn notification_routing_and_attention_flags_follow_focus_and_foreground() {
     );
     let (tab1, s1) = add_headless_tab(&mut ws, None);
     let (tab2, s2) = add_headless_tab(&mut ws, None);
-    ws.active_tab = Some(tab1);
+    ws.topology.active_tab = Some(tab1);
     let now = Instant::now();
 
     // Foreground + focused pane: notification goes to HostEffect, no tray toast, no attention mark.
@@ -2829,18 +2856,18 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         },
     );
     let (tab1, s1) = add_headless_tab(&mut ws, None);
-    let gid = ws.alloc_group_id();
-    ws.groups.push(ServerTabGroup {
+    let gid = ws.topology.alloc_group_id();
+    ws.topology.groups.push(ServerTabGroup {
         id: gid,
         name: "Agents".to_owned(),
         default_directory: None,
         collapsed: true,
         persistent: false,
     });
-    ws.rail_order.push(RailItemDto::Group(gid));
+    ws.topology.rail_order.push(RailItemDto::Group(gid));
     let (tab2, s2) = add_headless_tab(&mut ws, Some(gid));
     let s3 = ws.alloc_session_id();
-    let p3 = ws.alloc_pane_id();
+    let p3 = ws.topology.alloc_pane_id();
     ws.sessions.insert(
         s3,
         ServerSession {
@@ -2862,7 +2889,8 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             synced_images: HashMap::new(),
         },
     );
-    ws.tabs
+    ws.topology
+        .tabs
         .iter_mut()
         .find(|t| t.id == tab2)
         .unwrap()
@@ -2870,7 +2898,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
     ws.sessions.get_mut(&s2).unwrap().program_status = Some(ProgramStatusKind::WaitingInput);
     ws.sessions.get_mut(&s2).unwrap().needs_attention = true;
     ws.sessions.get_mut(&s1).unwrap().program_status = Some(ProgramStatusKind::Running);
-    ws.active_tab = Some(tab1);
+    ws.topology.active_tab = Some(tab1);
 
     // Tab 2 rolls up waiting_input > error.
     let topo = ws.topology();
@@ -2883,14 +2911,21 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
 
     // Empty attention set is a no-op when only tab2 panes need attention and we cycle through them.
     assert!(ws.next_attention_pane());
-    assert_eq!(ws.active_tab, Some(tab2));
-    assert!(!ws.groups.iter().find(|g| g.id == gid).unwrap().collapsed);
+    assert_eq!(ws.topology.active_tab, Some(tab2));
+    assert!(
+        !ws.topology
+            .groups
+            .iter()
+            .find(|g| g.id == gid)
+            .unwrap()
+            .collapsed
+    );
     assert_eq!(ws.active_session_id(), Some(s2));
     assert!(!ws.sessions[&s2].needs_attention);
 
     // Next cycle moves to sibling pane s3 in pre-order and clears its attention.
     assert!(ws.next_attention_pane());
-    assert_eq!(ws.active_tab, Some(tab2));
+    assert_eq!(ws.topology.active_tab, Some(tab2));
     assert_eq!(ws.active_session_id(), Some(s3));
     assert!(!ws.sessions[&s3].needs_attention);
 
@@ -2932,7 +2967,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
     let mut ws = test_workspace();
     let (tab1, s1) = add_headless_tab(&mut ws, None);
     let s1b = ws.alloc_session_id();
-    let p1b = ws.alloc_pane_id();
+    let p1b = ws.topology.alloc_pane_id();
     ws.sessions.insert(
         s1b,
         ServerSession {
@@ -2954,29 +2989,38 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             synced_images: HashMap::new(),
         },
     );
-    ws.tabs
+    ws.topology
+        .tabs
         .iter_mut()
         .find(|t| t.id == tab1)
         .unwrap()
         .split_focused(p1b, s1b, SplitAxisDto::Vertical);
 
-    let gid = ws.alloc_group_id();
-    ws.groups.push(ServerTabGroup {
+    let gid = ws.topology.alloc_group_id();
+    ws.topology.groups.push(ServerTabGroup {
         id: gid,
         name: "Collapsed".to_owned(),
         default_directory: None,
         collapsed: true,
         persistent: false,
     });
-    ws.rail_order.push(RailItemDto::Group(gid));
+    ws.topology.rail_order.push(RailItemDto::Group(gid));
     let (tab2, s2) = add_headless_tab(&mut ws, Some(gid));
-    ws.normalize_tab_order();
-    ws.active_tab = Some(tab1);
-    ws.tabs
+    ws.topology.normalize_tab_order();
+    ws.topology.active_tab = Some(tab1);
+    ws.topology
+        .tabs
         .iter_mut()
         .find(|t| t.id == tab1)
         .unwrap()
-        .focused_pane = ws.tabs.iter().find(|t| t.id == tab1).unwrap().panes[0].id;
+        .focused_pane = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == tab1)
+        .unwrap()
+        .panes[0]
+        .id;
 
     // Seed matches in all three panes; s2 has scrollback so navigation must scroll up.
     ws.sessions
@@ -3079,9 +3123,16 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         now,
     );
     assert!(step2.topology_changed);
-    assert_eq!(ws.active_tab, Some(tab2));
+    assert_eq!(ws.topology.active_tab, Some(tab2));
     assert_eq!(ws.active_session_id(), Some(s2));
-    assert!(!ws.groups.iter().find(|g| g.id == gid).unwrap().collapsed);
+    assert!(
+        !ws.topology
+            .groups
+            .iter()
+            .find(|g| g.id == gid)
+            .unwrap()
+            .collapsed
+    );
     assert!(ws.sessions[&s2].terminal.screen().scroll_count() > 0);
 
     // Wrap forward back to s1.
@@ -3269,7 +3320,7 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     assert!(!ws.notification_limiter.allow(s2, now));
 
     // Next/Previous cycling auto-restores a maximized pane and moves focus.
-    ws.tabs[0].maximized_pane = Some(p1);
+    ws.topology.tabs[0].maximized_pane = Some(p1);
     assert_eq!(
         ws.execute_pane_action(
             harbor_ipc::protocol::PaneActionDto::Next,
@@ -3278,9 +3329,9 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert_eq!(ws.tabs[0].focused_pane, p2);
-    ws.tabs[0].maximized_pane = Some(p2);
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].focused_pane, p2);
+    ws.topology.tabs[0].maximized_pane = Some(p2);
     assert_eq!(
         ws.execute_pane_action(
             harbor_ipc::protocol::PaneActionDto::Previous,
@@ -3289,8 +3340,8 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
         .unwrap(),
         (true, false)
     );
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert_eq!(ws.tabs[0].focused_pane, p1);
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert_eq!(ws.topology.tabs[0].focused_pane, p1);
 
     // Closing a tab clears per-session notification limiter state for every retired session.
     assert!(ws.close_tab(TabIdDto(1)));
@@ -3351,8 +3402,9 @@ fn workspace_capture_records_profile_id_and_validated_local_cwd_only() {
     std::fs::create_dir_all(&local_dir).unwrap();
     let (tab1, s1) = add_headless_tab(&mut ws, None);
     let (tab2, s2) = add_headless_tab(&mut ws, None);
-    ws.active_tab = Some(tab2);
-    ws.tabs
+    ws.topology.active_tab = Some(tab2);
+    ws.topology
+        .tabs
         .iter_mut()
         .find(|t| t.id == tab1)
         .unwrap()
@@ -3442,7 +3494,7 @@ fn workspace_persistence_coalesces_debounce_and_ignores_plain_pty_output() {
 fn workspace_persistence_flushes_empty_snapshot_on_last_tab_close_and_survives_bad_path() {
     let (_dir, mut ws, state_path) = test_workspace_for_persistence(true);
     let (tab1, _s1) = add_headless_tab(&mut ws, None);
-    ws.active_tab = Some(tab1);
+    ws.topology.active_tab = Some(tab1);
     ws.flush_workspace_state_if_enabled();
     assert_eq!(
         crate::workspace_state::load_persisted_workspace(&state_path)
@@ -3703,25 +3755,40 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
     ws.restore_workspace_if_enabled(&tx);
 
     // Group 5 appears exactly once with authoritative tab-groups.json metadata; group 8 restored.
-    assert_eq!(ws.groups.len(), 2);
-    let g5 = ws.groups.iter().find(|g| g.id == GroupIdDto(5)).unwrap();
+    assert_eq!(ws.topology.groups.len(), 2);
+    let g5 = ws
+        .topology
+        .groups
+        .iter()
+        .find(|g| g.id == GroupIdDto(5))
+        .unwrap();
     assert_eq!(g5.name, "Authoritative");
     assert!(g5.persistent);
     assert!(g5.collapsed);
-    let g8 = ws.groups.iter().find(|g| g.id == GroupIdDto(8)).unwrap();
+    let g8 = ws
+        .topology
+        .groups
+        .iter()
+        .find(|g| g.id == GroupIdDto(8))
+        .unwrap();
     assert_eq!(g8.name, "TempWithTab");
     assert!(!g8.persistent);
 
     assert_eq!(
-        ws.rail_order,
+        ws.topology.rail_order,
         vec![
             RailItemDto::Tab(TabIdDto(9)),
             RailItemDto::Group(GroupIdDto(8)),
             RailItemDto::Group(GroupIdDto(5)),
         ]
     );
-    assert_eq!(ws.active_tab, Some(TabIdDto(9)));
-    let tab9 = ws.tabs.iter().find(|t| t.id == TabIdDto(9)).unwrap();
+    assert_eq!(ws.topology.active_tab, Some(TabIdDto(9)));
+    let tab9 = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(9))
+        .unwrap();
     assert_eq!(tab9.focused_pane, PaneIdDto(22));
     assert_eq!(tab9.maximized_pane, Some(PaneIdDto(21)));
     assert!(!tab9.broadcast_input);
@@ -3735,9 +3802,9 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
     ));
 
     // ID counters advance strictly past restored IDs.
-    assert!(ws.next_group_id > 8);
-    assert!(ws.next_tab_id > 12);
-    assert!(ws.next_pane_id > 30);
+    assert!(ws.topology.next_group_id > 8);
+    assert!(ws.topology.next_tab_id > 12);
+    assert!(ws.topology.next_pane_id > 30);
 
     // Missing profile emitted a non-blocking notice.
     let notices = ws.take_pending_startup_notices();
@@ -3809,7 +3876,7 @@ args = []
     let loaded = harbor_config::load_candidate_from_path(&config_path).unwrap();
     assert!(loaded.diagnostics.is_empty(), "{loaded:?}");
     let mut ws = ServerWorkspace::new(Some(config_path), loaded);
-    ws.groups.push(ServerTabGroup {
+    ws.topology.groups.push(ServerTabGroup {
         id: GroupIdDto(1),
         name: "Work".to_owned(),
         default_directory: Some(group_dir.to_string_lossy().into_owned()),
@@ -3903,18 +3970,26 @@ args = []
 #[test]
 fn split_focused_selects_new_pane_and_clears_maximized_in_topology() {
     let mut ws = workspace_with_tree(leaf(1), PaneIdDto(1));
-    ws.tabs[0].maximized_pane = Some(PaneIdDto(1));
+    ws.topology.tabs[0].maximized_pane = Some(PaneIdDto(1));
 
-    assert!(ws.tabs[0].split_focused(PaneIdDto(2), SessionIdDto(2), SplitAxisDto::Horizontal));
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
-    assert_eq!(ws.tabs[0].maximized_pane, None);
+    assert!(ws.topology.tabs[0].split_focused(
+        PaneIdDto(2),
+        SessionIdDto(2),
+        SplitAxisDto::Horizontal
+    ));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
 
     let topo = ws.topology();
     assert_eq!(topo.tabs.len(), 1);
     assert_eq!(topo.tabs[0].focused_pane, PaneIdDto(2));
     assert_eq!(topo.tabs[0].maximized_pane, None);
 
-    assert!(ws.tabs[0].split_focused(PaneIdDto(3), SessionIdDto(3), SplitAxisDto::Vertical));
+    assert!(ws.topology.tabs[0].split_focused(
+        PaneIdDto(3),
+        SessionIdDto(3),
+        SplitAxisDto::Vertical
+    ));
     let topo = ws.topology();
     assert_eq!(topo.tabs[0].focused_pane, PaneIdDto(3));
     assert_eq!(topo.tabs[0].maximized_pane, None);
@@ -3998,8 +4073,8 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     assert!(changed);
     let sp_sid = spawned.expect("scratchpad session spawned");
     assert_eq!(ws.scratchpad_session_id(), Some(sp_sid));
-    assert_eq!(ws.tabs.len(), 2);
-    assert_eq!(ws.rail_order.len(), 2);
+    assert_eq!(ws.topology.tabs.len(), 2);
+    assert_eq!(ws.topology.rail_order.len(), 2);
     assert!(
         ws.persistence.deadline().is_none(),
         "opening scratchpad must not mark workspace state dirty"
@@ -4054,10 +4129,10 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
         .unwrap();
     assert!(changed);
     assert!(ws.scratchpad_session_id().is_none());
-    assert_eq!(ws.tabs.len(), 3);
+    assert_eq!(ws.topology.tabs.len(), 3);
     assert!(ws.persistence.deadline().is_some());
-    let promoted_tab = ws.tabs.last().unwrap();
-    assert_eq!(ws.active_tab, Some(promoted_tab.id));
+    let promoted_tab = ws.topology.tabs.last().unwrap();
+    assert_eq!(ws.topology.active_tab, Some(promoted_tab.id));
     assert_eq!(promoted_tab.focused_session_id(), Some(sp_sid));
     assert_eq!(ws.capture_persisted_workspace().tabs.len(), 3);
 
@@ -4104,7 +4179,7 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
         .unwrap()
         .needs_attention = true;
 
-    ws.tabs.push(ServerTab {
+    ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
         focused_pane: PaneIdDto(1),
@@ -4127,15 +4202,15 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
             },
         ],
     });
-    ws.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
-    ws.active_tab = Some(TabIdDto(1));
+    ws.topology.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
+    ws.topology.active_tab = Some(TabIdDto(1));
 
     // Reject control-character paths without mutating focus or PTYs.
     assert!(
         ws.handle_drop_paths(PaneIdDto(2), &["bad\npath.txt".to_owned()])
             .is_err()
     );
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
     assert!(w1.take_string().is_empty());
     assert!(w2.take_string().is_empty());
 
@@ -4147,7 +4222,7 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
         )
         .unwrap();
     assert!(changed);
-    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
     assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().unread);
     assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().needs_attention);
     assert!(w1.take_string().is_empty());
@@ -4165,8 +4240,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
     use harbor_ipc::protocol::{ControlCaptureMode, ControlFocusTarget, ControlSendPayload};
 
     let (mut ws, sid1) = test_workspace_with_headless_session();
-    let tab1 = ws.tabs[0].id;
-    let pane1 = ws.tabs[0].panes[0].id;
+    let tab1 = ws.topology.tabs[0].id;
+    let pane1 = ws.topology.tabs[0].panes[0].id;
     let sid2 = SessionIdDto(43);
     let pane2 = PaneIdDto(2);
     ws.sessions.insert(
@@ -4190,11 +4265,11 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             synced_images: HashMap::new(),
         },
     );
-    ws.tabs[0].panes.push(ServerPane {
+    ws.topology.tabs[0].panes.push(ServerPane {
         id: pane2,
         session_id: sid2,
     });
-    ws.tabs[0].tree = PaneNodeDto::Split {
+    ws.topology.tabs[0].tree = PaneNodeDto::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.5,
         first: Box::new(PaneNodeDto::Leaf {
@@ -4208,20 +4283,20 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             is_remote_ssh: false,
         }),
     };
-    ws.tabs[0].maximized_pane = Some(pane1);
-    ws.tabs[0].broadcast_input = true;
+    ws.topology.tabs[0].maximized_pane = Some(pane1);
+    ws.topology.tabs[0].broadcast_input = true;
 
     // Insert a collapsed group owning tab1.
     let gid = GroupIdDto(7);
-    ws.groups.push(ServerTabGroup {
+    ws.topology.groups.push(ServerTabGroup {
         id: gid,
         name: "Collapsed".to_owned(),
         default_directory: None,
         collapsed: true,
         persistent: false,
     });
-    ws.tabs[0].group_id = Some(gid);
-    ws.rail_order = vec![RailItemDto::Group(gid)];
+    ws.topology.tabs[0].group_id = Some(gid);
+    ws.topology.rail_order = vec![RailItemDto::Group(gid)];
 
     // Add a live scratchpad session; control ops must ignore it.
     let sp_sid = SessionIdDto(999);
@@ -4246,7 +4321,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             synced_images: HashMap::new(),
         },
     );
-    ws.scratchpad_session = Some(sp_sid);
+    ws.topology.scratchpad_session = Some(sp_sid);
 
     let ls = ws.control_ls();
     assert_eq!(ls.groups.len(), 1);
@@ -4291,9 +4366,9 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
     let (focused, changed) = ws.control_focus(ControlFocusTarget::Pane(pane2)).unwrap();
     assert!(changed);
     assert_eq!(focused.pane_id, pane2);
-    assert_eq!(ws.tabs[0].focused_pane, pane2);
-    assert_eq!(ws.tabs[0].maximized_pane, None);
-    assert!(!ws.groups[0].collapsed);
+    assert_eq!(ws.topology.tabs[0].focused_pane, pane2);
+    assert_eq!(ws.topology.tabs[0].maximized_pane, None);
+    assert!(!ws.topology.groups[0].collapsed);
     assert!(!ws.sessions.get(&sid2).unwrap().needs_attention);
     assert!(!ws.sessions.get(&sid2).unwrap().unread);
 

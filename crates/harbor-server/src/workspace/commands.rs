@@ -30,6 +30,7 @@ fn effective_session_flavor(session: &super::ServerSession) -> super::path_escap
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
         if let Some(tab) = self
+            .topology
             .tabs
             .iter()
             .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
@@ -94,7 +95,7 @@ impl ServerWorkspace {
         pane_id: harbor_ipc::protocol::PaneIdDto,
         paths: &[String],
     ) -> Result<bool> {
-        let Some(session_id) = self.tabs.iter().find_map(|tab| {
+        let Some(session_id) = self.topology.tabs.iter().find_map(|tab| {
             tab.panes
                 .iter()
                 .find(|p| p.id == pane_id)
@@ -318,7 +319,7 @@ impl ServerWorkspace {
         let prev_restore = self.settings.workspace.restore_session;
         self.settings = loaded.settings;
         let next_restore = self.settings.workspace.restore_session;
-        if !prev_restore && next_restore && !self.tabs.is_empty() {
+        if !prev_restore && next_restore && !self.topology.is_empty() {
             self.mark_workspace_state_dirty(now);
         } else if prev_restore && !next_restore {
             self.persistence.clear_deadline();
@@ -468,11 +469,7 @@ impl ServerWorkspace {
         self.persistence.clear_deadline();
         self.search.cancel();
         self.pending_quick_save = None;
-        self.groups.clear();
-        self.rail_order.clear();
-        self.tabs.clear();
-        self.active_tab = None;
-        self.scratchpad_session = None;
+        self.topology.clear();
         let session_ids: Vec<_> = self.sessions.keys().copied().collect();
         for sid in session_ids {
             self.retire_session(sid, false);

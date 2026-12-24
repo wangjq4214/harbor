@@ -178,6 +178,7 @@ impl ServerWorkspace {
             }
             SearchScopeDto::CurrentTab => {
                 let Some(tab) = self
+                    .topology
                     .tabs
                     .iter()
                     .find(|t| t.panes.iter().any(|p| p.session_id == origin))
@@ -191,7 +192,7 @@ impl ServerWorkspace {
             }
             SearchScopeDto::AllTabs => {
                 let mut out = Vec::new();
-                for tab in &self.tabs {
+                for tab in &self.topology.tabs {
                     collect_preorder(&tab.tree, &mut out);
                 }
                 out.retain(|sid| self.sessions.contains_key(sid));

@@ -251,14 +251,14 @@ impl ServerWorkspace {
             None,
         )?;
         let profile_key = ProfileId::new(profile_id);
-        if in_new_tab || self.tabs.is_empty() {
+        if in_new_tab || self.topology.is_empty() {
             let _ = self.create_tab_in_group_with_profile_ids(
                 effective_group,
                 Some(&command),
                 profile_key,
                 wake_tx,
             )?;
-        } else if let Some(active_id) = self.active_tab {
+        } else if let Some(active_id) = self.topology.active_tab {
             let size = self.active_tab_session_size().unwrap_or(TerminalSize {
                 rows: DEFAULT_ROWS,
                 cols: DEFAULT_COLS,
@@ -359,11 +359,12 @@ impl ServerWorkspace {
         client_window_focused: bool,
         now: Instant,
     ) -> DrainOutcome {
-        let is_scratchpad = self.scratchpad_session == Some(session_id);
+        let is_scratchpad = self.topology.scratchpad_session == Some(session_id);
         let is_active_tab = !is_scratchpad
             && self
+                .topology
                 .active_tab
-                .and_then(|active| self.tabs.iter().find(|t| t.id == active))
+                .and_then(|active| self.topology.tabs.iter().find(|t| t.id == active))
                 .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
         let is_focused_pane = !is_scratchpad && self.active_session_id() == Some(session_id);
         let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;

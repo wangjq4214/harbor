@@ -9,7 +9,7 @@ use crate::runtime::ServerControl;
 
 use harbor_config::{Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, ServerMessage,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, ServerMessage,
     SessionIdDto, TabGroupDto, TabIdDto,
 };
 use harbor_terminal::{
@@ -33,6 +33,7 @@ pub(crate) use search::empty_search_matches;
 mod session;
 mod shell_inherit;
 mod topology;
+mod topology_state;
 
 pub use search::SearchQueryOutcome;
 
@@ -271,15 +272,8 @@ pub struct DrainOutcome {
 
 /// Authoritative server-side terminal and workspace state.
 pub struct ServerWorkspace {
-    groups: Vec<ServerTabGroup>,
-    rail_order: Vec<RailItemDto>,
-    tabs: Vec<ServerTab>,
+    topology: topology_state::WorkspaceTopology,
     sessions: HashMap<SessionIdDto, ServerSession>,
-    active_tab: Option<TabIdDto>,
-    scratchpad_session: Option<SessionIdDto>,
-    next_group_id: u64,
-    next_tab_id: u64,
-    next_pane_id: u64,
     next_session_id: u64,
     settings: Settings,
     config_path: Option<PathBuf>,
@@ -308,30 +302,10 @@ impl ServerWorkspace {
             config_path.as_deref(),
             instance_key,
         );
-        let mut groups = Vec::with_capacity(restored.len());
-        let mut rail_order = Vec::with_capacity(restored.len());
-        let mut max_group_id = 0u64;
-        for group in restored {
-            max_group_id = max_group_id.max(group.id.0);
-            rail_order.push(RailItemDto::Group(group.id));
-            groups.push(ServerTabGroup {
-                id: group.id,
-                name: group.name,
-                default_directory: group.default_directory,
-                collapsed: group.collapsed,
-                persistent: true,
-            });
-        }
+        let topology = topology_state::WorkspaceTopology::from_restored_groups(restored);
         Self {
-            groups,
-            rail_order,
-            tabs: Vec::new(),
+            topology,
             sessions: HashMap::new(),
-            active_tab: None,
-            scratchpad_session: None,
-            next_group_id: max_group_id.saturating_add(1).max(1),
-            next_tab_id: 1,
-            next_pane_id: 1,
             next_session_id: 1,
             settings: loaded.settings,
             config_path,
@@ -346,15 +320,15 @@ impl ServerWorkspace {
     }
 
     pub fn tab_count(&self) -> usize {
-        self.tabs.len()
+        self.topology.tab_count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.topology.is_empty()
     }
 
     pub fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
-        self.scratchpad_session
+        self.topology.scratchpad_session_id()
     }
 
     pub fn config_dto(&self) -> ConfigUpdateDto {
@@ -371,7 +345,8 @@ impl ServerWorkspace {
     }
 
     pub(super) fn sync_persisted_groups(&self) {
-        self.persistence.sync_persisted_groups(&self.groups);
+        self.persistence
+            .sync_persisted_groups(&self.topology.groups);
     }
 
     pub(crate) fn capture_persisted_workspace(&self) -> crate::workspace_state::PersistedWorkspace {
@@ -398,6 +373,7 @@ impl ServerWorkspace {
         }
 
         let groups = self
+            .topology
             .groups
             .iter()
             .map(|group| PersistedWorkspaceGroup {
@@ -410,6 +386,7 @@ impl ServerWorkspace {
             .collect();
 
         let tabs = self
+            .topology
             .tabs
             .iter()
             .map(|tab| {
@@ -443,21 +420,16 @@ impl ServerWorkspace {
             })
             .collect();
 
-        let rail_order = self.effective_rail_order();
+        let rail_order = self.topology.effective_rail_order();
 
         PersistedWorkspace {
             groups,
             rail_order,
             tabs,
-            active_tab: self.active_tab.or_else(|| self.tabs.first().map(|t| t.id)),
-        }
-    }
-
-    pub(super) fn effective_rail_order(&self) -> Vec<RailItemDto> {
-        if self.rail_order.is_empty() && !self.tabs.is_empty() {
-            self.tabs.iter().map(|t| RailItemDto::Tab(t.id)).collect()
-        } else {
-            self.rail_order.clone()
+            active_tab: self
+                .topology
+                .active_tab
+                .or_else(|| self.topology.tabs.first().map(|t| t.id)),
         }
     }
 
@@ -485,24 +457,6 @@ impl ServerWorkspace {
         if self.persistence.is_due(now) {
             self.flush_workspace_state_if_enabled();
         }
-    }
-
-    fn alloc_group_id(&mut self) -> GroupIdDto {
-        let id = GroupIdDto(self.next_group_id);
-        self.next_group_id += 1;
-        id
-    }
-
-    fn alloc_tab_id(&mut self) -> TabIdDto {
-        let id = TabIdDto(self.next_tab_id);
-        self.next_tab_id += 1;
-        id
-    }
-
-    fn alloc_pane_id(&mut self) -> PaneIdDto {
-        let id = PaneIdDto(self.next_pane_id);
-        self.next_pane_id += 1;
-        id
     }
 
     fn alloc_session_id(&mut self) -> SessionIdDto {

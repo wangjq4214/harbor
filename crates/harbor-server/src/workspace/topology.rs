@@ -73,129 +73,20 @@ impl ServerWorkspace {
             Some(cmd) => (cmd.clone(), None),
             None => self.shell_command_for_group(group_id)?,
         };
-        let pane_id = self.alloc_pane_id();
+        let pane_id = self.topology.alloc_pane_id();
         let session_id =
             self.spawn_session_with_profile(size, &cmd, profile_id, Some(pane_id), wake_tx)?;
-        let tab_id = self.alloc_tab_id();
+        let tab_id = self.topology.alloc_tab_id();
 
-        let (_, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+        let (_, expanded_persistent) = self.topology.expand_group_if_collapsed(group_id);
         let tab = ServerTab::single(tab_id, group_id, pane_id, session_id);
-        self.insert_tab_at(tab, group_id, None);
+        self.topology.insert_tab_at(tab, group_id, None);
         if expanded_persistent {
             self.sync_persisted_groups();
         }
-        self.active_tab = Some(tab_id);
+        self.topology.active_tab = Some(tab_id);
         self.mark_workspace_state_dirty(Instant::now());
         Ok((tab_id, pane_id, session_id))
-    }
-
-    fn expand_group_if_collapsed(&mut self, group_id: Option<GroupIdDto>) -> (bool, bool) {
-        if let Some(gid) = group_id
-            && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
-            && group.collapsed
-        {
-            group.collapsed = false;
-            return (true, group.persistent);
-        }
-        (false, false)
-    }
-
-    fn insert_tab_at(
-        &mut self,
-        tab: ServerTab,
-        group_id: Option<GroupIdDto>,
-        index: Option<usize>,
-    ) {
-        let tab_id = tab.id;
-        match group_id {
-            Some(gid) => {
-                let member_positions: Vec<usize> = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.group_id == Some(gid)).then_some(i))
-                    .collect();
-                let offset = index
-                    .unwrap_or(member_positions.len())
-                    .min(member_positions.len());
-                let insert_at = if offset < member_positions.len() {
-                    member_positions[offset]
-                } else {
-                    member_positions
-                        .last()
-                        .map_or(self.tabs.len(), |&last| last + 1)
-                };
-                self.tabs.insert(insert_at, tab);
-            }
-            None => {
-                self.tabs.push(tab);
-                let insert_at = index
-                    .unwrap_or(self.rail_order.len())
-                    .min(self.rail_order.len());
-                self.rail_order.insert(insert_at, RailItemDto::Tab(tab_id));
-            }
-        }
-        self.normalize_tab_order();
-    }
-
-    pub(super) fn normalize_tab_order(&mut self) {
-        let mut remaining_tabs = std::mem::take(&mut self.tabs);
-        let mut remaining_groups = std::mem::take(&mut self.groups);
-        let mut ordered_tabs = Vec::with_capacity(remaining_tabs.len());
-        let mut ordered_groups = Vec::with_capacity(remaining_groups.len());
-        let mut cleaned_rail = Vec::with_capacity(self.rail_order.len());
-
-        for item in std::mem::take(&mut self.rail_order) {
-            match item {
-                RailItemDto::Tab(tid) => {
-                    if let Some(pos) = remaining_tabs
-                        .iter()
-                        .position(|t| t.id == tid && t.group_id.is_none())
-                    {
-                        ordered_tabs.push(remaining_tabs.remove(pos));
-                        cleaned_rail.push(RailItemDto::Tab(tid));
-                    }
-                }
-                RailItemDto::Group(gid) => {
-                    if let Some(gpos) = remaining_groups.iter().position(|g| g.id == gid) {
-                        ordered_groups.push(remaining_groups.remove(gpos));
-                        cleaned_rail.push(RailItemDto::Group(gid));
-                        let mut i = 0;
-                        while i < remaining_tabs.len() {
-                            if remaining_tabs[i].group_id == Some(gid) {
-                                ordered_tabs.push(remaining_tabs.remove(i));
-                            } else {
-                                i += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for group in remaining_groups {
-            let gid = group.id;
-            ordered_groups.push(group);
-            cleaned_rail.push(RailItemDto::Group(gid));
-            let mut i = 0;
-            while i < remaining_tabs.len() {
-                if remaining_tabs[i].group_id == Some(gid) {
-                    ordered_tabs.push(remaining_tabs.remove(i));
-                } else {
-                    i += 1;
-                }
-            }
-        }
-
-        for mut tab in remaining_tabs {
-            tab.group_id = None;
-            cleaned_rail.push(RailItemDto::Tab(tab.id));
-            ordered_tabs.push(tab);
-        }
-
-        self.tabs = ordered_tabs;
-        self.groups = ordered_groups;
-        self.rail_order = cleaned_rail;
     }
 
     pub(super) fn active_tab_session_size(&self) -> Option<TerminalSize> {
@@ -204,11 +95,7 @@ impl ServerWorkspace {
     }
 
     pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
-        let tab_id = self.active_tab?;
-        self.tabs
-            .iter()
-            .find(|t| t.id == tab_id)?
-            .focused_session_id()
+        self.topology.active_session_id()
     }
 
     pub(super) fn retire_session(&mut self, session_id: SessionIdDto, discard_resume: bool) {
@@ -232,6 +119,7 @@ impl ServerWorkspace {
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<()> {
         let target_pane = self
+            .topology
             .tabs
             .iter()
             .find(|t| t.id == active_id)
@@ -265,16 +153,17 @@ impl ServerWorkspace {
             size,
         } = spec;
         if !self
+            .topology
             .tabs
             .iter()
             .any(|t| t.id == tab_id && t.panes.iter().any(|p| p.id == target_pane))
         {
             return Err(anyhow!("pane {} does not exist", target_pane.0));
         }
-        let new_pane = self.alloc_pane_id();
+        let new_pane = self.topology.alloc_pane_id();
         let new_session =
             self.spawn_session_with_profile(size, cmd, profile_id, Some(new_pane), wake_tx)?;
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+        let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == tab_id) else {
             self.retire_session(new_session, true);
             return Err(anyhow!("tab {} missing", tab_id.0));
         };
@@ -294,7 +183,7 @@ impl ServerWorkspace {
 
     /// Ensures at least one tab exists; used when attaching to a 0-session server.
     pub fn ensure_default_tab(&mut self, wake_tx: &mpsc::Sender<ServerControl>) -> Result<()> {
-        if self.tabs.is_empty() {
+        if self.topology.tabs.is_empty() {
             let _ = self.create_tab(None, wake_tx)?;
         }
         Ok(())
@@ -302,28 +191,29 @@ impl ServerWorkspace {
 
     /// Closes `tab_id` and retires all of its sessions. Returns `true` if 0 tabs remain.
     pub fn close_tab(&mut self, tab_id: TabIdDto) -> bool {
-        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return self.tabs.is_empty();
+        let Some(idx) = self.topology.tabs.iter().position(|t| t.id == tab_id) else {
+            return self.topology.tabs.is_empty();
         };
-        let tab = self.tabs.remove(idx);
+        let tab = self.topology.tabs.remove(idx);
         if tab.group_id.is_none() {
-            self.rail_order
+            self.topology
+                .rail_order
                 .retain(|item| *item != RailItemDto::Tab(tab_id));
         }
         for pane in tab.panes {
             self.retire_session(pane.session_id, true);
         }
-        if self.active_tab == Some(tab_id) {
-            self.active_tab = if self.tabs.is_empty() {
+        if self.topology.active_tab == Some(tab_id) {
+            self.topology.active_tab = if self.topology.tabs.is_empty() {
                 None
             } else {
-                let next_idx = idx.min(self.tabs.len() - 1);
-                let next_id = self.tabs[next_idx].id;
+                let next_idx = idx.min(self.topology.tabs.len() - 1);
+                let next_id = self.topology.tabs[next_idx].id;
                 self.clear_tab_unread(next_id);
                 Some(next_id)
             };
         }
-        if self.tabs.is_empty() {
+        if self.topology.tabs.is_empty() {
             self.flush_workspace_state_if_enabled();
             true
         } else {
@@ -333,16 +223,18 @@ impl ServerWorkspace {
     }
 
     pub fn close_active_tab(&mut self) -> bool {
-        if let Some(active) = self.active_tab {
+        if let Some(active) = self.topology.active_tab {
             self.close_tab(active)
         } else {
-            self.tabs.is_empty()
+            self.topology.tabs.is_empty()
         }
     }
 
     pub fn activate_tab(&mut self, tab_id: TabIdDto) -> bool {
-        if self.tabs.iter().any(|t| t.id == tab_id) && self.active_tab != Some(tab_id) {
-            self.active_tab = Some(tab_id);
+        if self.topology.tabs.iter().any(|t| t.id == tab_id)
+            && self.topology.active_tab != Some(tab_id)
+        {
+            self.topology.active_tab = Some(tab_id);
             self.clear_tab_unread(tab_id);
             self.mark_workspace_state_dirty(Instant::now());
             true
@@ -353,7 +245,7 @@ impl ServerWorkspace {
 
     fn clear_tab_unread(&mut self, tab_id: TabIdDto) -> bool {
         let mut changed = false;
-        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+        if let Some(tab) = self.topology.tabs.iter().find(|t| t.id == tab_id) {
             let focused_pane = tab.focused_pane;
             for pane in &tab.panes {
                 if let Some(session) = self.sessions.get_mut(&pane.session_id) {
@@ -383,6 +275,7 @@ impl ServerWorkspace {
     /// and clears its `unread` and `needs_attention` flags.
     pub fn focus_session(&mut self, session_id: SessionIdDto) -> bool {
         let Some(tab_idx) = self
+            .topology
             .tabs
             .iter()
             .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
@@ -390,11 +283,12 @@ impl ServerWorkspace {
             return false;
         };
         let (tab_id, group_id, tab_changed) = {
-            let tab = &mut self.tabs[tab_idx];
+            let tab = &mut self.topology.tabs[tab_idx];
             let Some(pane) = tab.panes.iter().find(|p| p.session_id == session_id) else {
                 return false;
             };
-            let mut changed = self.active_tab != Some(tab.id) || tab.focused_pane != pane.id;
+            let mut changed =
+                self.topology.active_tab != Some(tab.id) || tab.focused_pane != pane.id;
             if let Some(max_pane) = tab.maximized_pane
                 && max_pane != pane.id
             {
@@ -404,9 +298,10 @@ impl ServerWorkspace {
             tab.focused_pane = pane.id;
             (tab.id, tab.group_id, changed)
         };
-        let (expanded_group, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+        let (expanded_group, expanded_persistent) =
+            self.topology.expand_group_if_collapsed(group_id);
         let mut topology_changed = tab_changed || expanded_group;
-        self.active_tab = Some(tab_id);
+        self.topology.active_tab = Some(tab_id);
         topology_changed |= self.clear_tab_unread(tab_id);
         if expanded_persistent {
             self.sync_persisted_groups();
@@ -421,7 +316,7 @@ impl ServerWorkspace {
     /// auto-expanding collapsed groups and clearing that pane's attention flag.
     pub fn next_attention_pane(&mut self) -> bool {
         let mut ordered = Vec::new();
-        for tab in &self.tabs {
+        for tab in &self.topology.tabs {
             let mut leaves = Vec::new();
             collect_preorder(&tab.tree, &mut leaves);
             for (pane_id, session_id) in leaves {
@@ -432,8 +327,9 @@ impl ServerWorkspace {
             return false;
         }
 
-        let current_idx = self.active_tab.and_then(|active_tab| {
+        let current_idx = self.topology.active_tab.and_then(|active_tab| {
             let focused_pane = self
+                .topology
                 .tabs
                 .iter()
                 .find(|t| t.id == active_tab)
@@ -469,41 +365,43 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             TabActionDto::Close(id) => {
-                let before = self.tabs.len();
+                let before = self.topology.tabs.len();
                 let empty = self.close_tab(id);
-                Ok((self.tabs.len() != before, empty))
+                Ok((self.topology.tabs.len() != before, empty))
             }
             TabActionDto::CloseActive => {
-                let before = self.tabs.len();
+                let before = self.topology.tabs.len();
                 let empty = self.close_active_tab();
-                Ok((self.tabs.len() != before, empty))
+                Ok((self.topology.tabs.len() != before, empty))
             }
             TabActionDto::Activate(id) => Ok((self.activate_tab(id), false)),
             TabActionDto::Next => {
-                if self.tabs.len() <= 1 {
+                if self.topology.tabs.len() <= 1 {
                     return Ok((false, false));
                 }
                 let idx = self
+                    .topology
                     .active_tab
-                    .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                    .and_then(|id| self.topology.tabs.iter().position(|t| t.id == id))
                     .unwrap_or(0);
-                let next_id = self.tabs[(idx + 1) % self.tabs.len()].id;
+                let next_id = self.topology.tabs[(idx + 1) % self.topology.tabs.len()].id;
                 Ok((self.activate_tab(next_id), false))
             }
             TabActionDto::Previous => {
-                if self.tabs.len() <= 1 {
+                if self.topology.tabs.len() <= 1 {
                     return Ok((false, false));
                 }
                 let idx = self
+                    .topology
                     .active_tab
-                    .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                    .and_then(|id| self.topology.tabs.iter().position(|t| t.id == id))
                     .unwrap_or(0);
                 let prev_idx = if idx == 0 {
-                    self.tabs.len() - 1
+                    self.topology.tabs.len() - 1
                 } else {
                     idx - 1
                 };
-                let prev_id = self.tabs[prev_idx].id;
+                let prev_id = self.topology.tabs[prev_idx].id;
                 Ok((self.activate_tab(prev_id), false))
             }
             TabActionDto::Numeric(index) => {
@@ -511,7 +409,7 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 }
                 let zero_based = usize::from(index - 1);
-                if let Some(tab) = self.tabs.get(zero_based) {
+                if let Some(tab) = self.topology.tabs.get(zero_based) {
                     let id = tab.id;
                     Ok((self.activate_tab(id), false))
                 } else {
@@ -536,18 +434,18 @@ impl ServerWorkspace {
                 default_directory,
                 persistent,
             } => {
-                let id = self.alloc_group_id();
+                let id = self.topology.alloc_group_id();
                 let normalized_name = normalize_group_name(&name, id);
                 let normalized_dir = normalize_group_directory(default_directory);
-                self.groups.push(ServerTabGroup {
+                self.topology.groups.push(ServerTabGroup {
                     id,
                     name: normalized_name,
                     default_directory: normalized_dir,
                     collapsed: false,
                     persistent,
                 });
-                self.rail_order.push(RailItemDto::Group(id));
-                self.normalize_tab_order();
+                self.topology.rail_order.push(RailItemDto::Group(id));
+                self.topology.normalize_tab_order();
                 if persistent {
                     self.sync_persisted_groups();
                 }
@@ -558,7 +456,7 @@ impl ServerWorkspace {
                 name,
                 default_directory,
             } => {
-                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                let Some(group) = self.topology.groups.iter_mut().find(|g| g.id == group_id) else {
                     return Err(anyhow!("tab group {} does not exist", group_id.0));
                 };
                 let normalized_name = normalize_group_name(&name, group_id);
@@ -577,7 +475,7 @@ impl ServerWorkspace {
                 group_id,
                 collapsed,
             } => {
-                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                let Some(group) = self.topology.groups.iter_mut().find(|g| g.id == group_id) else {
                     return Err(anyhow!("tab group {} does not exist", group_id.0));
                 };
                 if group.collapsed == collapsed {
@@ -593,7 +491,7 @@ impl ServerWorkspace {
                 group_id,
                 persistent,
             } => {
-                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                let Some(group) = self.topology.groups.iter_mut().find(|g| g.id == group_id) else {
                     return Err(anyhow!("tab group {} does not exist", group_id.0));
                 };
                 if group.persistent == persistent {
@@ -604,27 +502,28 @@ impl ServerWorkspace {
                 Ok(true)
             }
             GroupActionDto::Delete { group_id } => {
-                let Some(pos) = self.groups.iter().position(|g| g.id == group_id) else {
+                let Some(pos) = self.topology.groups.iter().position(|g| g.id == group_id) else {
                     return Err(anyhow!("tab group {} does not exist", group_id.0));
                 };
-                let removed = self.groups.remove(pos);
+                let removed = self.topology.groups.remove(pos);
                 let mut member_ids = Vec::new();
-                for tab in &mut self.tabs {
+                for tab in &mut self.topology.tabs {
                     if tab.group_id == Some(group_id) {
                         tab.group_id = None;
                         member_ids.push(tab.id);
                     }
                 }
-                let mut next_rail = Vec::with_capacity(self.rail_order.len() + member_ids.len());
-                for item in std::mem::take(&mut self.rail_order) {
+                let mut next_rail =
+                    Vec::with_capacity(self.topology.rail_order.len() + member_ids.len());
+                for item in std::mem::take(&mut self.topology.rail_order) {
                     if item == RailItemDto::Group(group_id) {
                         next_rail.extend(member_ids.iter().copied().map(RailItemDto::Tab));
                     } else {
                         next_rail.push(item);
                     }
                 }
-                self.rail_order = next_rail;
-                self.normalize_tab_order();
+                self.topology.rail_order = next_rail;
+                self.topology.normalize_tab_order();
                 if removed.persistent {
                     self.sync_persisted_groups();
                 }
@@ -635,20 +534,21 @@ impl ServerWorkspace {
                 group_id,
                 index,
             } => {
-                let Some(tab_pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+                let Some(tab_pos) = self.topology.tabs.iter().position(|t| t.id == tab_id) else {
                     return Err(anyhow!("tab {} does not exist", tab_id.0));
                 };
                 if let Some(gid) = group_id {
                     let _ = self.require_group(gid)?;
                 }
-                let prev_group = self.tabs[tab_pos].group_id;
+                let prev_group = self.topology.tabs[tab_pos].group_id;
                 if prev_group.is_none() {
-                    self.rail_order
+                    self.topology
+                        .rail_order
                         .retain(|item| *item != RailItemDto::Tab(tab_id));
                 }
-                let mut tab = self.tabs.remove(tab_pos);
+                let mut tab = self.topology.tabs.remove(tab_pos);
                 tab.group_id = group_id;
-                self.insert_tab_at(tab, group_id, index);
+                self.topology.insert_tab_at(tab, group_id, index);
                 Ok(true)
             }
             GroupActionDto::CreateFromTabs {
@@ -658,10 +558,10 @@ impl ServerWorkspace {
                 if dragged_tab == target_tab {
                     return Err(anyhow!("cannot create a tab group from a single tab"));
                 }
-                let Some(dragged) = self.tabs.iter().find(|t| t.id == dragged_tab) else {
+                let Some(dragged) = self.topology.tabs.iter().find(|t| t.id == dragged_tab) else {
                     return Err(anyhow!("tab {} does not exist", dragged_tab.0));
                 };
-                let Some(target) = self.tabs.iter().find(|t| t.id == target_tab) else {
+                let Some(target) = self.topology.tabs.iter().find(|t| t.id == target_tab) else {
                     return Err(anyhow!("tab {} does not exist", target_tab.0));
                 };
                 if dragged.group_id.is_some() || target.group_id.is_some() {
@@ -681,7 +581,7 @@ impl ServerWorkspace {
                         normalized.to_str().map(str::to_owned)
                     });
 
-                let gid = self.alloc_group_id();
+                let gid = self.topology.alloc_group_id();
                 let inferred_name = inferred_dir
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).file_name())
@@ -691,7 +591,7 @@ impl ServerWorkspace {
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("Group {}", gid.0));
 
-                self.groups.push(ServerTabGroup {
+                self.topology.groups.push(ServerTabGroup {
                     id: gid,
                     name: inferred_name,
                     default_directory: inferred_dir,
@@ -699,10 +599,11 @@ impl ServerWorkspace {
                     persistent: false,
                 });
 
-                self.rail_order
+                self.topology
+                    .rail_order
                     .retain(|item| *item != RailItemDto::Tab(dragged_tab));
                 let mut replaced = false;
-                for item in &mut self.rail_order {
+                for item in &mut self.topology.rail_order {
                     if *item == RailItemDto::Tab(target_tab) {
                         *item = RailItemDto::Group(gid);
                         replaced = true;
@@ -710,27 +611,29 @@ impl ServerWorkspace {
                     }
                 }
                 if !replaced {
-                    self.rail_order.push(RailItemDto::Group(gid));
+                    self.topology.rail_order.push(RailItemDto::Group(gid));
                 }
 
                 let target_pos = self
+                    .topology
                     .tabs
                     .iter()
                     .position(|t| t.id == target_tab)
                     .expect("target tab verified above");
-                let mut target_entry = self.tabs.remove(target_pos);
+                let mut target_entry = self.topology.tabs.remove(target_pos);
                 let dragged_pos = self
+                    .topology
                     .tabs
                     .iter()
                     .position(|t| t.id == dragged_tab)
                     .expect("dragged tab verified above");
-                let mut dragged_entry = self.tabs.remove(dragged_pos);
+                let mut dragged_entry = self.topology.tabs.remove(dragged_pos);
 
                 target_entry.group_id = Some(gid);
                 dragged_entry.group_id = Some(gid);
-                self.tabs.push(target_entry);
-                self.tabs.push(dragged_entry);
-                self.normalize_tab_order();
+                self.topology.tabs.push(target_entry);
+                self.topology.tabs.push(dragged_entry);
+                self.topology.normalize_tab_order();
                 Ok(true)
             }
         }
@@ -759,7 +662,7 @@ impl ServerWorkspace {
         action: PaneActionDto,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(bool, bool)> {
-        let Some(active_id) = self.active_tab else {
+        let Some(active_id) = self.topology.active_tab else {
             return Ok((false, false));
         };
         match action {
@@ -771,6 +674,7 @@ impl ServerWorkspace {
                 };
                 let (source_session_id, size) = {
                     let tab = self
+                        .topology
                         .tabs
                         .iter()
                         .find(|t| t.id == active_id)
@@ -797,6 +701,7 @@ impl ServerWorkspace {
             }
             PaneActionDto::Close => {
                 let Some(session_id) = self
+                    .topology
                     .tabs
                     .iter()
                     .find(|t| t.id == active_id)
@@ -808,7 +713,8 @@ impl ServerWorkspace {
                 Ok((removed, last_closed))
             }
             PaneActionDto::Next | PaneActionDto::Previous => {
-                let Some((tab, _was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                let Some((tab, _was_maximized)) =
+                    self.topology.active_multi_pane_restoring_mut(active_id)
                 else {
                     return Ok((false, false));
                 };
@@ -832,7 +738,7 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::Maximize => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
                 if tab.panes.len() <= 1 {
@@ -847,7 +753,7 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::MaximizePane(pane_id) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
                 if tab.panes.len() <= 1 || !tab.panes.iter().any(|p| p.id == pane_id) {
@@ -869,6 +775,7 @@ impl ServerWorkspace {
             }
             PaneActionDto::ClosePane(pane_id) => {
                 let Some(session_id) = self
+                    .topology
                     .tabs
                     .iter()
                     .find(|t| t.id == active_id)
@@ -881,7 +788,8 @@ impl ServerWorkspace {
                 Ok((removed, last_closed))
             }
             PaneActionDto::FocusDirection(dir) => {
-                let Some((tab, was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                let Some((tab, was_maximized)) =
+                    self.topology.active_multi_pane_restoring_mut(active_id)
                 else {
                     return Ok((false, false));
                 };
@@ -901,7 +809,8 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             PaneActionDto::ResizeDirection(dir) => {
-                let Some((tab, was_maximized)) = self.active_multi_pane_restoring_mut(active_id)
+                let Some((tab, was_maximized)) =
+                    self.topology.active_multi_pane_restoring_mut(active_id)
                 else {
                     return Ok((false, false));
                 };
@@ -909,21 +818,21 @@ impl ServerWorkspace {
                 Ok((changed || was_maximized, false))
             }
             PaneActionDto::SetSplitRatio { path, ratio } => {
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
                 let changed = set_split_ratio(&mut tab.tree, &path, ratio);
                 Ok((changed, false))
             }
             PaneActionDto::ToggleBroadcastInput => {
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
                 tab.broadcast_input = !tab.broadcast_input;
                 Ok((true, false))
             }
             PaneActionDto::Focus(pane_id) => {
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) else {
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
                 if tab.focused_pane == pane_id || !tab.panes.iter().any(|p| p.id == pane_id) {
@@ -946,7 +855,7 @@ impl ServerWorkspace {
                 if source == target {
                     return Ok((false, false));
                 }
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
                 if !tab.panes.iter().any(|p| p.id == source)
@@ -968,7 +877,7 @@ impl ServerWorkspace {
                 if source == target {
                     return Ok((false, false));
                 }
-                let Some(tab) = self.active_multi_pane_unmaximized_mut(active_id) else {
+                let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
                 let Some(source_session) = tab
@@ -997,32 +906,33 @@ impl ServerWorkspace {
                 index,
             } => {
                 if let Some(gid) = group_id
-                    && !self.groups.iter().any(|g| g.id == gid)
+                    && !self.topology.groups.iter().any(|g| g.id == gid)
                 {
                     return Ok((false, false));
                 }
-                let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+                let Some(source_idx) = self.topology.tabs.iter().position(|t| t.id == active_id)
+                else {
                     return Ok((false, false));
                 };
-                if self.tabs[source_idx].panes.len() <= 1
-                    || self.tabs[source_idx].maximized_pane.is_some()
+                if self.topology.tabs[source_idx].panes.len() <= 1
+                    || self.topology.tabs[source_idx].maximized_pane.is_some()
                 {
                     return Ok((false, false));
                 }
-                let Some(moved_pane) = self.tabs[source_idx].detach_pane(pane) else {
+                let Some(moved_pane) = self.topology.tabs[source_idx].detach_pane(pane) else {
                     return Ok((false, false));
                 };
                 let moved_session_id = moved_pane.session_id;
 
-                let new_tab_id = self.alloc_tab_id();
-                let (_, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+                let new_tab_id = self.topology.alloc_tab_id();
+                let (_, expanded_persistent) = self.topology.expand_group_if_collapsed(group_id);
                 let new_tab =
                     ServerTab::single(new_tab_id, group_id, moved_pane.id, moved_session_id);
-                self.insert_tab_at(new_tab, group_id, index);
+                self.topology.insert_tab_at(new_tab, group_id, index);
                 if expanded_persistent {
                     self.sync_persisted_groups();
                 }
-                self.active_tab = Some(new_tab_id);
+                self.topology.active_tab = Some(new_tab_id);
                 if let Some(session) = self.sessions.get_mut(&moved_session_id) {
                     session.clear_attention();
                 }
@@ -1032,24 +942,27 @@ impl ServerWorkspace {
                 if target_tab == active_id {
                     return Ok((false, false));
                 }
-                let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+                let Some(source_idx) = self.topology.tabs.iter().position(|t| t.id == active_id)
+                else {
                     return Ok((false, false));
                 };
-                let Some(target_idx) = self.tabs.iter().position(|t| t.id == target_tab) else {
+                let Some(target_idx) = self.topology.tabs.iter().position(|t| t.id == target_tab)
+                else {
                     return Ok((false, false));
                 };
-                if self.tabs[source_idx].panes.len() <= 1
-                    || self.tabs[source_idx].maximized_pane.is_some()
+                if self.topology.tabs[source_idx].panes.len() <= 1
+                    || self.topology.tabs[source_idx].maximized_pane.is_some()
                 {
                     return Ok((false, false));
                 }
-                let Some(moved_pane) = self.tabs[source_idx].detach_pane(pane) else {
+                let Some(moved_pane) = self.topology.tabs[source_idx].detach_pane(pane) else {
                     return Ok((false, false));
                 };
 
-                let target_group = self.tabs[target_idx].group_id;
-                let (_, expanded_persistent) = self.expand_group_if_collapsed(target_group);
-                let target = &mut self.tabs[target_idx];
+                let target_group = self.topology.tabs[target_idx].group_id;
+                let (_, expanded_persistent) =
+                    self.topology.expand_group_if_collapsed(target_group);
+                let target = &mut self.topology.tabs[target_idx];
                 // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
                 target.maximized_pane = None;
                 let anchor = target.focused_pane;
@@ -1067,7 +980,7 @@ impl ServerWorkspace {
                 if expanded_persistent {
                     self.sync_persisted_groups();
                 }
-                self.active_tab = Some(target_tab);
+                self.topology.active_tab = Some(target_tab);
                 if let Some(session) = self.sessions.get_mut(&moved_pane.session_id) {
                     session.clear_attention();
                 }
@@ -1083,7 +996,7 @@ impl ServerWorkspace {
     ) -> Result<(bool, Option<SessionIdDto>)> {
         match action {
             ScratchpadActionDto::EnsureOpen => {
-                if let Some(sid) = self.scratchpad_session {
+                if let Some(sid) = self.topology.scratchpad_session {
                     let changed = self
                         .sessions
                         .get_mut(&sid)
@@ -1099,25 +1012,25 @@ impl ServerWorkspace {
 
                 let session_id =
                     self.spawn_session_with_profile(size, &cmd, None, None, wake_tx)?;
-                self.scratchpad_session = Some(session_id);
+                self.topology.scratchpad_session = Some(session_id);
                 Ok((true, Some(session_id)))
             }
             ScratchpadActionDto::Close => {
-                let Some(sid) = self.scratchpad_session.take() else {
+                let Some(sid) = self.topology.scratchpad_session.take() else {
                     return Ok((false, None));
                 };
                 self.retire_session(sid, true);
                 Ok((true, None))
             }
             ScratchpadActionDto::PromoteToTab => {
-                let Some(sid) = self.scratchpad_session.take() else {
+                let Some(sid) = self.topology.scratchpad_session.take() else {
                     return Ok((false, None));
                 };
-                let tab_id = self.alloc_tab_id();
-                let pane_id = self.alloc_pane_id();
+                let tab_id = self.topology.alloc_tab_id();
+                let pane_id = self.topology.alloc_pane_id();
                 let tab = ServerTab::single(tab_id, None, pane_id, sid);
-                self.insert_tab_at(tab, None, None);
-                self.active_tab = Some(tab_id);
+                self.topology.insert_tab_at(tab, None, None);
+                self.topology.active_tab = Some(tab_id);
                 if let Some(session) = self.sessions.get_mut(&sid) {
                     session.clear_unread_and_attention();
                 }
@@ -1125,7 +1038,7 @@ impl ServerWorkspace {
                 Ok((true, None))
             }
             ScratchpadActionDto::ClearAttention => {
-                let Some(sid) = self.scratchpad_session else {
+                let Some(sid) = self.topology.scratchpad_session else {
                     return Ok((false, None));
                 };
                 let changed = self
@@ -1138,22 +1051,23 @@ impl ServerWorkspace {
     }
 
     pub fn remove_session_pane(&mut self, session_id: SessionIdDto) -> (bool, bool) {
-        if self.scratchpad_session == Some(session_id) {
-            self.scratchpad_session = None;
+        if self.topology.scratchpad_session == Some(session_id) {
+            self.topology.scratchpad_session = None;
             self.retire_session(session_id, true);
             return (true, false);
         }
         let Some(tab_idx) = self
+            .topology
             .tabs
             .iter()
             .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
         else {
-            return (false, self.tabs.is_empty());
+            return (false, self.topology.tabs.is_empty());
         };
         self.retire_session(session_id, true);
-        let tab = &mut self.tabs[tab_idx];
+        let tab = &mut self.topology.tabs[tab_idx];
         let Some(pane_idx) = tab.panes.iter().position(|p| p.session_id == session_id) else {
-            return (false, self.tabs.is_empty());
+            return (false, self.topology.tabs.is_empty());
         };
         let removed_pane = tab.panes.remove(pane_idx);
         if tab.panes.is_empty() {
@@ -1176,9 +1090,15 @@ impl ServerWorkspace {
     }
 
     pub fn topology(&self) -> WorkspaceTopologyDto {
-        let groups = self.groups.iter().map(ServerTabGroup::to_dto).collect();
-        let rail_order = self.effective_rail_order();
+        let groups = self
+            .topology
+            .groups
+            .iter()
+            .map(ServerTabGroup::to_dto)
+            .collect();
+        let rail_order = self.topology.effective_rail_order();
         let tabs = self
+            .topology
             .tabs
             .iter()
             .map(|tab| {
@@ -1225,6 +1145,7 @@ impl ServerWorkspace {
             })
             .collect();
         let scratchpad = self
+            .topology
             .scratchpad_session
             .and_then(|sid| self.sessions.get(&sid))
             .map(|session| ScratchpadSummaryDto {
@@ -1240,7 +1161,7 @@ impl ServerWorkspace {
             groups,
             rail_order,
             tabs,
-            active_tab: self.active_tab,
+            active_tab: self.topology.active_tab,
             scratchpad,
         }
     }
@@ -1253,23 +1174,6 @@ impl ServerWorkspace {
             return session.window_title();
         }
         "Harbor".to_owned()
-    }
-
-    fn active_multi_pane_unmaximized_mut(&mut self, active_id: TabIdDto) -> Option<&mut ServerTab> {
-        let tab = self.tabs.iter_mut().find(|t| t.id == active_id)?;
-        (tab.panes.len() > 1 && tab.maximized_pane.is_none()).then_some(tab)
-    }
-
-    fn active_multi_pane_restoring_mut(
-        &mut self,
-        active_id: TabIdDto,
-    ) -> Option<(&mut ServerTab, bool)> {
-        let tab = self.tabs.iter_mut().find(|t| t.id == active_id)?;
-        if tab.panes.len() <= 1 {
-            return None;
-        }
-        let was_maximized = tab.maximized_pane.take().is_some();
-        Some((tab, was_maximized))
     }
 }
 
