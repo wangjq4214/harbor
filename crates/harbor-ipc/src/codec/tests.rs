@@ -269,10 +269,28 @@ fn client_and_server_messages_round_trip_all_variants() {
         ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Right)),
         ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Up)),
         ClientMessage::PaneAction(PaneActionDto::FocusDirection(PaneDirectionDto::Down)),
-        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Left)),
-        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Right)),
-        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Up)),
-        ClientMessage::PaneAction(PaneActionDto::ResizeDirection(PaneDirectionDto::Down)),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Left,
+            viewport_size: Some(LogicalSizeDto {
+                width: 1920.0,
+                height: 1080.0,
+            }),
+        }),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Right,
+            viewport_size: Some(LogicalSizeDto {
+                width: 2560.0,
+                height: 1440.0,
+            }),
+        }),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Up,
+            viewport_size: None,
+        }),
+        ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Down,
+            viewport_size: None,
+        }),
         ClientMessage::PaneAction(PaneActionDto::SetSplitRatio {
             path: vec![SplitBranchDto::First, SplitBranchDto::Second],
             ratio: 0.35,
@@ -519,7 +537,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 20);
+    assert_eq!(crate::PROTOCOL_VERSION, 21);
 
     for progress in [
         ProgressState::Hidden,

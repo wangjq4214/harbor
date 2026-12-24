@@ -9,8 +9,8 @@ use harbor_app::profiles::ProfileLaunchIntent;
 use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_ipc::protocol::{
-    ClientMessage, GroupActionDto, GroupIdDto, ScratchpadActionDto, ScrollActionDto,
-    SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionIdDto,
+    ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
+    ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionIdDto,
 };
 use harbor_terminal::input::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -596,9 +596,14 @@ impl RemoteSessionCoordinator {
                 | PaneCommand::ResizeUp
                 | PaneCommand::ResizeDown
         );
+        let viewport_size = self
+            .workspace_ui
+            .workspace_logical_size()
+            .map(|(width, height)| LogicalSizeDto { width, height });
         self.ipc
             .send(&ClientMessage::PaneAction(convert::pane_command_to_dto(
                 cmd,
+                viewport_size,
             )));
         self.complete_palette(command, from_palette, CommandCompletion::Applied);
         if always_focus_and_frame || (from_palette && focus_on_palette) {

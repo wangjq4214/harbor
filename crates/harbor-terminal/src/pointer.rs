@@ -403,23 +403,6 @@ impl PointerInteraction {
         }
     }
 
-    /// Projects using the snapshot's encoding units, retaining pixel precision.
-    /// Negative pixels clamp to the origin; the encoder rejects non-finite and
-    /// unrepresentable upper coordinates rather than wrapping or upper-clamping.
-    #[cfg(test)]
-    pub fn report_position(
-        &self,
-        position: (f32, f32),
-        snapshot: &crate::model::TerminalSnapshot,
-    ) -> Option<(f32, f32)> {
-        self.report_position_for_grid(
-            position,
-            snapshot.input_modes.mouse_encoding(),
-            snapshot.rows,
-            snapshot.cols,
-        )
-    }
-
     /// Projects using explicit mouse encoding and grid dimensions without a full snapshot clone.
     pub fn report_position_for_grid(
         &self,

@@ -1238,10 +1238,11 @@ fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
         t.tabs[0].focused_pane == p3
     });
 
-    // E2: Keyboard ResizeDirection steps nearest matching-axis ancestor split by ±0.05.
-    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
-        PaneDirectionDto::Up,
-    )));
+    // E2: Keyboard ResizeDirection steps nearest matching-axis ancestor split by ±0.05 when viewport_size is None.
+    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+        direction: PaneDirectionDto::Up,
+        viewport_size: None,
+    }));
     let resized_inner = recv_topology(&mut client, Duration::from_secs(5), |t| {
         matches!(
             &t.tabs[0].tree,
@@ -1258,9 +1259,10 @@ fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
         } if (*ratio - 0.5).abs() < 1e-4
     ));
 
-    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
-        PaneDirectionDto::Left,
-    )));
+    client.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+        direction: PaneDirectionDto::Left,
+        viewport_size: None,
+    }));
     recv_topology(
         &mut client,
         Duration::from_secs(5),
@@ -1333,9 +1335,10 @@ fn e1_e2_spatial_focus_and_authoritative_resizing_survive_reattach() {
         t.tabs[0].maximized_pane.is_none()
     });
     assert!(after_restore.tabs[0].maximized_pane.is_none());
-    client2.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection(
-        PaneDirectionDto::Right,
-    )));
+    client2.send(&ClientMessage::PaneAction(PaneActionDto::ResizeDirection {
+        direction: PaneDirectionDto::Right,
+        viewport_size: None,
+    }));
     client2.send(&ClientMessage::Ping { seq: 102 });
     client2.recv_until(Duration::from_secs(3), |msg| match msg {
         ServerMessage::Pong { seq: 102 } => Some(()),

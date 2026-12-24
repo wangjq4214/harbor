@@ -111,6 +111,40 @@ impl PaneAllocations {
     pub fn latest(&self) -> Vec<PaneAllocation> {
         self.0.lock().expect("pane allocations").observed.clone()
     }
+    /// Returns the logical bounding-box dimensions (dp) spanning all observed panes.
+    pub fn workspace_logical_size(&self) -> Option<(f32, f32)> {
+        let state = self.0.lock().ok()?;
+        let mut iter = state.observed.iter();
+        let first = iter.next()?;
+        if !first.rect.min.x.is_finite()
+            || !first.rect.min.y.is_finite()
+            || !first.rect.max.x.is_finite()
+            || !first.rect.max.y.is_finite()
+        {
+            return None;
+        }
+        let mut min_x = first.rect.min.x;
+        let mut min_y = first.rect.min.y;
+        let mut max_x = first.rect.max.x;
+        let mut max_y = first.rect.max.y;
+        for alloc in iter {
+            if !alloc.rect.min.x.is_finite()
+                || !alloc.rect.min.y.is_finite()
+                || !alloc.rect.max.x.is_finite()
+                || !alloc.rect.max.y.is_finite()
+            {
+                return None;
+            }
+            min_x = min_x.min(alloc.rect.min.x);
+            min_y = min_y.min(alloc.rect.min.y);
+            max_x = max_x.max(alloc.rect.max.x);
+            max_y = max_y.max(alloc.rect.max.y);
+        }
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+            .then_some((width, height))
+    }
     #[doc(hidden)]
     pub fn observer(&self, binding: PaneBinding, draw_id: ExternalDrawId) -> LayoutObserver {
         self.observer_with(binding, draw_id, |_| {})
@@ -139,5 +173,73 @@ impl PaneAllocations {
                 rect,
             });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab_manager::{SessionId, TabId};
+    use harbor_widget::layout::{Point, Size};
+
+    fn make_allocation(id: u64, rect: Rect) -> PaneAllocation {
+        PaneAllocation {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(id),
+                session: SessionId(id),
+            },
+            draw_id: ExternalDrawId::new(id),
+            rect,
+        }
+    }
+
+    #[test]
+    fn workspace_logical_size_returns_union_bounds_and_rejects_invalid_rects() {
+        let allocations = PaneAllocations::default();
+        assert_eq!(allocations.workspace_logical_size(), None);
+
+        // Single pane rect.
+        allocations.0.lock().unwrap().observed.push(make_allocation(
+            1,
+            Rect::from_min_size(Point::new(10.0, 20.0), Size::new(1000.0, 600.0)),
+        ));
+        assert_eq!(allocations.workspace_logical_size(), Some((1000.0, 600.0)));
+
+        // Multi-pane union bounding box (including divider gap).
+        {
+            let mut state = allocations.0.lock().unwrap();
+            state.observed = vec![
+                make_allocation(
+                    1,
+                    Rect::from_min_size(Point::new(0.0, 0.0), Size::new(498.0, 600.0)),
+                ),
+                make_allocation(
+                    2,
+                    Rect::from_min_size(Point::new(502.0, 0.0), Size::new(498.0, 600.0)),
+                ),
+            ];
+        }
+        assert_eq!(allocations.workspace_logical_size(), Some((1000.0, 600.0)));
+
+        // Invalid NaN coordinate returns None.
+        {
+            let mut state = allocations.0.lock().unwrap();
+            state.observed = vec![make_allocation(
+                1,
+                Rect::from_min_size(Point::new(0.0, f32::NAN), Size::new(1000.0, 600.0)),
+            )];
+        }
+        assert_eq!(allocations.workspace_logical_size(), None);
+
+        // Zero-area rect returns None.
+        {
+            let mut state = allocations.0.lock().unwrap();
+            state.observed = vec![make_allocation(
+                1,
+                Rect::from_min_size(Point::new(0.0, 0.0), Size::new(0.0, 600.0)),
+            )];
+        }
+        assert_eq!(allocations.workspace_logical_size(), None);
     }
 }

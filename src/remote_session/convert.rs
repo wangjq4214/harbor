@@ -7,8 +7,9 @@ use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
 use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
-    GroupActionDto, GroupIdDto, PaneActionDto, PaneDirectionDto, PaneIdDto, PendingResumeRecordDto,
-    RailItemDto, SearchScopeDto, SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto,
+    GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
+    PendingResumeRecordDto, RailItemDto, SearchScopeDto, SplitAxisDto, SplitBranchDto,
+    TabActionDto, TabGroupDto, TabIdDto,
 };
 use harbor_widget::SplitAxis;
 
@@ -25,7 +26,10 @@ pub(super) fn tab_command_to_dto(cmd: TabCommand) -> TabActionDto {
     }
 }
 
-pub(super) fn pane_command_to_dto(cmd: PaneCommand) -> PaneActionDto {
+pub(super) fn pane_command_to_dto(
+    cmd: PaneCommand,
+    viewport_size: Option<LogicalSizeDto>,
+) -> PaneActionDto {
     match cmd {
         PaneCommand::SplitHorizontal => PaneActionDto::SplitHorizontal,
         PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
@@ -42,10 +46,22 @@ pub(super) fn pane_command_to_dto(cmd: PaneCommand) -> PaneActionDto {
         PaneCommand::FocusRight => PaneActionDto::FocusDirection(PaneDirectionDto::Right),
         PaneCommand::FocusUp => PaneActionDto::FocusDirection(PaneDirectionDto::Up),
         PaneCommand::FocusDown => PaneActionDto::FocusDirection(PaneDirectionDto::Down),
-        PaneCommand::ResizeLeft => PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
-        PaneCommand::ResizeRight => PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
-        PaneCommand::ResizeUp => PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
-        PaneCommand::ResizeDown => PaneActionDto::ResizeDirection(PaneDirectionDto::Down),
+        PaneCommand::ResizeLeft => PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Left,
+            viewport_size,
+        },
+        PaneCommand::ResizeRight => PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Right,
+            viewport_size,
+        },
+        PaneCommand::ResizeUp => PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Up,
+            viewport_size,
+        },
+        PaneCommand::ResizeDown => PaneActionDto::ResizeDirection {
+            direction: PaneDirectionDto::Down,
+            viewport_size,
+        },
         PaneCommand::ToggleBroadcastInput => PaneActionDto::ToggleBroadcastInput,
         PaneCommand::SwapPanes { source, target } => PaneActionDto::SwapPanes {
             source: PaneIdDto(source.0),

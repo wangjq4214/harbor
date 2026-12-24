@@ -550,20 +550,6 @@ impl SelectionModel {
         self.next_auto_scroll_at
     }
 
-    /// Compute the new cursor position after one auto-scroll tick.
-    ///
-    /// Returns `(direction, new_cursor)` if auto-scroll should proceed.
-    /// The caller executes the returned scroll direction; this method only
-    /// calculates what the cursor would become.
-    #[cfg(test)]
-    pub fn compute_auto_scroll_cursor(
-        &mut self,
-        now: Instant,
-        screen: &TerminalSnapshot,
-    ) -> Option<(AutoScroll, (u64, usize))> {
-        self.compute_auto_scroll_cursor_for_scroll(now, screen.view_offset, screen.scroll_count)
-    }
-
     /// Computes one auto-scroll tick from the current viewport scroll bounds
     /// without requiring a full grid snapshot.
     pub(crate) fn compute_auto_scroll_cursor_for_scroll(

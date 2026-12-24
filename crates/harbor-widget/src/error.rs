@@ -145,8 +145,10 @@ mod tests {
         assert!(matches!(gradient_err, Err(ConfigError::Gradient(_))));
 
         let appearance_err: Result<(), ConfigError> = (|| {
-            let mut theme = Theme::default();
-            theme.spacing = -1.0;
+            let theme = Theme {
+                spacing: -1.0,
+                ..Theme::default()
+            };
             theme.validate()?;
             Ok(())
         })();

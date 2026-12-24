@@ -14,7 +14,7 @@ Harbor's split-pane workspaces live authoritatively in `harbor-server` (`ServerT
 
 ## Decision
 
-- **Server-authoritative split ratios (`0.05..=0.95`):** Both keyboard directional resizing (`app.resize-pane-{left,right,up,down}`, `Alt+Shift+Arrow`, stepping the nearest matching-axis ancestor `PaneNodeDto::Split` by `±0.05`) and frontend mouse divider drags synchronize split ratios to `harbor-server` over `harbor-ipc`. `ServerTab.tree` remains the single authoritative source across topology updates and client reattach.
+- **Server-authoritative split ratios (`0.05..=0.95`):** Both keyboard directional resizing (`app.resize-pane-{left,right,up,down}`, `Alt+Shift+Arrow`, stepping the nearest matching-axis ancestor `PaneNodeDto::Split` by `±0.05`) and frontend mouse divider drags synchronize split ratios to `harbor-server` over `harbor-ipc`. `ServerTab.tree` remains the single authoritative source across topology updates and client reattach. *(Note 2026-12-24: keyboard resize stepping was refined to viewport-adaptive logical-dp stepping with `0.05` fallback in [ADR 0143](./0143-adaptive-keyboard-pane-resize-stepping.md).)*
 - **Deterministic server-side spatial focus:** `app.focus-pane-{left,right,up,down}` (`Alt+Arrow`) compute normalized `[0.0..1.0] × [0.0..1.0]` pane rectangles directly from `ServerTab.tree`, prefer maximum perpendicular overlap and then shortest edge distance, and clamp at outer edges without wrapping.
 - **Opt-in per-tab broadcast input with safety shutoffs and mandatory warning chrome:**
   - `ServerTab` owns `broadcast_input: bool` (default `false`), toggled explicitly via `app.toggle-broadcast-input` (unbound by default, available only when `panes.len() > 1` and `maximized_pane.is_none()`).

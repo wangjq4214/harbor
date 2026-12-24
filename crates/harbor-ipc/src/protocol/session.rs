@@ -76,6 +76,13 @@ pub enum PaneDirectionDto {
     Down,
 }
 
+/// Logical (DPI-independent) workspace pane-area dimensions in dp.
+#[derive(Clone, Copy, Debug, PartialEq, Encode, Decode)]
+pub struct LogicalSizeDto {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// Pane control actions sent by the frontend.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum PaneActionDto {
@@ -86,7 +93,10 @@ pub enum PaneActionDto {
     Previous,
     Maximize,
     FocusDirection(PaneDirectionDto),
-    ResizeDirection(PaneDirectionDto),
+    ResizeDirection {
+        direction: PaneDirectionDto,
+        viewport_size: Option<LogicalSizeDto>,
+    },
     SetSplitRatio {
         path: Vec<SplitBranchDto>,
         ratio: f32,
