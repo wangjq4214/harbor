@@ -1,3 +1,4 @@
+use super::layout::CachedLayout;
 use super::reconcile::ReconcileDiagnostic;
 use crate::layout::{LayoutDiagnostic, LayoutError, Rect};
 use crate::signal::Hook;
@@ -81,6 +82,8 @@ pub struct Fiber {
     pub(crate) parent: Option<FiberId>,
     pub(crate) flags: DirtyFlags,
     pub(crate) layout_rect: Option<Rect>,
+    /// Cached clean measurement for incremental layout reuse across frames.
+    pub(crate) cached_layout: Option<CachedLayout>,
     /// Last valid allocation delivered for this reconciliation identity.
     pub(crate) last_layout_notification: Option<Rect>,
     pub(crate) layout_diagnostics: Vec<LayoutDiagnostic>,
@@ -120,6 +123,7 @@ impl Fiber {
             parent: None,
             flags: DirtyFlags::NONE,
             layout_rect: None,
+            cached_layout: None,
             last_layout_notification: None,
             layout_diagnostics: Vec::new(),
             layout_error: None,
@@ -244,7 +248,7 @@ pub(crate) fn propagate_dirty(arena: &mut FiberArena, start: FiberId, flags: Dir
         let Some(fiber) = arena.get_mut(id) else {
             break;
         };
-        if fiber.flags.contains(flags) {
+        if id != start && fiber.flags.contains(flags) {
             break;
         }
         fiber.flags.insert(flags);

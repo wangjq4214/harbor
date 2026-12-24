@@ -8,6 +8,7 @@ use crate::view::PaintPhase;
 /// Walks the fiber tree as before-child primitives, descendants, then
 /// after-child primitives. Each local phase owns an independent stable scene
 /// identity list so descendant changes cannot perturb after-child identities.
+#[cfg(test)]
 pub(crate) fn paint_fiber(
     arena: &mut FiberArena,
     id: FiberId,
@@ -16,12 +17,23 @@ pub(crate) fn paint_fiber(
     metrics: &TextMetrics,
 ) -> Vec<SceneItem> {
     let portals = super::portal_roots(arena, id);
+    paint_fiber_with_portals(arena, id, &portals, base_order, next_scene_id, metrics)
+}
+
+pub(crate) fn paint_fiber_with_portals(
+    arena: &mut FiberArena,
+    id: FiberId,
+    portals: &[FiberId],
+    base_order: u32,
+    next_scene_id: &mut u64,
+    metrics: &TextMetrics,
+) -> Vec<SceneItem> {
     let mut items = if portals.first() == Some(&id) {
         Vec::new()
     } else {
         paint_fiber_with_clips(arena, id, base_order, next_scene_id, metrics, &[])
     };
-    for portal in portals {
+    for &portal in portals {
         let root_clip = arena
             .get(portal)
             .and_then(|f| f.layout_rect())

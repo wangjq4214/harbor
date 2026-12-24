@@ -1153,18 +1153,34 @@ fn built_in_unbounded_cross_stretch_chains_stay_within_shared_budget() {
 }
 
 fn measured_work(arena: &FiberArena, root: FiberId, constraints: BoxConstraints) -> usize {
-    let budget = reachable_nodes(arena, root).len() * 8;
+    let mut scratch = LayoutScratch::default();
+    collect_reachable_and_portals(arena, root, &mut scratch);
+    let has_portals = !scratch.portals.is_empty();
+    let budget = scratch.nodes.len() * 8;
     let mut pass = LayoutPass {
         arena,
         metrics: &DEFAULT_TEXT_METRICS,
+        metrics_stamp: 0,
+        use_cache: false,
+        has_portals,
         remaining: budget,
-        active: HashSet::new(),
+        active: &mut scratch.active,
         failure: Cell::new(None),
     };
     let measured = pass.measure(root, constraints, false).unwrap();
-    prepare_commit(arena, &measured, Point::ZERO)
-        .unwrap_or_else(|failure| panic!("uncommittable measurement: {:?}", failure.error));
-    budget - pass.remaining
+    let remaining = pass.remaining;
+    scratch.seen.clear();
+    scratch.commits.clear();
+    prepare_commit(
+        arena,
+        &measured,
+        Point::ZERO,
+        &mut scratch.seen,
+        &mut scratch.commit_pending,
+        &mut scratch.commits,
+    )
+    .unwrap_or_else(|failure| panic!("uncommittable measurement: {:?}", failure.error));
+    budget - remaining
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub(crate) struct EventRouter {
     layout_available: bool,
     last_focus_scope: Option<FiberId>,
     pending_external_input: Vec<(ExternalDrawId, UiEvent)>,
+    pending_layout_fibers: Vec<FiberId>,
     // A consumed key-down owns its repeats and release even after shortcut rebuild.
     consumed_shortcuts: Vec<ConsumedShortcut>,
 }
@@ -116,6 +117,7 @@ impl EventRouter {
             layout_available: false,
             last_focus_scope: None,
             pending_external_input: Vec::new(),
+            pending_layout_fibers: Vec::new(),
             consumed_shortcuts: Vec::new(),
         }
     }
@@ -201,6 +203,10 @@ impl EventRouter {
 
     pub(crate) fn drain_external_input(&mut self) -> Vec<(ExternalDrawId, UiEvent)> {
         std::mem::take(&mut self.pending_external_input)
+    }
+
+    pub(crate) fn take_layout_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.pending_layout_fibers)
     }
 
     /// Snapshot the public identity before reconciliation can unmount its Fiber.
@@ -553,6 +559,11 @@ impl EventRouter {
         }
         if let Some(text) = ctx.take_clipboard_write() {
             self.pending_clipboard = Some(text);
+        }
+        if ctx.needs_layout()
+            && let Some(fiber) = ctx.current_fiber()
+        {
+            self.pending_layout_fibers.push(fiber);
         }
         let external = ctx.take_external_input();
         if !external.is_empty() {

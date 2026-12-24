@@ -245,6 +245,7 @@ fn reconcile_deferred_fiber(
         fiber.has_externals = has_externals;
         fiber.has_animations = has_animations;
         fiber.subscriptions = subscriptions;
+        fiber.cached_layout = None;
         fiber.flags.remove(DirtyFlags::BUILD_DIRTY);
         fiber
             .flags
@@ -272,6 +273,7 @@ fn reconcile_concrete_fiber(
     if let Some(fiber) = arena.get_mut(id) {
         fiber.view = Some(inner);
         fiber.theme = effective_theme;
+        fiber.cached_layout = None;
         if let Some(hooks) = hooks {
             fiber.hooks = hooks;
         }

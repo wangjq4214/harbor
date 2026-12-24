@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [0083-harbor-widget-pipeline-performance.md](../../spec/0083-harbor-widget-pipeline-performance.md) (Issue `#376`)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -31,11 +31,11 @@ Wire `DirtyFlags::LAYOUT_DIRTY` ancestor propagation and clean-subtree layout ca
 
 ## Acceptance
 
-- [ ] Clean subtrees with unchanged constraints and inputs are reused across layout passes without re-measuring their descendants.
-- [ ] Viewport resize skips component rebuild, re-measures root and `Portal` overlays against root extent, and fires `layout_changed_callback` only when a fiber's committed rect changes.
-- [ ] Redundant full-tree `portal_roots` scans between layout and paint are eliminated.
-- [ ] All layout safety invariants pass: atomic commit on error, `8 × reachable_nodes` work-budget exhaustion, recursive measurement detection, duplicate/missing placement rejection, stale child handling, and flex parent-data diagnostics.
-- [ ] `cargo test -p harbor-widget` and `cargo test -p harbor-app-ui` pass.
+- [x] Clean subtrees with unchanged constraints and inputs are reused across layout passes without re-measuring their descendants.
+- [x] Viewport resize skips component rebuild, re-measures root and `Portal` overlays against root extent, and fires `layout_changed_callback` only when a fiber's committed rect changes.
+- [x] Redundant full-tree `portal_roots` scans between layout and paint are eliminated.
+- [x] All layout safety invariants pass: atomic commit on error, `8 × reachable_nodes` work-budget exhaustion, recursive measurement detection, duplicate/missing placement rejection, stale child handling, and flex parent-data diagnostics.
+- [x] `cargo test -p harbor-widget` and `cargo test -p harbor-app-ui` pass.
 
 ## Out of Scope
 

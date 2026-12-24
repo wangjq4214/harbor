@@ -13,8 +13,12 @@ pub(crate) use arena::propagate_dirty;
 pub use arena::{DirtyFlags, Fiber, FiberArena, FiberId};
 pub use reconcile::{ReconcileDiagnostic, ReconcileSiblingList};
 
-pub(crate) use layout::{LayoutOutcome, layout_fiber};
+#[cfg(test)]
+pub(crate) use layout::layout_fiber;
+pub(crate) use layout::{LayoutOutcome, LayoutScratch, layout_fiber_with_scratch};
+#[cfg(test)]
 pub(crate) use paint::paint_fiber;
+pub(crate) use paint::paint_fiber_with_portals;
 #[cfg(test)]
 pub(crate) use reconcile::reconcile_children_with_externals;
 pub(crate) use reconcile::{

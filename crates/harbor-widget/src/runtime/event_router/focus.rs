@@ -123,7 +123,12 @@ impl EventRouter {
                 });
             match result {
                 EnsureVisibleResult::NotApplicable => {}
-                EnsureVisibleResult::Resolved(moved) => changed |= moved,
+                EnsureVisibleResult::Resolved(moved) => {
+                    if moved {
+                        self.pending_layout_fibers.push(*ancestor);
+                    }
+                    changed |= moved;
+                }
                 EnsureVisibleResult::Unavailable => unavailable = true,
             }
         }

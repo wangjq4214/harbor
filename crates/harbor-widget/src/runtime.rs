@@ -14,8 +14,9 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, ReconcileChanges, layout_fiber,
-    paint_fiber, propagate_dirty, rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, ReconcileChanges,
+    layout_fiber_with_scratch, paint_fiber_with_portals, propagate_dirty, rebuild_deferred_fiber,
+    rebuild_root_fiber, unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -186,6 +187,11 @@ pub struct Runtime {
     pending_effects: RuntimeEffects,
     pending_layout_notifications: Vec<PendingLayoutNotification>,
     reconcile_changes: ReconcileChanges,
+    layout_scratch: LayoutScratch,
+    metrics_stamp: u64,
+    geometry_stamp: u64,
+    traverse_scratch: Vec<FiberId>,
+    child_rects_scratch: Vec<Rect>,
 }
 
 impl Default for Runtime {
@@ -219,6 +225,11 @@ impl Runtime {
             pending_effects: RuntimeEffects::default(),
             pending_layout_notifications: Vec::new(),
             reconcile_changes: ReconcileChanges::default(),
+            layout_scratch: LayoutScratch::default(),
+            metrics_stamp: 1,
+            geometry_stamp: 0,
+            traverse_scratch: Vec::new(),
+            child_rects_scratch: Vec::new(),
         }
     }
 
@@ -233,6 +244,7 @@ impl Runtime {
             return;
         }
         self.text_metrics = text_metrics;
+        self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
         self.invalidate_layout();
     }
 
@@ -243,6 +255,7 @@ impl Runtime {
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         self.encoder.replace_text_fonts(fonts);
         self.text_metrics = metrics;
+        self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
         self.invalidate_layout();
         self.pending_effects.merge(RuntimeEffects::request_redraw());
     }
@@ -260,6 +273,8 @@ impl Runtime {
         let old_externals = std::mem::take(&mut self.externals);
         self.animations.clear();
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
+        self.layout_scratch.clear();
+        self.geometry_stamp = 0;
         let mut next_events = EventRouter::new();
         next_events.retire_ime_from(&self.events);
         let old_events = std::mem::replace(&mut self.events, next_events);
@@ -623,10 +638,17 @@ impl Runtime {
                 .as_ref()
                 .map_or(1.0, |v| v.scale_factor),
         );
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        let full_text_geometry = self.geometry_stamp != self.metrics_stamp;
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             if let Some(fiber) = self.arena.get(id) {
-                pending.extend_from_slice(&fiber.children);
+                let needs_visit =
+                    full_text_geometry || fiber.flags.contains(DirtyFlags::LAYOUT_DIRTY);
+                if !needs_visit {
+                    continue;
+                }
+                self.traverse_scratch.extend_from_slice(&fiber.children);
                 if let Some(view) = &fiber.view {
                     let text_scale = view.text_scale();
                     view.prepare_text_geometry(&self.text_metrics, &mut |ch| {
@@ -643,12 +665,16 @@ impl Runtime {
                 }
             }
         }
-        let outcome = layout_fiber(
+        self.geometry_stamp = self.metrics_stamp;
+        let outcome = layout_fiber_with_scratch(
             &mut self.arena,
             root_id,
             constraints,
             Point::ZERO,
             &self.text_metrics,
+            self.metrics_stamp,
+            true,
+            &mut self.layout_scratch,
         );
         if outcome.committed {
             self.events.set_layout_available(true);
@@ -660,41 +686,42 @@ impl Runtime {
         // The layout transaction retains prior/fallback geometry on failure.
         // Consume this attempt even then: only a new invalidation may retry it.
         // A root pass completes work for descendants as well as the root.
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             if let Some(fiber) = self.arena.get_mut(id) {
                 fiber.flags = DirtyFlags::NONE;
-                pending.extend_from_slice(&fiber.children);
+                self.traverse_scratch.extend_from_slice(&fiber.children);
             }
         }
         outcome
     }
 
     fn collect_post_layout(&mut self, root_id: FiberId) {
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             let Some(fiber) = self.arena.get(id) else {
                 continue;
             };
-            let children = fiber.children.clone();
             let rect = fiber.layout_rect;
             let view = fiber.view.clone();
-            pending.extend_from_slice(&children);
+            self.traverse_scratch.extend_from_slice(&fiber.children);
             let (Some(rect), Some(view)) = (rect, view) else {
                 continue;
             };
-            let child_rects = children
-                .iter()
-                .filter(|child| {
-                    !self
-                        .arena
-                        .get(**child)
-                        .and_then(|f| f.view.as_ref())
-                        .is_some_and(|v| v.is_portal())
-                })
-                .filter_map(|child| self.arena.get(*child).and_then(|fiber| fiber.layout_rect))
-                .collect::<Vec<_>>();
-            view.post_layout(rect, &child_rects);
+            self.child_rects_scratch.clear();
+            if let Some(fiber) = self.arena.get(id) {
+                for &child in &fiber.children {
+                    if let Some(cf) = self.arena.get(child)
+                        && !cf.view.as_ref().is_some_and(|v| v.is_portal())
+                        && let Some(cr) = cf.layout_rect
+                    {
+                        self.child_rects_scratch.push(cr);
+                    }
+                }
+            }
+            view.post_layout(rect, &self.child_rects_scratch);
 
             if !rect.is_valid() {
                 continue;
@@ -848,7 +875,14 @@ impl Runtime {
         if self.current_viewport.as_ref() == Some(&viewport) {
             return false;
         }
+        let prev_scale_changed = self
+            .current_viewport
+            .as_ref()
+            .is_some_and(|prev| prev.scale_factor.to_bits() != viewport.scale_factor.to_bits());
         self.current_viewport = Some(viewport);
+        if prev_scale_changed {
+            self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
+        }
         self.invalidate_layout();
         true
     }
@@ -860,16 +894,29 @@ impl Runtime {
     /// Routes the event through capture → target → bubble phases,
     /// then applies any commands issued by handlers. Returns only this event's
     /// effects; prior work committed for routing is retained for the next update.
+    fn apply_event_invalidation(&mut self, inv: crate::runtime::event_router::EventInvalidation) {
+        let layout_fibers = self.events.take_layout_fibers();
+        if !layout_fibers.is_empty() {
+            for fiber in layout_fibers {
+                propagate_dirty(
+                    &mut self.arena,
+                    fiber,
+                    DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY,
+                );
+            }
+        } else if inv.layout {
+            self.invalidate_layout();
+        } else if inv.paint {
+            self.invalidate_paint();
+        }
+    }
+
     pub fn dispatch(&mut self, event: UiEvent) -> RuntimeEffects {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
         let _scope = RuntimeScope::enter(self.runtime_id);
         let inv = self.events.route_event(&self.arena, self.root_id, &event);
-        if inv.layout {
-            self.invalidate_layout();
-        } else if inv.paint {
-            self.invalidate_paint();
-        }
+        self.apply_event_invalidation(inv);
         let mut effects = RuntimeEffects::from_redraw(inv.any());
         if let Some(text) = self.events.take_clipboard() {
             effects.clipboard = Some(ClipboardEffect::write(text));
@@ -897,11 +944,7 @@ impl Runtime {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
         let inv = self.events.complete_clipboard(&self.arena, request, result);
-        if inv.layout {
-            self.invalidate_layout();
-        } else if inv.paint {
-            self.invalidate_paint();
-        }
+        self.apply_event_invalidation(inv);
         RuntimeEffects::from_redraw(inv.any())
     }
 
@@ -951,9 +994,10 @@ impl Runtime {
             return;
         };
 
-        let items = paint_fiber(
+        let items = paint_fiber_with_portals(
             &mut self.arena,
             root_id,
+            self.layout_scratch.portals(),
             0,
             &mut self.next_scene_item_id,
             &self.text_metrics,
@@ -1047,11 +1091,7 @@ impl Runtime {
             .events
             .request_focus_handle(&self.arena, self.root_id, handle.0);
         if inv.any() {
-            if inv.layout {
-                self.invalidate_layout();
-            } else {
-                self.invalidate_paint();
-            }
+            self.apply_event_invalidation(inv);
             let mut effects = RuntimeEffects::request_redraw();
             effects.merge(self.sync_focused_ime());
             effects
@@ -1099,11 +1139,7 @@ impl Runtime {
         let _scope = RuntimeScope::enter(self.runtime_id);
         let inv = self.events.transition_focus(&self.arena, next);
         if inv.any() {
-            if inv.layout {
-                self.invalidate_layout();
-            } else {
-                self.invalidate_paint();
-            }
+            self.apply_event_invalidation(inv);
             self.pending_effects.merge(RuntimeEffects::request_redraw());
             let ime = self.sync_focused_ime();
             self.pending_effects.merge(ime);
@@ -1183,12 +1219,15 @@ impl Runtime {
             .map(|v| v.logical_size)
             .unwrap_or(Size::new(800.0, 600.0));
         let constraints = BoxConstraints::loose(viewport_size);
-        let _ = layout_fiber(
+        let _ = layout_fiber_with_scratch(
             &mut self.arena,
             root_id,
             constraints,
             Point::ZERO,
             &self.text_metrics,
+            self.metrics_stamp,
+            true,
+            &mut self.layout_scratch,
         );
     }
 
@@ -1197,9 +1236,10 @@ impl Runtime {
         let Some(root_id) = self.root_id else {
             return Vec::new();
         };
-        paint_fiber(
+        paint_fiber_with_portals(
             &mut self.arena,
             root_id,
+            self.layout_scratch.portals(),
             0,
             &mut self.next_scene_item_id,
             &self.text_metrics,
