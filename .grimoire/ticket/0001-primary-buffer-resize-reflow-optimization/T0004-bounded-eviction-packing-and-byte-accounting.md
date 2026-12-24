@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0004
 **Source:** [Spec 0083](../../spec/0083-primary-buffer-resize-reflow-optimization.md), [Issue #377](https://github.com/wangjq4214/harbor/issues/377)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -28,10 +28,10 @@ Avoid allocating and packing history rows that are guaranteed to be evicted unde
 
 ## Acceptance
 
-- [ ] `evict_history_overflow` reuses inline-computed per-row byte counts rather than rescanning row cells.
-- [ ] Narrowing workloads exceeding ADR 0075 history budgets avoid packing guaranteed-evicted prefix rows while producing identical retained rows, `dropped_rows`, `history_content_bytes`, and `head_truncated` flags as `primary_reflow::reference::prepare_geometry_with_limits`.
-- [ ] Consolidated before/after `pr_performance` (`resize_*` including `resize_ascii_16000_80`, height-only resize, `memory`, `ingest_*`) and `primary_reflow::perf` latency/allocation results on identical hardware are documented.
-- [ ] Full #377 verification gates pass: `cargo test --workspace`, `./scripts/dev/test_pty.ps1`, `pwsh -NoProfile -File scripts/dev/check_quick.ps1`, and `cargo clippy --all-targets --all-features -- -D warnings`.
+- [x] `evict_history_overflow` reuses inline-computed per-row byte counts rather than rescanning row cells.
+- [x] Narrowing workloads exceeding ADR 0075 history budgets avoid packing guaranteed-evicted prefix rows while producing identical retained rows, `dropped_rows`, `history_content_bytes`, and `head_truncated` flags as `primary_reflow::reference::prepare_geometry_with_limits`.
+- [x] Consolidated before/after `pr_performance` (`resize_*` including `resize_ascii_16000_80`, height-only resize, `memory`, `ingest_*`) and `primary_reflow::perf` latency/allocation results on identical hardware are documented.
+- [x] Full #377 verification gates pass: `cargo test --workspace`, `./scripts/dev/test_pty.ps1`, `pwsh -NoProfile -File scripts/dev/check_quick.ps1`, and `cargo clippy --all-targets --all-features -- -D warnings`.
 
 ## Out of Scope
 

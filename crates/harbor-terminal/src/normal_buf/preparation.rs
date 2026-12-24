@@ -120,7 +120,12 @@ impl NormalBuf {
             });
             let row_base = page_idx * PAGE_ROWS;
             let active_in_page = retained_count.saturating_sub(row_base).min(PAGE_ROWS);
-            for row_in_page in 0..active_in_page {
+            for (row_in_page, dst_meta) in meta
+                .row_metadata
+                .iter_mut()
+                .enumerate()
+                .take(active_in_page)
+            {
                 let offset = row_base + row_in_page;
                 let row_meta = metadata[offset];
                 let extent = row_meta.meaningful_extent.min(cols);
@@ -142,7 +147,7 @@ impl NormalBuf {
                     page_cells.resize(page_cells.len() + pad, Cell::default());
                     page_state.resize(page_state.len() + pad, CellState::default());
                 }
-                meta.row_metadata[row_in_page] = row_meta;
+                *dst_meta = row_meta;
             }
             let remaining_rows = PAGE_ROWS - active_in_page;
             if remaining_rows > 0 {

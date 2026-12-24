@@ -229,6 +229,7 @@ pub(super) fn prepare_geometry_with_limits(
         lines,
         normal: detached,
         dropped_rows,
+        packed_dropped_rows: dropped_rows,
         live_cursor: PreparedProjection::Invalid,
         saved_cursor: PreparedProjection::Absent,
         review: PreparedProjection::Absent,

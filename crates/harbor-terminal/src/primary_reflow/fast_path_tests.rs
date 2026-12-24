@@ -680,3 +680,176 @@ fn simple_ascii_rows_bypass_glyph_decode_and_pack_compactly() {
     assert_eq!(rows.cell_state.len(), total_extent);
     assert!(total_extent < 200);
 }
+
+#[test]
+fn bounded_pre_eviction_matches_reference_for_row_byte_and_split_head_limits() {
+    use harbor_config::HistoryLimits;
+
+    let mut normal = NormalBuf::new_for_test(24, 160, 1024);
+    for row_idx in 0..600 {
+        // Fill 140 ASCII chars so narrowing to 80 wraps every line to 2 rows (1200+ rows).
+        let len = if row_idx % 7 == 0 { 155 } else { 140 };
+        for col in 0..len {
+            normal.write_meaningful_cell(
+                23,
+                col,
+                Cell {
+                    ch: (b'a' + ((row_idx + col) % 26) as u8) as char,
+                    ..Cell::default()
+                },
+            );
+        }
+        normal.scroll_up_full_screen(1, Cell::default());
+    }
+    for col in 0..40 {
+        normal.write_meaningful_cell(
+            23,
+            col,
+            Cell {
+                ch: (b'0' + (col % 10) as u8) as char,
+                ..Cell::default()
+            },
+        );
+    }
+
+    let tracked_gens = [normal.history_start() + normal.scroll_count() as u64 + 23];
+    for viewport in [ReflowViewport::PullHistory, ReflowViewport::PreserveLiveTop] {
+        for limits in [
+            // Odd max_rows forces a split logical line (`head_truncated == true`).
+            HistoryLimits {
+                max_rows: 101,
+                max_bytes: 1024 * 1024,
+            },
+            // Even max_rows.
+            HistoryLimits {
+                max_rows: 200,
+                max_bytes: 1024 * 1024,
+            },
+            // Byte-budget overflow before row-budget.
+            HistoryLimits {
+                max_rows: 2000,
+                max_bytes: 2500,
+            },
+            // Both tight.
+            HistoryLimits {
+                max_rows: 50,
+                max_bytes: 1200,
+            },
+        ] {
+            let expected = reference::prepare_geometry_with_limits(
+                &normal,
+                24,
+                80,
+                None,
+                viewport,
+                &[],
+                limits,
+            )
+            .unwrap();
+            let actual = PreparedPrimaryResize::prepare_geometry_with_tracking(
+                &normal,
+                24,
+                80,
+                None,
+                viewport,
+                &[],
+                limits,
+                AnchorTracking::Only {
+                    generations: &tracked_gens,
+                    line_ids: &[],
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                actual.normal(),
+                expected.normal(),
+                "viewport={viewport:?} limits={limits:?}"
+            );
+            assert_eq!(
+                actual.normal().history_content_bytes(),
+                expected.normal().history_content_bytes()
+            );
+            assert_eq!(actual.dropped_rows(), expected.dropped_rows());
+            assert_eq!(
+                actual
+                    .normal()
+                    .retained_row(actual.normal().history_start())
+                    .unwrap()
+                    .metadata
+                    .head_truncated,
+                expected
+                    .normal()
+                    .retained_row(expected.normal().history_start())
+                    .unwrap()
+                    .metadata
+                    .head_truncated
+            );
+            // Tracked live-cursor anchor projection must match reference even when pre_dropped_rows > 0.
+            let live_pos = GenPos::new(tracked_gens[0], 10);
+            let exp_anchor = expected.source_cursor_anchor(live_pos, false).unwrap();
+            let act_anchor = actual.source_cursor_anchor(live_pos, false).unwrap();
+            assert_eq!(act_anchor, exp_anchor);
+            assert_eq!(
+                actual.project_cursor(act_anchor),
+                expected.project_cursor(exp_anchor)
+            );
+        }
+    }
+
+    // Verify pre-eviction actually saves temporary allocations under AnchorTracking::Only.
+    let tight = HistoryLimits {
+        max_rows: 100,
+        max_bytes: 1024 * 1024,
+    };
+    let (_, ref_alloc) = allocation_probe::measure(|| {
+        reference::prepare_geometry_with_limits(
+            &normal,
+            24,
+            80,
+            None,
+            ReflowViewport::PullHistory,
+            &[],
+            tight,
+        )
+        .unwrap()
+    });
+    let (_, fast_alloc) = allocation_probe::measure(|| {
+        PreparedPrimaryResize::prepare_geometry_with_tracking(
+            &normal,
+            24,
+            80,
+            None,
+            ReflowViewport::PullHistory,
+            &[],
+            tight,
+            AnchorTracking::Only {
+                generations: &tracked_gens,
+                line_ids: &[],
+            },
+        )
+        .unwrap()
+    });
+    assert!(
+        fast_alloc.allocated_bytes < ref_alloc.allocated_bytes / 4,
+        "expected bounded pre-eviction to cut temporary allocations: fast={fast_alloc:?}, ref={ref_alloc:?}"
+    );
+
+    // Malformed wide continuation in the evicted prefix must still fail decoding.
+    let mut corrupt = normal.clone();
+    corrupt.cell_mut(0, 0).wide_continuation = true;
+    let err = PreparedPrimaryResize::prepare_geometry_with_tracking(
+        &corrupt,
+        24,
+        80,
+        None,
+        ReflowViewport::PullHistory,
+        &[],
+        tight,
+        AnchorTracking::Only {
+            generations: &tracked_gens,
+            line_ids: &[],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PreparationError::Decode(_)));
+}
