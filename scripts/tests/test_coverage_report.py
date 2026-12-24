@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -122,6 +124,9 @@ class FakeGitHub:
         self.no_artifact = False
         self.reads = 0
         self.advance_on_read = None
+        self.commit_pulls = [{"number": 7}]
+        self.open_pulls = []
+        self.seen_pages = []
 
     def request(self, path, method="GET", data=None, binary=False):
         if path == "/actions/runs/91":
@@ -150,6 +155,7 @@ class FakeGitHub:
         raise AssertionError(f"unexpected request {path} {method}")
 
     def pages(self, path, key=None):
+        self.seen_pages.append(path)
         if path == "/actions/runs/91/artifacts":
             return (
                 []
@@ -166,7 +172,11 @@ class FakeGitHub:
         if path == "/issues/7/comments":
             return copy.deepcopy(self.comments)
         if path.startswith("/commits/"):
-            return [{"number": 7}]
+            if isinstance(self.commit_pulls, Exception):
+                raise self.commit_pulls
+            return copy.deepcopy(self.commit_pulls)
+        if path.startswith("/pulls?"):
+            return copy.deepcopy(self.open_pulls)
         raise AssertionError(f"unexpected pages {path}")
 
     def publish(self, attempt=None):
@@ -753,6 +763,149 @@ class PublisherTests(unittest.TestCase):
             handler.redirect_request(
                 req, io.BytesIO(), 302, "Found", {}, "http://insecure.example/blob"
             )
+
+    def make_fork_api(self):
+        api = FakeGitHub()
+        api.run["pull_requests"] = []
+        api.run["head_branch"] = "feat/fork-branch"
+        api.run["head_repository"] = {
+            "id": 42,
+            "full_name": "contributor/harbor",
+            "owner": {"login": "contributor"},
+        }
+        api.pr["head"] = {
+            "sha": "2" * 40,
+            "ref": "feat/fork-branch",
+            "repo": {"id": 42, "full_name": "contributor/harbor"},
+        }
+        api.commit_pulls = []
+        api.open_pulls = [copy.deepcopy(api.pr)]
+        return api
+
+    def test_fork_pr_fallback_resolves_open_pr_for_empty_404_and_422_commit_lookup(self):
+        expected = "/pulls?" + urllib.parse.urlencode(
+            {"state": "open", "head": "contributor:feat/fork-branch"}
+        )
+        for label, commit_pulls, no_artifact, expected_text in (
+            ("empty_with_artifact", [], False, "Test coverage changes (advisory)"),
+            ("empty_without_artifact", [], True, "Coverage data unavailable"),
+            (
+                "http_404",
+                urllib.error.HTTPError("https://api.github.com", 404, "Not Found", {}, None),
+                False,
+                "Test coverage changes (advisory)",
+            ),
+            (
+                "http_422",
+                urllib.error.HTTPError("https://api.github.com", 422, "Unprocessable", {}, None),
+                False,
+                "Test coverage changes (advisory)",
+            ),
+            (
+                "closed_commit_pr",
+                [{"number": 6, "state": "closed"}],
+                False,
+                "Test coverage changes (advisory)",
+            ),
+        ):
+            with self.subTest(label=label):
+                api = self.make_fork_api()
+                api.commit_pulls = commit_pulls
+                api.no_artifact = no_artifact
+                api.publish()
+                self.assertEqual(len(api.writes), 1)
+                self.assertEqual(api.writes[0][1], "POST")
+                self.assertIn(expected_text, api.writes[0][2]["body"])
+                self.assertIn(expected, api.seen_pages)
+
+        api = self.make_fork_api()
+        api.run["head_repository"] = {"id": 42, "full_name": "contributor/harbor"}
+        api.publish()
+        self.assertEqual(len(api.writes), 1)
+        self.assertIn(expected, api.seen_pages)
+
+    def test_fork_pr_fallback_rejects_mismatched_metadata_and_reraises_500(self):
+        for case in ("repo_id", "head_sha", "head_ref", "base_repo", "no_head_repo", "no_head_branch"):
+            with self.subTest(case=case):
+                api = self.make_fork_api()
+                if case == "repo_id":
+                    api.open_pulls[0]["head"]["repo"]["id"] = 999
+                elif case == "head_sha":
+                    api.open_pulls[0]["head"]["sha"] = "5" * 40
+                    api.open_pulls[0]["merge_commit_sha"] = "6" * 40
+                elif case == "head_ref":
+                    api.open_pulls[0]["head"]["ref"] = "other-branch"
+                elif case == "base_repo":
+                    api.open_pulls[0]["base"]["repo"]["full_name"] = "other/harbor"
+                elif case == "no_head_repo":
+                    api.run.pop("head_repository")
+                elif case == "no_head_branch":
+                    api.run.pop("head_branch")
+                api.publish()
+                self.assertEqual(api.writes, [])
+
+        api = self.make_fork_api()
+        api.commit_pulls = urllib.error.HTTPError(
+            "https://api.github.com", 500, "Server Error", {}, None
+        )
+        with self.assertRaises(urllib.error.HTTPError):
+            api.publish()
+        self.assertEqual(api.writes, [])
+
+    def test_github_request_retries_transient_5xx_for_idempotent_methods(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "tok"}
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+            publisher.time, "sleep"
+        ) as sleep:
+            client = publisher.GitHub()
+
+            class FakeResponse:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self, *args):
+                    return b'{"ok": true}'
+
+            err_503 = urllib.error.HTTPError(
+                "https://api.github.com", 503, "Service Unavailable", {}, None
+            )
+            with mock.patch.object(
+                client.opener, "open", side_effect=[err_503, err_503, FakeResponse()]
+            ) as mocked:
+                self.assertEqual(client.request("/pulls/1"), {"ok": True})
+                self.assertEqual(mocked.call_count, 3)
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+
+            sleep.reset_mock()
+            with mock.patch.object(
+                client.opener, "open", side_effect=[err_503, FakeResponse()]
+            ) as mocked:
+                self.assertEqual(
+                    client.request("/issues/comments/1", method="PATCH", data={"body": "hi"}),
+                    {"ok": True},
+                )
+                self.assertEqual(mocked.call_count, 2)
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [1])
+
+            sleep.reset_mock()
+            err_404 = urllib.error.HTTPError("https://api.github.com", 404, "Not Found", {}, None)
+            with mock.patch.object(client.opener, "open", side_effect=err_404) as mocked:
+                with self.assertRaises(urllib.error.HTTPError):
+                    client.request("/pulls/1")
+                self.assertEqual(mocked.call_count, 1)
+                sleep.assert_not_called()
+
+            err_post_503 = urllib.error.HTTPError(
+                "https://api.github.com", 503, "Service Unavailable", {}, None
+            )
+            with mock.patch.object(client.opener, "open", side_effect=err_post_503) as mocked:
+                with self.assertRaises(urllib.error.HTTPError):
+                    client.request("/issues/1/comments", method="POST", data={"body": "hi"})
+                self.assertEqual(mocked.call_count, 1)
+                sleep.assert_not_called()
 
 
 if __name__ == "__main__":
