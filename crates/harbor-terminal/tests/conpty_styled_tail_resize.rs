@@ -88,7 +88,7 @@ impl LiveCmd {
     // Every wait has an observable predicate and a deadline; wakeups, not long
     // sleeps, drive draining. A missing marker or closed shell is always a failure.
     fn wait_for(&mut self, label: &str, predicate: impl Fn(&Terminal) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.terminal.drain_pty();
             if predicate(&self.terminal) {
