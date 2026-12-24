@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [Spec 0083](../../spec/0083-primary-buffer-resize-reflow-optimization.md), [Issue #377](https://github.com/wangjq4214/harbor/issues/377)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,10 +30,10 @@ Add a same-column height-only primary resize fast path (`cols == self.cols()` an
 
 ## Acceptance
 
-- [ ] Same-column height-only primary resizes (taller and shorter) bypass `PreparedPrimaryResize::prepare_geometry_with_tracking` logical decode/repack.
-- [ ] Output matches the full reflow reference path for grid contents, live/saved cursor positions, review offset, command-tracker anchors, `head_truncated`, and ADR 0075 history bounds under both `PullHistory` and `PreserveLiveTop`.
-- [ ] Before/after latency for the new height-only resize benchmark is recorded on identical hardware.
-- [ ] `cargo test --workspace` (relevant resize/anchor suites) and `./scripts/dev/test_pty.ps1` pass.
+- [x] Same-column height-only primary resizes (taller and shorter) bypass `PreparedPrimaryResize::prepare_geometry_with_tracking` logical decode/repack.
+- [x] Output matches the full reflow reference path for grid contents, live/saved cursor positions, review offset, command-tracker anchors, `head_truncated`, and ADR 0075 history bounds under both `PullHistory` and `PreserveLiveTop`.
+- [x] Before/after latency for the new height-only resize benchmark is recorded on identical hardware.
+- [x] `cargo test --workspace` (relevant resize/anchor suites) and `./scripts/dev/test_pty.ps1` pass.
 
 ## Out of Scope
 

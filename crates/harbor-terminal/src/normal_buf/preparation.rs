@@ -16,6 +16,12 @@ pub(crate) enum StorageError {
     Invariant(&'static str),
 }
 
+pub(crate) struct HeightOnlyPrepared {
+    pub(crate) normal: NormalBuf,
+    pub(crate) dropped_rows: usize,
+    pub(crate) generation_base: u64,
+}
+
 /// Final materialization contract: preparation may borrow payload, storage must own it.
 pub(crate) trait CellSource {
     fn materialize(&self) -> Cell;
@@ -215,6 +221,264 @@ impl NormalBuf {
         Ok(detached)
     }
 
+    /// Same-column height-only detached resize bypassing full logical decoding
+    /// and repacking. Returns `Ok(None)` when the buffer contains soft-wrap gaps,
+    /// blank trailing continuations, malformed cells, or a rejoined ConPTY
+    /// boundary that require the full reflow path for exact equivalence.
+    pub(crate) fn prepare_height_only_resize(
+        &self,
+        requested_rows: usize,
+        active_count: usize,
+        preserve_live_top: bool,
+        limits: HistoryLimits,
+        cursor_floors: &[(usize, usize)],
+    ) -> Result<Option<HeightOnlyPrepared>, StorageError> {
+        let target_rows = requested_rows.max(1);
+        let cols = self.cols;
+        let total_retained = self.scroll_count + self.visible_rows;
+        let active_count = active_count.min(total_retained);
+        if active_count == 0 {
+            return Ok(None);
+        }
+        let source_live_top = self.scroll_count;
+        let live_top = if preserve_live_top {
+            source_live_top
+        } else {
+            0
+        };
+        let blank_count = target_rows.saturating_sub(active_count.saturating_sub(live_top));
+        let total_rows = active_count
+            .checked_add(blank_count)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        let budget = limits
+            .max_rows
+            .checked_add(target_rows)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        if preserve_live_top
+            && self.producer_live_boundary.is_some()
+            && total_rows.saturating_sub(target_rows) > live_top
+        {
+            return Ok(None);
+        }
+
+        let default_cell = Cell::default();
+        // Compute effective (possibly trailing-space-trimmed) extent for the final
+        // row of a logical line. Intermediate soft-wrapped rows keep all cells.
+        let effective_extent = |idx: usize, row: super::RetainedRow<'_>, is_line_end: bool| {
+            let ext = row.metadata.meaningful_extent.min(cols);
+            // Under PreserveLiveTop, `pack_line` retains the full footprint of
+            // history rows (`idx < source_live_top`) without trimming tail spaces.
+            if !is_line_end || (preserve_live_top && idx < source_live_top) {
+                return ext;
+            }
+            let cursor_floor = cursor_floors
+                .iter()
+                .filter(|&&(r, _)| r == idx)
+                .map(|&(_, c)| (c + 1).min(ext))
+                .max()
+                .unwrap_or(0);
+            let mut end = ext;
+            while end > cursor_floor {
+                let c = end - 1;
+                if row.cells[c] == default_cell && row.cell_state[c].is_explicit() {
+                    end -= 1;
+                } else {
+                    break;
+                }
+            }
+            end
+        };
+
+        // Pass 1: metadata-only eligibility check (soft-wrap geometry and blank
+        // trailing continuations). Only inspects cells on soft-wrapped rows.
+        let mut prev_meta: Option<RowMetadata> = None;
+        for (idx, row) in self.retained_rows_bounded(active_count).enumerate() {
+            let meta = row.metadata;
+            if let Some(prior) = prev_meta {
+                if meta.soft_wrapped {
+                    let expected_start = prior.logical_start.checked_add(prior.meaningful_extent);
+                    if meta.logical_line_id != prior.logical_line_id
+                        || expected_start != Some(meta.logical_start)
+                    {
+                        return Ok(None);
+                    }
+                    let ext = meta.meaningful_extent.min(cols);
+                    if ext == 0 {
+                        return Ok(None);
+                    }
+                    let first_width = usize::from(row.cells[0].grid_width().max(1));
+                    if cols.saturating_sub(prior.meaningful_extent.min(cols)) >= first_width {
+                        return Ok(None);
+                    }
+                    let cursor_floor = cursor_floors
+                        .iter()
+                        .filter(|&&(r, _)| r == idx)
+                        .map(|&(_, c)| c + 1)
+                        .max()
+                        .unwrap_or(0);
+                    let has_retained_tail = cursor_floor > 0
+                        || (0..ext).rev().any(|c| {
+                            row.cells[c] != default_cell || !row.cell_state[c].is_explicit()
+                        });
+                    if !has_retained_tail {
+                        return Ok(None);
+                    }
+                }
+            } else if meta.soft_wrapped && !meta.head_truncated {
+                return Ok(None);
+            }
+            prev_meta = Some(meta);
+        }
+
+        let history_end = total_rows.saturating_sub(target_rows);
+        debug_assert!(history_end <= active_count);
+        let generation_base = self
+            .newest_generation_exclusive()
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        let next_logical_line_id = self
+            .next_logical_line_id
+            .checked_add(u64::try_from(blank_count).map_err(|_| StorageError::ArithmeticOverflow)?)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+
+        // Check row-budget-dropped prefix for malformed wide cells / atom counts.
+        let mut dropped = total_rows.saturating_sub(budget);
+        let mut prefix_prev_meta: Option<RowMetadata> = None;
+        let mut prefix_prev_atoms = 0usize;
+        for row in self.retained_rows_bounded(dropped) {
+            let Some(atoms) =
+                validate_height_only_row(row, cols, prefix_prev_meta, prefix_prev_atoms)
+            else {
+                return Ok(None);
+            };
+            prefix_prev_meta = Some(row.metadata);
+            prefix_prev_atoms = atoms;
+        }
+
+        // Pass 2: allocate, copy, validate wide cells/atoms, and sum history bytes in one pass.
+        let build_detached = |drop_count: usize,
+                              mut prev_m: Option<RowMetadata>,
+                              mut prev_a: usize|
+         -> Result<Option<(NormalBuf, usize)>, StorageError> {
+            let retained_count = total_rows - drop_count;
+            generation_base
+                .checked_add(
+                    u64::try_from(retained_count).map_err(|_| StorageError::ArithmeticOverflow)?,
+                )
+                .ok_or(StorageError::ArithmeticOverflow)?;
+            let mut detached = Self::allocate_detached(
+                retained_count,
+                target_rows,
+                cols,
+                limits,
+                next_logical_line_id,
+                generation_base,
+                0,
+            )?;
+            let preceding_line_id = prev_m.map(|m| m.logical_line_id);
+            let mut iter = self
+                .retained_rows_bounded(active_count)
+                .enumerate()
+                .skip(drop_count)
+                .peekable();
+            let mut copied = 0usize;
+            let mut history_bytes = 0usize;
+            while let Some((src_idx, row)) = iter.next() {
+                let Some(atoms) = validate_height_only_row(row, cols, prev_m, prev_a) else {
+                    return Ok(None);
+                };
+                prev_m = Some(row.metadata);
+                prev_a = atoms;
+                let is_line_end = !iter
+                    .peek()
+                    .is_some_and(|(_, next)| next.metadata.soft_wrapped);
+                let ext = effective_extent(src_idx, row, is_line_end);
+                if src_idx < history_end {
+                    history_bytes = history_bytes
+                        .checked_add(Self::row_source_bytes(row.cells, ext))
+                        .ok_or(StorageError::ArithmeticOverflow)?;
+                }
+                let (page_idx, row_in_page) = Self::page_coords(copied);
+                let page = &mut detached.pages[page_idx];
+                let dst_start = row_in_page * cols;
+                page.cells[dst_start..dst_start + ext].clone_from_slice(&row.cells[..ext]);
+                page.cell_state[dst_start..dst_start + ext].copy_from_slice(&row.cell_state[..ext]);
+                let mut metadata = row.metadata;
+                metadata.meaningful_extent = ext;
+                if copied == 0 && preceding_line_id == Some(metadata.logical_line_id) {
+                    metadata.head_truncated = true;
+                }
+                page.meta.row_metadata[row_in_page] = metadata;
+                copied += 1;
+            }
+            for blank_idx in 0..blank_count {
+                let offset = copied + blank_idx;
+                let (page_idx, row_in_page) = Self::page_coords(offset);
+                detached.pages[page_idx].meta.row_metadata[row_in_page] = RowMetadata {
+                    logical_line_id: LogicalLineId(self.next_logical_line_id + blank_idx as u64),
+                    logical_start: 0,
+                    logical_atom_start: 0,
+                    meaningful_extent: 0,
+                    soft_wrapped: false,
+                    head_truncated: false,
+                };
+            }
+            Ok(Some((detached, history_bytes)))
+        };
+
+        let Some((mut detached, mut history_bytes)) =
+            build_detached(dropped, prefix_prev_meta, prefix_prev_atoms)?
+        else {
+            return Ok(None);
+        };
+        if history_bytes > limits.max_bytes {
+            let mut extra = 0usize;
+            for row in detached.retained_rows().take(history_end - dropped) {
+                if history_bytes <= limits.max_bytes {
+                    break;
+                }
+                history_bytes -= Self::row_source_bytes(row.cells, row.metadata.meaningful_extent);
+                extra += 1;
+            }
+            for row in self.retained_rows_bounded(dropped + extra).skip(dropped) {
+                let Some(atoms) =
+                    validate_height_only_row(row, cols, prefix_prev_meta, prefix_prev_atoms)
+                else {
+                    return Ok(None);
+                };
+                prefix_prev_meta = Some(row.metadata);
+                prefix_prev_atoms = atoms;
+            }
+            dropped += extra;
+            let Some((rebuilt, rebuilt_bytes)) =
+                build_detached(dropped, prefix_prev_meta, prefix_prev_atoms)?
+            else {
+                return Ok(None);
+            };
+            detached = rebuilt;
+            history_bytes = rebuilt_bytes;
+        }
+        #[cfg(any(debug_assertions, test))]
+        {
+            let computed: usize = detached
+                .retained_rows()
+                .take(detached.scroll_count)
+                .map(|row| Self::row_source_bytes(row.cells, row.metadata.meaningful_extent))
+                .sum();
+            debug_assert_eq!(history_bytes, computed);
+        }
+        detached.history_bytes = history_bytes;
+        detached.producer_live_boundary = if preserve_live_top {
+            self.producer_live_boundary
+        } else {
+            None
+        };
+        Ok(Some(HeightOnlyPrepared {
+            normal: detached,
+            dropped_rows: dropped,
+            generation_base,
+        }))
+    }
+
     /// Rectangular policy writes directly into the final detached ring; no owned rows in between.
     pub(crate) fn prepare_rectangular_resize(
         &self,
@@ -374,4 +638,38 @@ impl NormalBuf {
             producer_live_boundary: None,
         })
     }
+}
+
+fn validate_height_only_row(
+    row: super::RetainedRow<'_>,
+    cols: usize,
+    prev_meta: Option<RowMetadata>,
+    prev_atoms: usize,
+) -> Option<usize> {
+    if let Some(prior) = prev_meta
+        && row.metadata.soft_wrapped
+        && row.metadata.logical_atom_start != prior.logical_atom_start.checked_add(prev_atoms)?
+    {
+        return None;
+    }
+    let ext = row.metadata.meaningful_extent.min(cols);
+    let mut col = 0usize;
+    let mut atom_count = 0usize;
+    while col < ext {
+        let cell = &row.cells[col];
+        if cell.wide_continuation {
+            return None;
+        }
+        let width = cell.grid_width();
+        if width == 2 {
+            if col + 1 >= ext || !row.cells[col + 1].wide_continuation {
+                return None;
+            }
+            col += 2;
+        } else {
+            col += 1;
+        }
+        atom_count += 1;
+    }
+    Some(atom_count)
 }
