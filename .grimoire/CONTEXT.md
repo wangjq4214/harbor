@@ -11,7 +11,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 ## Widget & Desktop Architecture
 
 ### Harbor Widget Runtime
-- **Definition:** Declarative Rust/wgpu UI runtime (`harbor-widget`) executing pull-based `Signal` reactivity, `View` → `Fiber` reconciliation, layout, and retained GPU `SceneGraph` / `SceneDelta` encoding.
+- **Definition:** Declarative Rust/wgpu UI runtime (`harbor-widget`) executing pull-based `Signal` reactivity, `View` → `Fiber` reconciliation, layout, and retained GPU `SceneGraph` / `SceneDelta` encoding, organized externally behind a three-tier layered API (`prelude`/`style`/`state`/`widgets`, `ext`, and `runtime`/`effects`/`winit`; [ADR 0140](./adr/0140-harbor-widget-layered-external-api-design.md)).
 - **Synonyms:** Widget Runtime, Runtime
 
 ### Widget Animation
