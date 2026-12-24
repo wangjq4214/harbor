@@ -17,6 +17,7 @@ fn main() -> anyhow::Result<()> {
         let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
+            ..harbor_config::FontSettings::default()
         })?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let viewport = RenderViewport::with_surface(

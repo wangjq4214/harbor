@@ -4,6 +4,7 @@ use super::*;
 fn state() -> DwriteState {
     DwriteState::open_primary_with_sink(
         Some("Consolas"),
+        &[],
         32.0,
         Rc::new(crate::lifecycle::TracingFontLifecycleSink),
     )

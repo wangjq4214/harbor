@@ -347,6 +347,10 @@ pub enum HostEffectDto {
 pub struct ConfigUpdateDto {
     pub font_family: Option<String>,
     pub font_size: f32,
+    pub font_fallback: Vec<String>,
+    pub ui_font_family: Option<String>,
+    pub ui_font_size: f32,
+    pub ui_font_fallback: Vec<String>,
     pub palette: Palette,
     pub appearance: AppearanceSettings,
     pub raw_keybindings: RawKeybindings,

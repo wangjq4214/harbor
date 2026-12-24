@@ -15,6 +15,7 @@ fn fonts(size: f32) -> FontBook {
     let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
         family: Some(FAMILY.into()),
         size,
+        ..harbor_config::FontSettings::default()
     })
     .unwrap();
     assert!(

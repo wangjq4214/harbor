@@ -1,10 +1,20 @@
 # Copy to ~/.harbor/config.toml. Watched by default; Ctrl+Shift+R reloads manually.
-# History, colors, bindings and terminal-only fonts apply live. Shell/env/directory affect new tabs only.
+# History, colors, bindings, [font], and [font.ui] apply live. Shell/env/directory affect new tabs only.
 # A rejected reload retains the last accepted configuration. Saves/replacements are coalesced; widget HMR is unrelated.
 
 [font]
 family = "Cascadia Mono"
 size = 24.0
+# Optional ordered fallback chain checked before DirectWrite system fallback.
+# Unavailable families warn and are skipped cleanly.
+# fallback = ["Symbols Nerd Font Mono", "Microsoft YaHei"]
+
+# Optional independent UI / chrome fonts (tab rail, command palette, search bar, notifications, popups).
+# Omit `family` to keep the OS default UI font; size range is 8..32 (logical dp), default 14.0.
+# [font.ui]
+# family = "Segoe UI Variable Text"
+# size = 14.0
+# fallback = ["Symbols Nerd Font", "Microsoft YaHei"]
 
 # Per-session primary scrollback, including primary saved behind alternate.
 # Physical rows: 0..16000, default 4000. UTF-8 source bytes: 0..16777216, default 4 MiB.

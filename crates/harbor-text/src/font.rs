@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
-use harbor_config::FontSettings;
+use harbor_config::{FontSettings, UiFontSettings};
 
 use crate::atlas::GlyphBitmapBounds;
 use crate::backend::dwrite::DwriteState;
@@ -91,6 +91,12 @@ impl FontBook {
     pub fn selection_warning(&self) -> Option<&str> {
         self.native.primary_warning()
     }
+
+    /// All warnings collected while resolving primary and configured fallback families.
+    pub fn selection_warnings(&self) -> &[String] {
+        self.native.selection_warnings()
+    }
+
     /// Original startup family/size policy, for atomic host resource replacement.
     pub fn settings(&self) -> &FontSettings {
         &self.settings
@@ -106,21 +112,49 @@ pub fn load_system_fonts(settings: &FontSettings) -> Result<FontBook> {
     load_system_fonts_with_sink(settings, Rc::new(TracingFontLifecycleSink))
 }
 
+/// Loads configured UI / chrome fonts using validated `[font.ui]` settings.
+///
+/// When `settings.family` is `None`, delegates primary selection to the OS
+/// default UI font family (e.g. Segoe UI on Windows).
+pub fn load_ui_fonts(settings: &UiFontSettings) -> Result<FontBook> {
+    load_ui_fonts_with_sink(settings, Rc::new(TracingFontLifecycleSink))
+}
+
 /// Loads the system default UI fonts for widget and chrome rendering.
 ///
 /// Uses the operating system's default UI font family (e.g. Segoe UI on Windows)
-/// and standard UI font size, completely independent of terminal font settings.
+/// and default UI font size, completely independent of terminal font settings.
 pub fn load_system_ui_fonts() -> Result<FontBook> {
-    load_system_ui_fonts_with_sink(Rc::new(TracingFontLifecycleSink))
+    load_ui_fonts(&UiFontSettings::default())
 }
 
-fn load_system_ui_fonts_with_sink(lifecycle: Rc<dyn FontLifecycleSink>) -> Result<FontBook> {
+fn load_ui_fonts_with_sink(
+    settings: &UiFontSettings,
+    lifecycle: Rc<dyn FontLifecycleSink>,
+) -> Result<FontBook> {
     let started = std::time::Instant::now();
-    let size = harbor_config::DEFAULT_UI_FONT_SIZE;
-    let state = DwriteState::open_system_ui_primary_with_sink(size, Rc::clone(&lifecycle))
-        .context("load DirectWrite system UI primary face")?;
-    let fonts = FontBook::from_native(state, FontSettings { family: None, size });
-    emit_font_init(lifecycle.as_ref(), FontSource::System, started);
+    let state = DwriteState::open_ui_primary_with_sink(
+        settings.family.as_deref(),
+        &settings.fallback,
+        settings.size,
+        Rc::clone(&lifecycle),
+    )
+    .context("load DirectWrite UI primary face")?;
+    let source = if settings.family.is_some() {
+        FontSource::Configured
+    } else {
+        FontSource::System
+    };
+    let fonts = FontBook::from_native(
+        state,
+        FontSettings {
+            family: settings.family.clone(),
+            size: settings.size,
+            fallback: settings.fallback.clone(),
+            ui: settings.clone(),
+        },
+    );
+    emit_font_init(lifecycle.as_ref(), source, started);
     Ok(fonts)
 }
 
@@ -131,6 +165,7 @@ fn load_system_fonts_with_sink(
     let started = std::time::Instant::now();
     let state = DwriteState::open_primary_with_sink(
         settings.family.as_deref(),
+        &settings.fallback,
         settings.size,
         Rc::clone(&lifecycle),
     )
@@ -215,6 +250,7 @@ mod tests {
         let terminal_settings = FontSettings {
             family: Some("Consolas".to_string()),
             size: 32.0,
+            ..FontSettings::default()
         };
         let terminal_fonts = load_system_fonts(&terminal_settings).expect("terminal font");
         let ui_fonts = load_system_ui_fonts().expect("ui font");
@@ -232,11 +268,13 @@ mod tests {
         let small = load_system_fonts(&FontSettings {
             family: None,
             size: 12.0,
+            ..FontSettings::default()
         })
         .expect("small font");
         let large = load_system_fonts(&FontSettings {
             family: None,
             size: 24.0,
+            ..FontSettings::default()
         })
         .expect("large font");
 
@@ -250,6 +288,7 @@ mod tests {
         let fonts = load_system_fonts(&FontSettings {
             family: Some("Harbor Definitely Missing Font".to_owned()),
             size: 18.0,
+            ..FontSettings::default()
         })
         .expect("family fallback");
         assert!(fonts.font_metrics().cell_width > 0.0);
@@ -259,6 +298,72 @@ mod tests {
             Some("Harbor Definitely Missing Font")
         );
         assert_eq!(fonts.settings().size, fonts.size());
+        assert!(!fonts.selection_warnings().is_empty());
+    }
+
+    #[test]
+    fn configured_fallback_chain_precedes_system_fallback_and_deduplicates() {
+        // Consolas lacks CJK glyphs ('中'); Microsoft YaHei provides them.
+        // Putting an invalid family first verifies warning + fallthrough.
+        // Repeating Microsoft YaHei and Consolas verifies no duplicate faces.
+        let settings = FontSettings {
+            family: Some("Consolas".to_owned()),
+            size: 18.0,
+            fallback: vec![
+                "__HarborMissingFallback__".to_owned(),
+                "Consolas".to_owned(),
+                "Microsoft YaHei".to_owned(),
+                "Microsoft YaHei".to_owned(),
+            ],
+            ..FontSettings::default()
+        };
+        let fonts = load_system_fonts(&settings).expect("load with fallback chain");
+        assert_eq!(fonts.selection_warnings().len(), 1);
+        assert!(
+            fonts.selection_warnings()[0].contains("__HarborMissingFallback__"),
+            "unexpected warning: {:?}",
+            fonts.selection_warnings()
+        );
+        let cjk = expect_key(fonts.resolve('中', 18.0, 0));
+        assert_ne!(cjk.face_id, crate::FaceId::PRIMARY);
+        // Resolved via configured fallback, never invoking DirectWrite MapCharacters.
+        assert_eq!(fonts.native.map_call_count(), 0);
+        // Primary + 1 deduplicated fallback = 2 faces total.
+        assert_eq!(fonts.native.face_count(), 2);
+    }
+
+    #[test]
+    fn ui_font_book_keeps_system_primary_with_fallback_and_stays_isolated() {
+        let ui_settings = UiFontSettings {
+            family: None,
+            size: 16.0,
+            fallback: vec![
+                "__HarborMissingUiFallback__".to_owned(),
+                "Microsoft YaHei".to_owned(),
+            ],
+        };
+        let ui_fonts = load_ui_fonts(&ui_settings).expect("load ui fonts");
+        assert_eq!(ui_fonts.size(), 16.0);
+        assert_eq!(ui_fonts.settings().family, None);
+        assert_eq!(ui_fonts.selection_warnings().len(), 1);
+        assert!(ui_fonts.selection_warnings()[0].contains("__HarborMissingUiFallback__"));
+        let ascii = expect_key(ui_fonts.resolve('A', 16.0, 0));
+        assert_eq!(ascii.face_id, crate::FaceId::PRIMARY);
+        let cjk = expect_key(ui_fonts.resolve('中', 16.0, 0));
+        assert_ne!(cjk.face_id, crate::FaceId::PRIMARY);
+        assert_eq!(ui_fonts.native.map_call_count(), 0);
+
+        let term_fonts = load_system_fonts(&FontSettings {
+            family: Some("Consolas".to_owned()),
+            size: 24.0,
+            ..FontSettings::default()
+        })
+        .expect("load terminal fonts");
+        assert!(term_fonts.selection_warnings().is_empty());
+        assert_ne!(
+            term_fonts.font_metrics().line_height,
+            ui_fonts.font_metrics().line_height
+        );
     }
     #[test]
     fn should_return_positive_advance_when_rasterizing_space_on_default_path() {

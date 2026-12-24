@@ -703,6 +703,19 @@ impl WinitWindowHost {
         self.idle_outcome(wait)
     }
 
+    /// Loads configured UI fonts, replaces the host Runtime's shared UI `FontBook`,
+    /// updates `TextMetrics`, invalidates cached runs, and schedules a redraw.
+    /// Returns any non-fatal font selection/fallback warnings.
+    pub fn reload_ui_fonts(
+        &mut self,
+        settings: &harbor_text::UiFontSettings,
+    ) -> anyhow::Result<(Vec<String>, HostIdleOutcome)> {
+        let fonts = harbor_text::load_ui_fonts(settings)?;
+        let warnings = fonts.selection_warnings().to_vec();
+        self.runtime.reload_ui_fonts(fonts);
+        Ok((warnings, self.request_frame()))
+    }
+
     /// Immediately attempts one frame while retaining presentation policy in the caller.
     pub fn present_now(&mut self) -> HostFrameOutcome {
         self.redraw()

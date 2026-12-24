@@ -182,7 +182,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references TOML User Settings
 
 ### Terminal Font Policy
-- **Definition:** Configured font family/size govern terminal rendering and grid metrics only (never widget/chrome/dialog fonts); live changes preserve session/PTY identity using ordinary bounded resize ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)).
+- **Definition:** Top-level `[font]` governs terminal rendering and grid metrics only (`family`, `size` `6–144`, ordered `fallback`), while `[font.ui]` independently governs widget/chrome fonts (`family` defaulting to the OS system UI font, `size` `8–32` logical dp defaulting to `14.0`, ordered `fallback`). Both surfaces share isolated `FontBook` instances resolving `primary → fallback[] → DirectWrite system fallback` and support atomic live reload without restarting shells or clearing buffers ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0142](./adr/0142-independent-terminal-and-ui-font-fallback-chains.md)).
 
 ### Manual Configuration Reload
 - **Definition:** Complete-candidate validation and resource preparation committed atomically without restart (`harbor-server` commits history/colors/live `clipboard.osc52_write` while clients update terminal font metrics over IPC), advancing OSC 10/11/12 and OSC 4 reset baselines while preserving explicit OSC RGB overrides ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).

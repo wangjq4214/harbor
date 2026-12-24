@@ -720,6 +720,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         harbor_text::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 23.0,
+            ..harbor_config::FontSettings::default()
         })
         .expect("native changed-size font session")
     };

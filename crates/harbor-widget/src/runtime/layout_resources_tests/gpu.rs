@@ -637,3 +637,78 @@ fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
         "child TextRenderer must receive recreated BindGroup after atlas growth"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
+    let (device, queue) = gpu_device();
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    rt.init_text_renderer(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)
+        .unwrap();
+
+    let viewport = Viewport::new(800, 600, 1.0);
+    rt.set_viewport(viewport.clone());
+    rt.set_root(TextLabel::new("Reload UI font test"));
+    rt.update(Instant::now());
+    rt.prepare_text(&queue);
+    encode(&mut rt, &device, &queue, viewport.clone());
+
+    let mut child = rt.create_child_runtime(&device, wgpu::TextureFormat::Bgra8Unorm);
+    child.set_viewport(viewport.clone());
+    child.set_root(TextLabel::new("Child label"));
+    child.update(Instant::now());
+    child.prepare_text(&queue);
+    encode(&mut child, &device, &queue, viewport.clone());
+    let child_bg_before = child
+        .encoder
+        .text_renderer
+        .as_ref()
+        .unwrap()
+        .resource_handles()
+        .1;
+
+    let metrics_before = *rt.text_metrics();
+    let rev_before = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    assert!(rt.encoder.cached_text_run_count() > 0);
+
+    let larger_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+        family: None,
+        size: 24.0,
+        fallback: vec!["Microsoft YaHei".to_owned()],
+    })
+    .unwrap();
+    rt.reload_ui_fonts(larger_ui);
+
+    assert!(rt.text_metrics().line_height > metrics_before.line_height);
+    assert_eq!(rt.encoder.cached_text_run_count(), 0);
+    let rev_after = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    assert!(rev_after > rev_before);
+
+    // Reloading with identical metrics (fallback-only change) still bumps revision and clears runs.
+    rt.update(Instant::now());
+    rt.prepare_text(&queue);
+    encode(&mut rt, &device, &queue, viewport.clone());
+    assert!(rt.encoder.cached_text_run_count() > 0);
+    let same_size_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+        family: None,
+        size: 24.0,
+        fallback: Vec::new(),
+    })
+    .unwrap();
+    rt.reload_ui_fonts(same_size_ui);
+    assert_eq!(rt.encoder.cached_text_run_count(), 0);
+    let rev_after_fallback = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    assert!(rev_after_fallback > rev_after);
+
+    child.prepare_text(&queue);
+    encode(&mut child, &device, &queue, viewport);
+    let child_bg_after = child
+        .encoder
+        .text_renderer
+        .as_ref()
+        .unwrap()
+        .resource_handles()
+        .1;
+    assert_ne!(child_bg_before, child_bg_after);
+}

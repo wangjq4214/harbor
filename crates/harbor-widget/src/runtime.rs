@@ -217,6 +217,17 @@ impl Runtime {
         self.invalidate_layout();
     }
 
+    /// Atomically replaces the shared UI `FontBook`, updates `TextMetrics`,
+    /// invalidates cached text runs, and marks layout/redraw dirty even when
+    /// primary metrics are unchanged (for example, when only `fallback` changed).
+    pub fn reload_ui_fonts(&mut self, fonts: harbor_text::FontBook) {
+        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+        self.encoder.replace_text_fonts(fonts);
+        self.text_metrics = metrics;
+        self.invalidate_layout();
+        self.pending_effects.merge(RuntimeEffects::request_redraw());
+    }
+
     /// Drops the mounted tree and resets all state derived from it.
     pub(crate) fn clear_root(&mut self) {
         let _scope = RuntimeScope::enter(self.runtime_id);

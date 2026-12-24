@@ -15,7 +15,7 @@ use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
 use harbor_app::tab_manager::{PaneId, SessionId};
 use harbor_app::workspace::WorkspaceUiController;
-use harbor_config::FontSettings;
+use harbor_config::{FontSettings, UiFontSettings};
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchStatusDto,
@@ -103,10 +103,24 @@ pub(crate) struct RemoteSessionCoordinator {
     ipc: IpcSessionSlot,
     panes: RemotePaneRegistry,
     pub(crate) workspace_ui: WorkspaceUiController,
+    ui_fonts: UiFontSettings,
     paste: PasteState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
     file_drop: FileDropState,
+}
+
+fn font_settings_from_dto(config: &ConfigUpdateDto) -> FontSettings {
+    FontSettings {
+        family: config.font_family.clone(),
+        size: config.font_size,
+        fallback: config.font_fallback.clone(),
+        ui: UiFontSettings {
+            family: config.ui_font_family.clone(),
+            size: config.ui_font_size,
+            fallback: config.ui_font_fallback.clone(),
+        },
+    }
 }
 
 struct PasteState {
@@ -394,10 +408,8 @@ impl RemoteSessionCoordinator {
             .spawn(move || {
                 crate::clipboard_image::cleanup_expired_images(&cleanup_dir, SystemTime::now());
             });
-        let font_settings = FontSettings {
-            family: initial.config.font_family.clone(),
-            size: initial.config.font_size,
-        };
+        let font_settings = font_settings_from_dto(&initial.config);
+        let ui_fonts = font_settings.ui.clone();
         let paste_confirmation = PasteConfirmationState::new();
         let panes = RemotePaneRegistry::new(
             &gpu,
@@ -412,6 +424,7 @@ impl RemoteSessionCoordinator {
             ipc,
             panes,
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
+            ui_fonts,
             paste: PasteState {
                 confirmation: paste_confirmation,
                 image_path: initial.config.paste_image_path,
@@ -434,6 +447,10 @@ impl RemoteSessionCoordinator {
         );
 
         Ok((coordinator, resolved_keys))
+    }
+
+    pub(crate) fn ui_fonts(&self) -> &UiFontSettings {
+        &self.ui_fonts
     }
 
     pub(super) fn is_confirmation_blocked(&self) -> bool {
@@ -489,10 +506,8 @@ impl RemoteSessionCoordinator {
         notify: bool,
     ) -> harbor_app::command::ResolvedKeybindings {
         self.paste.image_path = config.paste_image_path;
-        let next_fonts = FontSettings {
-            family: config.font_family.clone(),
-            size: config.font_size,
-        };
+        let next_fonts = font_settings_from_dto(config);
+        self.ui_fonts = next_fonts.ui.clone();
         self.panes.apply_config(next_fonts);
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui
@@ -1011,11 +1026,13 @@ mod tests {
         let small = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 12.0,
+            ..FontSettings::default()
         })
         .expect("load 12pt fonts");
         let large = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 24.0,
+            ..FontSettings::default()
         })
         .expect("load 24pt fonts");
         let m1 = harbor_terminal::render::TextMetrics::from_font_metrics(small.font_metrics());

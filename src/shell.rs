@@ -46,6 +46,7 @@ pub(crate) struct ActiveSession {
     state_saved_on_shutdown: bool,
     backdrop_controller: BackdropControllerHandle,
     last_reconciled_appearance: Option<ResolvedAppearance>,
+    last_reconciled_ui_fonts: Option<harbor_config::UiFontSettings>,
     #[cfg(windows)]
     taskbar: crate::taskbar::TaskbarProgress,
     #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
@@ -281,6 +282,36 @@ impl ActiveSession {
         true
     }
 
+    fn sync_ui_fonts_if_changed(&mut self, notify: bool) -> bool {
+        let next = self.remote.ui_fonts().clone();
+        if self.last_reconciled_ui_fonts.as_ref() == Some(&next) {
+            return false;
+        }
+        match self.main_host.reload_ui_fonts(&next) {
+            Ok((warnings, _outcome)) => {
+                self.last_reconciled_ui_fonts = Some(next);
+                if notify && !warnings.is_empty() {
+                    self.remote.workspace_ui.publish_configuration_notice(
+                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        Some(warnings.join("; ")),
+                    );
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to load configured UI fonts");
+                self.last_reconciled_ui_fonts = Some(next);
+                if notify {
+                    self.remote.workspace_ui.publish_configuration_notice(
+                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        Some(format!("failed to load UI fonts: {error}")),
+                    );
+                }
+                false
+            }
+        }
+    }
+
     fn handle_system_appearance_change(
         &mut self,
         wait: &mut Option<ControlFlowEffect>,
@@ -333,6 +364,9 @@ impl ActiveSession {
                 );
                 self.sync_taskbar_progress();
                 if self.reconcile_appearance_if_changed() {
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
+                }
+                if self.sync_ui_fonts_if_changed(true) {
                     merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
                 if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
@@ -729,6 +763,7 @@ impl Shell {
             state_saved_on_shutdown: false,
             backdrop_controller,
             last_reconciled_appearance: None,
+            last_reconciled_ui_fonts: Some(harbor_config::UiFontSettings::default()),
             #[cfg(windows)]
             taskbar: crate::taskbar::TaskbarProgress::new(),
             #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
@@ -736,6 +771,7 @@ impl Shell {
             main_host,
         };
         session.sync_appearance();
+        session.sync_ui_fonts_if_changed(false);
         session.sync_taskbar_progress();
 
         let mut wait = None;

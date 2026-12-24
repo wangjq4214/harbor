@@ -152,6 +152,10 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 config: ConfigUpdateDto {
                     font_family: None,
                     font_size: 14.0,
+                    font_fallback: Vec::new(),
+                    ui_font_family: None,
+                    ui_font_size: harbor_config::DEFAULT_UI_FONT_SIZE,
+                    ui_font_fallback: Vec::new(),
                     palette: Palette::default(),
                     appearance: AppearanceSettings::default(),
                     raw_keybindings: RawKeybindings::default(),
