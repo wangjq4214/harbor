@@ -12,8 +12,7 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Border, ClipBehavior, ComponentExt as _, CrossAxisAlignment, CursorShape,
     Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions, Icon, IconButton, Insets,
-    LucideIcon, MouseRegion, Portal, PositionAlignment, Row, Separator, SizedBox, Tooltip,
-    TransitionSpec,
+    LucideIcon, MouseRegion, Portal, Row, Separator, SizedBox, Tooltip, TransitionSpec,
     decoration::{BorderRadius, BoxDecoration},
     layout::Size,
     scene::primitive::Color,
@@ -38,9 +37,8 @@ pub(super) const PANE_DRAG_GHOST_MARGIN: f32 = 8.0;
 
 fn empty_overlay() -> View {
     harbor_widget::view! {
-        Align::new(Alignment2D::CENTER).loose() => {
-            SizedBox::new(Size::ZERO).expect("valid zero size");
-        }
+        Align::new(Alignment2D::CENTER).loose()
+            => SizedBox::new(Size::ZERO).expect("valid zero size");
     }
 }
 
@@ -111,62 +109,54 @@ impl Component for PaneHoverPill {
 
         let content = if expanded {
             harbor_widget::view! {
-                SizedBox::new(Size::new(width, height)) => {
-                    glass.glass_panel().keyed(format!("pane-indicator-bar-{pane_id}")) => {
-                        Align::new(Alignment2D::CENTER).loose() => {
-                            Row::with_options(FlexOptions {
-                                gap: 2.0,
-                                cross_axis_alignment: CrossAxisAlignment::Center,
-                                ..Default::default()
-                            }) => {
-                                Tooltip::new(maximize_label.clone()) => {
-                                    IconButton::new(LucideIcon::Square, &maximize_label)
-                                        .style(button_style)
-                                        .expect("valid pane maximize button style")
-                                        .icon_size(12.0)
-                                        .expect("valid pane maximize icon size")
-                                        .focusable(false)
-                                        .on_click(move |_| {
-                                            dispatcher_max.dispatch(AppCommandRequest {
-                                                command: AppCommand::Pane(
-                                                    PaneCommand::MaximizePane(binding),
-                                                ),
-                                                focus: TabFocusPolicy::Terminal,
-                                                source: CommandSource::Direct,
-                                            });
-                                        })
-                                        .keyed(format!("pane-maximize-button-{pane_id}"));
-                                }
-                                Tooltip::new("Close pane") => {
-                                    IconButton::new(LucideIcon::X, "Close pane")
-                                        .style(close_style)
-                                        .expect("valid pane close button style")
-                                        .icon_size(12.0)
-                                        .expect("valid pane close icon size")
-                                        .focusable(false)
-                                        .on_click(move |_| {
-                                            dispatcher_close.dispatch(AppCommandRequest {
-                                                command: AppCommand::Pane(PaneCommand::ClosePane(
-                                                    binding,
-                                                )),
-                                                focus: TabFocusPolicy::Terminal,
-                                                source: CommandSource::Direct,
-                                            });
-                                        })
-                                        .keyed(format!("pane-close-button-{pane_id}"));
-                                }
-                            }
-                        }
+                SizedBox::new(Size::new(width, height))
+                    => glass.glass_panel().keyed(format!("pane-indicator-bar-{pane_id}"))
+                    => Align::new(Alignment2D::CENTER).loose()
+                    => Row::with_options(FlexOptions {
+                        gap: 2.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Tooltip::new(maximize_label.clone())
+                            => IconButton::new(LucideIcon::Square, &maximize_label)
+                                .style(button_style)
+                                .expect("valid pane maximize button style")
+                                .icon_size(12.0)
+                                .expect("valid pane maximize icon size")
+                                .focusable(false)
+                                .on_click(move |_| {
+                                    dispatcher_max.dispatch(AppCommandRequest {
+                                        command: AppCommand::Pane(PaneCommand::MaximizePane(
+                                            binding,
+                                        )),
+                                        focus: TabFocusPolicy::Terminal,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed(format!("pane-maximize-button-{pane_id}"));
+                        Tooltip::new("Close pane")
+                            => IconButton::new(LucideIcon::X, "Close pane")
+                                .style(close_style)
+                                .expect("valid pane close button style")
+                                .icon_size(12.0)
+                                .expect("valid pane close icon size")
+                                .focusable(false)
+                                .on_click(move |_| {
+                                    dispatcher_close.dispatch(AppCommandRequest {
+                                        command: AppCommand::Pane(PaneCommand::ClosePane(binding)),
+                                        focus: TabFocusPolicy::Terminal,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed(format!("pane-close-button-{pane_id}"));
                     }
-                }
             }
         } else {
             harbor_widget::view! {
-                SizedBox::new(Size::new(width, height)) => {
-                    bar_glass
+                SizedBox::new(Size::new(width, height))
+                    => bar_glass
                         .glass_panel()
                         .keyed(format!("pane-indicator-bar-{pane_id}"));
-                }
             }
         };
 
@@ -212,36 +202,18 @@ impl Component for PaneHoverPill {
             });
 
         harbor_widget::view! {
-            Align::new(Alignment2D::new(
-                PositionAlignment::Center,
-                PositionAlignment::Start,
-            ))
-            .loose()
-            .insets(Insets {
-                top: 4.0,
-                right: 8.0,
-                bottom: 0.0,
-                left: 8.0,
-            })
-            .expect("valid pane pill alignment insets") => {
-                MouseRegion::new()
+            Align::new(Alignment2D::TOP_CENTER)
+                .loose()
+                .insets(Insets::trbl(4.0, 8.0, 0.0, 8.0))
+                .expect("valid pane pill alignment insets")
+                => MouseRegion::new()
                     .cursor(CursorShape::Grab)
                     .on_enter(move |_| enter_hovered.set(true))
                     .on_exit(move |_| exit_hovered.set(false))
-                    .keyed(format!("pane-hover-region-{pane_id}")) => {
-                    drag_wrapper.keyed(format!("pane-drag-handle-{pane_id}")) => {
-                        Padding::new(Insets {
-                            top: 2.0,
-                            right: 8.0,
-                            bottom: 6.0,
-                            left: 8.0,
-                        })
-                        .expect("valid pane pill hit padding") => {
-                            content;
-                        }
-                    }
-                }
-            }
+                    .keyed(format!("pane-hover-region-{pane_id}"))
+                => drag_wrapper.keyed(format!("pane-drag-handle-{pane_id}"))
+                => Padding::trbl(2.0, 8.0, 6.0, 8.0).expect("valid pane pill hit padding")
+                => content;
         }
     }
 }
@@ -260,10 +232,9 @@ impl Component for PaneFileDropOverlay {
         }
         let decoration = accent_drop_decoration(self.appearance, 0.24, 0.14);
         harbor_widget::view! {
-            Padding::all(4.0).expect("valid file drop overlay padding") => {
-                DecoratedBox::new(decoration)
+            Padding::all(4.0).expect("valid file drop overlay padding")
+                => DecoratedBox::new(decoration)
                     .keyed(format!("pane-file-drop-highlight-{}", self.pane_id.0));
-            }
         }
     }
 }
@@ -320,10 +291,9 @@ impl Component for PaneDropPreviewOverlay {
                 .border(dim_border)
                 .border_radius(BorderRadius::all(6.0).unwrap());
             return harbor_widget::view! {
-                Padding::all(2.0).expect("valid source dim padding") => {
-                    DecoratedBox::new(dim_decoration)
+                Padding::all(2.0).expect("valid source dim padding")
+                    => DecoratedBox::new(dim_decoration)
                         .keyed(format!("pane-drag-source-dim-{}", self.pane_id.0));
-                }
             };
         }
         let Some(target) = visual.target else {
@@ -334,10 +304,9 @@ impl Component for PaneDropPreviewOverlay {
         match target {
             PaneDropTarget::SwapWithPane { target } if target == self.pane_id => {
                 harbor_widget::view! {
-                    Padding::all(8.0).expect("valid swap preview padding") => {
-                        DecoratedBox::new(decoration)
+                    Padding::all(8.0).expect("valid swap preview padding")
+                        => DecoratedBox::new(decoration)
                             .keyed(format!("pane-drop-swap-{}", self.pane_id.0));
-                    }
                 }
             }
             PaneDropTarget::DockOnPane { target, side } if target == self.pane_id => {
@@ -347,26 +316,26 @@ impl Component for PaneDropPreviewOverlay {
                 match side {
                     PaneDockSide::Left => harbor_widget::view! {
                         Row::new() => {
-                            Expanded::new() => { preview; }
-                            Expanded::new() => { empty; }
+                            Expanded::new() => preview;
+                            Expanded::new() => empty;
                         }
                     },
                     PaneDockSide::Right => harbor_widget::view! {
                         Row::new() => {
-                            Expanded::new() => { empty; }
-                            Expanded::new() => { preview; }
+                            Expanded::new() => empty;
+                            Expanded::new() => preview;
                         }
                     },
                     PaneDockSide::Up => harbor_widget::view! {
                         harbor_widget::Column::new() => {
-                            Expanded::new() => { preview; }
-                            Expanded::new() => { empty; }
+                            Expanded::new() => preview;
+                            Expanded::new() => empty;
                         }
                     },
                     PaneDockSide::Down => harbor_widget::view! {
                         harbor_widget::Column::new() => {
-                            Expanded::new() => { empty; }
-                            Expanded::new() => { preview; }
+                            Expanded::new() => empty;
+                            Expanded::new() => preview;
                         }
                     },
                 }
@@ -390,12 +359,7 @@ impl Component for PaneDragGhostOverlay {
         cx.track(self.ui.pane_drag().visual());
         cx.track(&viewport);
         let Some(visual) = *self.ui.pane_drag().visual().read() else {
-            return Align::new(Alignment2D::new(
-                PositionAlignment::Start,
-                PositionAlignment::Start,
-            ))
-            .loose()
-            .build(cx);
+            return Align::new(Alignment2D::TOP_LEFT).loose().build(cx);
         };
 
         let tab_state = self.ui.tabs().state().read().clone();
@@ -444,93 +408,71 @@ impl Component for PaneDragGhostOverlay {
             .border_radius(BorderRadius::all(6.0).unwrap());
 
         harbor_widget::view! {
-            Portal::new() => {
-                viewport_layout_observer(viewport) => {
-                    MouseRegion::new()
-                        .cursor(CursorShape::Grabbing)
-                        .keyed("pane-drag-grabbing-cursor") => {
-                        Align::new(Alignment2D::new(
-                            PositionAlignment::Start,
-                            PositionAlignment::Start,
-                        ))
-                        .loose()
-                        .insets(Insets {
-                            top: card_y,
-                            left: card_x,
-                            right: 0.0,
-                            bottom: 0.0,
-                        })
-                        .expect("valid drag ghost insets") => {
-                            SizedBox::new(Size::new(PANE_DRAG_GHOST_WIDTH, PANE_DRAG_GHOST_HEIGHT))
-                                .expect("valid drag ghost size") => {
-                                glass.glass_panel().keyed("pane-drag-ghost-card") => {
-                                    Padding::all(8.0).expect("valid drag ghost padding") => {
-                                        harbor_widget::Column::with_options(FlexOptions {
-                                            gap: 6.0,
-                                            cross_axis_alignment: CrossAxisAlignment::Stretch,
-                                            ..Default::default()
-                                        }) => {
-                                            Row::with_options(FlexOptions {
-                                                gap: 6.0,
-                                                cross_axis_alignment: CrossAxisAlignment::Center,
-                                                ..Default::default()
-                                            }) => {
-                                                Icon::new(LucideIcon::Terminal)
-                                                    .size(13.0)
-                                                    .expect("valid drag ghost icon size")
-                                                    .foreground(tokens.accent)
-                                                    .expect("valid drag ghost icon color");
-                                                Expanded::new() => {
-                                                    TextLabel::new(intent_label)
-                                                        .ellipsis()
-                                                        .scale(0.85)
-                                                        .expect("valid drag ghost intent scale")
-                                                        .foreground(tokens.foreground)
-                                                        .expect("valid drag ghost intent color")
-                                                        .keyed("pane-drag-ghost-intent");
-                                                }
-                                            }
-                                            Separator::horizontal()
-                                                .color(tokens.divider)
-                                                .expect("valid drag ghost separator color");
-                                            Expanded::new() => {
-                                                DecoratedBox::new(preview_bg)
-                                                    .clip_behavior(ClipBehavior::AntiAlias) => {
-                                                    Padding::all(6.0)
-                                                        .expect("valid drag ghost preview padding") => {
-                                                        harbor_widget::Column::with_options(FlexOptions {
-                                                            gap: 2.0,
-                                                            cross_axis_alignment: CrossAxisAlignment::Start,
-                                                            ..Default::default()
-                                                        }) => {
-                                                            if preview_lines.is_empty() {
-                                                                TextLabel::new("Terminal")
-                                                                    .scale(0.75)
-                                                                    .expect("valid drag ghost placeholder scale")
-                                                                    .foreground(tokens.secondary)
-                                                                    .expect("valid drag ghost placeholder color");
-                                                            } else {
-                                                                for line in preview_lines {
-                                                                    TextLabel::new(line)
-                                                                        .ellipsis()
-                                                                        .scale(0.75)
-                                                                        .expect("valid drag ghost line scale")
-                                                                        .foreground(tokens.secondary)
-                                                                        .expect("valid drag ghost line color");
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+            Portal::new()
+                => viewport_layout_observer(viewport)
+                => MouseRegion::new()
+                    .cursor(CursorShape::Grabbing)
+                    .keyed("pane-drag-grabbing-cursor")
+                => Align::new(Alignment2D::TOP_LEFT)
+                    .loose()
+                    .insets(Insets::trbl(card_y, 0.0, 0.0, card_x))
+                    .expect("valid drag ghost insets")
+                => SizedBox::new(Size::new(PANE_DRAG_GHOST_WIDTH, PANE_DRAG_GHOST_HEIGHT))
+                    .expect("valid drag ghost size")
+                => glass.glass_panel().padding_all(8.0).keyed("pane-drag-ghost-card")
+                => harbor_widget::Column::with_options(FlexOptions {
+                    gap: 6.0,
+                    cross_axis_alignment: CrossAxisAlignment::Stretch,
+                    ..Default::default()
+                }) => {
+                    Row::with_options(FlexOptions {
+                        gap: 6.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(LucideIcon::Terminal)
+                            .size(13.0)
+                            .expect("valid drag ghost icon size")
+                            .foreground(tokens.accent)
+                            .expect("valid drag ghost icon color");
+                        Expanded::new()
+                            => TextLabel::new(intent_label)
+                                .ellipsis()
+                                .scale(0.85)
+                                .expect("valid drag ghost intent scale")
+                                .foreground(tokens.foreground)
+                                .expect("valid drag ghost intent color")
+                                .keyed("pane-drag-ghost-intent");
+                    }
+                    Separator::horizontal()
+                        .color(tokens.divider)
+                        .expect("valid drag ghost separator color");
+                    Expanded::new()
+                        => DecoratedBox::new(preview_bg).clip_behavior(ClipBehavior::AntiAlias)
+                        => Padding::all(6.0).expect("valid drag ghost preview padding")
+                        => harbor_widget::Column::with_options(FlexOptions {
+                            gap: 2.0,
+                            cross_axis_alignment: CrossAxisAlignment::Start,
+                            ..Default::default()
+                        }) => {
+                            if preview_lines.is_empty() {
+                                TextLabel::new("Terminal")
+                                    .scale(0.75)
+                                    .expect("valid drag ghost placeholder scale")
+                                    .foreground(tokens.secondary)
+                                    .expect("valid drag ghost placeholder color");
+                            } else {
+                                for line in preview_lines {
+                                    TextLabel::new(line)
+                                        .ellipsis()
+                                        .scale(0.75)
+                                        .expect("valid drag ghost line scale")
+                                        .foreground(tokens.secondary)
+                                        .expect("valid drag ghost line color");
                                 }
                             }
                         }
-                    }
                 }
-            }
         }
     }
 }

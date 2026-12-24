@@ -22,8 +22,7 @@ use harbor_app::{
 use harbor_widget::{
     ActionHandler, ActionOutcome, Align, Alignment2D, Border, ClipBehavior, ComponentExt as _,
     CrossAxisAlignment, DecoratedBox, Expanded, FocusScope, Icon, IconButton, Insets, KeyChord,
-    LayoutObserver, LucideIcon, PositionAlignment, Row, ShortcutMap, SplitPane, ThemeProvider,
-    Tooltip,
+    LayoutObserver, LucideIcon, Row, ShortcutMap, SplitPane, ThemeProvider, Tooltip,
     input::event::{Key, Modifiers},
     layout::Size,
     scene::primitive::Color,
@@ -132,37 +131,37 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let pane_drag = controller.pane_drag().clone();
     let hover = controller.tabs().hover().clone();
     harbor_widget::view! {
-        ThemeProvider::new(root_theme).expect("valid product root theme") => {
-            move |cx: &mut BuildCx| {
-                let dismiss_dispatcher = dispatcher.clone();
-                let notification = notices.message().map(|message| {
-                    let revision = notices.revision;
-                    let top_offset = popups
-                        .active()
-                        .map_or(0.0, |popup| popup.notification_inset());
-                    configuration_notification_with_appearance(
-                        notices.title().to_owned(),
-                        message,
-                        top_offset,
-                        resolved_appearance,
-                        move || {
-                            dismiss_dispatcher.dispatch(AppCommandRequest {
-                                command: AppCommand::DismissNotification(revision),
-                                focus: TabFocusPolicy::PreserveRail,
-                                source: CommandSource::Direct,
-                            })
-                        },
-                    )
-                });
-                let disconnect_overlay = disconnect_reason.as_ref().map(|reason| {
-                    crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
-                });
-                let drag_for_cancel = drag.clone();
-                let pane_drag_for_cancel = pane_drag.clone();
-                let hover_for_cancel = hover.clone();
-                harbor_widget::view! { Stack::new() => {
-                    root.clone() => {
-                        ActionHandler::new(move |_: CancelTabDragAction| {
+        ThemeProvider::new(root_theme).expect("valid product root theme") => move |cx: &mut BuildCx| {
+            let dismiss_dispatcher = dispatcher.clone();
+            let notification = notices.message().map(|message| {
+                let revision = notices.revision;
+                let top_offset = popups
+                    .active()
+                    .map_or(0.0, |popup| popup.notification_inset());
+                configuration_notification_with_appearance(
+                    notices.title().to_owned(),
+                    message,
+                    top_offset,
+                    resolved_appearance,
+                    move || {
+                        dismiss_dispatcher.dispatch(AppCommandRequest {
+                            command: AppCommand::DismissNotification(revision),
+                            focus: TabFocusPolicy::PreserveRail,
+                            source: CommandSource::Direct,
+                        })
+                    },
+                )
+            });
+            let disconnect_overlay = disconnect_reason.as_ref().map(|reason| {
+                crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
+            });
+            let drag_for_cancel = drag.clone();
+            let pane_drag_for_cancel = pane_drag.clone();
+            let hover_for_cancel = hover.clone();
+            harbor_widget::view! {
+                Stack::new() => {
+                    root.clone()
+                        => ActionHandler::new(move |_: CancelTabDragAction| {
                             if drag_for_cancel.cancel()
                                 || pane_drag_for_cancel.cancel()
                                 || hover_for_cancel.dismiss_immediately()
@@ -171,52 +170,46 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                             } else {
                                 ActionOutcome::PassThrough
                             }
-                        }) => {
-                            ShortcutMap::new().bind(
-                                KeyChord::new(Key::Escape, Modifiers::default()),
-                                CancelTabDragAction,
-                            ) => {
-                                FocusScope::new() => {
-                                    actions.clone() => {
-                                        shortcuts.clone() => {
-                                            Row::new() => {
-                                                tab_rail(
-                                                    cx,
-                                                    &tab_state,
-                                                    &controller,
-                                                    dispatcher.clone(),
-                                                    resolved_appearance,
-                                                );
-                                                terminal_panel(
-                                                    cx,
-                                                    &controller,
-                                                    TerminalPanelProps {
-                                                        active_bridge: active_bridge.clone(),
-                                                        layout: tab_state.layout.as_ref(),
-                                                        active_broadcast,
-                                                        active_maximized,
-                                                        active_pane_count,
-                                                        popups: &popups,
-                                                        bindings: &bindings_owned,
-                                                        appearance: resolved_appearance,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        })
+                        => ShortcutMap::new().bind(
+                            KeyChord::new(Key::Escape, Modifiers::default()),
+                            CancelTabDragAction,
+                        )
+                        => FocusScope::new()
+                        => actions.clone()
+                        => shortcuts.clone()
+                        => Row::new() => {
+                            tab_rail(
+                                cx,
+                                &tab_state,
+                                &controller,
+                                dispatcher.clone(),
+                                resolved_appearance,
+                            );
+                            terminal_panel(
+                                cx,
+                                &controller,
+                                TerminalPanelProps {
+                                    active_bridge: active_bridge.clone(),
+                                    layout: tab_state.layout.as_ref(),
+                                    active_broadcast,
+                                    active_maximized,
+                                    active_pane_count,
+                                    popups: &popups,
+                                    bindings: &bindings_owned,
+                                    appearance: resolved_appearance,
+                                },
+                            );
                         }
-                    }
                     if let Some(notification) = notification {
                         notification.keyed(format!("configuration-notification-{}", notices.revision));
                     }
                     if let Some(disconnect_overlay) = disconnect_overlay {
                         disconnect_overlay;
                     }
-                } }
-            };
-        }
+                }
+            }
+        };
     }
 }
 
@@ -280,18 +273,14 @@ fn build_pane_layout(
                 appearance,
             };
             harbor_widget::view! {
-                observer => {
-                    Stack::new() => {
-                        container => {
-                            leaf;
-                        }
-                        file_drop_overlay.keyed(format!("pane-file-drop-{}", binding.pane.0));
-                        if let Some(drop_preview) = drop_preview {
-                            drop_preview.keyed(format!("pane-drop-preview-{}", binding.pane.0));
-                        }
-                        if let Some(pill) = pill {
-                            pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
-                        }
+                observer => Stack::new() => {
+                    container => leaf;
+                    file_drop_overlay.keyed(format!("pane-file-drop-{}", binding.pane.0));
+                    if let Some(drop_preview) = drop_preview {
+                        drop_preview.keyed(format!("pane-drop-preview-{}", binding.pane.0));
+                    }
+                    if let Some(pill) = pill {
+                        pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
                     }
                 }
             }
@@ -395,48 +384,34 @@ fn workspace_status_pill(
         })
         .keyed(spec.action_key);
     harbor_widget::view! {
-        Align::new(Alignment2D::new(
-            PositionAlignment::Center,
-            PositionAlignment::Start,
-        ))
-        .loose()
-        .insets(Insets {
-            top: 10.0,
-            right: 12.0,
-            bottom: 0.0,
-            left: 12.0,
-        })
-        .expect("valid status pill alignment insets") => {
-            spec.glass.glass_panel().keyed(spec.panel_key) => {
-                Padding::new(Insets {
-                    top: 3.0,
-                    right: 6.0,
-                    bottom: 3.0,
-                    left: 12.0,
-                })
-                .expect("valid status pill inner padding") => {
-                    Row::with_options(harbor_widget::FlexOptions {
-                        gap: 8.0,
-                        cross_axis_alignment: CrossAxisAlignment::Center,
-                        ..Default::default()
-                    }) => {
-                        Icon::new(spec.icon)
-                            .size(spec.icon_size)
-                            .expect("valid status pill icon size")
-                            .foreground(spec.icon_color)
-                            .expect("valid status pill icon color");
-                        TextLabel::new(spec.label)
-                            .foreground(tokens.foreground)
-                            .expect("valid status pill text color");
-                        if let Some(tip) = spec.action_tooltip {
-                            Tooltip::new(tip) => { button; }
-                        } else {
-                            button;
-                        }
-                    }
+        Align::new(Alignment2D::TOP_CENTER)
+            .loose()
+            .insets(Insets::trbl(10.0, 12.0, 0.0, 12.0))
+            .expect("valid status pill alignment insets")
+            => spec
+                .glass
+                .glass_panel()
+                .padding(Insets::trbl(3.0, 6.0, 3.0, 12.0))
+                .keyed(spec.panel_key)
+            => Row::with_options(harbor_widget::FlexOptions {
+                gap: 8.0,
+                cross_axis_alignment: CrossAxisAlignment::Center,
+                ..Default::default()
+            }) => {
+                Icon::new(spec.icon)
+                    .size(spec.icon_size)
+                    .expect("valid status pill icon size")
+                    .foreground(spec.icon_color)
+                    .expect("valid status pill icon color");
+                TextLabel::new(spec.label)
+                    .foreground(tokens.foreground)
+                    .expect("valid status pill text color");
+                if let Some(tip) = spec.action_tooltip {
+                    Tooltip::new(tip) => button;
+                } else {
+                    button;
                 }
             }
-        }
     }
 }
 
@@ -529,45 +504,42 @@ fn terminal_panel(
     } = props;
     let maximize_shortcut = bindings.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize));
     let show_pane_pill = active_pane_count > 1 && !active_maximized;
-    harbor_widget::view! { Expanded::new() => {
-        harbor_widget::Column::new() => {
-            Expanded::new().keyed("terminal-surface") => {
-                Stack::new() => {
-                    if let Some(layout) = layout {
-                        build_pane_layout(
-                            cx,
-                            layout,
-                            controller,
-                            appearance,
-                            active_broadcast,
-                            show_pane_pill,
-                            maximize_shortcut.as_deref(),
-                        );
-                    } else if let Some(active_bridge) = active_bridge {
-                        TerminalDecorationPreset::container_for(appearance) => {
-                            terminal_widget(active_bridge)
-                                .focus_handle(controller.workspace_terminal_focus());
-                        }
-                    } else {
-                        harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
-                    }
-                    if active_maximized {
-                        maximized_status_pill(
-                            cx,
-                            controller,
-                            appearance,
-                            active_pane_count.max(2),
-                            maximize_shortcut.as_deref(),
-                        );
-                    } else if active_broadcast {
-                        broadcast_warning_banner(cx, controller, appearance);
-                    }
-                    PaneDragGhostOverlay {
-                        ui: controller.clone(),
+    harbor_widget::view! {
+        Expanded::new() => harbor_widget::Column::new() => {
+            Expanded::new().keyed("terminal-surface") => Stack::new() => {
+                if let Some(layout) = layout {
+                    build_pane_layout(
+                        cx,
+                        layout,
+                        controller,
                         appearance,
-                    }
-                    .keyed("pane-drag-ghost-overlay");
+                        active_broadcast,
+                        show_pane_pill,
+                        maximize_shortcut.as_deref(),
+                    );
+                } else if let Some(active_bridge) = active_bridge {
+                    TerminalDecorationPreset::container_for(appearance)
+                        => terminal_widget(active_bridge)
+                            .focus_handle(controller.workspace_terminal_focus());
+                } else {
+                    harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
                 }
+                if active_maximized {
+                    maximized_status_pill(
+                        cx,
+                        controller,
+                        appearance,
+                        active_pane_count.max(2),
+                        maximize_shortcut.as_deref(),
+                    );
+                } else if active_broadcast {
+                    broadcast_warning_banner(cx, controller, appearance);
+                }
+                PaneDragGhostOverlay {
+                    ui: controller.clone(),
+                    appearance,
+                }
+                .keyed("pane-drag-ghost-overlay");
             }
             crate::scratchpad::scratchpad_portal(cx, controller, bindings, appearance);
             if let Some(popup) = popups.active_ref() {
@@ -581,7 +553,7 @@ fn terminal_panel(
                 );
             }
         }
-    } }
+    }
 }
 
 fn render_popup_with_appearance(

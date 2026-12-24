@@ -11,7 +11,7 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, BoxDecoration, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
     Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
-    MouseRegion, Portal, PositionAlignment, Presence, Row, ScrollController, SizedBox, Stack,
+    MouseRegion, Portal, Presence, Row, ScrollController, SizedBox, Stack,
     layout::Size,
     scene::primitive::Color,
     signal::Signal,
@@ -94,31 +94,23 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
             overlay_scroll,
         );
         let popover_column = harbor_widget::view! {
-            SizedBox::new(Size::new(expanded_w, avail_h))
-                .expect("valid expanded popover size") => {
-                Column::with_options(FlexOptions {
+            SizedBox::new(Size::new(expanded_w, avail_h)).expect("valid expanded popover size")
+                => Column::with_options(FlexOptions {
                     cross_axis_alignment: CrossAxisAlignment::Stretch,
                     ..Default::default()
                 }) => {
-                    Padding::new(Insets {
-                        top: 6.0,
-                        right: 6.0,
-                        bottom: 4.0,
-                        left: 10.0,
-                    })
-                    .expect("valid popover header padding") => {
-                        Row::with_options(FlexOptions {
+                    Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid popover header padding")
+                        => Row::with_options(FlexOptions {
                             gap: 4.0,
                             cross_axis_alignment: CrossAxisAlignment::Center,
                             ..Default::default()
                         }) => {
-                            Expanded::new() => {
-                                TextLabel::new("Tabs")
+                            Expanded::new()
+                                => TextLabel::new("Tabs")
                                     .foreground(tokens.secondary)
                                     .expect("valid popover header color");
-                            }
-                            Tooltip::new("Pin tab rail") => {
-                                IconButton::new(LucideIcon::Columns2, "Pin tab rail")
+                            Tooltip::new("Pin tab rail")
+                                => IconButton::new(LucideIcon::Columns2, "Pin tab rail")
                                     .style(pin_style)
                                     .expect("valid pin button style")
                                     .icon_size(14.0)
@@ -132,29 +124,17 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                                         });
                                     })
                                     .keyed("popover-pin-rail");
-                            }
                         }
-                    }
-                    Expanded::new() => {
-                        popover_body;
-                    }
+                    Expanded::new() => popover_body;
                 }
-            }
         };
-        let popover_panel = {
-            let surface = GlassAppearance::for_appearance(appearance, false);
-            harbor_widget::view! {
-                surface.glass_panel() => {
-                    popover_column;
-                }
-            }
-        };
+        let surface = GlassAppearance::for_appearance(appearance, false);
         harbor_widget::view! {
             SizedBox::new(Size::new(morphed_w, morphed_h))
                 .expect("valid morphed popover size")
-                .keyed("hidden-rail-popover") => {
-                popover_panel;
-            }
+                .keyed("hidden-rail-popover")
+                => surface.glass_panel()
+                => popover_column;
         }
     } else {
         let mut btn_style = popup_icon_button_style(cx, appearance);
@@ -170,8 +150,8 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
         let fg_style = btn_style.clone();
         let accent = tokens.accent;
         let button_inner = harbor_widget::view! {
-            Tooltip::new("Restore tab rail") => {
-                InteractiveRegion::new()
+            Tooltip::new("Restore tab rail")
+                => InteractiveRegion::new()
                     .style(btn_style)
                     .expect("valid floating rail button style")
                     .on_activate(move |_| {
@@ -185,12 +165,8 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                     .child_with(move |_cx, state| {
                         let fg = fg_style.resolve_state(&state).foreground;
                         harbor_widget::view! {
-                            Align::new(Alignment2D::new(
-                                PositionAlignment::Center,
-                                PositionAlignment::Center,
-                            ))
-                            .loose() => {
-                                Row::with_options(FlexOptions {
+                            Align::new(Alignment2D::CENTER).loose()
+                                => Row::with_options(FlexOptions {
                                     gap: 5.0,
                                     cross_axis_alignment: CrossAxisAlignment::Center,
                                     ..Default::default()
@@ -210,44 +186,28 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                                                         .expect("valid badge radius"),
                                                 ),
                                         )
-                                        .keyed("hidden-rail-attention-badge") => {
-                                            Padding::new(Insets {
-                                                top: 1.0,
-                                                right: 5.0,
-                                                bottom: 1.0,
-                                                left: 5.0,
+                                        .keyed("hidden-rail-attention-badge")
+                                            => Padding::symmetric(5.0, 1.0)
+                                                .expect("valid badge padding")
+                                            => TextLabel::new(if attention_count > 9 {
+                                                "9+".to_owned()
+                                            } else {
+                                                attention_count.to_string()
                                             })
-                                            .expect("valid badge padding") => {
-                                                TextLabel::new(if attention_count > 9 {
-                                                    "9+".to_owned()
-                                                } else {
-                                                    attention_count.to_string()
-                                                })
-                                                .foreground(Color::WHITE)
-                                                .expect("valid badge foreground");
-                                            }
-                                        }
+                                            .foreground(Color::WHITE)
+                                            .expect("valid badge foreground");
                                     }
                                 }
-                            }
                         }
                     })
                     .keyed("hidden-rail-button");
-            }
         };
-        let floating_button = {
-            let surface = GlassAppearance::hidden_rail_button_for(appearance, ghost_progress);
-            harbor_widget::view! {
-                surface.glass_panel() => {
-                    button_inner;
-                }
-            }
-        };
+        let surface = GlassAppearance::hidden_rail_button_for(appearance, ghost_progress);
         harbor_widget::view! {
             SizedBox::new(Size::new(collapsed_w, collapsed_h))
-                .expect("valid collapsed floating button size") => {
-                floating_button;
-            }
+                .expect("valid collapsed floating button size")
+                => surface.glass_panel()
+                => button_inner;
         }
     };
 
@@ -257,32 +217,20 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
     harbor_widget::view! {
         Stack::new() => {
             SizedBox::width(0.0).expect("valid zero rail width");
-            Portal::new() => {
-                crate::workspace::viewport_layout_observer(portal_viewport) => {
-                    Align::new(Alignment2D::new(
-                        PositionAlignment::Start,
-                        PositionAlignment::Start,
-                    ))
+            Portal::new()
+                => crate::workspace::viewport_layout_observer(portal_viewport)
+                => Align::new(Alignment2D::TOP_LEFT)
                     .loose()
-                    .insets(Insets {
-                        top: 8.0,
-                        right: 8.0,
-                        bottom: 8.0,
-                        left: 8.0,
+                    .insets(Insets::all(8.0))
+                    .expect("valid hidden rail portal insets")
+                => MouseRegion::new()
+                    .on_enter(move |_| ui_enter.set_rail_trigger_hovered(true))
+                    .on_exit(move |_| {
+                        ui_exit.set_rail_trigger_hovered(false);
+                        ui_exit.set_rail_overlay_hovered(false);
                     })
-                    .expect("valid hidden rail portal insets") => {
-                        MouseRegion::new()
-                            .on_enter(move |_| ui_enter.set_rail_trigger_hovered(true))
-                            .on_exit(move |_| {
-                                ui_exit.set_rail_trigger_hovered(false);
-                                ui_exit.set_rail_overlay_hovered(false);
-                            })
-                            .keyed("hidden-rail-trigger") => {
-                            surface_view;
-                        }
-                    }
-                }
-            }
+                    .keyed("hidden-rail-trigger")
+                => surface_view;
         }
     }
 }

@@ -23,8 +23,7 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Axis, Column, ComponentExt as _, ControlStyle, CrossAxisAlignment, Curve,
     Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver, LucideIcon, MouseRegion,
-    Portal, PositionAlignment, ScrollController, ScrollView, Separator, SizedBox, Stack,
-    TransitionSpec,
+    Portal, ScrollController, ScrollView, Separator, SizedBox, Stack, TransitionSpec,
     layout::Size,
     signal::Signal,
     view::{BuildCx, View},
@@ -191,40 +190,22 @@ pub(crate) fn tab_rail(
             },
             overlay_scroll,
         );
-        let flyout_panel = {
-            let surface = GlassAppearance::for_appearance(appearance, false);
-            harbor_widget::view! {
-                surface.glass_panel() => {
-                    flyout_contents;
-                }
-            }
-        };
+        let surface = GlassAppearance::for_appearance(appearance, false);
         let ui_ov_enter = ui.clone();
         let ui_ov_exit = ui.clone();
         harbor_widget::view! {
-            Portal::new() => {
-                Align::new(Alignment2D::new(
-                    PositionAlignment::Start,
-                    PositionAlignment::Start,
-                ))
-                .loose()
-                .insets(Insets {
-                    top: 4.0,
-                    right: 4.0,
-                    bottom: 4.0,
-                    left: 4.0,
-                })
-                .expect("valid compact flyout insets") => {
-                    MouseRegion::new()
-                        .on_enter(move |_| ui_ov_enter.set_rail_overlay_hovered(true))
-                        .on_exit(move |_| ui_ov_exit.set_rail_overlay_hovered(false))
-                        .keyed("compact-rail-flyout") => {
-                        SizedBox::width(animated_width).expect("valid animated flyout width") => {
-                            flyout_panel;
-                        }
-                    }
-                }
-            }
+            Portal::new()
+                => Align::new(Alignment2D::TOP_LEFT)
+                    .loose()
+                    .insets(Insets::all(4.0))
+                    .expect("valid compact flyout insets")
+                => MouseRegion::new()
+                    .on_enter(move |_| ui_ov_enter.set_rail_overlay_hovered(true))
+                    .on_exit(move |_| ui_ov_exit.set_rail_overlay_hovered(false))
+                    .keyed("compact-rail-flyout")
+                => SizedBox::width(animated_width).expect("valid animated flyout width")
+                => surface.glass_panel()
+                => flyout_contents;
         }
     });
 
@@ -242,9 +223,7 @@ pub(crate) fn tab_rail(
                     if ui_exit.tabs().state().read().presentation == RailPresentation::Compact {
                         ui_exit.set_rail_trigger_hovered(false);
                     }
-                }) => {
-                docked;
-            }
+                }) => docked;
             if let Some(portal) = flyout_portal {
                 portal;
             }
@@ -298,49 +277,67 @@ pub(super) fn rail_contents(
     );
     let pane_drag_for_rail_rect = rail_ctx.pane_drag.clone();
     let write_rail_rect = rail_ctx.write_drag_rects;
-    harbor_widget::view! { SizedBox::width(rail_ctx.presentation.width()) => {
-        Column::with_options(FlexOptions { cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
-            Expanded::new() => {
-                LayoutObserver::new(move |rect| {
-                    if write_rail_rect {
-                        pane_drag_for_rail_rect.set_rail_rect(rect);
-                    }
-                }) => {
-                    drag_listener => {
-                    ScrollView::new().controller(scroll) => {
-                        Padding::new(Insets { top: if rail_ctx.surface == RailSurface::CompactFlyout { 6.0 } else { 0.0 }, right: 6.0, bottom: 4.0, left: 6.0 }) => {
-                            Column::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Stretch, ..Default::default() }) => {
-                                for item in state.rail_order.iter() {
-                                    match *item {
-                                        RailItem::Tab(tab_id) => {
-                                            if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
-                                                items::tab_row(cx, snapshot, &rail_ctx);
-                                            }
-                                        }
-                                        RailItem::Group(group_id) => {
-                                            if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
-                                                items::group_section(cx, group, &state.snapshots, &rail_ctx);
-                                            }
-                                        }
+    harbor_widget::view! {
+        SizedBox::width(rail_ctx.presentation.width())
+            => Column::with_options(FlexOptions {
+                cross_axis_alignment: CrossAxisAlignment::Stretch,
+                ..Default::default()
+            }) => {
+                Expanded::new()
+                    => LayoutObserver::new(move |rect| {
+                        if write_rail_rect {
+                            pane_drag_for_rail_rect.set_rail_rect(rect);
+                        }
+                    })
+                    => drag_listener
+                    => ScrollView::new().controller(scroll)
+                    => Padding::trbl(
+                        if rail_ctx.surface == RailSurface::CompactFlyout {
+                            6.0
+                        } else {
+                            0.0
+                        },
+                        6.0,
+                        4.0,
+                        6.0,
+                    )
+                    => Column::with_options(FlexOptions {
+                        gap: 4.0,
+                        cross_axis_alignment: CrossAxisAlignment::Stretch,
+                        ..Default::default()
+                    }) => {
+                        for item in state.rail_order.iter() {
+                            match *item {
+                                RailItem::Tab(tab_id) => {
+                                    if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
+                                        items::tab_row(cx, snapshot, &rail_ctx);
+                                    }
+                                }
+                                RailItem::Group(group_id) => {
+                                    if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
+                                        items::group_section(cx, group, &state.snapshots, &rail_ctx);
                                     }
                                 }
                             }
                         }
+                    }
+                Padding::symmetric(6.0, 0.0)
+                    => Separator::horizontal()
+                        .color(rail_ctx.tokens.divider)
+                        .expect("valid separator color");
+                Padding::all(6.0)
+                    // Keep the same keyed controls mounted when only orientation changes.
+                    => Flex::with_options(
+                        if compact { Axis::Vertical } else { Axis::Horizontal },
+                        action_options,
+                    )
+                    .expect("valid action layout") => {
+                        for action in actions {
+                            action;
                         }
                     }
-                }
             }
-            Padding::new(Insets { top: 0.0, right: 6.0, bottom: 0.0, left: 6.0 }) => {
-                Separator::horizontal().color(rail_ctx.tokens.divider).expect("valid separator color");
-            }
-            Padding::all(6.0) => {
-                // Keep the same keyed controls mounted when only orientation changes.
-                Flex::with_options(if compact { Axis::Vertical } else { Axis::Horizontal }, action_options).expect("valid action layout") => {
-                    for action in actions { action; }
-                }
-            }
-        }
-    } }
+    }
 }
 
 pub(super) fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {

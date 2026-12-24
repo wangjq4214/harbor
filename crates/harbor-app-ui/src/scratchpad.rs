@@ -18,8 +18,7 @@ use harbor_widget::{
     Align, Alignment2D, Border, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
     CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions,
     Icon, IconButton, Insets, InteractiveRegion, LucideIcon, ModalBarrier, MouseRegion,
-    PointerListener, Portal, PositionAlignment, Row, Separator, SizedBox, Stack, Tooltip,
-    TransitionSpec,
+    PointerListener, Portal, Row, Separator, SizedBox, Stack, Tooltip, TransitionSpec,
     decoration::BorderRadius,
     input::event::PointerPhase,
     input::event_ctx::EventHandled,
@@ -177,8 +176,8 @@ fn minimized_corner_pill(
     };
 
     let button_inner = harbor_widget::view! {
-        Tooltip::new(tooltip_text) => {
-            InteractiveRegion::new()
+        Tooltip::new(tooltip_text)
+            => InteractiveRegion::new()
                 .style(btn_style)
                 .expect("valid scratchpad pill button style")
                 .on_activate(move |_| {
@@ -191,12 +190,8 @@ fn minimized_corner_pill(
                 .child_with(move |_cx, state| {
                     let fg = fg_style.resolve_state(&state).foreground;
                     harbor_widget::view! {
-                        Align::new(Alignment2D::new(
-                            PositionAlignment::Center,
-                            PositionAlignment::Center,
-                        ))
-                        .loose() => {
-                            Row::with_options(FlexOptions {
+                        Align::new(Alignment2D::CENTER).loose()
+                            => Row::with_options(FlexOptions {
                                 gap: 4.0,
                                 cross_axis_alignment: CrossAxisAlignment::Center,
                                 ..Default::default()
@@ -216,17 +211,14 @@ fn minimized_corner_pill(
                                                     .expect("valid activity dot radius"),
                                             ),
                                     )
-                                    .keyed("scratchpad-pill-activity-dot") => {
-                                        SizedBox::new(Size::new(6.0, 6.0))
+                                    .keyed("scratchpad-pill-activity-dot")
+                                        => SizedBox::new(Size::new(6.0, 6.0))
                                             .expect("valid activity dot size");
-                                    }
                                 }
                             }
-                        }
                     }
                 })
                 .keyed("scratchpad-corner-pill-button");
-        }
     };
 
     let pill_surface = GlassAppearance::hidden_rail_button_for(appearance, ghost_progress);
@@ -234,31 +226,23 @@ fn minimized_corner_pill(
     let sp_exit = controller.scratchpad().clone();
 
     harbor_widget::view! {
-        Portal::new().keyed("scratchpad-pill-portal") => {
-            Align::new(Alignment2D::new(
-                PositionAlignment::End,
-                PositionAlignment::End,
-            ))
-            .loose()
-            .insets(Insets::all(PILL_MARGIN_DP))
-            .expect("valid scratchpad corner pill insets") => {
-                MouseRegion::new()
-                    .on_enter(move |_| {
-                        sp_enter.set_pill_hovered(true, Instant::now());
-                    })
-                    .on_exit(move |_| {
-                        sp_exit.set_pill_hovered(false, Instant::now());
-                    })
-                    .keyed("scratchpad-corner-pill-region") => {
-                    SizedBox::new(Size::new(pill_w, PILL_HEIGHT_DP))
-                        .expect("valid scratchpad corner pill size") => {
-                        pill_surface.glass_panel().keyed("scratchpad-corner-pill-glass") => {
-                            button_inner;
-                        }
-                    }
-                }
-            }
-        }
+        Portal::new().keyed("scratchpad-pill-portal")
+            => Align::new(Alignment2D::BOTTOM_RIGHT)
+                .loose()
+                .insets(Insets::all(PILL_MARGIN_DP))
+                .expect("valid scratchpad corner pill insets")
+            => MouseRegion::new()
+                .on_enter(move |_| {
+                    sp_enter.set_pill_hovered(true, Instant::now());
+                })
+                .on_exit(move |_| {
+                    sp_exit.set_pill_hovered(false, Instant::now());
+                })
+                .keyed("scratchpad-corner-pill-region")
+            => SizedBox::new(Size::new(pill_w, PILL_HEIGHT_DP))
+                .expect("valid scratchpad corner pill size")
+            => pill_surface.glass_panel().keyed("scratchpad-corner-pill-glass")
+            => button_inner;
     }
 }
 
@@ -318,10 +302,8 @@ fn expanded_floating_window(
 
     let title_owned = title.to_owned();
     let drag_bar = harbor_widget::view! {
-        MouseRegion::new()
-            .cursor(header_cursor)
-            .keyed("scratchpad-drag-cursor") => {
-            DragRecognizer::new()
+        MouseRegion::new().cursor(header_cursor).keyed("scratchpad-drag-cursor")
+            => DragRecognizer::new()
                 .threshold(1.0)
                 .expect("valid scratchpad drag threshold")
                 .capture_on_unhandled_press(true)
@@ -359,37 +341,27 @@ fn expanded_floating_window(
                     drag_cancel_flag.set(false);
                     drag_anchor_cancel.set(None);
                 })
-                .keyed("scratchpad-drag-bar") => {
-                Padding::new(Insets {
-                    top: 6.0,
-                    right: 6.0,
-                    bottom: 4.0,
-                    left: 10.0,
-                })
-                .expect("valid scratchpad drag bar padding") => {
-                    Row::with_options(FlexOptions {
-                        gap: 6.0,
-                        cross_axis_alignment: CrossAxisAlignment::Center,
-                        ..Default::default()
-                    }) => {
-                        Icon::new(LucideIcon::Terminal)
-                            .size(14.0)
-                            .expect("valid scratchpad header icon size")
-                            .foreground(tokens.accent)
-                            .expect("valid scratchpad header icon color");
-                        Expanded::new() => {
-                            TextLabel::new(title_owned)
-                                .ellipsis()
-                                .scale(0.9)
-                                .expect("valid scratchpad title scale")
-                                .foreground(tokens.foreground)
-                                .expect("valid scratchpad title color")
-                                .keyed("scratchpad-header-title");
-                        }
-                    }
-                }
+                .keyed("scratchpad-drag-bar")
+            => Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid scratchpad drag bar padding")
+            => Row::with_options(FlexOptions {
+                gap: 6.0,
+                cross_axis_alignment: CrossAxisAlignment::Center,
+                ..Default::default()
+            }) => {
+                Icon::new(LucideIcon::Terminal)
+                    .size(14.0)
+                    .expect("valid scratchpad header icon size")
+                    .foreground(tokens.accent)
+                    .expect("valid scratchpad header icon color");
+                Expanded::new()
+                    => TextLabel::new(title_owned)
+                        .ellipsis()
+                        .scale(0.9)
+                        .expect("valid scratchpad title scale")
+                        .foreground(tokens.foreground)
+                        .expect("valid scratchpad title color")
+                        .keyed("scratchpad-header-title");
             }
-        }
     };
 
     let header = harbor_widget::view! {
@@ -398,23 +370,15 @@ fn expanded_floating_window(
             cross_axis_alignment: CrossAxisAlignment::Center,
             ..Default::default()
         }) => {
-            Expanded::new() => {
-                drag_bar;
-            }
-            Padding::new(Insets {
-                top: 6.0,
-                right: 10.0,
-                bottom: 4.0,
-                left: 0.0,
-            })
-            .expect("valid scratchpad header actions padding") => {
-                Row::with_options(FlexOptions {
+            Expanded::new() => drag_bar;
+            Padding::trbl(6.0, 10.0, 4.0, 0.0).expect("valid scratchpad header actions padding")
+                => Row::with_options(FlexOptions {
                     gap: 2.0,
                     cross_axis_alignment: CrossAxisAlignment::Center,
                     ..Default::default()
                 }) => {
-                    Tooltip::new(minimize_tooltip.clone()) => {
-                        IconButton::new(LucideIcon::ChevronDown, &minimize_tooltip)
+                    Tooltip::new(minimize_tooltip.clone())
+                        => IconButton::new(LucideIcon::ChevronDown, &minimize_tooltip)
                             .style(action_style.clone())
                             .expect("valid scratchpad minimize style")
                             .icon_size(14.0)
@@ -428,9 +392,8 @@ fn expanded_floating_window(
                                 });
                             })
                             .keyed("scratchpad-minimize-button");
-                    }
-                    Tooltip::new("Promote to tab") => {
-                        IconButton::new(LucideIcon::Layers, "Promote to tab")
+                    Tooltip::new("Promote to tab")
+                        => IconButton::new(LucideIcon::Layers, "Promote to tab")
                             .style(action_style.clone())
                             .expect("valid scratchpad promote style")
                             .icon_size(14.0)
@@ -444,9 +407,8 @@ fn expanded_floating_window(
                                 });
                             })
                             .keyed("scratchpad-promote-button");
-                    }
-                    Tooltip::new("Close scratchpad") => {
-                        IconButton::new(LucideIcon::X, "Close scratchpad")
+                    Tooltip::new("Close scratchpad")
+                        => IconButton::new(LucideIcon::X, "Close scratchpad")
                             .style(action_style)
                             .expect("valid scratchpad close style")
                             .icon_size(14.0)
@@ -460,9 +422,7 @@ fn expanded_floating_window(
                                 });
                             })
                             .keyed("scratchpad-close-button");
-                    }
                 }
-            }
         }
     };
 
@@ -490,23 +450,14 @@ fn expanded_floating_window(
                 bridge.draw_id().get()
             ));
             harbor_widget::view! {
-                Padding::new(Insets {
-                    top: 2.0,
-                    right: 6.0,
-                    bottom: 6.0,
-                    left: 6.0,
-                })
-                .expect("valid scratchpad terminal padding") => {
-                    DecoratedBox::new(terminal_card_decoration)
+                Padding::trbl(2.0, 6.0, 6.0, 6.0).expect("valid scratchpad terminal padding")
+                    => DecoratedBox::new(terminal_card_decoration)
                         .clip_behavior(ClipBehavior::AntiAlias)
-                        .keyed("scratchpad-terminal-card") => {
-                        observer => {
-                            terminal_widget(bridge)
-                                .focus_handle(terminal_focus)
-                                .keyed("scratchpad-terminal-surface");
-                        }
-                    }
-                }
+                        .keyed("scratchpad-terminal-card")
+                    => observer
+                    => terminal_widget(bridge)
+                        .focus_handle(terminal_focus)
+                        .keyed("scratchpad-terminal-surface");
             }
         }
         None => harbor_widget::view! {
@@ -527,8 +478,8 @@ fn expanded_floating_window(
                     EventHandled::Ignored
                 }
             })
-            .keyed("scratchpad-window-click-guard") => {
-            Column::with_options(FlexOptions {
+            .keyed("scratchpad-window-click-guard")
+            => Column::with_options(FlexOptions {
                 cross_axis_alignment: CrossAxisAlignment::Stretch,
                 ..Default::default()
             }) => {
@@ -536,62 +487,45 @@ fn expanded_floating_window(
                 Separator::horizontal()
                     .color(tokens.divider)
                     .expect("valid scratchpad divider color");
-                Expanded::new() => {
-                    terminal_body;
-                }
+                Expanded::new() => terminal_body;
             }
-        }
     };
 
     let handles = resize_handles(sp, portal_viewport.clone(), rect, resize_anchor);
 
     let floating_window = harbor_widget::view! {
-        Align::new(Alignment2D::new(
-            PositionAlignment::Start,
-            PositionAlignment::Start,
-        ))
-        .loose()
-        .insets(Insets {
-            top: rect.y,
-            left: rect.x,
-            right: 0.0,
-            bottom: 0.0,
-        })
-        .expect("valid scratchpad window position insets") => {
-            SizedBox::new(Size::new(rect.width, rect.height))
-                .expect("valid scratchpad window size") => {
-                Stack::new().keyed("scratchpad-floating-window") => {
-                    glass.glass_panel().keyed("scratchpad-floating-glass") => {
-                        window_contents;
-                    }
-                    for handle in handles {
-                        handle;
-                    }
+        Align::new(Alignment2D::TOP_LEFT)
+            .loose()
+            .insets(Insets::trbl(rect.y, 0.0, 0.0, rect.x))
+            .expect("valid scratchpad window position insets")
+            => SizedBox::new(Size::new(rect.width, rect.height))
+                .expect("valid scratchpad window size")
+            => Stack::new().keyed("scratchpad-floating-window") => {
+                glass.glass_panel().keyed("scratchpad-floating-glass") => window_contents;
+                for handle in handles {
+                    handle;
                 }
             }
-        }
     };
 
     harbor_widget::view! {
-        Portal::new().keyed("scratchpad-expanded-portal") => {
-            crate::workspace::viewport_layout_observer(portal_viewport) => {
-                Stack::new() => {
-                    ModalBarrier::new()
-                        .color(Color::TRANSPARENT)
-                        .expect("valid scratchpad dismiss barrier color")
-                        .block_scroll(false)
-                        .on_dismiss(move || {
-                            dismiss_dispatcher.dispatch(AppCommandRequest {
-                                command: AppCommand::MinimizeScratchpad,
-                                focus: TabFocusPolicy::Terminal,
-                                source: CommandSource::Direct,
-                            });
-                        })
-                        .keyed("scratchpad-outside-click-barrier");
-                    floating_window;
-                }
+        Portal::new().keyed("scratchpad-expanded-portal")
+            => crate::workspace::viewport_layout_observer(portal_viewport)
+            => Stack::new() => {
+                ModalBarrier::new()
+                    .color(Color::TRANSPARENT)
+                    .expect("valid scratchpad dismiss barrier color")
+                    .block_scroll(false)
+                    .on_dismiss(move || {
+                        dismiss_dispatcher.dispatch(AppCommandRequest {
+                            command: AppCommand::MinimizeScratchpad,
+                            focus: TabFocusPolicy::Terminal,
+                            source: CommandSource::Direct,
+                        });
+                    })
+                    .keyed("scratchpad-outside-click-barrier");
+                floating_window;
             }
-        }
     }
 }
 
@@ -694,74 +628,62 @@ fn resize_handles(
             let anchor_cancel = Rc::clone(&resize_anchor);
 
             harbor_widget::view! {
-                Align::new(Alignment2D::new(
-                    PositionAlignment::Start,
-                    PositionAlignment::Start,
-                ))
-                .loose()
-                .insets(Insets {
-                    top,
-                    left,
-                    right: 0.0,
-                    bottom: 0.0,
-                })
-                .expect("valid resize handle insets") => {
-                    SizedBox::new(Size::new(width, height))
-                        .expect("valid resize handle size") => {
-                        MouseRegion::new()
-                            .cursor(cursor)
-                            .keyed(format!("scratchpad-resize-region-{tag}")) => {
-                            DragRecognizer::new()
-                                .threshold(1.0)
-                                .expect("valid resize drag threshold")
-                                .capture_on_unhandled_press(true)
-                                .on_start(move |origin, pos| {
-                                    let vp = *vp_start.read();
-                                    let base = sp_start.effective_rect(vp.width, vp.height);
-                                    anchor_start.set(Some((edge, origin, base)));
-                                    sp_start.set_rect(
-                                        base.resized(
-                                            edge,
-                                            pos.x - origin.x,
-                                            pos.y - origin.y,
-                                            vp.width,
-                                            vp.height,
-                                        ),
+                Align::new(Alignment2D::TOP_LEFT)
+                    .loose()
+                    .insets(Insets::trbl(top, 0.0, 0.0, left))
+                    .expect("valid resize handle insets")
+                    => SizedBox::new(Size::new(width, height))
+                        .expect("valid resize handle size")
+                    => MouseRegion::new()
+                        .cursor(cursor)
+                        .keyed(format!("scratchpad-resize-region-{tag}"))
+                    => DragRecognizer::new()
+                        .threshold(1.0)
+                        .expect("valid resize drag threshold")
+                        .capture_on_unhandled_press(true)
+                        .on_start(move |origin, pos| {
+                            let vp = *vp_start.read();
+                            let base = sp_start.effective_rect(vp.width, vp.height);
+                            anchor_start.set(Some((edge, origin, base)));
+                            sp_start.set_rect(
+                                base.resized(
+                                    edge,
+                                    pos.x - origin.x,
+                                    pos.y - origin.y,
+                                    vp.width,
+                                    vp.height,
+                                ),
+                                vp.width,
+                                vp.height,
+                            );
+                        })
+                        .on_move(move |pos| {
+                            if let Some((active_edge, origin, base)) = anchor_move.get()
+                                && active_edge == edge
+                            {
+                                let vp = *vp_move.read();
+                                sp_move.set_rect(
+                                    base.resized(
+                                        edge,
+                                        pos.x - origin.x,
+                                        pos.y - origin.y,
                                         vp.width,
                                         vp.height,
-                                    );
-                                })
-                                .on_move(move |pos| {
-                                    if let Some((active_edge, origin, base)) = anchor_move.get()
-                                        && active_edge == edge
-                                    {
-                                        let vp = *vp_move.read();
-                                        sp_move.set_rect(
-                                            base.resized(
-                                                edge,
-                                                pos.x - origin.x,
-                                                pos.y - origin.y,
-                                                vp.width,
-                                                vp.height,
-                                            ),
-                                            vp.width,
-                                            vp.height,
-                                        );
-                                    }
-                                })
-                                .on_end(move |_| {
-                                    anchor_end.set(None);
-                                })
-                                .on_cancel(move || {
-                                    anchor_cancel.set(None);
-                                })
-                                .keyed(format!("scratchpad-resize-drag-{tag}")) => {
-                                SizedBox::new(Size::new(width, height))
-                                    .expect("valid resize hit box size");
+                                    ),
+                                    vp.width,
+                                    vp.height,
+                                );
                             }
-                        }
-                    }
-                }
+                        })
+                        .on_end(move |_| {
+                            anchor_end.set(None);
+                        })
+                        .on_cancel(move || {
+                            anchor_cancel.set(None);
+                        })
+                        .keyed(format!("scratchpad-resize-drag-{tag}"))
+                    => SizedBox::new(Size::new(width, height))
+                        .expect("valid resize hit box size");
             }
         })
         .collect()

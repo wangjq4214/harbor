@@ -114,61 +114,52 @@ pub(super) fn tab_row(
             let color = style.resolve_state(&state).foreground;
             if compact {
                 return harbor_widget::view! {
-                    Align::new(Alignment2D::CENTER) => {
-                        SizedBox::new(Size::new(24.0, 24.0)) => {
-                            Stack::new() => {
-                                Icon::new(LucideIcon::Terminal).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
-                                if unread {
-                                    Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
-                                        status_dot(12.0, color);
-                                    }
-                                }
-                                if broadcast_input {
-                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
-                                        status_dot(12.0, tokens_copy.warning).keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
-                                    }
-                                } else if maximized {
-                                    Padding::new(Insets { top: 0.0, right: 12.0, bottom: 12.0, left: 0.0 }) => {
-                                        Icon::new(LucideIcon::Square)
-                                            .size(9.0)
-                                            .expect("valid maximized icon size")
-                                            .foreground(tokens_copy.accent)
-                                            .expect("valid maximized icon color")
-                                            .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
-                                    }
-                                }
-                                if needs_attention {
-                                    Padding::new(Insets { top: 0.0, right: 0.0, bottom: 12.0, left: 12.0 }) => {
-                                        status_dot(12.0, tokens_copy.accent).keyed(format!("{key_prefix}tab-attention-{id}"));
-                                    }
-                                }
-                                if let Some(kind) = program_status {
-                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        status_dot(10.0, program_status_color(kind, &tokens_copy)).keyed(format!("{key_prefix}tab-program-status-{id}"));
-                                    }
-                                } else if let Some(status) = command_status {
-                                    Padding::new(Insets { top: 12.0, right: 0.0, bottom: 0.0, left: 12.0 }) => {
-                                        status_dot(10.0, command_status_color(status, color, &tokens_copy));
-                                    }
-                                }
+                    Align::new(Alignment2D::CENTER)
+                        => SizedBox::new(Size::new(24.0, 24.0))
+                        => Stack::new() => {
+                            Icon::new(LucideIcon::Terminal).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                            if unread {
+                                Padding::trbl(0.0, 0.0, 12.0, 12.0) => status_dot(12.0, color);
+                            }
+                            if broadcast_input {
+                                Padding::trbl(0.0, 12.0, 12.0, 0.0)
+                                    => status_dot(12.0, tokens_copy.warning)
+                                        .keyed(format!("{key_prefix}tab-broadcast-indicator-{id}"));
+                            } else if maximized {
+                                Padding::trbl(0.0, 12.0, 12.0, 0.0)
+                                    => Icon::new(LucideIcon::Square)
+                                        .size(9.0)
+                                        .expect("valid maximized icon size")
+                                        .foreground(tokens_copy.accent)
+                                        .expect("valid maximized icon color")
+                                        .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
+                            }
+                            if needs_attention {
+                                Padding::trbl(0.0, 0.0, 12.0, 12.0)
+                                    => status_dot(12.0, tokens_copy.accent)
+                                        .keyed(format!("{key_prefix}tab-attention-{id}"));
+                            }
+                            if let Some(kind) = program_status {
+                                Padding::trbl(12.0, 0.0, 0.0, 12.0)
+                                    => status_dot(10.0, program_status_color(kind, &tokens_copy))
+                                        .keyed(format!("{key_prefix}tab-program-status-{id}"));
+                            } else if let Some(status) = command_status {
+                                Padding::trbl(12.0, 0.0, 0.0, 12.0)
+                                    => status_dot(10.0, command_status_color(status, color, &tokens_copy));
                             }
                         }
-                    }
                 };
             }
             harbor_widget::view! {
                 Stack::new() => {
                     Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                        SizedBox::width(24.0) => {
-                            Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
-                        }
-                        Expanded::new() => {
-                            Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                                Expanded::new() => {
-                                    DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
-                                        TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
-                                    }
-                                }
+                        SizedBox::width(24.0)
+                            => Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                        Expanded::new()
+                            => Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                                Expanded::new()
+                                    => DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge)
+                                    => TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
                                 if needs_attention {
                                     Icon::new(LucideIcon::Dot)
                                         .size(12.0)
@@ -192,7 +183,6 @@ pub(super) fn tab_row(
                                     command_status_badge(status, color, &tokens_copy);
                                 }
                             }
-                        }
                         close_tab_button(cx, id, state, dispatcher.clone(), &tokens_copy);
                     }
                     if progress != ProgressState::Hidden {
@@ -200,9 +190,8 @@ pub(super) fn tab_row(
                             harbor_widget::PositionAlignment::Start,
                             harbor_widget::PositionAlignment::End,
                         ))
-                        .keyed(format!("{key_prefix}tab-progress-{id}")) => {
-                            progress_bar(progress, &tokens_copy);
-                        }
+                        .keyed(format!("{key_prefix}tab-progress-{id}"))
+                            => progress_bar(progress, &tokens_copy);
                     }
                 }
             }
@@ -261,16 +250,10 @@ pub(super) fn group_section(
                 })
                 .expect("valid group members column") => {
                     for member in members {
-                        Padding::new(Insets {
-                            top: 0.0,
-                            right: 0.0,
-                            bottom: 0.0,
-                            left: indent,
-                        })
-                        .expect("valid indent")
-                        .keyed(rctx.key(format!("terminal-tab-group-indent-{}", member.id))) => {
-                            tab_row(cx, member, rctx);
-                        }
+                        Padding::trbl(0.0, 0.0, 0.0, indent)
+                            .expect("valid indent")
+                            .keyed(rctx.key(format!("terminal-tab-group-indent-{}", member.id)))
+                            => tab_row(cx, member, rctx);
                     }
                 }
             }
@@ -384,8 +367,8 @@ fn group_header_row(
         if compact {
             let initial = compact_group_initial(&name);
             return harbor_widget::view! {
-                Align::new(Alignment2D::CENTER) => {
-                    Row::with_options(FlexOptions {
+                Align::new(Alignment2D::CENTER)
+                    => Row::with_options(FlexOptions {
                         gap: 2.0,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
@@ -405,7 +388,6 @@ fn group_header_row(
                                 .expect("valid color");
                         }
                     }
-                }
             };
         }
 
@@ -416,17 +398,15 @@ fn group_header_row(
                 ..Default::default()
             }) => {
                 Icon::new(chevron).size(16.0).expect("valid icon size").foreground(muted).expect("valid color");
-                Expanded::new() => {
-                    Row::with_options(FlexOptions {
+                Expanded::new()
+                    => Row::with_options(FlexOptions {
                         gap: 4.0,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
-                        Expanded::new() => {
-                            DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge) => {
-                                TextLabel::new(name.clone()).foreground(fg).expect("valid color").ellipsis();
-                            }
-                        }
+                        Expanded::new()
+                            => DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge)
+                            => TextLabel::new(name.clone()).foreground(fg).expect("valid color").ellipsis();
                         if persistent || has_dir {
                             Icon::new(LucideIcon::Dot)
                                 .size(8.0)
@@ -456,7 +436,6 @@ fn group_header_row(
                             command_status_badge(status, fg, &tokens_copy);
                         }
                     }
-                }
                 group_add_button(cx, gid, add_dispatcher.clone(), &tokens_copy)
                     .keyed(format!("{key_prefix}tab-group-add-{gid}"));
             }
@@ -703,37 +682,26 @@ fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {
         .expect("valid progress fill color");
     if indeterminate {
         return harbor_widget::view! {
-            SizedBox::height(2.0).expect("valid progress height") => {
-                DecoratedBox::new(track) => {
-                    Row::new() => {
-                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
-                            DecoratedBox::new(BoxDecoration::new());
-                        }
-                        Expanded::new().factor(std::num::NonZeroU32::new(44).unwrap()) => {
-                            DecoratedBox::new(fill);
-                        }
-                        Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap()) => {
-                            DecoratedBox::new(BoxDecoration::new());
-                        }
-                    }
+            SizedBox::height(2.0).expect("valid progress height")
+                => DecoratedBox::new(track)
+                => Row::new() => {
+                    Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap())
+                        => DecoratedBox::new(BoxDecoration::new());
+                    Expanded::new().factor(std::num::NonZeroU32::new(44).unwrap())
+                        => DecoratedBox::new(fill);
+                    Expanded::new().factor(std::num::NonZeroU32::new(28).unwrap())
+                        => DecoratedBox::new(BoxDecoration::new());
                 }
-            }
         };
     }
     harbor_widget::view! {
-        SizedBox::height(2.0).expect("valid progress height") => {
-            DecoratedBox::new(track) => {
-                Row::new() => {
-                    Expanded::new().factor(fill_units) => {
-                        DecoratedBox::new(fill);
-                    }
-                    if let Some(rem) = rem_units {
-                        Expanded::new().factor(rem) => {
-                            DecoratedBox::new(BoxDecoration::new());
-                        }
-                    }
+        SizedBox::height(2.0).expect("valid progress height")
+            => DecoratedBox::new(track)
+            => Row::new() => {
+                Expanded::new().factor(fill_units) => DecoratedBox::new(fill);
+                if let Some(rem) = rem_units {
+                    Expanded::new().factor(rem) => DecoratedBox::new(BoxDecoration::new());
                 }
             }
-        }
     }
 }
