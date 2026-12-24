@@ -251,6 +251,13 @@ fn multipane() {
     emit("multipane_ingest_4", &samples);
 }
 
+fn probe_font_settings() -> harbor_config::FontSettings {
+    let mut settings = harbor_config::FontSettings::default();
+    settings.family = Some("Consolas".into());
+    settings.size = 16.0;
+    settings
+}
+
 fn prepare() -> anyhow::Result<()> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::DX12;
@@ -264,10 +271,7 @@ fn prepare() -> anyhow::Result<()> {
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for fixture in ["ordinary", "emoji"] {
         for mode in ["clean", "local", "churn", "full"] {
-            let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
-                family: Some("Consolas".into()),
-                size: 16.0,
-            })?;
+            let fonts = harbor_text::load_system_fonts(&probe_font_settings())?;
             let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
             let viewport = RenderViewport::with_surface(
                 metrics.cell_width,
@@ -338,10 +342,7 @@ fn scroll_prepare(
     gpu: TerminalGpuAccess<'_>,
 ) -> anyhow::Result<()> {
     for (rows, cols) in [(24usize, 80usize), (50usize, 200usize)] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
-            family: Some("Consolas".into()),
-            size: 16.0,
-        })?;
+        let fonts = harbor_text::load_system_fonts(&probe_font_settings())?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let surf_w = (cols as f32 * metrics.cell_width).ceil() as u32 + 32;
         let surf_h = (rows as f32 * metrics.line_height).ceil() as u32 + 32;
