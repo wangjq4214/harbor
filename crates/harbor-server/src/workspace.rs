@@ -26,6 +26,7 @@ mod pane_tree;
 mod path_escape;
 mod project_launch;
 mod restore;
+mod resume;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
@@ -287,8 +288,7 @@ pub struct ServerWorkspace {
     backdrop_available: bool,
     search: search::WorkspaceSearch,
     pending_quick_save: Option<crate::profile_save::SaveTransaction>,
-    resume_store: crate::resume_state::ResumeRecordStore,
-    is_elevated: bool,
+    resume: resume::ResumeCoordinator,
     notification_limiter: NotificationRateLimiter,
 }
 
@@ -311,15 +311,7 @@ impl ServerWorkspace {
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|dir| harbor_config::workspace_state_path_in_dir(dir, instance_key));
-        let resume_records_path = config_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(|dir| harbor_config::resume_records_path_in_dir(dir, instance_key));
-        let owner_sid =
-            harbor_pty::current_user_sid_string().unwrap_or_else(|_| "unknown".to_owned());
-        let is_elevated = harbor_pty::is_current_process_elevated();
-        let resume_store =
-            crate::resume_state::ResumeRecordStore::load(resume_records_path, owner_sid);
+        let resume = resume::ResumeCoordinator::load(config_path.as_deref(), instance_key);
         let restored = group_state_path
             .as_deref()
             .map(crate::group_state::load_persisted_groups)
@@ -360,8 +352,7 @@ impl ServerWorkspace {
             backdrop_available: false,
             search: search::WorkspaceSearch::default(),
             pending_quick_save: None,
-            resume_store,
-            is_elevated,
+            resume,
             notification_limiter: NotificationRateLimiter::default(),
         }
     }
@@ -554,9 +545,8 @@ impl ServerWorkspace {
     }
 
     pub(super) fn should_inject_osc7577_token(&self, program: Option<&str>) -> bool {
-        self.settings.resume.policy != harbor_config::ResumePolicy::Deny
-            && (!self.is_elevated || self.settings.resume.allow_elevated)
-            && !crate::resume_executor::is_non_local_launcher(program)
+        self.resume
+            .should_inject_token(&self.settings.resume, program)
     }
 
     pub fn resume_policy(&self) -> harbor_config::ResumePolicy {
@@ -564,84 +554,40 @@ impl ServerWorkspace {
     }
 
     pub fn is_elevated(&self) -> bool {
-        self.is_elevated
+        self.resume.is_elevated()
     }
 
     pub fn resume_store(&self) -> &crate::resume_state::ResumeRecordStore {
-        &self.resume_store
+        self.resume.store()
     }
 
     pub fn resume_store_mut(&mut self) -> &mut crate::resume_state::ResumeRecordStore {
-        &mut self.resume_store
+        self.resume.store_mut()
     }
 
     pub fn discard_resume_session(&mut self, session_id: SessionIdDto) {
-        self.resume_store.discard_session(session_id.0);
+        self.resume.discard_session(session_id);
     }
 
     pub fn reap_exited_resume_records(&mut self, now_unix_ms: u64) {
-        self.resume_store
-            .reap_exited_processes(now_unix_ms, harbor_pty::is_process_alive_with_start_time);
+        self.resume.reap_exited(now_unix_ms);
     }
 
     pub fn persist_resume_for_shutdown(&self) {
-        self.resume_store
-            .persist_for_shutdown(crate::resume_state::current_unix_ms());
+        self.resume.persist_for_shutdown();
     }
 
     /// Returns token-free, display-escaped DTOs for all pending OSC 7577 resume records.
     pub fn pending_resume_dtos(&self) -> Vec<harbor_ipc::protocol::PendingResumeRecordDto> {
-        self.resume_store
-            .pending_records()
-            .iter()
-            .map(|record| {
-                let decision = harbor_config::evaluate_resume_trust(
-                    &self.settings.resume,
-                    &record.argv,
-                    self.is_elevated,
-                );
-                let (suspected_credentials, warning) = match decision {
-                    harbor_config::ResumeTrustDecision::Confirm {
-                        suspected_credentials: true,
-                    } => (
-                        true,
-                        Some("Suspected credential arguments detected; review carefully before resuming.".to_owned()),
-                    ),
-                    harbor_config::ResumeTrustDecision::Denied { reason } => {
-                        (harbor_config::project::suspected_credentials(&record.argv), Some(reason.to_owned()))
-                    }
-                    _ => (false, None),
-                };
-                let program = record
-                    .argv
-                    .first()
-                    .map(|p| harbor_config::escape_resume_display(p))
-                    .unwrap_or_default();
-                let cwd = record
-                    .report_cwd
-                    .as_deref()
-                    .or(record.os_cwd.as_deref())
-                    .map(harbor_config::escape_resume_display);
-                harbor_ipc::protocol::PendingResumeRecordDto {
-                    id: record.id,
-                    escaped_command: harbor_config::format_escaped_command(&record.argv),
-                    program,
-                    arg_count: record.argv.len(),
-                    cwd,
-                    report_time: record.report_time,
-                    suspected_credentials,
-                    warning,
-                }
-            })
-            .collect()
+        self.resume.pending_dtos(&self.settings.resume)
     }
 
     pub fn discard_resume_record(&mut self, record_id: u64) -> bool {
-        self.resume_store.take_pending_by_id(record_id).is_some()
+        self.resume.discard_record(record_id)
     }
 
     pub fn discard_all_resume_records(&mut self) -> usize {
-        self.resume_store.take_all_pending().len()
+        self.resume.discard_all()
     }
 
     /// Launches a single pending OSC 7577 resume record into a new local interactive `pwsh` tab.
@@ -652,24 +598,6 @@ impl ServerWorkspace {
         record_id: u64,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> anyhow::Result<Option<(TabIdDto, SessionIdDto)>> {
-        let Some(record) = self
-            .resume_store
-            .pending_records()
-            .iter()
-            .find(|r| r.id == record_id)
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let decision = harbor_config::evaluate_resume_trust(
-            &self.settings.resume,
-            &record.argv,
-            self.is_elevated,
-        );
-        if let harbor_config::ResumeTrustDecision::Denied { reason } = decision {
-            self.resume_store.mark_failed_and_remove(record_id);
-            anyhow::bail!("{reason}");
-        }
         let fallback_dir = self
             .settings
             .shell
@@ -677,23 +605,22 @@ impl ServerWorkspace {
             .clone()
             .or_else(|| harbor_config::default_launch_directory().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        let cmd = match crate::resume_executor::build_resume_shell_command(&record, &fallback_dir) {
-            Ok(cmd) => cmd,
-            Err(err) => {
-                self.resume_store.mark_failed_and_remove(record_id);
-                return Err(err);
-            }
+        let Some(cmd) =
+            self.resume
+                .prepare_launch(record_id, &self.settings.resume, &fallback_dir)?
+        else {
+            return Ok(None);
         };
         match self.create_tab(Some(&cmd), wake_tx) {
             Ok(created) => {
                 if let Some(session) = self.sessions.get_mut(&created.1) {
                     session.is_resumed_session = true;
                 }
-                self.resume_store.take_pending_by_id(record_id);
+                self.resume.complete_launch(record_id, true);
                 Ok(Some(created))
             }
             Err(err) => {
-                self.resume_store.mark_failed_and_remove(record_id);
+                self.resume.complete_launch(record_id, false);
                 Err(err)
             }
         }
@@ -701,22 +628,7 @@ impl ServerWorkspace {
 
     /// Auto-resumes persisted pending records eligible under `[resume].policy = "allowlist"`.
     pub fn run_startup_auto_resumes(&mut self, wake_tx: &mpsc::Sender<ServerControl>) {
-        let eligible_ids: Vec<u64> = self
-            .resume_store
-            .pending_records()
-            .iter()
-            .filter(|record| {
-                matches!(
-                    harbor_config::evaluate_resume_trust(
-                        &self.settings.resume,
-                        &record.argv,
-                        self.is_elevated,
-                    ),
-                    harbor_config::ResumeTrustDecision::AutoResume
-                )
-            })
-            .map(|r| r.id)
-            .collect();
+        let eligible_ids = self.resume.eligible_auto_resume_ids(&self.settings.resume);
         for id in eligible_ids {
             if let Err(err) = self.launch_resume_record(id, wake_tx) {
                 tracing::warn!(record_id = id, %err, "auto-resume failed; record will not be retried");

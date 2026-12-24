@@ -391,7 +391,7 @@ impl ServerWorkspace {
             .ok_or_else(|| "Source launch unavailable".to_owned())?
             .clone();
         let project = session.terminal.project_snapshot();
-        let resume_record = self.resume_store.record_for_session(session_id.0);
+        let resume_record = self.resume.record_for_session(session_id);
         let draft = crate::profile_save::capture_recipe_with_resume(
             session_id,
             &provenance,

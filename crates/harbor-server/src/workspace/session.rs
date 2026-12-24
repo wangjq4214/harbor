@@ -527,8 +527,8 @@ impl ServerWorkspace {
                             let os_cwd = snapshot
                                 .cwd
                                 .and_then(|path| path.to_str().map(str::to_owned));
-                            self.resume_store.record_report(
-                                session_id.0,
+                            self.resume.record_report(
+                                session_id,
                                 pid,
                                 snapshot.parent_pid,
                                 snapshot.start_time_100ns,
@@ -547,7 +547,7 @@ impl ServerWorkspace {
                     }
                     harbor_terminal::Osc7577Event::Clear { pid, .. }
                     | harbor_terminal::Osc7577Event::Rejected { pid, .. } => {
-                        self.resume_store.remove_pid(session_id.0, pid);
+                        self.resume.remove_pid(session_id, pid);
                     }
                 },
                 TerminalOutputEvent::ShellIntegration(_)
