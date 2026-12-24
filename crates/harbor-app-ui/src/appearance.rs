@@ -701,6 +701,7 @@ impl GlassAppearance {
     pub fn panel(&self, cx: &mut BuildCx, child: View) -> View {
         GlassPanel {
             appearance: *self,
+            padding: None,
             child: Some(child),
         }
         .build(cx)
@@ -710,6 +711,7 @@ impl GlassAppearance {
     pub fn glass_panel(self) -> GlassPanel {
         GlassPanel {
             appearance: self,
+            padding: None,
             child: None,
         }
     }
@@ -719,7 +721,23 @@ impl GlassAppearance {
 #[derive(Clone)]
 pub(crate) struct GlassPanel {
     appearance: GlassAppearance,
+    padding: Option<Insets>,
     child: Option<View>,
+}
+
+impl GlassPanel {
+    pub(crate) fn padding(mut self, insets: Insets) -> Self {
+        self.padding = Some(insets);
+        self
+    }
+
+    pub(crate) fn padding_all(self, value: f32) -> Self {
+        self.padding(Insets::all(value))
+    }
+
+    pub(crate) fn padding_symmetric(self, horizontal: f32, vertical: f32) -> Self {
+        self.padding(Insets::symmetric(horizontal, vertical))
+    }
 }
 
 impl Component for GlassPanel {
@@ -731,7 +749,14 @@ impl Component for GlassPanel {
             .border_radius(self.appearance.radius);
         let mut card = DecoratedBox::new(decoration).clip_behavior(self.appearance.content_clip);
         if let Some(child) = &self.child {
-            card = card.child(child.clone());
+            card = match self.padding {
+                Some(insets) => card.child(
+                    Padding::new(insets)
+                        .expect("valid glass panel padding")
+                        .child(child.clone()),
+                ),
+                None => card.child(child.clone()),
+            };
         }
         if self.appearance.blur_sigma <= 0.0 && self.appearance.material.is_none() {
             return card.build(cx);
@@ -770,18 +795,11 @@ pub(crate) fn modal_dialog_with_appearance(
     }
     let surface = GlassAppearance::for_appearance(appearance, true);
     harbor_widget::view! {
-        overlay.keyed(key.into()) => {
-            surface.glass_panel() => {
-                Padding::new(Insets {
-                    left: design_system::PANEL_PADDING,
-                    right: design_system::PANEL_PADDING,
-                    top: vertical_padding,
-                    bottom: vertical_padding,
-                }) => {
-                    content;
-                }
-            }
-        }
+        overlay.keyed(key.into())
+            => surface
+                .glass_panel()
+                .padding_symmetric(design_system::PANEL_PADDING, vertical_padding)
+            => content;
     }
 }
 
