@@ -1,7 +1,7 @@
 # Clipboard Config Toggle and Bounded Image Store
 
 **Ticket ID:** T0001
-**Source:** [Spec 0080](../../spec/0080-drag-drop-file-paths-and-clipboard-image-injection.md), [ADR 0137](../../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md), GitHub Issue [#265](https://github.com/wangjq4214/harbor/issues/265)
+**Source:** [Spec 0081](../../spec/0081-drag-drop-file-paths-and-clipboard-image-injection.md), [ADR 0138](../../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md), GitHub Issue [#265](https://github.com/wangjq4214/harbor/issues/265)
 **Status:** Done
 
 ## Goal

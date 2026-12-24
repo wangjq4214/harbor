@@ -1,9 +1,9 @@
 # Drag-and-Drop File Path Insertion and Clipboard Image Path Injection
 
-**Spec ID:** 0080
+**Spec ID:** 0081
 **Status:** Testing
 **Date:** 2026-12-24
-**Sources:** GitHub Issue [#265](https://github.com/wangjq4214/harbor/issues/265), [ADR 0137](../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md), [ADR 0048](../adr/0048-bounded-osc52-specific-clipboard-capacity.md), [ADR 0059](../adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](../adr/0062-watched-reload-and-new-session-launch-settings.md), [ADR 0111](../adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0115](../adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0120](../adr/0120-bilingual-external-documentation-architecture.md), [ADR 0124](../adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0131](../adr/0131-dev-and-named-instance-server-isolation.md), [ADR 0136](../adr/0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md); affected surfaces: `crates/harbor-config/src/{lib,parse,paths}.rs`, `crates/harbor-ipc/src/{lib,protocol}.rs`, `crates/harbor-server/src/{runtime,workspace/}.rs`, `crates/harbor-app/src/`, `crates/harbor-app-ui/src/`, `src/{shell,remote_session}.rs`, `src/remote_session/commands.rs`, `docs/app/{configuration,commands,panes}.md`, `docs/terminal/security.md`, and `docs/zh-CN/` mirrors.
+**Sources:** GitHub Issue [#265](https://github.com/wangjq4214/harbor/issues/265), [ADR 0138](../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md), [ADR 0048](../adr/0048-bounded-osc52-specific-clipboard-capacity.md), [ADR 0059](../adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](../adr/0062-watched-reload-and-new-session-launch-settings.md), [ADR 0111](../adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0115](../adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0120](../adr/0120-bilingual-external-documentation-architecture.md), [ADR 0124](../adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0131](../adr/0131-dev-and-named-instance-server-isolation.md), [ADR 0136](../adr/0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md); affected surfaces: `crates/harbor-config/src/{lib,parse,paths}.rs`, `crates/harbor-ipc/src/{lib,protocol}.rs`, `crates/harbor-server/src/{runtime,workspace/}.rs`, `crates/harbor-app/src/`, `crates/harbor-app-ui/src/`, `src/{shell,remote_session}.rs`, `src/remote_session/commands.rs`, `docs/app/{configuration,commands,panes}.md`, `docs/terminal/security.md`, and `docs/zh-CN/` mirrors.
 
 ## Requirements
 
@@ -48,7 +48,7 @@
 
 ## Solution
 
-Split the work cleanly across configuration & bounded temp storage, IPC v17 + server-side shell-aware escaping/routing, client-side drag-and-drop hit-testing + highlight overlay, and clipboard image fallback on `app.paste`.
+Split the work cleanly across configuration & bounded temp storage, IPC v18 + server-side shell-aware escaping/routing, client-side drag-and-drop hit-testing + highlight overlay, and clipboard image fallback on `app.paste`.
 
 ### Seams
 
@@ -56,7 +56,7 @@ Split the work cleanly across configuration & bounded temp storage, IPC v17 + se
 | --- | --- | --- | --- |
 | Config & temp path helper (`harbor-config`) | `crates/harbor-config/src/{lib,parse,paths}.rs` → `harbor-server`, `harbor` client | `[clipboard].paste_image_path` TOML field; executable/home/instance context | Validated `ClipboardSettings.paste_image_path` (default `true`) and isolated `clipboard_images_dir` path |
 | Bounded clipboard image store | Client paste handler → filesystem temp dir | `arboard::ImageData` (RGBA) + current timestamp + RNG | Validated, current-user-DACL lossless PNG path within `128 MiB` raw / `32 MiB` PNG / `50` files / `128 MiB` FIFO / `24h` TTL bounds; non-leaky error variants |
-| IPC contract (`PROTOCOL_VERSION` 17) | `harbor` client ↔ `harbor-server` | Matching client/server builds | `ConfigUpdateDto.paste_image_path`, `PaneNodeDto::Leaf` remote-SSH flag, `ClientMessage::DropPaths { pane_id, paths }`, `ClientMessage::PasteImagePath { session_id, path }` |
+| IPC contract (`PROTOCOL_VERSION` 18) | `harbor` client ↔ `harbor-server` | Matching client/server builds | `ConfigUpdateDto.paste_image_path`, `PaneNodeDto::Leaf` remote-SSH flag, `ClientMessage::DropPaths { pane_id, paths }`, `ClientMessage::PasteImagePath { session_id, path }` |
 | Shell-aware path escaper (`harbor-server`) | `crates/harbor-server/src/workspace/path_escape.rs` → `workspace/commands.rs` | Session launch provenance + raw local paths | Shell-translated, quoted, control-char-free path string, or typed refusal for SSH / invalid paths |
 | Client drop coordinator & overlay | `src/shell.rs` + `src/remote_session` ↔ `harbor-app` / `harbor-app-ui` | `WindowEvent::HoveredFile`/`HoveredFileCancelled`/`DroppedFile`, Win32 cursor pos, active-tab `pane_rects`, modal gate state | Same-pump coalesced `DropPaths` targeting the hovered pane (focusing it, bypassing `Broadcast Input`) + drop-target highlight overlay respecting `AppearanceMode`/`reduced_motion` |
 
@@ -95,20 +95,20 @@ Split the work cleanly across configuration & bounded temp storage, IPC v17 + se
 ## Decisions
 
 - **Choice:** Normal `app.paste` falls back from text to PNG clipboard image injection gated by `[clipboard].paste_image_path` (default `true`); SSH refuses before writing a temp file.
-- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A1); [ADR 0137](../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md).
-- **Choice:** Server-authoritative shell-aware escaping and path translation (`pwsh`/`powershell`, `cmd`, `wsl.exe`, Git Bash, `ssh` refusal, control-char guard) over `harbor-ipc` v17.
-- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A2); [ADR 0136](../adr/0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md), [ADR 0137](../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md).
+- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A1); [ADR 0138](../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md).
+- **Choice:** Server-authoritative shell-aware escaping and path translation (`pwsh`/`powershell`, `cmd`, `wsl.exe`, Git Bash, `ssh` refusal, control-char guard) over `harbor-ipc` v18.
+- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A2); [ADR 0136](../adr/0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md), [ADR 0138](../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md).
 - **Choice:** Win32 cursor hit-testing onto hovered pane with overlay, focus switch, same-pump multi-file coalescing, modal/chrome suppression, and `Broadcast Input` isolation for drops.
-- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A3); [ADR 0124](../adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0137](../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md).
+- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A3); [ADR 0124](../adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0138](../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md).
 - **Choice:** Fixed internal bounds (`128 MiB` raw RGBA, `32 MiB` PNG, `50` files / `128 MiB` FIFO, `24h` TTL on startup and write, no wipe on clean exit), portable/instance isolation, and current-user Windows DACL.
-- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A4); [ADR 0131](../adr/0131-dev-and-named-instance-server-isolation.md), [ADR 0137](../adr/0137-drag-drop-file-paths-and-clipboard-image-injection.md).
+- **Reason/source:** Settled in `grimoire-refine` (2026-12-24, A4); [ADR 0131](../adr/0131-dev-and-named-instance-server-isolation.md), [ADR 0138](../adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md).
 
 ## Test Plan
 
 - **Unit tests (`harbor-config`):** `[clipboard].paste_image_path` default/explicit/invalid parsing, strict reload rejection, and installed/portable/instance temp path resolution.
 - **Unit tests (image store):** PNG encoding roundtrip, `128 MiB` raw / `32 MiB` PNG rejection, `50`-file and `128 MiB` FIFO eviction, `24h` TTL cleanup, unique filename generation, and current-user DACL creation on Windows.
 - **Unit tests (`harbor-server` `path_escape.rs`):** exhaustive quoting & translation tests for `pwsh`/`powershell`, `cmd`, `wsl.exe` (drive + WSL UNC), Git Bash, `ssh`/`ssh.exe` refusal, and `\0`/`\r`/`\n` rejection.
-- **IPC & workspace tests:** `harbor-ipc` v17 codec roundtrip, `DropPaths` focus-switch + `Broadcast Input` isolation, `PasteImagePath` local broadcast + SSH refusal, and quiet error notices.
+- **IPC & workspace tests:** `harbor-ipc` v18 codec roundtrip, `DropPaths` focus-switch + `Broadcast Input` isolation, `PasteImagePath` local broadcast + SSH refusal, and quiet error notices.
 - **Client & UI tests:** Same-pump drop coalescing, modal/chrome suppression, and drop-target highlight overlay state transitions (`HoveredFile`, `HoveredFileCancelled`, `DroppedFile`, `Focused(false)`, topology change).
 - **Interactive Windows verification:** Record evidence of real single/multi-file Explorer drag-and-drop (unfocused pane, hover highlight, shell quoting) and real screenshot paste (Snipping Tool / `Win+Shift+S` into local shell and CLI agent, plus SSH refusal notice).
 - **CI gates:** `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `python scripts/check_docs.py`, and `pwsh -NoProfile -File scripts/dev/check_quick.ps1`.

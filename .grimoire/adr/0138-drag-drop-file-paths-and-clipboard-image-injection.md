@@ -23,8 +23,8 @@ Repository inspection established several constraints shaping the design:
    - When targeting an SSH session (`ssh`/`ssh.exe`), refuse clipboard image injection **before** writing a temp file and show a non-blocking `NotificationCard` notice.
    - Otherwise, encode the screenshot as lossless PNG into the bounded temp store and send `ClientMessage::PasteImagePath` so the server escapes/translates the path and writes it via bracketed-paste-aware terminal paste (`modes.paste(...)`), respecting `broadcast_input` across local panes just like `PasteText`.
 
-2. **Server-authoritative shell-aware path translation and escaping (`harbor-ipc` v17):**
-   - Bump `PROTOCOL_VERSION` from `16` to `17` to carry `paste_image_path` in `ConfigUpdateDto`, remote-SSH launcher metadata on `PaneNodeDto::Leaf` (enabling pre-write refusal on the client), `ClientMessage::DropPaths`, and `ClientMessage::PasteImagePath`.
+2. **Server-authoritative shell-aware path translation and escaping (`harbor-ipc` v18):**
+   - Bump `PROTOCOL_VERSION` from `17` to `18` to carry `paste_image_path` in `ConfigUpdateDto`, remote-SSH launcher metadata on `PaneNodeDto::Leaf` (enabling pre-write refusal on the client), `ClientMessage::DropPaths`, and `ClientMessage::PasteImagePath`.
    - Format and translate paths on `harbor-server` from authoritative session launch provenance (consistent with [ADR 0136](./0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md)):
      - **`pwsh` / `powershell`:** PowerShell single-quote literal (`'...'`, doubling `'` → `''`, quoting when spaces, metacharacters, or quotes are present).
      - **`cmd`:** Double-quote escaping (`"..."` when spaces or `cmd` metacharacters are present, safely handling trailing backslashes before the closing quote).
@@ -62,5 +62,5 @@ Repository inspection established several constraints shaping the design:
 
 - Dragging one or more local files onto a terminal pane inserts shell-appropriate escaped paths directly into the targeted pane with clear hover feedback and safe `Broadcast Input` isolation.
 - Pasting a screenshot via `app.paste` works seamlessly on local `pwsh`/`cmd`/WSL/Git Bash panes while staying disabled cleanly on SSH sessions or when `[clipboard].paste_image_path = false`.
-- `PROTOCOL_VERSION` increments to `17`, requiring matching `harbor` client and `harbor-server` builds.
+- `PROTOCOL_VERSION` increments to `18`, requiring matching `harbor` client and `harbor-server` builds.
 - Temporary screenshot disk usage stays bounded without manual cleanup or privacy leakage into diagnostics.
