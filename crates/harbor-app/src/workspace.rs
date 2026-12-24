@@ -468,6 +468,14 @@ impl WorkspaceUiController {
             .borrow_mut()
             .retain(|session, _| live_sessions.contains(session));
         self.pane_allocations.publish(layout.as_ref());
+        let visible_panes: Vec<crate::tab_manager::PaneId> =
+            layout.as_ref().map_or_else(Vec::new, |tree| {
+                tree.leaves()
+                    .into_iter()
+                    .map(|(binding, _)| binding.pane)
+                    .collect()
+            });
+        self.pane_drag.prune_panes(&visible_panes);
         self.tabs.sync_with_layout_and_groups(
             snapshots,
             groups,

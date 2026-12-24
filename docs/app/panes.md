@@ -31,6 +31,14 @@ Pending paste/OSC 52 confirmation remains tied to its original live source;
 closing or exiting that source cannot redirect approval to a sibling. The existing
 separate confirmation-window input gate is unchanged.
 
+## Drag-and-drop file paths
+
+Drag one or more local files from Windows Explorer directly onto a terminal pane:
+
+- **Pane targeting & visual feedback:** Hovering over any active pane (including single-pane tabs) highlights that pane as the drop target. Releasing focuses the target pane if unfocused and inserts all dropped paths as a single space-separated, shell-escaped paste sequence.
+- **Shell-aware escaping:** `harbor-server` formats paths from authoritative launch provenance: PowerShell single-quote literals (`pwsh`/`powershell`), `cmd` double-quote escaping (with trailing backslash doubling), `wsl.exe` `/mnt/<drive>/...` (and WSL UNC `/...`) with POSIX single-quoting, and Git Bash `/<drive>/...` with POSIX single-quoting. Paths containing `\0`, `\r`, or `\n` are rejected.
+- **Safety boundaries:** Drag-and-drop insertions target strictly the pane under the cursor and bypass `Broadcast Input`. Drops are ignored when a modal overlay is open or when released outside active panes (for example, over `tab_rail` or window chrome). Remote SSH panes reject local file injection with a non-blocking notice and never auto-upload files.
+
 ## Broadcast input
 
 - **Opt-in per tab:** Run **Toggle broadcast input** (`app.toggle-broadcast-input`, unbound by default) from the Command Palette or a custom `[keybindings.*]` binding. It is only available when the active tab has at least two panes and no pane is maximized.

@@ -172,6 +172,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             valid: true,
         },
         profiles,
+        paste_image_path: true,
         diagnostics: vec![(false, "minor notice".to_owned())],
     };
     let topology = WorkspaceTopologyDto {
@@ -201,10 +202,12 @@ fn client_and_server_messages_round_trip_all_variants() {
                 first: Box::new(PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),
+                    is_remote_ssh: false,
                 }),
                 second: Box::new(PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(2),
                     session_id: SessionIdDto(2),
+                    is_remote_ssh: true,
                 }),
             },
         }],
@@ -511,7 +514,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 17);
+    assert_eq!(crate::PROTOCOL_VERSION, 18);
 
     for progress in [
         ProgressState::Hidden,

@@ -5,23 +5,26 @@ mod ipc_slot;
 mod pane_registry;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
-use harbor_app::tab_manager::SessionId;
+use harbor_app::tab_manager::{PaneId, SessionId};
 use harbor_app::workspace::{SearchScope, WorkspaceUiController};
 use harbor_config::FontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, HostEffectDto, SearchOptionsDto, SearchScopeDto,
-    SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
+    ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, PaneNodeDto, SearchOptionsDto,
+    SearchScopeDto, SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto,
+    TerminalProjectionDto, WorkspaceTopologyDto,
 };
 
 const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
 use harbor_widget::effects::ControlFlowEffect;
+use harbor_widget::layout::Point;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
@@ -32,6 +35,68 @@ use crate::window_helpers::logical_window_width;
 use ipc_slot::IpcSessionSlot;
 use pane_registry::RemotePaneRegistry;
 
+/// Coalesced same-pump external file drop batch waiting to be flushed over IPC.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingFileDrop {
+    pane_id: PaneIdDto,
+    paths: Vec<String>,
+}
+
+/// Pure, unit-testable state machine for external file drag-and-drop coalescing and gating.
+#[derive(Default)]
+struct FileDropState {
+    pending: Option<PendingFileDrop>,
+}
+
+impl FileDropState {
+    fn hover(
+        &self,
+        blocked: bool,
+        target: Option<PaneId>,
+        pane_drag: &harbor_app::pane_drag::PaneDragController,
+    ) -> bool {
+        let next = if blocked { None } else { target };
+        pane_drag.set_file_drop_pane(next)
+    }
+
+    fn cancel(&mut self, pane_drag: &harbor_app::pane_drag::PaneDragController) -> bool {
+        self.pending = None;
+        pane_drag.set_file_drop_pane(None)
+    }
+
+    fn drop_file(
+        &mut self,
+        blocked: bool,
+        target: Option<PaneId>,
+        path: PathBuf,
+        pane_drag: &harbor_app::pane_drag::PaneDragController,
+    ) -> bool {
+        let highlight_changed = pane_drag.set_file_drop_pane(None);
+        if blocked {
+            self.pending = None;
+            return highlight_changed;
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        if let Some(pending) = &mut self.pending {
+            pending.paths.push(path_str);
+            return highlight_changed;
+        }
+        let Some(PaneId(pane_raw)) = target else {
+            return highlight_changed;
+        };
+        self.pending = Some(PendingFileDrop {
+            pane_id: PaneIdDto(pane_raw),
+            paths: vec![path_str],
+        });
+        highlight_changed
+    }
+
+    fn take_batch(&mut self) -> Option<PendingFileDrop> {
+        let batch = self.pending.take()?;
+        (!batch.paths.is_empty()).then_some(batch)
+    }
+}
+
 /// Frontend proxy owning `TerminalRenderPipeline`s and IPC transport without local PTYs.
 pub(crate) struct RemoteSessionCoordinator {
     ipc: IpcSessionSlot,
@@ -40,6 +105,10 @@ pub(crate) struct RemoteSessionCoordinator {
     paste_confirmation: PasteConfirmationState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
+    paste_image_path: bool,
+    remote_ssh_sessions: HashSet<SessionIdDto>,
+    clipboard_images_dir: PathBuf,
+    file_drop: FileDropState,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -313,6 +382,14 @@ impl RemoteSessionCoordinator {
     ) -> Result<(Self, harbor_app::command::ResolvedKeybindings)> {
         let (ipc, initial) =
             IpcSessionSlot::from_initial_connection(pending, endpoint, event_proxy)?;
+        let clipboard_images_dir =
+            harbor_config::default_clipboard_images_dir(ipc.endpoint().instance_key.as_deref());
+        let cleanup_dir = clipboard_images_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("harbor-clipboard-cleanup".into())
+            .spawn(move || {
+                crate::clipboard_image::cleanup_expired_images(&cleanup_dir, SystemTime::now());
+            });
         let font_settings = FontSettings {
             family: initial.config.font_family.clone(),
             size: initial.config.font_size,
@@ -336,6 +413,10 @@ impl RemoteSessionCoordinator {
             paste_confirmation,
             config_diagnostics: Vec::new(),
             search: RemoteSearchState::default(),
+            paste_image_path: initial.config.paste_image_path,
+            remote_ssh_sessions: collect_remote_ssh_sessions(&initial.topology),
+            clipboard_images_dir,
+            file_drop: FileDropState::default(),
         };
 
         coordinator
@@ -366,13 +447,15 @@ impl RemoteSessionCoordinator {
 
     fn apply_workspace_snapshot(
         &mut self,
-        topology: harbor_ipc::protocol::WorkspaceTopologyDto,
+        topology: WorkspaceTopologyDto,
         sessions: Vec<harbor_ipc::protocol::SessionSnapshotDto>,
         config: ConfigUpdateDto,
         surface_size: (u32, u32),
         logical_width: f64,
     ) -> Result<harbor_app::scratchpad::ScratchpadSyncOutcome> {
         self.paste_confirmation.clear(&self.workspace_ui);
+        self.clear_file_drop_highlight();
+        self.remote_ssh_sessions = collect_remote_ssh_sessions(&topology);
         self.apply_config_dto(&config, false);
         let sync_outcome = self.panes.apply_workspace_snapshot(
             topology,
@@ -392,6 +475,7 @@ impl RemoteSessionCoordinator {
     }
 
     fn apply_config_dto(&mut self, config: &ConfigUpdateDto, notify: bool) {
+        self.paste_image_path = config.paste_image_path;
         let next_fonts = FontSettings {
             family: config.font_family.clone(),
             size: config.font_size,
@@ -424,6 +508,48 @@ impl RemoteSessionCoordinator {
 
     pub(crate) fn active_progress_state(&self) -> harbor_terminal::ProgressState {
         self.panes.active_progress_state()
+    }
+
+    fn is_file_drop_blocked(&self) -> bool {
+        self.paste_confirmation.is_blocked() || self.workspace_ui.popup_is_open()
+    }
+
+    pub(crate) fn clear_file_drop_highlight(&mut self) -> bool {
+        self.file_drop.cancel(self.workspace_ui.pane_drag())
+    }
+
+    pub(crate) fn handle_hovered_file(&mut self, pos: Option<Point>) -> bool {
+        let target = pos.and_then(|p| self.workspace_ui.pane_drag().pane_at_point(p));
+        self.file_drop.hover(
+            self.is_file_drop_blocked(),
+            target,
+            self.workspace_ui.pane_drag(),
+        )
+    }
+
+    pub(crate) fn handle_hovered_file_cancelled(&mut self) -> bool {
+        self.clear_file_drop_highlight()
+    }
+
+    pub(crate) fn handle_dropped_file(&mut self, pos: Option<Point>, path: PathBuf) -> bool {
+        let target = pos.and_then(|p| self.workspace_ui.pane_drag().pane_at_point(p));
+        self.file_drop.drop_file(
+            self.is_file_drop_blocked(),
+            target,
+            path,
+            self.workspace_ui.pane_drag(),
+        )
+    }
+
+    pub(crate) fn flush_pending_file_drop(&mut self) -> bool {
+        let Some(batch) = self.file_drop.take_batch() else {
+            return false;
+        };
+        self.ipc.send(&ClientMessage::DropPaths {
+            pane_id: batch.pane_id,
+            paths: batch.paths,
+        });
+        true
     }
 
     pub(crate) fn set_window_focused(&self, focused: bool) {
@@ -559,6 +685,8 @@ impl RemoteSessionCoordinator {
                 let preserve_search =
                     self.search.pending_navigation && self.workspace_ui.search_query().is_some();
                 self.search.pending_navigation = false;
+                self.clear_file_drop_highlight();
+                self.remote_ssh_sessions = collect_remote_ssh_sessions(&topology);
                 let sp_sync = self.panes.apply_topology_changed(
                     topology,
                     surface,
@@ -822,6 +950,31 @@ impl RemoteSessionCoordinator {
     }
 }
 
+fn collect_remote_ssh_sessions(topology: &WorkspaceTopologyDto) -> HashSet<SessionIdDto> {
+    fn walk(node: &PaneNodeDto, out: &mut HashSet<SessionIdDto>) {
+        match node {
+            PaneNodeDto::Leaf {
+                session_id,
+                is_remote_ssh,
+                ..
+            } => {
+                if *is_remote_ssh {
+                    out.insert(*session_id);
+                }
+            }
+            PaneNodeDto::Split { first, second, .. } => {
+                walk(first, out);
+                walk(second, out);
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    for tab in &topology.tabs {
+        walk(&tab.tree, &mut out);
+    }
+    out
+}
+
 fn map_config_diagnostics(
     diagnostics: &[(bool, String)],
 ) -> Vec<crate::diagnostics::DiagnosticConfigNotice> {
@@ -849,6 +1002,49 @@ mod tests {
         assert_eq!(mapped[0].message, "bad font");
         assert_eq!(mapped[1].level, "warning");
         assert_eq!(mapped[1].message, "fallback applied");
+    }
+
+    #[test]
+    fn file_drop_state_coalesces_batches_gates_modals_and_clears_highlights() {
+        let drag = harbor_app::pane_drag::PaneDragController::new();
+        let mut state = FileDropState::default();
+
+        // 1. Hover sets highlight when unblocked, clears when blocked or outside panes.
+        assert!(state.hover(false, Some(PaneId(2)), &drag));
+        assert_eq!(*drag.file_drop_pane().read(), Some(PaneId(2)));
+        assert!(state.hover(true, Some(PaneId(2)), &drag));
+        assert_eq!(*drag.file_drop_pane().read(), None);
+        assert!(state.hover(false, Some(PaneId(1)), &drag));
+        assert!(state.hover(false, None, &drag));
+        assert_eq!(*drag.file_drop_pane().read(), None);
+
+        // 2. Modal-blocked and outside-pane drops produce no batch.
+        assert!(!state.drop_file(true, Some(PaneId(2)), PathBuf::from(r"C:\a.txt"), &drag));
+        assert_eq!(state.take_batch(), None);
+        assert!(!state.drop_file(false, None, PathBuf::from(r"C:\a.txt"), &drag));
+        assert_eq!(state.take_batch(), None);
+
+        // 3. Same-pump multi-file drops coalesce onto the initial target pane and clear highlight.
+        assert!(state.hover(false, Some(PaneId(2)), &drag));
+        assert!(state.drop_file(false, Some(PaneId(2)), PathBuf::from(r"C:\a b.txt"), &drag));
+        assert_eq!(*drag.file_drop_pane().read(), None);
+        assert!(!state.drop_file(false, Some(PaneId(1)), PathBuf::from(r"C:\c.txt"), &drag));
+        assert_eq!(
+            state.take_batch(),
+            Some(PendingFileDrop {
+                pane_id: PaneIdDto(2),
+                paths: vec![r"C:\a b.txt".to_owned(), r"C:\c.txt".to_owned()],
+            })
+        );
+        assert_eq!(state.take_batch(), None);
+
+        // 4. Cancel clears highlight and drops any pending batch.
+        state.hover(false, Some(PaneId(3)), &drag);
+        state.drop_file(false, Some(PaneId(3)), PathBuf::from(r"C:\d.txt"), &drag);
+        state.hover(false, Some(PaneId(3)), &drag);
+        assert!(state.cancel(&drag));
+        assert_eq!(*drag.file_drop_pane().read(), None);
+        assert_eq!(state.take_batch(), None);
     }
 
     #[test]
@@ -1035,6 +1231,7 @@ mod tests {
             PaneNodeDto::Leaf {
                 pane_id: PaneIdDto(pane),
                 session_id: SessionIdDto(session),
+                is_remote_ssh: false,
             }
         }
 

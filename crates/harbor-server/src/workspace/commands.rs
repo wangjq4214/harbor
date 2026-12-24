@@ -79,6 +79,105 @@ impl ServerWorkspace {
         Ok(())
     }
 
+    /// Formats dropped local paths for the targeted pane's shell, switches focus to
+    /// that pane if needed, and injects strictly into that pane (bypassing broadcast).
+    pub fn handle_drop_paths(
+        &mut self,
+        pane_id: harbor_ipc::protocol::PaneIdDto,
+        paths: &[String],
+    ) -> Result<bool> {
+        let Some((tab_idx, session_id)) = self.tabs.iter().enumerate().find_map(|(i, tab)| {
+            tab.panes
+                .iter()
+                .find(|p| p.id == pane_id)
+                .map(|p| (i, p.session_id))
+        }) else {
+            return Ok(false);
+        };
+        let flavor = {
+            let Some(session) = self.sessions.get(&session_id) else {
+                return Ok(false);
+            };
+            super::path_escape::classify_shell_flavor(
+                session
+                    .terminal
+                    .launch_provenance()
+                    .and_then(|p| p.program.to_str()),
+            )
+        };
+        let formatted = super::path_escape::format_paths_for_shell(flavor, paths)
+            .map_err(|err| anyhow!("{err}"))?;
+
+        let tab_id = self.tabs[tab_idx].id;
+        let mut topology_changed = false;
+        if self.active_tab != Some(tab_id) {
+            self.active_tab = Some(tab_id);
+            topology_changed = true;
+        }
+        if self.tabs[tab_idx].focused_pane != pane_id {
+            self.tabs[tab_idx].focused_pane = pane_id;
+            topology_changed = true;
+        }
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            if session.unread || session.needs_attention {
+                session.unread = false;
+                session.needs_attention = false;
+                topology_changed = true;
+            }
+            let modes = session.terminal.snapshot().input_modes;
+            let bytes = modes.paste(formatted.as_bytes());
+            session.terminal.write_pty(&bytes)?;
+        }
+        if topology_changed {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+        Ok(topology_changed)
+    }
+
+    /// Formats a clipboard-image temporary path for each non-SSH target session
+    /// (respecting `broadcast_input` across local panes while refusing SSH originators).
+    pub fn handle_paste_image_path(&mut self, session_id: SessionIdDto, path: &str) -> Result<()> {
+        let origin_flavor = {
+            let Some(session) = self.sessions.get(&session_id) else {
+                return Ok(());
+            };
+            super::path_escape::classify_shell_flavor(
+                session
+                    .terminal
+                    .launch_provenance()
+                    .and_then(|p| p.program.to_str()),
+            )
+        };
+        if origin_flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
+            return Err(anyhow!(
+                "{}",
+                super::path_escape::PathEscapeError::RemoteSshUnsupported
+            ));
+        }
+
+        let paths = [path.to_owned()];
+        for target_id in self.broadcast_target_sessions(session_id) {
+            let Some(session) = self.sessions.get_mut(&target_id) else {
+                continue;
+            };
+            let flavor = super::path_escape::classify_shell_flavor(
+                session
+                    .terminal
+                    .launch_provenance()
+                    .and_then(|p| p.program.to_str()),
+            );
+            if flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
+                continue;
+            }
+            let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
+                .map_err(|err| anyhow!("{err}"))?;
+            let modes = session.terminal.snapshot().input_modes;
+            let bytes = modes.paste(formatted.as_bytes());
+            session.terminal.write_pty(&bytes)?;
+        }
+        Ok(())
+    }
+
     pub fn set_pane_geometries(&mut self, geometries: Vec<PaneGeometryDto>) {
         for geom in geometries {
             if let Some(session) = self.sessions.get_mut(&geom.session_id) {

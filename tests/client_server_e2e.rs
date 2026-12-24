@@ -1134,6 +1134,7 @@ fn find_pane_session(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdD
         PaneNodeDto::Leaf {
             pane_id,
             session_id,
+            ..
         } if *pane_id == target => Some(*session_id),
         PaneNodeDto::Leaf { .. } => None,
         PaneNodeDto::Split { first, second, .. } => {

@@ -24,7 +24,8 @@ pub use parse::{
     load_with_path,
 };
 pub use paths::{
-    RESUME_RECORDS_FILENAME, TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
+    CLIPBOARD_IMAGES_DIRNAME, RESUME_RECORDS_FILENAME, TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME,
+    WORKSPACE_STATE_FILENAME, clipboard_images_dir_with, default_clipboard_images_dir,
     default_config_path, default_launch_directory, default_resume_records_path,
     default_tab_groups_path, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
     is_portable_mode, portable_dir_for, resume_records_path_in_dir, resume_records_path_with,
@@ -112,9 +113,20 @@ pub enum Osc52WritePolicy {
     Confirm,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardSettings {
     pub osc52_write: Osc52WritePolicy,
+    /// When `true`, `app.paste` falls back to injecting a temp PNG path when the clipboard holds an image and no text.
+    pub paste_image_path: bool,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            osc52_write: Osc52WritePolicy::default(),
+            paste_image_path: true,
+        }
+    }
 }
 
 /// Built-in application chrome appearance preset (`[appearance].mode`).

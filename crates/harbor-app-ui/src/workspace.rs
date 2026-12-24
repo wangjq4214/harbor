@@ -294,6 +294,11 @@ fn build_pane_layout(
                 ui: ui.clone(),
                 appearance,
             });
+            let file_drop_overlay = PaneFileDropOverlay {
+                pane_id: binding.pane,
+                ui: ui.clone(),
+                appearance,
+            };
             harbor_widget::view! {
                 observer => {
                     LayoutObserver::new(move |rect| {
@@ -303,6 +308,7 @@ fn build_pane_layout(
                             container => {
                                 leaf;
                             }
+                            file_drop_overlay.keyed(format!("pane-file-drop-{}", binding.pane.0));
                             if let Some(drop_preview) = drop_preview {
                                 drop_preview.keyed(format!("pane-drop-preview-{}", binding.pane.0));
                             }
@@ -527,6 +533,53 @@ impl Component for PaneHoverPill {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+struct PaneFileDropOverlay {
+    pane_id: PaneId,
+    ui: WorkspaceUiController,
+    appearance: ResolvedAppearance,
+}
+
+impl Component for PaneFileDropOverlay {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        cx.track(self.ui.pane_drag().file_drop_pane());
+        if *self.ui.pane_drag().file_drop_pane().read() != Some(self.pane_id) {
+            return Align::new(Alignment2D::CENTER)
+                .loose()
+                .child(SizedBox::new(Size::ZERO).expect("valid zero size"))
+                .build(cx);
+        }
+        let tokens = ProductTokens::resolve(self.appearance);
+        let fill = Color {
+            a: if self.appearance.opaque_surfaces() {
+                0.24
+            } else {
+                0.14
+            },
+            ..tokens.accent
+        };
+        let border_width = if self.appearance.preset
+            == harbor_app::workspace::ResolvedAppearancePreset::HighContrast
+        {
+            2.5
+        } else {
+            1.5
+        };
+        let border =
+            Border::all(tokens.accent, border_width).expect("valid file drop overlay border");
+        let decoration = BoxDecoration::new()
+            .try_color(fill)
+            .expect("valid file drop overlay fill")
+            .border(border)
+            .border_radius(BorderRadius::all(6.0).unwrap());
+        harbor_widget::view! {
+            Padding::all(4.0).expect("valid file drop overlay padding") => {
+                DecoratedBox::new(decoration)
+                    .keyed(format!("pane-file-drop-highlight-{}", self.pane_id.0));
             }
         }
     }

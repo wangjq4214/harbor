@@ -16,6 +16,39 @@ pub(crate) fn logical_window_width(window: &Window) -> f64 {
     logical_width_from_physical(window.inner_size().width, window.scale_factor())
 }
 
+/// Returns the current OS pointer position in window-client logical dp coordinates.
+pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::layout::Point> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        let hwnd = crate::chrome::win32_hwnd(window)?;
+        let mut pt = POINT::default();
+        // SAFETY: `pt` is a valid writable `POINT`; `hwnd` belongs to the live `window`.
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            if !ScreenToClient(HWND(hwnd as *mut core::ffi::c_void), &mut pt).as_bool() {
+                return None;
+            }
+        }
+        let scale = window.scale_factor();
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        Some(harbor_widget::layout::Point {
+            x: (pt.x as f64 / scale) as f32,
+            y: (pt.y as f64 / scale) as f32,
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 pub(crate) fn logical_width_from_physical(width: u32, scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         f64::from(width) / scale

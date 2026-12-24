@@ -397,6 +397,8 @@ impl ActiveSession {
             scratchpad_idle_deadline,
         );
 
+        self.remote.flush_pending_file_drop();
+
         if let Some(deadline) = self.startup_retry_deadline {
             let due = now >= deadline;
             if due {
@@ -435,6 +437,42 @@ impl ActiveSession {
             return;
         }
 
+        match &event {
+            WindowEvent::HoveredFile(_) => {
+                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
+                if self.remote.handle_hovered_file(pos) {
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
+                }
+                if let Some(wait) = wait {
+                    apply_control_flow(event_loop, wait);
+                }
+                return;
+            }
+            WindowEvent::HoveredFileCancelled => {
+                if self.remote.handle_hovered_file_cancelled() {
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
+                }
+                if let Some(wait) = wait {
+                    apply_control_flow(event_loop, wait);
+                }
+                return;
+            }
+            WindowEvent::DroppedFile(path) => {
+                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
+                if self.remote.handle_dropped_file(pos, path.clone()) {
+                    merge_wait(&mut wait, self.main_host.request_frame().wait);
+                }
+                if let Some(wait) = wait {
+                    apply_control_flow(event_loop, wait);
+                }
+                return;
+            }
+            WindowEvent::RedrawRequested => {}
+            _ => {
+                self.remote.flush_pending_file_drop();
+            }
+        }
+
         let scale_changed = matches!(&event, WindowEvent::ScaleFactorChanged { .. });
         let theme_changed = matches!(&event, WindowEvent::ThemeChanged(_));
         let focus_changed = match &event {
@@ -469,6 +507,9 @@ impl ActiveSession {
             return;
         }
         if let Some(focused) = focus_changed {
+            if !focused && self.remote.clear_file_drop_highlight() {
+                merge_wait(&mut wait, self.main_host.request_frame().wait);
+            }
             self.remote.workspace_ui.set_window_active(focused);
             self.remote.set_window_focused(focused);
             self.sync_appearance();

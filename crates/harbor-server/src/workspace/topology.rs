@@ -86,6 +86,7 @@ impl ServerWorkspace {
             tree: PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
+                is_remote_ssh: false,
             },
             panes: vec![ServerPane {
                 id: pane_id,
@@ -1017,6 +1018,7 @@ impl ServerWorkspace {
                     tree: PaneNodeDto::Leaf {
                         pane_id: moved_pane.id,
                         session_id: moved_session_id,
+                        is_remote_ssh: false,
                     },
                     panes: vec![moved_pane],
                 };
@@ -1332,7 +1334,7 @@ impl ServerWorkspace {
                     program_status,
                     needs_attention,
                     broadcast_input: tab.broadcast_input,
-                    tree: tab.tree.clone(),
+                    tree: stamp_remote_ssh(&tab.tree, &self.sessions),
                 }
             })
             .collect();
@@ -1385,5 +1387,43 @@ impl ServerWorkspace {
         }
         let was_maximized = tab.maximized_pane.take().is_some();
         Some((tab, was_maximized))
+    }
+}
+
+fn stamp_remote_ssh(
+    node: &PaneNodeDto,
+    sessions: &std::collections::HashMap<SessionIdDto, super::ServerSession>,
+) -> PaneNodeDto {
+    match node {
+        PaneNodeDto::Leaf {
+            pane_id,
+            session_id,
+            ..
+        } => {
+            let is_remote_ssh = sessions.get(session_id).is_some_and(|session| {
+                super::path_escape::is_ssh_program(
+                    session
+                        .terminal
+                        .launch_provenance()
+                        .and_then(|p| p.program.to_str()),
+                )
+            });
+            PaneNodeDto::Leaf {
+                pane_id: *pane_id,
+                session_id: *session_id,
+                is_remote_ssh,
+            }
+        }
+        PaneNodeDto::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => PaneNodeDto::Split {
+            axis: *axis,
+            ratio: *ratio,
+            first: Box::new(stamp_remote_ssh(first, sessions)),
+            second: Box::new(stamp_remote_ssh(second, sessions)),
+        },
     }
 }

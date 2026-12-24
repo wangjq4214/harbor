@@ -53,6 +53,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         tree: PaneNodeDto::Leaf {
             pane_id,
             session_id: sid,
+            is_remote_ssh: false,
         },
         panes: vec![ServerPane {
             id: pane_id,
@@ -615,6 +616,7 @@ fn add_headless_tab(
         tree: PaneNodeDto::Leaf {
             pane_id,
             session_id: sid,
+            is_remote_ssh: false,
         },
         panes: vec![ServerPane {
             id: pane_id,
@@ -1618,6 +1620,7 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
             PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
+                ..
             } => out.push((*pane_id, *session_id)),
             PaneNodeDto::Split { first, second, .. } => {
                 collect_leaves(first, out);
@@ -1683,6 +1686,7 @@ fn leaf(id: u64) -> PaneNodeDto {
     PaneNodeDto::Leaf {
         pane_id: PaneIdDto(id),
         session_id: SessionIdDto(id),
+        is_remote_ssh: false,
     }
 }
 
@@ -2226,6 +2230,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     let leaf = |id: u64| PaneNodeDto::Leaf {
         pane_id: PaneIdDto(id),
         session_id: SessionIdDto(id),
+        is_remote_ssh: false,
     };
     ws.tabs.push(ServerTab {
         id: TabIdDto(1),
@@ -3244,10 +3249,12 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
         first: Box::new(PaneNodeDto::Leaf {
             pane_id: p1,
             session_id: s1,
+            is_remote_ssh: false,
         }),
         second: Box::new(PaneNodeDto::Leaf {
             pane_id: p2,
             session_id: s2,
+            is_remote_ssh: false,
         }),
     };
     let mut ws = workspace_with_tree(tree, p1);
@@ -4071,4 +4078,80 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
     assert!(changed);
     assert!(ws.scratchpad_session_id().is_none());
     assert!(!ws.sessions.contains_key(&sp_sid3));
+}
+
+#[test]
+fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts() {
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    assert!(ws.config_dto().paste_image_path);
+    let w1 = SharedWriter::default();
+    let w2 = SharedWriter::default();
+    insert_io_session(&mut ws, SessionIdDto(1), w1.clone());
+    insert_io_session(&mut ws, SessionIdDto(2), w2.clone());
+    ws.sessions.get_mut(&SessionIdDto(2)).unwrap().unread = true;
+    ws.sessions
+        .get_mut(&SessionIdDto(2))
+        .unwrap()
+        .needs_attention = true;
+
+    ws.tabs.push(ServerTab {
+        id: TabIdDto(1),
+        group_id: None,
+        focused_pane: PaneIdDto(1),
+        maximized_pane: None,
+        broadcast_input: true,
+        tree: PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        },
+        panes: vec![
+            ServerPane {
+                id: PaneIdDto(1),
+                session_id: SessionIdDto(1),
+            },
+            ServerPane {
+                id: PaneIdDto(2),
+                session_id: SessionIdDto(2),
+            },
+        ],
+    });
+    ws.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
+    ws.active_tab = Some(TabIdDto(1));
+
+    // Reject control-character paths without mutating focus or PTYs.
+    assert!(
+        ws.handle_drop_paths(PaneIdDto(2), &["bad\npath.txt".to_owned()])
+            .is_err()
+    );
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(1));
+    assert!(w1.take_string().is_empty());
+    assert!(w2.take_string().is_empty());
+
+    // Valid drop onto unfocused P2 moves focus, clears unread/attention, and isolates from P1.
+    let changed = ws
+        .handle_drop_paths(
+            PaneIdDto(2),
+            &[r"C:\tmp\a b.txt".to_owned(), r"C:\tmp\it's.txt".to_owned()],
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(ws.tabs[0].focused_pane, PaneIdDto(2));
+    assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().unread);
+    assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().needs_attention);
+    assert!(w1.take_string().is_empty());
+    assert_eq!(w2.take_string(), r"'C:\tmp\a b.txt' 'C:\tmp\it''s.txt'");
+
+    // PasteImagePath respects broadcast_input across local panes.
+    ws.handle_paste_image_path(SessionIdDto(2), r"C:\tmp\harbor clip.png")
+        .unwrap();
+    assert_eq!(w1.take_string(), r"'C:\tmp\harbor clip.png'");
+    assert_eq!(w2.take_string(), r"'C:\tmp\harbor clip.png'");
 }

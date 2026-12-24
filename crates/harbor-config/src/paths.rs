@@ -15,6 +15,8 @@ pub const WINDOW_STATE_FILENAME: &str = "window-state.json";
 pub const WORKSPACE_STATE_FILENAME: &str = "workspace-state.json";
 /// Dedicated local state filename for persisted OSC 7577 program resume records.
 pub const RESUME_RECORDS_FILENAME: &str = "resume-records.json";
+/// Dedicated temporary directory name for PNG files injected from clipboard images.
+pub const CLIPBOARD_IMAGES_DIRNAME: &str = "clipboard-images";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -110,6 +112,31 @@ pub fn resume_records_path_with(
 /// under `<config_dir>/instances/<instance_key>/resume-records.json`.
 pub fn resume_records_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
     state_file_path_in_dir(config_dir, instance_key, RESUME_RECORDS_FILENAME)
+}
+
+/// Resolves Harbor's bounded clipboard-images temporary directory:
+/// `<portable_dir>/tmp/clipboard-images` in Portable Mode, otherwise
+/// `<temp_dir>/harbor/clipboard-images`, isolated under `instances/<instance_key>/`
+/// for dev/named instances.
+pub fn default_clipboard_images_dir(instance_key: Option<&str>) -> PathBuf {
+    let executable = std::env::current_exe().ok();
+    let temp_dir = std::env::temp_dir();
+    clipboard_images_dir_with(executable.as_deref(), &temp_dir, instance_key)
+}
+
+/// Resolves Harbor's clipboard-images directory from explicit executable, temp dir,
+/// and optional instance key.
+pub fn clipboard_images_dir_with(
+    executable: Option<&Path>,
+    temp_dir: &Path,
+    instance_key: Option<&str>,
+) -> PathBuf {
+    let base = if let Some(directory) = portable_dir_for(executable) {
+        directory.join("tmp")
+    } else {
+        temp_dir.join("harbor")
+    };
+    state_file_path_in_dir(&base, instance_key, CLIPBOARD_IMAGES_DIRNAME)
 }
 
 /// Returns whether Harbor is running in portable configuration mode

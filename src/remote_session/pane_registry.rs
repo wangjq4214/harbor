@@ -882,6 +882,7 @@ fn find_session_for_pane(node: &PaneNodeDto, target: PaneIdDto) -> Option<Sessio
         PaneNodeDto::Leaf {
             pane_id,
             session_id,
+            ..
         } if *pane_id == target => Some(*session_id),
         PaneNodeDto::Leaf { .. } => None,
         PaneNodeDto::Split { first, second, .. } => {
@@ -913,6 +914,7 @@ fn build_pane_layout(
         PaneNodeDto::Leaf {
             pane_id,
             session_id,
+            ..
         } => {
             let entry = panes.get(session_id)?;
             Some(PaneLayout::Leaf {

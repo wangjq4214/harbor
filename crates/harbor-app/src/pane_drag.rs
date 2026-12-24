@@ -79,6 +79,7 @@ struct PaneDragInner {
 pub struct PaneDragController {
     inner: Arc<Mutex<PaneDragInner>>,
     visual: Signal<Option<PaneDragVisual>>,
+    file_drop_pane: Signal<Option<PaneId>>,
 }
 
 impl Default for PaneDragController {
@@ -92,11 +93,34 @@ impl PaneDragController {
         Self {
             inner: Arc::new(Mutex::new(PaneDragInner::default())),
             visual: Signal::new(None),
+            file_drop_pane: Signal::new(None),
         }
     }
 
     pub fn visual(&self) -> &Signal<Option<PaneDragVisual>> {
         &self.visual
+    }
+
+    pub fn file_drop_pane(&self) -> &Signal<Option<PaneId>> {
+        &self.file_drop_pane
+    }
+
+    /// Updates the hovered external-file drop target pane, returning `true` if it changed.
+    pub fn set_file_drop_pane(&self, pane: Option<PaneId>) -> bool {
+        if *self.file_drop_pane.read() == pane {
+            return false;
+        }
+        self.file_drop_pane.set(pane);
+        true
+    }
+
+    /// Hit-tests a logical-dp point against active-tab pane rects.
+    pub fn pane_at_point(&self, point: Point) -> Option<PaneId> {
+        let inner = self.inner.lock().ok()?;
+        inner
+            .pane_rects
+            .iter()
+            .find_map(|(&pane_id, &rect)| rect.contains(point).then_some(pane_id))
     }
 
     pub fn set_pane_rect(&self, pane_id: PaneId, rect: Rect) {
@@ -112,6 +136,12 @@ impl PaneDragController {
     }
 
     pub fn prune_panes(&self, live_panes: &[PaneId]) {
+        let current_drop = *self.file_drop_pane.read();
+        if let Some(pane) = current_drop
+            && !live_panes.contains(&pane)
+        {
+            self.file_drop_pane.set(None);
+        }
         if let Ok(mut inner) = self.inner.lock() {
             inner.pane_rects.retain(|id, _| live_panes.contains(id));
             if let Some(session) = inner.session
@@ -731,5 +761,40 @@ mod tests {
                 index: Some(3),
             })
         );
+    }
+
+    #[test]
+    fn file_drop_hit_tests_pane_rects_and_prunes_stale_highlight() {
+        let ctrl = PaneDragController::new();
+        ctrl.set_pane_rect(
+            PaneId(1),
+            Rect {
+                min: Point::new(200.0, 0.0),
+                max: Point::new(600.0, 400.0),
+            },
+        );
+        ctrl.set_pane_rect(
+            PaneId(2),
+            Rect {
+                min: Point::new(600.0, 0.0),
+                max: Point::new(1000.0, 400.0),
+            },
+        );
+        assert_eq!(ctrl.pane_at_point(Point::new(100.0, 100.0)), None);
+        assert_eq!(
+            ctrl.pane_at_point(Point::new(300.0, 100.0)),
+            Some(PaneId(1))
+        );
+        assert_eq!(
+            ctrl.pane_at_point(Point::new(750.0, 100.0)),
+            Some(PaneId(2))
+        );
+
+        assert!(ctrl.set_file_drop_pane(Some(PaneId(2))));
+        assert!(!ctrl.set_file_drop_pane(Some(PaneId(2))));
+        assert_eq!(*ctrl.file_drop_pane().read(), Some(PaneId(2)));
+
+        ctrl.prune_panes(&[PaneId(1)]);
+        assert_eq!(*ctrl.file_drop_pane().read(), None);
     }
 }

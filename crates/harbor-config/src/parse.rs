@@ -369,7 +369,12 @@ fn parse_clipboard(
         diagnostics.push(error("clipboard must be a table; using clipboard defaults"));
         return;
     };
-    warn_unknown(table, &["osc52_write"], "clipboard", diagnostics);
+    warn_unknown(
+        table,
+        &["osc52_write", "paste_image_path"],
+        "clipboard",
+        diagnostics,
+    );
     if let Some(value) = table.get("osc52_write") {
         match value.as_str() {
             Some("allow") => settings.osc52_write = Osc52WritePolicy::Allow,
@@ -377,6 +382,14 @@ fn parse_clipboard(
             Some("confirm") => settings.osc52_write = Osc52WritePolicy::Confirm,
             _ => diagnostics.push(error(
                 "clipboard.osc52_write must be allow, deny, or confirm; using allow",
+            )),
+        }
+    }
+    if let Some(value) = table.get("paste_image_path") {
+        match value.as_bool() {
+            Some(enabled) => settings.paste_image_path = enabled,
+            None => diagnostics.push(error(
+                "clipboard.paste_image_path must be a boolean; using true",
             )),
         }
     }

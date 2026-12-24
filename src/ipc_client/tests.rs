@@ -51,6 +51,7 @@ fn sample_snapshot() -> ServerMessage {
                 tree: PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),
+                    is_remote_ssh: false,
                 },
             }],
             active_tab: Some(TabIdDto(1)),
@@ -68,6 +69,7 @@ fn sample_snapshot() -> ServerMessage {
             appearance: AppearanceSettings::default(),
             raw_keybindings: RawKeybindings::default(),
             profiles: std::collections::BTreeMap::new(),
+            paste_image_path: true,
             diagnostics: Vec::new(),
         },
     }

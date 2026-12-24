@@ -216,6 +216,7 @@ fn clipboard_policy_defaults_and_supported_values() {
             loaded.settings.clipboard.osc52_write,
             Osc52WritePolicy::Allow
         );
+        assert!(loaded.settings.clipboard.paste_image_path);
         assert!(loaded.diagnostics.is_empty());
     }
     for (value, expected) in [
@@ -225,8 +226,69 @@ fn clipboard_policy_defaults_and_supported_values() {
     ] {
         let loaded = parse(&format!("[clipboard]\nosc52_write = {value:?}"));
         assert_eq!(loaded.settings.clipboard.osc52_write, expected);
+        assert!(loaded.settings.clipboard.paste_image_path);
         assert!(loaded.diagnostics.is_empty());
     }
+    for enabled in [false, true] {
+        let loaded = parse(&format!("[clipboard]\npaste_image_path = {enabled}"));
+        assert_eq!(loaded.settings.clipboard.paste_image_path, enabled);
+        assert!(loaded.diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn invalid_clipboard_paste_image_path_recovers_and_rejects_reload_without_echo() {
+    for raw in [
+        "[clipboard]\npaste_image_path = 'fixture-secret-val'",
+        "[clipboard]\npaste_image_path = 1",
+        "[clipboard]\npaste_image_path = []",
+    ] {
+        let loaded = parse(raw);
+        assert!(loaded.settings.clipboard.paste_image_path);
+        assert_eq!(loaded.diagnostics.len(), 1, "{raw}");
+        assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Error);
+        assert!(!loaded.diagnostics[0].message.contains("fixture-secret-val"));
+
+        let err = candidate_from_source(Path::new("config.toml"), raw).unwrap_err();
+        assert_eq!(err.diagnostics.len(), 1, "{raw}");
+        assert!(!err.diagnostics[0].message.contains("fixture-secret-val"));
+    }
+}
+
+#[test]
+fn clipboard_images_dir_isolates_portable_and_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let base_temp = temp.path().join("os-temp");
+    let portable_dir = temp.path().join("portable");
+    fs::create_dir_all(&portable_dir).unwrap();
+    fs::write(portable_dir.join(PORTABLE_MARKER), b"").unwrap();
+    let portable_exe = portable_dir.join("harbor.exe");
+    let installed_exe = temp.path().join("installed").join("harbor.exe");
+
+    assert_eq!(
+        clipboard_images_dir_with(Some(&installed_exe), &base_temp, None),
+        base_temp.join("harbor").join(CLIPBOARD_IMAGES_DIRNAME)
+    );
+    assert_eq!(
+        clipboard_images_dir_with(Some(&installed_exe), &base_temp, Some("named-1234")),
+        base_temp
+            .join("harbor")
+            .join("instances")
+            .join("named-1234")
+            .join(CLIPBOARD_IMAGES_DIRNAME)
+    );
+    assert_eq!(
+        clipboard_images_dir_with(Some(&portable_exe), &base_temp, None),
+        portable_dir.join("tmp").join(CLIPBOARD_IMAGES_DIRNAME)
+    );
+    assert_eq!(
+        clipboard_images_dir_with(Some(&portable_exe), &base_temp, Some("dev-abcd")),
+        portable_dir
+            .join("tmp")
+            .join("instances")
+            .join("dev-abcd")
+            .join(CLIPBOARD_IMAGES_DIRNAME)
+    );
 }
 
 #[test]
