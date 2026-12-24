@@ -89,6 +89,11 @@ impl AnyView for LayoutObserver {
     fn layout_changed_callback(&self) -> Option<LayoutChangedCallback> {
         Some(Arc::clone(&self.callback))
     }
+
+    // Observation wrappers are transparent and must not form an input surface (notably inside a Portal).
+    fn hit_test(&self, _: Point, _: Rect) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
