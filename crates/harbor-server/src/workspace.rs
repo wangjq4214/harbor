@@ -22,6 +22,7 @@ use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
 mod pane_tree;
+mod path_escape;
 mod project_launch;
 mod restore;
 mod search;
@@ -305,6 +306,7 @@ impl ServerWorkspace {
             appearance: self.settings.appearance,
             raw_keybindings: self.settings.keybindings.clone(),
             profiles: self.settings.profiles.clone(),
+            paste_image_path: self.settings.clipboard.paste_image_path,
             diagnostics: self.config_diagnostics.clone(),
         }
     }

@@ -246,6 +246,18 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references TOML User Settings
   - references OSC 7577 Program Resume Protocol
 
+### File Path & Clipboard Image Injection
+- **Definition:** Coordinate hit-tested local file drag-and-drop insertion (multi-file coalesced, pane-hover highlighted, focusing the target pane, isolated from `Broadcast Input`, and suppressed under modal overlays or outside active panes) paired with text-first `app.paste` fallback for clipboard screenshots gated by `[clipboard].paste_image_path` (default `true`). Encodes screenshots as lossless PNG inside a current-user-DACL, portable/instance-isolated temp store with fixed bounds (`128 MiB` raw RGBA / `32 MiB` PNG cap, `50` files / `128 MiB` FIFO eviction, `24h` TTL cleanup on startup and write, no wipe on clean exit); formats and translates paths server-side by shell family (`pwsh`/`powershell`, `cmd`, `wsl.exe`, Git Bash) while rejecting control characters and refusing remote `ssh` sessions without automatic upload over `harbor-ipc` (`PROTOCOL_VERSION` 18) ([ADR 0138](./adr/0138-drag-drop-file-paths-and-clipboard-image-injection.md)).
+- **Relationships:**
+  - references TOML User Settings
+  - references Harbor Client
+  - references Harbor Server
+  - references Local IPC Transport
+  - references Broadcast Input
+  - references Confirmation Input Gate
+  - references Portable Distribution Mode
+  - references Notification Presentation
+
 ### Application Keybindings
 - **Definition:** Structured `[keybindings.*]` TOML tables validated atomically as a complete override set; matched available commands return `Consumed` or `PassThrough` before terminal input ([ADR 0040](./adr/0040-application-command-dispatch-and-keybinding-precedence.md)).
 
@@ -300,7 +312,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Harbor Server
 
 ### Floating Scratchpad Terminal
-- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0137](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
+- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0138](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
 - **Relationships:**
   - belongs to Harbor Server
   - depends on Portal

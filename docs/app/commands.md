@@ -67,7 +67,7 @@ other layouts.
 | `app.appearance-reset` | None | Clear any session appearance override and restore the `[appearance]` config baseline |
 | `terminal.copy` | Ctrl+Shift+C | Copy selection, or empty text without one; clear selection |
 | `terminal.copy-or-interrupt` | Ctrl+C | Copy nonempty selection; otherwise pass through to child |
-| `terminal.paste` | Ctrl+V | Host clipboard paste and applicable multiline confirmation |
+| `terminal.paste` | Ctrl+V | Host clipboard paste (text first, multiline confirmation, or PNG screenshot path fallback when `[clipboard].paste_image_path = true`) |
 | `terminal.page-up` | PageUp | Primary-buffer page review; alternate screen passes through |
 | `terminal.page-down` | PageDown | Primary-buffer page review; alternate screen passes through |
 | `terminal.scroll-to-top` | Home | Primary-buffer top; alternate screen passes through |

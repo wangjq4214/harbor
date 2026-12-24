@@ -473,6 +473,7 @@ fn find_focused_session(topology: &WorkspaceTopologyDto) -> Option<SessionIdDto>
             PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
+                ..
             } => (*pane_id == pane).then_some(*session_id),
             PaneNodeDto::Split { first, second, .. } => {
                 find_in_tree(first, pane).or_else(|| find_in_tree(second, pane))

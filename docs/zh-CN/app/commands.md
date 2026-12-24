@@ -62,7 +62,7 @@
 | `app.appearance-reset` | 无 | 清除会话级外观覆盖并恢复配置文件中的 `[appearance]` 基准 |
 | `terminal.copy` | Ctrl+Shift+C | 复制当前选区（无选区时复制空文本），并清除选区 |
 | `terminal.copy-or-interrupt` | Ctrl+C | 有非空选区时复制，否则透传中断键给子进程 |
-| `terminal.paste` | Ctrl+V | 粘贴系统剪贴板文本并在需要时触发多行确认 |
+| `terminal.paste` | Ctrl+V | 粘贴系统剪贴板内容（文本优先与多行确认；无文本且开启 `[clipboard].paste_image_path` 时回退注入剪贴板截图 PNG 路径） |
 | `terminal.page-up` | PageUp | 主缓冲区向上翻页；备用屏幕中透传给子程序 |
 | `terminal.page-down` | PageDown | 主缓冲区向下翻页；备用屏幕中透传给子程序 |
 | `terminal.scroll-to-top` | Home | 滚回主缓冲区顶部；备用屏幕中透传给子程序 |

@@ -311,6 +311,7 @@ fn prune_and_map_tree(
                 .map(|session_id| PaneNodeDto::Leaf {
                     pane_id: *pane_id,
                     session_id,
+                    is_remote_ssh: false,
                 })
         }
         PersistedPaneNode::Split {

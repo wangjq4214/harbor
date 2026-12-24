@@ -1518,6 +1518,51 @@ fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
     assert!(!has_keyed(&rt, "pane-drag-source-dim-1"));
 }
 
+#[test]
+fn file_drop_highlight_overlay_mounts_on_single_pane_and_clears() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let snap = snapshot(1, true, false);
+    let b1 = bridge(1);
+    let layout = PaneLayout::Leaf {
+        binding: PaneBinding {
+            workspace: TabId(1),
+            pane: PaneId(1),
+            session: SessionId(1),
+        },
+        bridge: b1.clone(),
+    };
+    let ui = WorkspaceUiController::new(vec![snap.clone()], Some(b1.clone()), 1000.0);
+    ui.sync_remote_panes(
+        vec![snap],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1),
+        Some(layout),
+        &[SessionId(1)],
+        1000.0,
+    );
+    let mut rt = mount(ui.clone(), 1000, 700);
+    assert!(!has_keyed(&rt, "pane-file-drop-highlight-1"));
+
+    assert!(ui.pane_drag().set_file_drop_pane(Some(PaneId(1))));
+    rt.update(Instant::now());
+    assert!(has_keyed(&rt, "pane-file-drop-highlight-1"));
+
+    assert!(ui.pane_drag().set_file_drop_pane(None));
+    rt.update(Instant::now());
+    assert!(!has_keyed(&rt, "pane-file-drop-highlight-1"));
+}
+
 #[cfg(test)]
 mod gpu {
     use super::*;

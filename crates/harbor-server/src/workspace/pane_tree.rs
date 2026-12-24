@@ -44,6 +44,7 @@ pub(super) fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, Ses
         PaneNodeDto::Leaf {
             pane_id,
             session_id,
+            ..
         } => out.push((*pane_id, *session_id)),
         PaneNodeDto::Split { first, second, .. } => {
             collect_preorder(first, out);
@@ -75,6 +76,7 @@ pub(super) fn split_tree(
             let second = Box::new(PaneNodeDto::Leaf {
                 pane_id: target,
                 session_id: target_session,
+                is_remote_ssh: false,
             });
             *node = PaneNodeDto::Split {
                 axis,
@@ -102,6 +104,7 @@ pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) ->
             PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
+                ..
             } => (*pane_id == target).then_some(*session_id),
             PaneNodeDto::Split { first, second, .. } => {
                 find_session(first, target).or_else(|| find_session(second, target))
@@ -119,6 +122,7 @@ pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) ->
             PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
+                ..
             } => {
                 if *pane_id == a {
                     *pane_id = b;
@@ -173,6 +177,7 @@ pub(super) fn dock_pane(
                 let source_leaf = Box::new(PaneNodeDto::Leaf {
                     pane_id: source,
                     session_id: source_session,
+                    is_remote_ssh: false,
                 });
                 let (first, second) = if source_first {
                     (source_leaf, target_leaf)

@@ -427,6 +427,21 @@ impl ServerState {
                     self.send_error_notice(format!("Paste failed: {err}"));
                 }
             }
+            ClientMessage::DropPaths { pane_id, paths } => {
+                match self.workspace.handle_drop_paths(pane_id, &paths) {
+                    Ok(changed) => {
+                        self.broadcast_topology_or_close(changed, false);
+                    }
+                    Err(err) => {
+                        self.send_error_notice(format!("Drop failed: {err}"));
+                    }
+                }
+            }
+            ClientMessage::PasteImagePath { session_id, path } => {
+                if let Err(err) = self.workspace.handle_paste_image_path(session_id, &path) {
+                    self.send_error_notice(format!("Clipboard image paste failed: {err}"));
+                }
+            }
             ClientMessage::ResizePanes(resizes) => {
                 let msgs = self.workspace.resize_panes(resizes, now);
                 self.send_all(&msgs);

@@ -10,6 +10,7 @@ mod test_gpu;
 mod backdrop;
 mod chrome;
 mod cli;
+mod clipboard_image;
 mod diagnostics;
 mod effects;
 mod event;

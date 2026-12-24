@@ -12,6 +12,21 @@ use harbor_terminal::{RenderTarget, TerminalEvent, TerminalSize, TextMetrics, Up
 
 use super::ServerWorkspace;
 
+fn effective_session_flavor(session: &super::ServerSession) -> super::path_escape::ShellPathFlavor {
+    let live = session.terminal.live_job_process_names();
+    let launch_program = session
+        .terminal
+        .launch_provenance()
+        .and_then(|p| p.program.to_str());
+    let project = session.terminal.project_snapshot();
+    super::path_escape::classify_effective_shell_flavor(
+        &live,
+        launch_program,
+        project.as_ref().map(|r| &r.environment),
+        session.working_directory.as_ref(),
+    )
+}
+
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
         if let Some(tab) = self
@@ -74,6 +89,90 @@ impl ServerWorkspace {
             };
             let modes = session.terminal.snapshot().input_modes;
             let bytes = modes.paste(text.as_bytes());
+            session.terminal.write_pty(&bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Formats dropped local paths for the targeted pane's shell, switches focus to
+    /// that pane if needed, and injects strictly into that pane (bypassing broadcast).
+    pub fn handle_drop_paths(
+        &mut self,
+        pane_id: harbor_ipc::protocol::PaneIdDto,
+        paths: &[String],
+    ) -> Result<bool> {
+        let Some((tab_idx, session_id)) = self.tabs.iter().enumerate().find_map(|(i, tab)| {
+            tab.panes
+                .iter()
+                .find(|p| p.id == pane_id)
+                .map(|p| (i, p.session_id))
+        }) else {
+            return Ok(false);
+        };
+        let flavor = {
+            let Some(session) = self.sessions.get(&session_id) else {
+                return Ok(false);
+            };
+            effective_session_flavor(session)
+        };
+        let formatted = super::path_escape::format_paths_for_shell(flavor, paths)
+            .map_err(|err| anyhow!("{err}"))?;
+
+        let tab_id = self.tabs[tab_idx].id;
+        let mut topology_changed = false;
+        if self.active_tab != Some(tab_id) {
+            self.active_tab = Some(tab_id);
+            topology_changed = true;
+        }
+        if self.tabs[tab_idx].focused_pane != pane_id {
+            self.tabs[tab_idx].focused_pane = pane_id;
+            topology_changed = true;
+        }
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            if session.unread || session.needs_attention {
+                session.unread = false;
+                session.needs_attention = false;
+                topology_changed = true;
+            }
+            let modes = session.terminal.snapshot().input_modes;
+            let bytes = modes.paste(formatted.as_bytes());
+            session.terminal.write_pty(&bytes)?;
+        }
+        if topology_changed {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+        Ok(topology_changed)
+    }
+
+    /// Formats a clipboard-image temporary path for each non-SSH target session
+    /// (respecting `broadcast_input` across local panes while refusing SSH originators).
+    pub fn handle_paste_image_path(&mut self, session_id: SessionIdDto, path: &str) -> Result<()> {
+        let origin_flavor = {
+            let Some(session) = self.sessions.get(&session_id) else {
+                return Ok(());
+            };
+            effective_session_flavor(session)
+        };
+        if origin_flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
+            return Err(anyhow!(
+                "{}",
+                super::path_escape::PathEscapeError::RemoteSshUnsupported
+            ));
+        }
+
+        let paths = [path.to_owned()];
+        for target_id in self.broadcast_target_sessions(session_id) {
+            let Some(session) = self.sessions.get_mut(&target_id) else {
+                continue;
+            };
+            let flavor = effective_session_flavor(session);
+            if flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
+                continue;
+            }
+            let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
+                .map_err(|err| anyhow!("{err}"))?;
+            let modes = session.terminal.snapshot().input_modes;
+            let bytes = modes.paste(formatted.as_bytes());
             session.terminal.write_pty(&bytes)?;
         }
         Ok(())

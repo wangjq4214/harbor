@@ -499,6 +499,11 @@ impl Terminal {
         self.io.inspect_job_process(pid)
     }
 
+    /// Returns executable basenames of live processes in this terminal's PTY job, newest-first.
+    pub fn live_job_process_names(&self) -> Vec<String> {
+        self.io.live_job_process_names()
+    }
+
     /// Drains parser side effects exactly once in FIFO order.
     pub fn drain_output_events(&mut self) -> Vec<TerminalOutputEvent> {
         let events = self.io.drain_output_events();

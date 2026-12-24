@@ -18,7 +18,7 @@
 | OSC `133` | 提示符/命令生命周期标记及可选退出码元数据 | 不要执行命令、注入输入，也不要把这些标记当作已认证的 Shell 身份。 |
 | OSC `7577` | 经令牌认证（`SHA-256(body_before_mac + ":" + token)`）的程序恢复候选；不受 `RIS`/`DECSTR` 影响 | 通过会话 Job Object（`IsProcessInJob`）与进程启动时间（`GetProcessTimes`）校验 `pid`，执行 `[resume]` 信任策略（默认 `confirm`、`allowlist`、`deny`、`allow_elevated = false`、`suspected_credentials` 阻断自动恢复），以仅当前用户 Windows DACL + SID 校验持久化，展示前转义易混淆 Unicode，拒绝 `.cmd`/`.bat` 批处理封装，在交互式 `pwsh` 7.3+ 内原样传参且不采信 `OSC 7`/`9;9` 作为恢复目录，失败记录不自动重试，且绝不记录或经 IPC 传输 `OSC7577_TOKEN`。 |
 | 读取模型 `ActionTarget` | 中立的导航/URI/文件定位数据 | 校验内容凭证以及会话/查询生命周期，随后独立授权任何实际操作。 |
-| 粘贴/输入 | 按当前模式执行输入编码 | 在宿主边界获取剪贴板文本与用户同意，并在送达前应用粘贴安全策略。括号粘贴只是帧边界，不是 Shell 执行沙箱。 |
+| 粘贴/输入 | 按当前模式执行输入编码 | 在宿主边界获取剪贴板文本/图片或拖放路径与用户同意，在送达前应用粘贴策略、按 Shell 转义与控制字符（`\0`/`\r`/`\n`）拒绝规则，并拒绝远程 SSH 注入或自动上传。括号粘贴只是帧边界，不是 Shell 执行沙箱。 |
 
 终端的安全超链接激活路径接受 `http`、`https`、`mailto`、`file` 协议方案；Harbor 的 Windows 宿主在调用 `ShellExecuteW` 之前还会进一步执行仅限本地的 `file:` 策略，拒绝远程主机名（如 `file://remotehost/...`）、UNC 路径（`\\server\share`）、`file:////server/share`、`file:///\\server\share`、百分号编码的前导反斜杠（`%5c`）以及控制字符。仅凭白名单并不足以保证 URI 安全，且屏幕上显示的链接文本未必等于其真实目标。请使用结构化的操作系统打开 API，切勿将 URI 拼接到 Shell 命令字符串中。自定义宿主可以选择更严格的策略或完全禁用链接激活。
 
@@ -65,6 +65,7 @@ Harbor 的应用程序策略将 allow/deny/confirm 分别映射为 `Latest`/`Dis
 | XTGETTCAP 收集器/应答 | 请求载荷上限 256 字节，成帧应答上限 256 字节；溢出时生成定义好的失败应答。 | [能力收集器](../../../crates/harbor-terminal/src/parser/xtgettcap.rs) |
 | PTY 读取队列 | 队列容量 32 个事件；读取线程使用 4096 字节缓冲区，队列满时触发背压。队列与当前块容量并不限制操作系统管道、已解析状态或宿主副本总量。 | [会话 I/O](../../../crates/harbor-terminal/src/io.rs) |
 | 默认回滚历史 | 1000 个历史物理行加上可见行；不是字节预算。 | [NormalBuf](../../../crates/harbor-terminal/src/normal_buf.rs) |
+| 剪贴板图片临时目录 | 固定上限：`128 MiB` 原始 RGBA、`32 MiB` 编码 PNG、最多 `50` 个文件且总量 `128 MiB`（最旧优先 FIFO 淘汰）、启动与写入前清理超过 `24h` 的文件（正常退出不清空）；施加仅当前用户 Windows DACL 并拒绝重解析点，按标准/Portable/实例模式隔离；路径与图片内容绝不写入诊断日志。 | [剪贴板图片存储](../../../src/clipboard_image.rs), [路径解析](../../../crates/harbor-config/src/paths.rs) |
 | 保留文本单元 | 含首标量在内最多 1024 个 UTF-8 源字节；保留按标量对齐的已准入前缀，并丢弃直至下一个独立单元前的后续扩展（实时主屏与备用屏均适用）。不做依赖字体的截断，被丢弃文本不可恢复。 | [单元格写入器](../../../crates/harbor-terminal/src/screen/edit/cell_writer.rs), [策略与溯源](../../../.grimoire/adr/0075-calibrated-history-and-text-unit-limits.md) |
 | 有界内容分页 | 默认 32 行 / 1024 单元 / 64 KiB 载荷；上限 128 行 / 4096 单元 / 256 KiB。计量范围包含源文本与复制的 URI/ID 载荷，不含分配器开销。非法预算及不可分割的超长单元将返回错误。 | [读取模型](../../../crates/harbor-terminal/src/read_model.rs) |
 

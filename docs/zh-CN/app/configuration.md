@@ -39,6 +39,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | `shell.shell`、`shell.program`、`shell.args`、`shell.extra_args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
+| `clipboard.paste_image_path` | **即时热生效**，作用于后续 `terminal.paste` 操作 |
 | `workspace.restore_session` | 冷启动恢复；运行中热切换为开启时会标记当前布局待持久化，切换为关闭会取消待写入任务 |
 | 便携标记 `harbor.portable` 变更 | **需要重启**（非 TOML 配置项） |
 
@@ -178,8 +179,11 @@ HARBOR_EXAMPLE = "literal value"
 | 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
 | --- | --- | --- | --- |
 | `clipboard.osc52_write` | 字符串：`"allow"`、`"deny"`、`"confirm"` | `"allow"` | `"allow"` |
+| `clipboard.paste_image_path` | 布尔值（`true` / `false`） | `true` | `true` |
 
-该设置仅控制终端子程序通过 OSC 52 请求**写入或清空系统剪贴板**，不影响 `Ctrl+V` 粘贴或搜索框编辑。OSC 52 写入要求当前存在活动且处于前台的会话；`"confirm"` 每次仅授权单次请求。剪贴板读取请求始终被拒绝；解码后 UTF-8 载荷上限为 4 MiB。修改此项后需重启 Harbor 生效。
+`clipboard.osc52_write` 仅控制终端子程序通过 OSC 52 请求**写入或清空系统剪贴板**，不影响 `Ctrl+V` 粘贴或搜索框编辑。OSC 52 写入要求当前存在活动且处于前台的会话；`"confirm"` 每次仅授权单次请求。剪贴板读取请求始终被拒绝；解码后 UTF-8 载荷上限为 4 MiB。修改 `clipboard.osc52_write` 后需重启 Harbor 生效。
+
+`clipboard.paste_image_path` 控制 `terminal.paste`（`Ctrl+V`）的文本优先图片回退：当剪贴板无文本但包含图片时，Harbor 会将无损 PNG 写入受限的仅当前用户 DACL 临时目录（标准模式 `%TEMP%\harbor\clipboard-images`、Portable 模式 `<exe-dir>\tmp\clipboard-images`、开发/命名实例位于 `instances/<instance-key>/` 下）并注入经 Shell 转义后的文件路径。远程 SSH 会话会在写入临时文件前拒绝注入并弹出非阻塞提示。目录配额（最多 `50` 个文件 / `128 MiB` FIFO 淘汰）、单图上限（`128 MiB` 原始 RGBA / `32 MiB` PNG）与 `24h` TTL 自动清理（启动时及每次写入前执行，正常退出不清空）均为固定内部上限。
 
 ## 程序恢复策略（`OSC 7577`）
 

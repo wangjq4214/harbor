@@ -109,6 +109,8 @@ pub enum PaneNodeDto {
     Leaf {
         pane_id: PaneIdDto,
         session_id: SessionIdDto,
+        /// `true` when the backing session was launched via `ssh` / `ssh.exe`.
+        is_remote_ssh: bool,
     },
     Split {
         axis: SplitAxisDto,
@@ -642,6 +644,14 @@ pub enum ClientMessage {
         session_id: SessionIdDto,
         text: String,
     },
+    DropPaths {
+        pane_id: PaneIdDto,
+        paths: Vec<String>,
+    },
+    PasteImagePath {
+        session_id: SessionIdDto,
+        path: String,
+    },
     ResizePanes(Vec<PaneResizeDto>),
     AcknowledgeUpdate {
         session_id: SessionIdDto,
@@ -762,6 +772,7 @@ pub struct ConfigUpdateDto {
     pub appearance: AppearanceSettings,
     pub raw_keybindings: RawKeybindings,
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
+    pub paste_image_path: bool,
     pub diagnostics: Vec<(bool, String)>,
 }
 
@@ -832,8 +843,8 @@ mod resume_tests {
     use crate::codec::{read_message, write_message};
 
     #[test]
-    fn ipc_v16_resume_and_targeted_pane_messages_round_trip() {
-        assert_eq!(crate::PROTOCOL_VERSION, 17);
+    fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
+        assert_eq!(crate::PROTOCOL_VERSION, 18);
         let targeted = [
             ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
             ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
@@ -855,6 +866,14 @@ mod resume_tests {
                 pane: PaneIdDto(1),
                 target_tab: TabIdDto(2),
             }),
+            ClientMessage::DropPaths {
+                pane_id: PaneIdDto(3),
+                paths: vec![r"C:\tmp\a b.txt".into(), r"C:\tmp\it's.txt".into()],
+            },
+            ClientMessage::PasteImagePath {
+                session_id: SessionIdDto(8),
+                path: r"C:\tmp\harbor-clip-1.png".into(),
+            },
         ];
         for msg in targeted {
             let mut buf = Vec::new();
@@ -898,7 +917,7 @@ mod resume_tests {
 
     #[test]
     fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-        assert_eq!(crate::PROTOCOL_VERSION, 17);
+        assert_eq!(crate::PROTOCOL_VERSION, 18);
         for action in [
             ScratchpadActionDto::EnsureOpen,
             ScratchpadActionDto::Close,
