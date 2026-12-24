@@ -54,6 +54,7 @@ impl NormalBuf {
     pub(crate) fn from_prepared_flat<C: CellSource>(
         cells: &[C],
         cell_state: &[CellState],
+        row_offsets: &[usize],
         metadata: &[RowMetadata],
         visible_rows: usize,
         cols: usize,
@@ -63,40 +64,117 @@ impl NormalBuf {
         view_offset: usize,
         precomputed_history_bytes: Option<usize>,
     ) -> Result<Self, StorageError> {
-        let expected_cells = metadata
-            .len()
+        let retained_count = metadata.len();
+        if row_offsets.len() != retained_count {
+            return Err(StorageError::Invariant("detached row offset mismatch"));
+        }
+        let max_scrollback = limits.max_rows;
+        let logical_rows = max_scrollback
+            .checked_add(visible_rows)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        if visible_rows == 0
+            || cols == 0
+            || retained_count < visible_rows
+            || retained_count > logical_rows
+        {
+            return Err(StorageError::Invariant("invalid detached ring dimensions"));
+        }
+        logical_rows
             .checked_mul(cols)
             .ok_or(StorageError::ArithmeticOverflow)?;
-        if cells.len() != expected_cells || cell_state.len() != expected_cells {
-            return Err(StorageError::Invariant("detached row width mismatch"));
+        let scroll_count = retained_count - visible_rows;
+        let pages_needed = retained_count.div_ceil(PAGE_ROWS).max(1);
+        let page_cell_cap = PAGE_ROWS
+            .checked_mul(cols)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        // Reserve the same logical IDs as a fully allocated ring, even for absent slots.
+        let next_logical_line_id = next_logical_line_id
+            .checked_add((logical_rows - retained_count) as u64)
+            .ok_or(StorageError::ArithmeticOverflow)?
+            .checked_add(retained_count as u64)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+        let retained_generation_count =
+            u64::try_from(retained_count).map_err(|_| StorageError::ArithmeticOverflow)?;
+        history_start
+            .checked_add(retained_generation_count)
+            .ok_or(StorageError::ArithmeticOverflow)?;
+
+        let mut page_vec = Vec::new();
+        page_vec
+            .try_reserve_exact(pages_needed)
+            .map_err(|_| StorageError::AllocationFailed)?;
+
+        // Populate each page directly without first default-filling `0..extent`.
+        for page_idx in 0..pages_needed {
+            let mut page_cells = Vec::new();
+            page_cells
+                .try_reserve_exact(page_cell_cap)
+                .map_err(|_| StorageError::AllocationFailed)?;
+            let mut page_state = Vec::new();
+            page_state
+                .try_reserve_exact(page_cell_cap)
+                .map_err(|_| StorageError::AllocationFailed)?;
+            let mut meta = Box::new(super::PageMeta {
+                row_metadata: [RowMetadata::placeholder(); PAGE_ROWS],
+                row_versions: [0; PAGE_ROWS],
+            });
+            let row_base = page_idx * PAGE_ROWS;
+            let active_in_page = retained_count.saturating_sub(row_base).min(PAGE_ROWS);
+            for row_in_page in 0..active_in_page {
+                let offset = row_base + row_in_page;
+                let row_meta = metadata[offset];
+                let extent = row_meta.meaningful_extent.min(cols);
+                let src_start = row_offsets[offset];
+                let src_end = src_start
+                    .checked_add(extent)
+                    .ok_or(StorageError::ArithmeticOverflow)?;
+                if src_end > cells.len() || src_end > cell_state.len() {
+                    return Err(StorageError::Invariant("detached row extent out of bounds"));
+                }
+                page_cells.extend(
+                    cells[src_start..src_end]
+                        .iter()
+                        .map(CellSource::materialize),
+                );
+                page_state.extend_from_slice(&cell_state[src_start..src_end]);
+                let pad = cols - extent;
+                if pad > 0 {
+                    page_cells.resize(page_cells.len() + pad, Cell::default());
+                    page_state.resize(page_state.len() + pad, CellState::default());
+                }
+                meta.row_metadata[row_in_page] = row_meta;
+            }
+            let remaining_rows = PAGE_ROWS - active_in_page;
+            if remaining_rows > 0 {
+                let remaining_cells = remaining_rows * cols;
+                page_cells.resize(page_cells.len() + remaining_cells, Cell::default());
+                page_state.resize(page_state.len() + remaining_cells, CellState::default());
+            }
+            page_vec.push(Page {
+                cells: page_cells,
+                cell_state: page_state,
+                meta,
+            });
         }
-        let mut detached = Self::allocate_detached(
-            metadata.len(),
+        let mut detached = Self {
+            pages: VecDeque::from(page_vec),
+            head_row: 0,
+            snapshot_cache: Default::default(),
+            content_generation: crate::read_model::fresh_identity(),
+            content_revision: 0,
+            next_logical_line_id,
             visible_rows,
             cols,
-            limits,
-            next_logical_line_id,
+            logical_visible_start: max_scrollback,
+            scroll_count,
+            view_offset: view_offset.min(scroll_count),
+            damage_tracker: DamageTracker::new(visible_rows, cols),
+            max_scrollback,
+            max_history_bytes: limits.max_bytes,
+            history_bytes: 0,
             history_start,
-            view_offset,
-        )?;
-        for (offset, row_meta) in metadata.iter().enumerate() {
-            let (page_idx, row_in_page) = Self::page_coords(offset);
-            let page = &mut detached.pages[page_idx];
-            let src_start = offset * cols;
-            let dst_start = row_in_page * cols;
-            // `allocate_detached` initializes every page with default cells and
-            // cell states, so trailing padding beyond `meaningful_extent` stays default.
-            let extent = row_meta.meaningful_extent.min(cols);
-            for (target, source) in page.cells[dst_start..dst_start + extent]
-                .iter_mut()
-                .zip(&cells[src_start..src_start + extent])
-            {
-                *target = source.materialize();
-            }
-            page.cell_state[dst_start..dst_start + extent]
-                .copy_from_slice(&cell_state[src_start..src_start + extent]);
-            page.meta.row_metadata[row_in_page] = *row_meta;
-        }
+            producer_live_boundary: None,
+        };
         detached.history_bytes = match precomputed_history_bytes {
             Some(bytes) => {
                 #[cfg(any(debug_assertions, test))]

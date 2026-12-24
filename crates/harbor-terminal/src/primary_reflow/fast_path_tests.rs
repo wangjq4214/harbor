@@ -319,6 +319,7 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
     let mut detached = NormalBuf::from_prepared_flat(
         &rows.cells,
         &rows.cell_state,
+        &rows.row_offsets,
         &rows.metadata,
         rows.len(),
         3,
@@ -336,17 +337,22 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
     let mut suffixes = 0;
     let mut first_suffix_pos: Option<(usize, usize)> = None;
     for (row_idx, retained) in detached.retained_rows().enumerate() {
-        let start = row_idx * rows.cols;
-        let projected_cells = &rows.cells[start..start + rows.cols];
-        let projected_state = &rows.cell_state[start..start + rows.cols];
+        let start = rows.row_offsets[row_idx];
         let projected_meta = rows.metadata[row_idx];
+        let extent = projected_meta.meaningful_extent;
+        let projected_cells = &rows.cells[start..start + extent];
+        let projected_state = &rows.cell_state[start..start + extent];
         assert_eq!(projected_meta, retained.metadata);
-        assert_eq!(projected_state, retained.cell_state);
+        assert_eq!(projected_state, &retained.cell_state[..extent]);
         assert_eq!(
-            NormalBuf::row_source_bytes(projected_cells, projected_meta.meaningful_extent),
+            NormalBuf::row_source_bytes(projected_cells, extent),
             NormalBuf::row_source_bytes(retained.cells, retained.metadata.meaningful_extent)
         );
-        for (col_idx, (location, cell)) in projected_cells.iter().zip(retained.cells).enumerate() {
+        for (col_idx, (location, cell)) in projected_cells
+            .iter()
+            .zip(&retained.cells[..extent])
+            .enumerate()
+        {
             match location {
                 ProjectedCell::Source(source) => {
                     assert_eq!(cell, *source);
@@ -364,11 +370,16 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
                 ProjectedCell::Padding => assert_eq!(*cell, Cell::default()),
             }
         }
+        assert!(
+            retained.cells[extent..]
+                .iter()
+                .all(|c| *c == Cell::default())
+        );
     }
     assert!(suffixes > 0);
     // Verify COW mutation isolation on a reflowed cell sharing Arc<CellExtra>.
     let (mut_row, mut_col) = first_suffix_pos.unwrap();
-    let ProjectedCell::Source(orig_cell) = rows.cells[mut_row * rows.cols + mut_col] else {
+    let ProjectedCell::Source(orig_cell) = rows.cells[rows.row_offsets[mut_row] + mut_col] else {
         panic!("expected source cell");
     };
     let orig_suffix = orig_cell.suffix().to_owned();
@@ -584,4 +595,88 @@ fn failed_projection_does_not_copy_payloads_or_mutate_source() {
         assert_eq!(SOURCE_COPIES.get(), 0);
         assert_eq!(normal, before);
     }
+}
+
+#[test]
+fn simple_ascii_rows_bypass_glyph_decode_and_pack_compactly() {
+    let mut normal = NormalBuf::new_for_test(24, 160, 64);
+    for row_idx in 0..40 {
+        for col in 0..144 {
+            let mut cell = Cell {
+                ch: (b'a' + (col % 26) as u8) as char,
+                ..Cell::default()
+            };
+            if row_idx % 5 == 0 {
+                cell.attrs.set(CellAttrs::BOLD);
+            }
+            normal.write_meaningful_cell(23, col, cell);
+        }
+        // Add trailing styled blank on live rows to exercise PreserveLiveTop clipping.
+        if row_idx == 39 {
+            let mut bg = Cell::default();
+            bg.bg = harbor_config::Color::Named(2);
+            normal.erase_cell(23, 159, bg);
+        }
+        normal.scroll_up_full_screen(1, Cell::default());
+    }
+    // Leave a simple ASCII live row with a trailing styled blank.
+    for col in 0..82 {
+        normal.write_meaningful_cell(
+            23,
+            col,
+            Cell {
+                ch: (b'A' + (col % 26) as u8) as char,
+                ..Cell::default()
+            },
+        );
+    }
+    let mut styled_blank = Cell::default();
+    styled_blank.attrs.set(CellAttrs::UNDERLINE);
+    normal.erase_cell(23, 82, styled_blank);
+
+    let tracked_gens = [normal.history_start() + normal.scroll_count() as u64 + 23];
+    for target_cols in [80, 200] {
+        for viewport in [ReflowViewport::PullHistory, ReflowViewport::PreserveLiveTop] {
+            let expected = reference::prepare_geometry_with_limits(
+                &normal,
+                24,
+                target_cols,
+                None,
+                viewport,
+                &[],
+                normal.history_limits(),
+            )
+            .unwrap();
+            let actual = PreparedPrimaryResize::prepare_geometry_with_tracking(
+                &normal,
+                24,
+                target_cols,
+                None,
+                viewport,
+                &[],
+                normal.history_limits(),
+                AnchorTracking::Only {
+                    generations: &tracked_gens,
+                    line_ids: &[],
+                },
+            )
+            .unwrap();
+            assert_eq!(actual.normal(), expected.normal());
+            assert_eq!(
+                actual.normal().history_content_bytes(),
+                expected.normal().history_content_bytes()
+            );
+            assert_eq!(actual.dropped_rows(), expected.dropped_rows());
+        }
+    }
+
+    // Verify compact FlatProjectedRows stores zero padding cells.
+    let mut rows = FlatProjectedRows::with_capacity_rows(200, 16).unwrap();
+    let sample = normal.retained_row(normal.history_start()).unwrap();
+    assert!(logical_content::is_simple_ascii_row(sample));
+    pack_simple_ascii_row(sample, 200, None, &mut rows).unwrap();
+    let total_extent: usize = rows.metadata.iter().map(|m| m.meaningful_extent).sum();
+    assert_eq!(rows.cells.len(), total_extent);
+    assert_eq!(rows.cell_state.len(), total_extent);
+    assert!(total_extent < 200);
 }

@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [Spec 0083](../../spec/0083-primary-buffer-resize-reflow-optimization.md), [Issue #377](https://github.com/wangjq4214/harbor/issues/377)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -29,11 +29,11 @@ Eliminate unnecessary `LogicalLineGlyph` decoding for simple unwrapped single-ro
 
 ## Acceptance
 
-- [ ] Simple unwrapped single-row ASCII lines bypass full `LogicalLineGlyph` decoding during primary reflow (while complex/wide/combining/styled-edge/cursor-tracked lines stay exact).
-- [ ] Redundant full-width padding writes in `FlatProjectedRows` and double initialization in detached `NormalBuf` construction are removed.
-- [ ] Detached output and `retained_history_bytes` match `primary_reflow::reference::prepare_geometry_with_limits` across ASCII, styled, wide, combining/ZWJ, `PullHistory`, and `PreserveLiveTop` test cases.
-- [ ] Before/after `pr_performance` (`resize_ascii_80`, `resize_ascii_200`) and `primary_reflow::perf` latency + `allocation_probe` allocation counts/bytes are recorded on identical hardware.
-- [ ] `cargo test --workspace` and `./scripts/dev/test_pty.ps1` pass.
+- [x] Simple unwrapped single-row ASCII lines bypass full `LogicalLineGlyph` decoding during primary reflow (while complex/wide/combining/styled-edge/cursor-tracked lines stay exact).
+- [x] Redundant full-width padding writes in `FlatProjectedRows` and double initialization in detached `NormalBuf` construction are removed.
+- [x] Detached output and `retained_history_bytes` match `primary_reflow::reference::prepare_geometry_with_limits` across ASCII, styled, wide, combining/ZWJ, `PullHistory`, and `PreserveLiveTop` test cases.
+- [x] Before/after `pr_performance` (`resize_ascii_80`, `resize_ascii_200`) and `primary_reflow::perf` latency + `allocation_probe` allocation counts/bytes are recorded on identical hardware.
+- [x] `cargo test --workspace` and `./scripts/dev/test_pty.ps1` pass.
 
 ## Out of Scope
 

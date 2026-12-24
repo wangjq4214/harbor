@@ -24,9 +24,9 @@ use crate::normal_buf::StorageError;
 use projection::ProjectedCell;
 
 struct FlatProjectedRows<'a> {
-    cols: usize,
     cells: Vec<ProjectedCell<'a>>,
     cell_state: Vec<CellState>,
+    row_offsets: Vec<usize>,
     metadata: Vec<RowMetadata>,
 }
 
@@ -43,14 +43,18 @@ impl<'a> FlatProjectedRows<'a> {
         cell_state
             .try_reserve(est_cells)
             .map_err(|_| PreparationError::AllocationFailed)?;
+        let mut row_offsets = Vec::new();
+        row_offsets
+            .try_reserve(est_rows)
+            .map_err(|_| PreparationError::AllocationFailed)?;
         let mut metadata = Vec::new();
         metadata
             .try_reserve(est_rows)
             .map_err(|_| PreparationError::AllocationFailed)?;
         Ok(Self {
-            cols,
             cells,
             cell_state,
+            row_offsets,
             metadata,
         })
     }
@@ -61,14 +65,8 @@ impl<'a> FlatProjectedRows<'a> {
     }
 
     fn try_reserve_rows(&mut self, additional: usize) -> Result<(), PreparationError> {
-        let additional_cells = additional
-            .checked_mul(self.cols)
-            .ok_or(PreparationError::ArithmeticOverflow)?;
-        self.cells
-            .try_reserve(additional_cells)
-            .map_err(|_| PreparationError::AllocationFailed)?;
-        self.cell_state
-            .try_reserve(additional_cells)
+        self.row_offsets
+            .try_reserve(additional)
             .map_err(|_| PreparationError::AllocationFailed)?;
         self.metadata
             .try_reserve(additional)
@@ -84,24 +82,14 @@ impl<'a> FlatProjectedRows<'a> {
         soft_wrapped: bool,
         head_truncated: bool,
     ) -> Result<usize, PreparationError> {
-        self.cells
-            .len()
-            .checked_add(self.cols)
-            .ok_or(PreparationError::ArithmeticOverflow)?;
-        self.cells
-            .try_reserve(self.cols)
-            .map_err(|_| PreparationError::AllocationFailed)?;
-        self.cell_state
-            .try_reserve(self.cols)
+        self.row_offsets
+            .try_reserve(1)
             .map_err(|_| PreparationError::AllocationFailed)?;
         self.metadata
             .try_reserve(1)
             .map_err(|_| PreparationError::AllocationFailed)?;
         let row_index = self.metadata.len();
-        self.cells
-            .resize(self.cells.len() + self.cols, ProjectedCell::Padding);
-        self.cell_state
-            .resize(self.cell_state.len() + self.cols, CellState::default());
+        self.row_offsets.push(self.cells.len());
         self.metadata.push(RowMetadata {
             logical_line_id: line_id,
             logical_start,
@@ -111,6 +99,21 @@ impl<'a> FlatProjectedRows<'a> {
             head_truncated,
         });
         Ok(row_index)
+    }
+
+    #[inline]
+    fn try_reserve_cells(&mut self, additional: usize) -> Result<(), PreparationError> {
+        self.cells
+            .len()
+            .checked_add(additional)
+            .ok_or(PreparationError::ArithmeticOverflow)?;
+        self.cells
+            .try_reserve(additional)
+            .map_err(|_| PreparationError::AllocationFailed)?;
+        self.cell_state
+            .try_reserve(additional)
+            .map_err(|_| PreparationError::AllocationFailed)?;
+        Ok(())
     }
 }
 
@@ -405,7 +408,79 @@ impl PreparedPrimaryResize {
         let mut boundary_live_top: Option<usize> = None;
         let mut boundary_producer: Option<(LogicalLineId, usize, usize, RejoinedLiveSuffix)> = None;
         let mut source_live_top_row: Option<usize> = None;
-        logical_content::visit_lines_active(normal, active_count, |line| {
+        let mut simple_line_scratch = LogicalLine {
+            line_id: LogicalLineId(0),
+            head_truncated: false,
+            atom_start: LogicalAtomOffset(0),
+            cell_start: 0,
+            generations: Vec::with_capacity(1),
+            glyphs: Vec::with_capacity(normal.cols()),
+        };
+        logical_content::visit_lines_or_simple_rows_active(normal, active_count, |item| {
+            let line = match item {
+                logical_content::DecodedItem::SimpleAsciiRow(row) => {
+                    let record_line =
+                        tracking.tracks(row.metadata.logical_line_id, &[row.generation]);
+                    let has_cursor = retained_cursors.iter().any(|cursor| match cursor {
+                        CursorRetention::Position(pos) => pos.generation == row.generation,
+                        CursorRetention::Anchor(anchor) => {
+                            anchor.line_id == row.metadata.logical_line_id
+                        }
+                    });
+                    let has_producer_boundary =
+                        existing_producer_boundary.is_some_and(|boundary| {
+                            boundary.logical_line_id == row.metadata.logical_line_id
+                        });
+                    if !record_line && !has_cursor && !has_producer_boundary {
+                        let first_row = rows.len();
+                        let first_live_row =
+                            pack_simple_ascii_row(row, cols, live_boundary, &mut rows)?;
+                        if viewport == ReflowViewport::PreserveLiveTop
+                            && row.generation == source_live_top
+                        {
+                            let row_count = rows
+                                .len()
+                                .checked_sub(first_row)
+                                .ok_or(PreparationError::ArithmeticOverflow)?;
+                            source_live_top_row =
+                                Some(first_live_row.unwrap_or(first_row + row_count - 1));
+                        }
+                        return Ok(());
+                    }
+                    // Populate the reusable scratch line when anchor/cursor tracking applies.
+                    simple_line_scratch.generations.clear();
+                    simple_line_scratch.glyphs.clear();
+                    simple_line_scratch.line_id = row.metadata.logical_line_id;
+                    simple_line_scratch.head_truncated = false;
+                    simple_line_scratch.atom_start =
+                        LogicalAtomOffset(row.metadata.logical_atom_start);
+                    simple_line_scratch.cell_start = row.metadata.logical_start;
+                    simple_line_scratch.generations.push(row.generation);
+                    let ext = row.metadata.meaningful_extent.min(row.cells.len());
+                    for col in 0..ext {
+                        simple_line_scratch
+                            .glyphs
+                            .push(logical_content::LogicalLineGlyph {
+                                atom_offset: LogicalAtomOffset(
+                                    row.metadata.logical_atom_start + col,
+                                ),
+                                source_span: SourceSpan {
+                                    generation: row.generation,
+                                    start_col: col,
+                                    end_col: col,
+                                },
+                                glyph: LogicalGlyph {
+                                    cell: &row.cells[col],
+                                    width: 1,
+                                    cell_state: row.cell_state[col],
+                                    continuation_state: None,
+                                },
+                            });
+                    }
+                    &mut simple_line_scratch
+                }
+                logical_content::DecodedItem::Line(line) => line,
+            };
             let first_row = rows.len();
             let record_line = tracking.tracks(line.line_id, &line.generations);
             let PackedLine {
@@ -571,12 +646,10 @@ impl PreparedPrimaryResize {
         generation_base
             .checked_add(final_generation_count)
             .ok_or(PreparationError::ArithmeticOverflow)?;
-        let cell_start = dropped_rows
-            .checked_mul(cols)
-            .ok_or(PreparationError::ArithmeticOverflow)?;
         let mut detached = NormalBuf::from_prepared_flat(
-            &rows.cells[cell_start..],
-            &rows.cell_state[cell_start..],
+            &rows.cells,
+            &rows.cell_state,
+            &rows.row_offsets[dropped_rows..],
             &rows.metadata[dropped_rows..],
             target_rows,
             cols,
@@ -1026,24 +1099,19 @@ fn evict_history_overflow(
         .checked_add(target_rows)
         .ok_or(PreparationError::ArithmeticOverflow)?;
     let row_count = rows.len();
-    let cols = rows.cols;
     let mut dropped_rows = row_count.saturating_sub(budget);
     let history_end = row_count.saturating_sub(target_rows);
     let mut bytes: usize = (dropped_rows..history_end)
         .map(|row| {
-            let start = row * cols;
-            NormalBuf::row_source_bytes(
-                &rows.cells[start..start + cols],
-                rows.metadata[row].meaningful_extent,
-            )
+            let start = rows.row_offsets[row];
+            let extent = rows.metadata[row].meaningful_extent;
+            NormalBuf::row_source_bytes(&rows.cells[start..start + extent], extent)
         })
         .sum();
     while bytes > limits.max_bytes && dropped_rows < history_end {
-        let start = dropped_rows * cols;
-        bytes -= NormalBuf::row_source_bytes(
-            &rows.cells[start..start + cols],
-            rows.metadata[dropped_rows].meaningful_extent,
-        );
+        let start = rows.row_offsets[dropped_rows];
+        let extent = rows.metadata[dropped_rows].meaningful_extent;
+        bytes -= NormalBuf::row_source_bytes(&rows.cells[start..start + extent], extent);
         dropped_rows += 1;
     }
 
@@ -1129,6 +1197,79 @@ struct PackedLine {
     rejoined_live: Option<RejoinedLiveSuffix>,
     first_live_row: Option<usize>,
     atom_count: usize,
+}
+
+/// Fast path for untracked, single-row, unwrapped simple ASCII lines.
+/// Copies borrowed cell pointers directly into compact `FlatProjectedRows`
+/// without constructing `LogicalLineGlyph` entries.
+fn pack_simple_ascii_row<'a>(
+    row: crate::normal_buf::RetainedRow<'a>,
+    cols: usize,
+    live_boundary: Option<u64>,
+    output: &mut FlatProjectedRows<'a>,
+) -> Result<Option<usize>, PreparationError> {
+    let ext = row.metadata.meaningful_extent.min(row.cells.len());
+    let default_cell = Cell::default();
+    let visible_end = row.cells[..ext]
+        .iter()
+        .zip(&row.cell_state[..ext])
+        .rposition(|(cell, state)| cell != &default_cell || !state.is_explicit())
+        .map_or(0, |index| index + 1);
+    let geometry_count = match live_boundary {
+        None => visible_end,
+        Some(top) if row.generation < top => ext,
+        Some(_) => row.cells[..ext]
+            .iter()
+            .rposition(|cell| cell.ch != ' ')
+            .map_or(0, |index| index + 1),
+    };
+    let retained_count = visible_end.max(geometry_count);
+    let mut logical_start = row.metadata.logical_start;
+    let mut logical_atom_start = row.metadata.logical_atom_start;
+    let mut cur_row = output.push_blank(
+        row.metadata.logical_line_id,
+        logical_start,
+        logical_atom_start,
+        false,
+        false,
+    )?;
+    if retained_count == 0 {
+        return Ok(None);
+    }
+    output.try_reserve_cells(retained_count)?;
+    let first_live_row = live_boundary
+        .is_some_and(|top| row.generation >= top)
+        .then_some(cur_row);
+    let mut cursor = 0usize;
+    while cursor < retained_count {
+        let chunk_end = (cursor + cols).min(retained_count);
+        let chunk_len = chunk_end - cursor;
+        for col in cursor..chunk_end {
+            output.cells.push(ProjectedCell::Source(&row.cells[col]));
+        }
+        output
+            .cell_state
+            .extend_from_slice(&row.cell_state[cursor..chunk_end]);
+        output.metadata[cur_row].meaningful_extent = chunk_len;
+        cursor = chunk_end;
+        if cursor >= retained_count || cursor >= geometry_count {
+            break;
+        }
+        logical_start = logical_start
+            .checked_add(chunk_len)
+            .ok_or(PreparationError::ArithmeticOverflow)?;
+        logical_atom_start = logical_atom_start
+            .checked_add(chunk_len)
+            .ok_or(PreparationError::ArithmeticOverflow)?;
+        cur_row = output.push_blank(
+            row.metadata.logical_line_id,
+            logical_start,
+            logical_atom_start,
+            true,
+            false,
+        )?;
+    }
+    Ok(first_live_row)
 }
 
 fn pack_line<'a>(
@@ -1288,15 +1429,15 @@ fn pack_line<'a>(
             expected_offset
                 .checked_add(run_len - 1)
                 .ok_or(PreparationError::ArithmeticOverflow)?;
-            let base = cur_row * cols + col;
+            output.try_reserve_cells(run_len)?;
             for (index, next) in slice[cursor..cursor + run_len].iter().enumerate() {
                 if next.atom_offset.0 != expected_offset + index {
                     return Err(PreparationError::Invariant(
                         "non-monotonic logical atom offset",
                     ));
                 }
-                output.cells[base + index] = ProjectedCell::Source(next.glyph.cell);
-                output.cell_state[base + index] = next.glyph.cell_state;
+                output.cells.push(ProjectedCell::Source(next.glyph.cell));
+                output.cell_state.push(next.glyph.cell_state);
                 if record_atoms {
                     atoms.push(ReflowedAtom {
                         atom_offset: next.atom_offset,
@@ -1317,15 +1458,17 @@ fn pack_line<'a>(
         }
 
         let col = output.metadata[cur_row].meaningful_extent;
-        let base = cur_row * cols + col;
-        output.cell_state[base] = glyph.cell_state;
+        output.try_reserve_cells(width)?;
+        output.cells.push(ProjectedCell::Source(logical.glyph.cell));
+        output.cell_state.push(glyph.cell_state);
         if width == 2 {
-            output.cells[base + 1] = ProjectedCell::Continuation(glyph.cell);
-            output.cell_state[base + 1] = glyph
-                .continuation_state
-                .ok_or(PreparationError::Invariant("wide glyph provenance missing"))?;
+            output.cells.push(ProjectedCell::Continuation(glyph.cell));
+            output.cell_state.push(
+                glyph
+                    .continuation_state
+                    .ok_or(PreparationError::Invariant("wide glyph provenance missing"))?,
+            );
         }
-        output.cells[base] = ProjectedCell::Source(logical.glyph.cell);
         output.metadata[cur_row].meaningful_extent = col
             .checked_add(width)
             .ok_or(PreparationError::ArithmeticOverflow)?;
