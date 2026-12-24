@@ -30,15 +30,12 @@ fn fiber_index(runtime: &Runtime, key: &str) -> Option<usize> {
     })
 }
 
+type CapturedBytes = Arc<Mutex<Vec<u8>>>;
+
 fn scratchpad_fixture(
     viewport_w: u32,
     viewport_h: u32,
-) -> (
-    WorkspaceUiController,
-    Runtime,
-    Arc<Mutex<Vec<u8>>>,
-    Arc<Mutex<Vec<u8>>>,
-) {
+) -> (WorkspaceUiController, Runtime, CapturedBytes, CapturedBytes) {
     let ws_bytes = Arc::new(Mutex::new(Vec::new()));
     #[allow(clippy::arc_with_non_send_sync)]
     let ws_term = Arc::new(Mutex::new(Terminal::new_headless_with_io(

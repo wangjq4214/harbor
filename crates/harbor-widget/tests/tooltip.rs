@@ -61,9 +61,9 @@ fn hint_rect(runtime: &Runtime) -> Rect {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                corner_radii: [r, ..],
+                corner_radii: [4.0, ..],
                 ..
-            } if r == 4.0 => Some(rect),
+            } => Some(rect),
             _ => None,
         })
         .expect("painted tooltip surface")

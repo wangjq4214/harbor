@@ -1859,7 +1859,10 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     // Vertical resize has no matching vertical ancestor -> no-op.
     assert_eq!(
         ws.execute_pane_action(
-            PaneActionDto::ResizeDirection(PaneDirectionDto::Up),
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Up,
+                viewport_size: None,
+            },
             &wake_tx
         )
         .unwrap(),
@@ -1870,7 +1873,10 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     // leaving the outer root ratio untouched at 0.5.
     assert_eq!(
         ws.execute_pane_action(
-            PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Right,
+                viewport_size: None,
+            },
             &wake_tx
         )
         .unwrap(),
@@ -1890,7 +1896,10 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     // Clamp at 0.05 and 0.95.
     for _ in 0..20 {
         let _ = ws.execute_pane_action(
-            PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Left,
+                viewport_size: None,
+            },
             &wake_tx,
         );
     }
@@ -1903,7 +1912,10 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     assert!((*inner - 0.05).abs() < 1e-5);
     assert_eq!(
         ws.execute_pane_action(
-            PaneActionDto::ResizeDirection(PaneDirectionDto::Left),
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Left,
+                viewport_size: None,
+            },
             &wake_tx
         )
         .unwrap(),
@@ -1951,6 +1963,239 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
         PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.72).abs() < 1e-5),
         _ => panic!("expected surviving root split"),
     }
+}
+
+#[test]
+fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto};
+
+    let (wake_tx, _) = std::sync::mpsc::channel();
+    let leaf = |id: u64| PaneNodeDto::Leaf {
+        pane_id: PaneIdDto(id),
+        session_id: SessionIdDto(id),
+        is_remote_ssh: false,
+    };
+
+    // Single top-level horizontal split: step = clamp(40 / width, 0.01, 0.05).
+    for (width, expected_step) in [
+        (600.0_f32, 0.05_f32),
+        (800.0, 0.05),
+        (1280.0, 40.0 / 1280.0),
+        (1920.0, 40.0 / 1920.0),
+        (2560.0, 40.0 / 2560.0),
+        (5120.0, 0.01),
+    ] {
+        let tree = PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        };
+        let mut ws = workspace_with_tree(tree, PaneIdDto(1));
+        assert_eq!(
+            ws.execute_pane_action(
+                PaneActionDto::ResizeDirection {
+                    direction: PaneDirectionDto::Right,
+                    viewport_size: Some(harbor_ipc::protocol::LogicalSizeDto {
+                        width,
+                        height: 1080.0,
+                    }),
+                },
+                &wake_tx,
+            )
+            .unwrap(),
+            (true, false)
+        );
+        let PaneNodeDto::Split { ratio, .. } = &ws.topology.tabs[0].tree else {
+            unreachable!();
+        };
+        assert!(
+            (*ratio - (0.5 + expected_step)).abs() < 1e-5,
+            "width={width}: expected {}, got {ratio}",
+            0.5 + expected_step
+        );
+    }
+
+    // Nested horizontal split scales by its own container extent:
+    // viewport width 2000, outer ratio 0.5 -> inner horizontal container is 1000 dp wide -> step = 0.04.
+    let nested_h = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.5,
+        first: Box::new(leaf(1)),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(2)),
+            second: Box::new(leaf(3)),
+        }),
+    };
+    let mut ws = workspace_with_tree(nested_h, PaneIdDto(2));
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Right,
+                viewport_size: Some(harbor_ipc::protocol::LogicalSizeDto {
+                    width: 2000.0,
+                    height: 1200.0,
+                }),
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (true, false)
+    );
+    match &ws.topology.tabs[0].tree {
+        PaneNodeDto::Split { ratio, second, .. } => {
+            assert!((*ratio - 0.5).abs() < 1e-5);
+            let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+                panic!("expected inner horizontal split");
+            };
+            assert!((*inner - 0.54).abs() < 1e-5, "got inner={inner}");
+        }
+        _ => panic!("expected root split"),
+    }
+
+    // Nested vertical split scales by viewport height and vertical ancestor ratios only.
+    let nested_v = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.25,
+        first: Box::new(leaf(1)),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Vertical,
+            ratio: 0.5,
+            first: Box::new(leaf(2)),
+            second: Box::new(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(leaf(3)),
+                second: Box::new(leaf(4)),
+            }),
+        }),
+    };
+    // Root horizontal split does not shrink vertical extent (2000 dp).
+    // Outer vertical split (0.5, second branch) shrinks vertical extent to 1000 dp -> step = 0.04.
+    let mut ws_v = workspace_with_tree(nested_v, PaneIdDto(3));
+    assert_eq!(
+        ws_v.execute_pane_action(
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Up,
+                viewport_size: Some(harbor_ipc::protocol::LogicalSizeDto {
+                    width: 800.0,
+                    height: 2000.0,
+                }),
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (true, false)
+    );
+    match &ws_v.topology.tabs[0].tree {
+        PaneNodeDto::Split { ratio, second, .. } => {
+            assert!((*ratio - 0.25).abs() < 1e-5);
+            let PaneNodeDto::Split {
+                ratio: outer_v,
+                second: inner_v,
+                ..
+            } = &**second
+            else {
+                panic!("expected outer vertical split");
+            };
+            assert!((*outer_v - 0.5).abs() < 1e-5);
+            let PaneNodeDto::Split { ratio: inner_v, .. } = &**inner_v else {
+                panic!("expected inner vertical split");
+            };
+            assert!((*inner_v - 0.46).abs() < 1e-5, "got inner_v={inner_v}");
+        }
+        _ => panic!("expected root split"),
+    }
+
+    // None and invalid viewport sizes fall back deterministically to 0.05.
+    for viewport_size in [
+        None,
+        Some(harbor_ipc::protocol::LogicalSizeDto {
+            width: 0.0,
+            height: 1080.0,
+        }),
+        Some(harbor_ipc::protocol::LogicalSizeDto {
+            width: -100.0,
+            height: 1080.0,
+        }),
+        Some(harbor_ipc::protocol::LogicalSizeDto {
+            width: f32::NAN,
+            height: 1080.0,
+        }),
+        Some(harbor_ipc::protocol::LogicalSizeDto {
+            width: f32::INFINITY,
+            height: 1080.0,
+        }),
+    ] {
+        let tree = PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        };
+        let mut ws_fb = workspace_with_tree(tree, PaneIdDto(1));
+        assert_eq!(
+            ws_fb
+                .execute_pane_action(
+                    PaneActionDto::ResizeDirection {
+                        direction: PaneDirectionDto::Right,
+                        viewport_size,
+                    },
+                    &wake_tx,
+                )
+                .unwrap(),
+            (true, false)
+        );
+        let PaneNodeDto::Split { ratio, .. } = &ws_fb.topology.tabs[0].tree else {
+            unreachable!();
+        };
+        assert!((*ratio - 0.55).abs() < 1e-5, "viewport={viewport_size:?}");
+    }
+
+    // Split ratio clamping enforces [0.05, 0.95] under fine adaptive stepping.
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.945,
+        first: Box::new(leaf(1)),
+        second: Box::new(leaf(2)),
+    };
+    let mut ws_clamp = workspace_with_tree(tree, PaneIdDto(1));
+    assert_eq!(
+        ws_clamp
+            .execute_pane_action(
+                PaneActionDto::ResizeDirection {
+                    direction: PaneDirectionDto::Right,
+                    viewport_size: Some(harbor_ipc::protocol::LogicalSizeDto {
+                        width: 2560.0,
+                        height: 1440.0,
+                    }),
+                },
+                &wake_tx,
+            )
+            .unwrap(),
+        (true, false)
+    );
+    let PaneNodeDto::Split { ratio, .. } = &ws_clamp.topology.tabs[0].tree else {
+        unreachable!();
+    };
+    assert!((*ratio - 0.95).abs() < 1e-5);
+    assert_eq!(
+        ws_clamp
+            .execute_pane_action(
+                PaneActionDto::ResizeDirection {
+                    direction: PaneDirectionDto::Right,
+                    viewport_size: Some(harbor_ipc::protocol::LogicalSizeDto {
+                        width: 2560.0,
+                        height: 1440.0,
+                    }),
+                },
+                &wake_tx,
+            )
+            .unwrap(),
+        (false, false)
+    );
 }
 
 #[derive(Clone, Default)]
@@ -2386,7 +2631,10 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
     ws.topology.tabs[0].focused_pane = PaneIdDto(1);
     assert_eq!(
         ws.execute_pane_action(
-            PaneActionDto::ResizeDirection(PaneDirectionDto::Right),
+            PaneActionDto::ResizeDirection {
+                direction: PaneDirectionDto::Right,
+                viewport_size: None,
+            },
             &wake_tx
         )
         .unwrap(),
@@ -4036,7 +4284,14 @@ fn scratchpad_cwd_inheritance_prefers_active_pane_then_shell_dir_then_home() {
     assert_eq!(cmd.directory.as_deref(), Some(shell_dir.as_path()));
 
     // With validated local CWD on active pane, inherits active pane's CWD.
-    let local_uri = format!("file:///{}", pane_dir.to_string_lossy().replace('\\', "/"));
+    let local_uri = format!(
+        "file:///{}",
+        pane_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('%', "%25")
+            .replace(' ', "%20")
+    );
     ws.sessions.get_mut(&active_sid).unwrap().working_directory = Some(osc7_wd(&local_uri));
     let (cmd, pinned) = ws.resolve_scratchpad_command();
     assert!(pinned.is_some());

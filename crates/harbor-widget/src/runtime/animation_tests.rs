@@ -64,8 +64,10 @@ impl Component for PresenceProbe {
 }
 
 fn wrapped_with_theme(reduced_motion: bool, child: impl IntoChildView + 'static) -> View {
-    let mut theme = Theme::default();
-    theme.reduced_motion = reduced_motion;
+    let theme = Theme {
+        reduced_motion,
+        ..Theme::default()
+    };
     ThemeProvider::new(theme)
         .expect("valid theme")
         .child(child)

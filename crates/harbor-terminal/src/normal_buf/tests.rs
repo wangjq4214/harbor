@@ -40,7 +40,7 @@ fn copy_fixture(rows: usize, cols: usize) -> NormalBuf {
                 }
                 _ => Cell::default(),
             };
-            if index % 3 == 0 {
+            if index.is_multiple_of(3) {
                 cell.discard_text_extension('\u{200d}');
             }
             prev_cell = cell.clone();
@@ -164,9 +164,9 @@ fn copy_live_rows_matches_snapshot_for_all_small_overlaps() {
 
                     actual.copy_live_rows(src, count, dst);
 
-                    for r in 0..rows {
+                    for (r, expected_row) in expected.iter().enumerate().take(rows) {
                         let got = live_row_snapshot(&actual, r);
-                        assert_eq!(got, expected[r]);
+                        assert_eq!(&got, expected_row);
                     }
                     let expected_rev = if count > 0 && src != dst {
                         base.content_revision + count as u64

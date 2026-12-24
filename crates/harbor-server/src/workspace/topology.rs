@@ -809,13 +809,21 @@ impl ServerWorkspace {
                 }
                 Ok((true, false))
             }
-            PaneActionDto::ResizeDirection(dir) => {
+            PaneActionDto::ResizeDirection {
+                direction,
+                viewport_size,
+            } => {
                 let Some((tab, was_maximized)) =
                     self.topology.active_multi_pane_restoring_mut(active_id)
                 else {
                     return Ok((false, false));
                 };
-                let changed = resize_split_direction(&mut tab.tree, tab.focused_pane, dir);
+                let changed = resize_split_direction(
+                    &mut tab.tree,
+                    tab.focused_pane,
+                    direction,
+                    viewport_size,
+                );
                 Ok((changed || was_maximized, false))
             }
             PaneActionDto::SetSplitRatio { path, ratio } => {

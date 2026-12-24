@@ -313,9 +313,9 @@ fn notification_wrapping_fills_real_ui_width_and_caps_details_across_dpi() {
                 .find_map(|item| match item.primitive {
                     Primitive::Quad {
                         rect,
-                        corner_radii: [r, ..],
+                        corner_radii: [6.0, ..],
                         ..
-                    } if r == 6.0 => Some(rect),
+                    } => Some(rect),
                     _ => None,
                 })
                 .unwrap();

@@ -914,7 +914,7 @@ mod tests {
             .foreground(Color::WHITE)
             .unwrap()
             .ellipsis()
-            .highlight_ranges(vec![1..5], hl_fg, Some(hl_bg))
+            .highlight_ranges(std::iter::once(1..5).collect(), hl_fg, Some(hl_bg))
             .unwrap();
         label.prepare_text_geometry(&metrics, &mut |ch| match ch {
             'e' => 6.0,
@@ -957,12 +957,12 @@ mod tests {
             a: 1.0,
         };
         let fg_err = TextLabel::new("ab")
-            .highlight_ranges(vec![0..1], nan, None)
+            .highlight_ranges(std::iter::once(0..1).collect(), nan, None)
             .err()
             .unwrap();
         assert_eq!(fg_err.field, "TextLabel.highlight_foreground");
         let bg_err = TextLabel::new("ab")
-            .highlight_ranges(vec![0..1], Color::WHITE, Some(nan))
+            .highlight_ranges(std::iter::once(0..1).collect(), Color::WHITE, Some(nan))
             .err()
             .unwrap();
         assert_eq!(bg_err.field, "TextLabel.highlight_background");

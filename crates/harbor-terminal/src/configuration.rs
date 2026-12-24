@@ -504,8 +504,10 @@ mod tests {
         );
         assert_eq!(terminal.screen.history_limits(), old);
 
-        let mut next = Palette::default();
-        next.background = Rgba::from_rgb8(4, 5, 6);
+        let next = Palette {
+            background: Rgba::from_rgb8(4, 5, 6),
+            ..Palette::default()
+        };
         let shrink = harbor_config::HistoryLimits {
             max_rows: 0,
             max_bytes: 0,

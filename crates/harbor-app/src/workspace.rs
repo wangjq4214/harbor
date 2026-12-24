@@ -444,6 +444,9 @@ impl WorkspaceUiController {
     pub fn pane_allocations(&self) -> Vec<crate::pane_layout::PaneAllocation> {
         self.pane_allocations.latest()
     }
+    pub fn workspace_logical_size(&self) -> Option<(f32, f32)> {
+        self.pane_allocations.workspace_logical_size()
+    }
     pub fn publish_keybindings(&self, keybindings: crate::command::ResolvedKeybindings) {
         self.update_state_with(
             keybindings,

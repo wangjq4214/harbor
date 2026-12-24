@@ -1,8 +1,14 @@
 //! Pure binary pane split-tree geometry, traversal, and ratio adjustment helpers.
 
 use harbor_ipc::protocol::{
-    PaneDirectionDto, PaneIdDto, PaneNodeDto, SessionIdDto, SplitAxisDto, SplitBranchDto,
+    LogicalSizeDto, PaneDirectionDto, PaneIdDto, PaneNodeDto, SessionIdDto, SplitAxisDto,
+    SplitBranchDto,
 };
+
+const DEFAULT_RESIZE_RATIO_STEP: f32 = 0.05;
+const MIN_RESIZE_RATIO_STEP: f32 = 0.01;
+const MAX_RESIZE_RATIO_STEP: f32 = 0.05;
+const TARGET_RESIZE_STEP_DP: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug)]
 struct NormRect {
@@ -426,18 +432,63 @@ pub(super) fn select_directional_pane(
     best.map(|c| c.id)
 }
 
+fn adaptive_resize_ratio_step(
+    root: &PaneNodeDto,
+    path_to_target: &[SplitBranchDto],
+    required_axis: SplitAxisDto,
+    viewport_size: Option<LogicalSizeDto>,
+) -> f32 {
+    let Some(viewport) = viewport_size else {
+        return DEFAULT_RESIZE_RATIO_STEP;
+    };
+    let mut extent = match required_axis {
+        SplitAxisDto::Horizontal => viewport.width,
+        SplitAxisDto::Vertical => viewport.height,
+    };
+    if !extent.is_finite() || extent <= 0.0 {
+        return DEFAULT_RESIZE_RATIO_STEP;
+    }
+
+    let mut cursor = root;
+    for branch in path_to_target {
+        let PaneNodeDto::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = cursor
+        else {
+            break;
+        };
+        if *axis == required_axis {
+            let clamped = clamp_ratio(*ratio);
+            extent *= match branch {
+                SplitBranchDto::First => clamped,
+                SplitBranchDto::Second => 1.0 - clamped,
+            };
+        }
+        cursor = match branch {
+            SplitBranchDto::First => first,
+            SplitBranchDto::Second => second,
+        };
+    }
+
+    if !extent.is_finite() || extent <= 0.0 {
+        DEFAULT_RESIZE_RATIO_STEP
+    } else {
+        (TARGET_RESIZE_STEP_DP / extent).clamp(MIN_RESIZE_RATIO_STEP, MAX_RESIZE_RATIO_STEP)
+    }
+}
+
 pub(super) fn resize_split_direction(
     node: &mut PaneNodeDto,
     focused: PaneIdDto,
     dir: PaneDirectionDto,
+    viewport_size: Option<LogicalSizeDto>,
 ) -> bool {
     let required_axis = match dir {
         PaneDirectionDto::Left | PaneDirectionDto::Right => SplitAxisDto::Horizontal,
         PaneDirectionDto::Up | PaneDirectionDto::Down => SplitAxisDto::Vertical,
-    };
-    let delta = match dir {
-        PaneDirectionDto::Left | PaneDirectionDto::Up => -0.05_f32,
-        PaneDirectionDto::Right | PaneDirectionDto::Down => 0.05_f32,
     };
 
     fn find_path(node: &PaneNodeDto, target: PaneIdDto, path: &mut Vec<SplitBranchDto>) -> bool {
@@ -487,6 +538,12 @@ pub(super) fn resize_split_direction(
 
     let Some(target_depth) = deepest_match else {
         return false;
+    };
+    let step =
+        adaptive_resize_ratio_step(node, &path[..target_depth], required_axis, viewport_size);
+    let delta = match dir {
+        PaneDirectionDto::Left | PaneDirectionDto::Up => -step,
+        PaneDirectionDto::Right | PaneDirectionDto::Down => step,
     };
     let Some(PaneNodeDto::Split { ratio, .. }) = node_at_path_mut(node, &path[..target_depth])
     else {

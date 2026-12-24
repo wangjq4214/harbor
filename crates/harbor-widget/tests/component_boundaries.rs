@@ -116,8 +116,8 @@ fn notification_placement_style_scroll_and_dismissal_are_caller_composable() {
                 Primitive::Quad {
                     rect,
                     paint: harbor_widget::Paint::Solid(Color::RED),
-                    corner_radii: [r, ..],
-                } if r == 11.0 => Some(rect),
+                    corner_radii: [11.0, ..],
+                } => Some(rect),
                 _ => None,
             })
             .expect("caller-chosen card appearance");
