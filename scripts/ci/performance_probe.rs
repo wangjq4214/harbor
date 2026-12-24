@@ -1,10 +1,13 @@
 //! Fixed A/B workload copied unchanged into both revisions by performance_report.py.
 //! CPU preparation only; no native window, ConPTY session or presentation latency.
 use harbor_terminal::{
+    Terminal, TerminalAppearance, TerminalSize,
     literal_search::{LiteralSearch, SearchStatus},
     read_model::{ReadBudget, ReadScope},
-    Cell, RenderViewport, Terminal, TerminalAppearance, TerminalGpuAccess, TerminalRenderPipeline,
-    Text, TextMetrics,
+    render::{
+        RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics, layers::Text,
+    },
+    snapshot::Cell,
 };
 use std::hint::black_box;
 use std::time::Instant;
