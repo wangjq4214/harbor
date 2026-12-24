@@ -229,6 +229,20 @@ impl WorkspaceUiController {
         &self.pane_drag
     }
 
+    /// Observes a pane leaf rect once, updating both `pane_allocations` and `pane_drag`.
+    pub fn pane_layout_observer(
+        &self,
+        binding: crate::tab_manager::PaneBinding,
+        draw_id: harbor_widget::scene::primitive::ExternalDrawId,
+    ) -> harbor_widget::LayoutObserver {
+        let pane_drag = self.pane_drag.clone();
+        let pane_id = binding.pane;
+        self.pane_allocations
+            .observer_with(binding, draw_id, move |rect| {
+                pane_drag.set_pane_rect(pane_id, rect);
+            })
+    }
+
     pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {
         if ratio.is_finite() {
             self.pending_split_ratios.borrow_mut().push((
@@ -554,6 +568,20 @@ impl WorkspaceUiController {
 
     pub fn should_hold_rail_overlay_open(&self) -> bool {
         self.tabs.drag().is_dragging() || self.is_group_context_menu_open()
+    }
+
+    pub fn set_rail_trigger_hovered(&self, hovered: bool) {
+        let hold = self.should_hold_rail_overlay_open();
+        self.tabs
+            .hover()
+            .set_trigger_hovered(hovered, std::time::Instant::now(), hold);
+    }
+
+    pub fn set_rail_overlay_hovered(&self, hovered: bool) {
+        let hold = self.should_hold_rail_overlay_open();
+        self.tabs
+            .hover()
+            .set_overlay_hovered(hovered, std::time::Instant::now(), hold);
     }
 
     /// Advances the `150ms` hover dwell timer for compact flyouts and hidden popovers.

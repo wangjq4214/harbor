@@ -110,9 +110,19 @@ impl PaneAllocations {
     }
     #[doc(hidden)]
     pub fn observer(&self, binding: PaneBinding, draw_id: ExternalDrawId) -> LayoutObserver {
+        self.observer_with(binding, draw_id, |_| {})
+    }
+
+    pub(crate) fn observer_with(
+        &self,
+        binding: PaneBinding,
+        draw_id: ExternalDrawId,
+        on_rect: impl Fn(Rect) + 'static,
+    ) -> LayoutObserver {
         let generation = self.generation();
         let shared = self.clone();
         LayoutObserver::new(move |rect| {
+            on_rect(rect);
             let mut state = shared.0.lock().expect("pane allocations");
             if generation != state.generation || !state.visible.contains(&(binding, draw_id)) {
                 return;

@@ -6,7 +6,7 @@ mod overlays;
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::appearance::{
     GlassAppearance,
@@ -216,20 +216,8 @@ pub(crate) fn tab_rail(
                 })
                 .expect("valid compact flyout insets") => {
                     MouseRegion::new()
-                        .on_enter(move |_| {
-                            let hold = ui_ov_enter.should_hold_rail_overlay_open();
-                            ui_ov_enter
-                                .tabs()
-                                .hover()
-                                .set_overlay_hovered(true, Instant::now(), hold);
-                        })
-                        .on_exit(move |_| {
-                            let hold = ui_ov_exit.should_hold_rail_overlay_open();
-                            ui_ov_exit
-                                .tabs()
-                                .hover()
-                                .set_overlay_hovered(false, Instant::now(), hold);
-                        })
+                        .on_enter(move |_| ui_ov_enter.set_rail_overlay_hovered(true))
+                        .on_exit(move |_| ui_ov_exit.set_rail_overlay_hovered(false))
                         .keyed("compact-rail-flyout") => {
                         SizedBox::width(animated_width).expect("valid animated flyout width") => {
                             flyout_panel;
@@ -247,20 +235,12 @@ pub(crate) fn tab_rail(
             MouseRegion::new()
                 .on_enter(move |_| {
                     if ui_enter.tabs().state().read().presentation == RailPresentation::Compact {
-                        let hold = ui_enter.should_hold_rail_overlay_open();
-                        ui_enter
-                            .tabs()
-                            .hover()
-                            .set_trigger_hovered(true, Instant::now(), hold);
+                        ui_enter.set_rail_trigger_hovered(true);
                     }
                 })
                 .on_exit(move |_| {
                     if ui_exit.tabs().state().read().presentation == RailPresentation::Compact {
-                        let hold = ui_exit.should_hold_rail_overlay_open();
-                        ui_exit
-                            .tabs()
-                            .hover()
-                            .set_trigger_hovered(false, Instant::now(), hold);
+                        ui_exit.set_rail_trigger_hovered(false);
                     }
                 }) => {
                 docked;

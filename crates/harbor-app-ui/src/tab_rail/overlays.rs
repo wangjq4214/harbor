@@ -1,7 +1,5 @@
 //! Compact flyout and hidden-mode morphing portal overlays for the tab rail.
 
-use std::time::Instant;
-
 use super::{RailCtx, RailSurface};
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
 use harbor_app::{
@@ -12,9 +10,8 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, BoxDecoration, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
-    Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LayoutObserver,
-    LucideIcon, MouseRegion, Portal, PositionAlignment, Presence, Row, ScrollController, SizedBox,
-    Stack,
+    Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
+    MouseRegion, Portal, PositionAlignment, Presence, Row, ScrollController, SizedBox, Stack,
     layout::Size,
     scene::primitive::Color,
     signal::Signal,
@@ -256,21 +253,12 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
 
     let ui_enter = ui.clone();
     let ui_exit = ui.clone();
-    let viewport_obs = portal_viewport;
     // Zero-width docked slot keeps terminal at full window width; single morphing surface mounts via Portal.
     harbor_widget::view! {
         Stack::new() => {
             SizedBox::width(0.0).expect("valid zero rail width");
             Portal::new() => {
-                LayoutObserver::new(move |rect| {
-                    let size = rect.size();
-                    let current = *viewport_obs.read();
-                    if (current.width - size.width).abs() > 0.5
-                        || (current.height - size.height).abs() > 0.5
-                    {
-                        viewport_obs.set(size);
-                    }
-                }) => {
+                crate::workspace::viewport_layout_observer(portal_viewport) => {
                     Align::new(Alignment2D::new(
                         PositionAlignment::Start,
                         PositionAlignment::Start,
@@ -284,23 +272,10 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                     })
                     .expect("valid hidden rail portal insets") => {
                         MouseRegion::new()
-                            .on_enter(move |_| {
-                                let hold = ui_enter.should_hold_rail_overlay_open();
-                                ui_enter
-                                    .tabs()
-                                    .hover()
-                                    .set_trigger_hovered(true, Instant::now(), hold);
-                            })
+                            .on_enter(move |_| ui_enter.set_rail_trigger_hovered(true))
                             .on_exit(move |_| {
-                                let hold = ui_exit.should_hold_rail_overlay_open();
-                                ui_exit
-                                    .tabs()
-                                    .hover()
-                                    .set_trigger_hovered(false, Instant::now(), hold);
-                                ui_exit
-                                    .tabs()
-                                    .hover()
-                                    .set_overlay_hovered(false, Instant::now(), hold);
+                                ui_exit.set_rail_trigger_hovered(false);
+                                ui_exit.set_rail_overlay_hovered(false);
                             })
                             .keyed("hidden-rail-trigger") => {
                             surface_view;

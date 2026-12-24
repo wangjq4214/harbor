@@ -56,6 +56,24 @@ pub enum CommandStatus {
     Finished(Option<i32>),
 }
 
+impl CommandStatus {
+    /// Merges two optional command statuses by precedence:
+    /// `Finished(Some(nonzero)) > Running > Finished(Some(0)) > Finished(None)`.
+    pub const fn merge_active(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        const fn rank(status: Option<CommandStatus>) -> u8 {
+            match status {
+                None => 0,
+                Some(CommandStatus::Finished(None)) => 1,
+                Some(CommandStatus::Finished(Some(0))) => 2,
+                Some(CommandStatus::Running) => 3,
+                Some(CommandStatus::Finished(Some(_))) => 4,
+            }
+        }
+        // Preserve the first nonzero exit code when both sides are nonzero.
+        if rank(b) > rank(a) { b } else { a }
+    }
+}
+
 /// Progress indicator state reported by `OSC 9;4;<state>[;<percent>]`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ProgressState {

@@ -532,29 +532,9 @@ fn roll_up_program_status(members: &[&TabSnapshot]) -> Option<ProgramStatusKind>
 }
 
 fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
-    let mut has_running = false;
-    let mut finished_ok = false;
-    let mut finished_none = false;
-    for member in members {
-        match member.command_status {
-            Some(CommandStatus::Finished(Some(0))) => finished_ok = true,
-            Some(CommandStatus::Finished(Some(code))) => {
-                return Some(CommandStatus::Finished(Some(code)));
-            }
-            Some(CommandStatus::Running) => has_running = true,
-            Some(CommandStatus::Finished(None)) => finished_none = true,
-            None => {}
-        }
-    }
-    if has_running {
-        Some(CommandStatus::Running)
-    } else if finished_ok {
-        Some(CommandStatus::Finished(Some(0)))
-    } else if finished_none {
-        Some(CommandStatus::Finished(None))
-    } else {
-        None
-    }
+    members.iter().fold(None, |acc, m| {
+        CommandStatus::merge_active(acc, m.command_status)
+    })
 }
 
 pub(super) fn rail_action(

@@ -17,9 +17,9 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Border, BoxDecoration, ClipBehavior, Column, ComponentExt as _,
     CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer, Expanded, FlexOptions,
-    Icon, IconButton, Insets, InteractiveRegion, LayoutObserver, LucideIcon, ModalBarrier,
-    MouseRegion, PointerListener, Portal, PositionAlignment, Row, Separator, SizedBox, Stack,
-    Tooltip, TransitionSpec,
+    Icon, IconButton, Insets, InteractiveRegion, LucideIcon, ModalBarrier, MouseRegion,
+    PointerListener, Portal, PositionAlignment, Row, Separator, SizedBox, Stack, Tooltip,
+    TransitionSpec,
     decoration::BorderRadius,
     input::event::PointerPhase,
     input::event_ctx::EventHandled,
@@ -167,10 +167,8 @@ fn minimized_corner_pill(
     let accent = tokens.accent;
     let dispatcher = controller.dispatcher();
     let toggle_shortcut = bindings.format_first_shortcut(AppCommand::ToggleScratchpad);
-    let tooltip_text = match toggle_shortcut {
-        Some(shortcut) => format!("Restore scratchpad ({shortcut})"),
-        None => "Restore scratchpad".to_owned(),
-    };
+    let tooltip_text =
+        crate::workspace::shortcut_tooltip("Restore scratchpad", toggle_shortcut.as_deref());
 
     let pill_w = if has_activity {
         PILL_BADGE_WIDTH_DP
@@ -292,10 +290,8 @@ fn expanded_floating_window(
     action_style.radius = 6.0;
 
     let toggle_shortcut = bindings.format_first_shortcut(AppCommand::ToggleScratchpad);
-    let minimize_tooltip = match toggle_shortcut {
-        Some(shortcut) => format!("Minimize scratchpad ({shortcut})"),
-        None => "Minimize scratchpad".to_owned(),
-    };
+    let minimize_tooltip =
+        crate::workspace::shortcut_tooltip("Minimize scratchpad", toggle_shortcut.as_deref());
 
     let min_dispatcher = dispatcher.clone();
     let promote_dispatcher = dispatcher.clone();
@@ -576,18 +572,9 @@ fn expanded_floating_window(
         }
     };
 
-    let viewport_obs = portal_viewport;
     harbor_widget::view! {
         Portal::new().keyed("scratchpad-expanded-portal") => {
-            LayoutObserver::new(move |observed| {
-                let size = observed.size();
-                let current = *viewport_obs.read();
-                if (current.width - size.width).abs() > 0.5
-                    || (current.height - size.height).abs() > 0.5
-                {
-                    viewport_obs.set(size);
-                }
-            }) => {
+            crate::workspace::viewport_layout_observer(portal_viewport) => {
                 Stack::new() => {
                     ModalBarrier::new()
                         .color(Color::TRANSPARENT)
