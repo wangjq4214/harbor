@@ -101,8 +101,40 @@ def associated_prs(api, run):
     associated = run.get("pull_requests", [])
     if associated:
         return {entry["number"] for entry in associated}
-    # Fork workflow runs may omit pull_requests; use the authenticated commit association.
-    return {entry["number"] for entry in api.pages(f"/commits/{run['head_sha']}/pulls")}
+    # Fork workflow runs omit pull_requests; try commit association first, then open PR head lookup.
+    try:
+        by_commit = api.pages(f"/commits/{run['head_sha']}/pulls")
+    except urllib.error.HTTPError as err:
+        if err.code not in (404, 422):
+            raise
+        by_commit = []
+    numbers = {entry["number"] for entry in by_commit if entry.get("state", "open") == "open"}
+    if numbers:
+        return numbers
+
+    head_repo = run.get("head_repository") or {}
+    head_branch = run.get("head_branch")
+    head_owner = (head_repo.get("owner") or {}).get("login")
+    if not head_owner:
+        full_name = head_repo.get("full_name", "")
+        if "/" in full_name:
+            head_owner = full_name.split("/", 1)[0]
+    if not head_owner or not head_branch:
+        return set()
+
+    head_repo_id = head_repo.get("id")
+    query = urllib.parse.urlencode({"state": "open", "head": f"{head_owner}:{head_branch}"})
+    matched = set()
+    for entry in api.pages(f"/pulls?{query}"):
+        head = entry.get("head") or {}
+        if (
+            run["head_sha"] in {head.get("sha"), entry.get("merge_commit_sha")}
+            and head.get("ref") == head_branch
+            and (head_repo_id is None or (head.get("repo") or {}).get("id") == head_repo_id)
+            and (entry.get("base") or {}).get("repo", {}).get("full_name") == api.repo
+        ):
+            matched.add(entry["number"])
+    return matched
 
 
 def current_pr(api, run, number):
