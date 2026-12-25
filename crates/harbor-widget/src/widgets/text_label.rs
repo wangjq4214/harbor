@@ -393,33 +393,46 @@ impl LabelGeometry {
     /// Wrap with the exact advances used by UI rendering, never terminal cells.
     /// Uncapped text always retains oversized graphemes; only capped displays truncate.
     pub(super) fn wrapped(&self, text: &str, width: f32, max_lines: Option<usize>) -> Vec<String> {
+        self.wrapped_with_width(text, width, max_lines).0
+    }
+
+    /// Same as [`Self::wrapped`], also returning the maximum width of the rendered lines.
+    pub(super) fn wrapped_with_width(
+        &self,
+        text: &str,
+        width: f32,
+        max_lines: Option<usize>,
+    ) -> (Vec<String>, f32) {
         if width.is_nan()
             || width < 0.0
             || max_lines == Some(0)
             || (max_lines.is_some() && (!width.is_finite() || width == 0.0))
         {
-            return Vec::new();
+            return (Vec::new(), 0.0);
         }
         let ranges = self.line_ranges(text, width, max_lines.is_none());
         let count = max_lines.unwrap_or(ranges.len()).min(ranges.len());
-        ranges
+        let mut max_line_width = 0.0_f32;
+        let lines = ranges
             .iter()
             .take(count)
             .enumerate()
             .map(|(i, &(start, end))| {
+                let truncated = i + 1 == count && count < ranges.len();
+                let line_width = if max_lines.is_some() && truncated {
+                    width
+                } else {
+                    self.prefixes[end].1 - self.prefixes[start].1
+                };
+                max_line_width = max_line_width.max(line_width);
                 if max_lines.is_none() {
                     text[self.prefixes[start].0..self.prefixes[end].0].to_owned()
                 } else {
-                    self.display_range(
-                        text,
-                        start,
-                        end,
-                        width,
-                        i + 1 == count && count < ranges.len(),
-                    )
+                    self.display_range(text, start, end, width, truncated)
                 }
             })
-            .collect()
+            .collect();
+        (lines, max_line_width)
     }
 
     fn line_ranges(&self, text: &str, width: f32, word_wrap: bool) -> Vec<(usize, usize)> {

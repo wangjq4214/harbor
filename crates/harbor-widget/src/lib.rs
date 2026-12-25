@@ -104,7 +104,7 @@ pub use layout::{
 };
 pub use theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
-    ControlVisualState, Theme,
+    ControlVisualState, Theme, TooltipStyle,
 };
 pub use widgets::backdrop_filter::{
     BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
