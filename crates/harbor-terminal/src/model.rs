@@ -575,13 +575,7 @@ pub(crate) fn apply_scalar_sgr(
 
 // ── CursorShape ───────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CursorShape {
-    #[default]
-    Block,
-    Underline,
-    Bar,
-}
+pub use harbor_config::{CursorShape, UnfocusedCursorStyle};
 
 /// Parameter for DECSCUSR (CSI Ps SP q) — cursor style.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

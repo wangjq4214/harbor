@@ -278,6 +278,10 @@ impl TerminalRenderPipeline {
         self.selection.set_color(palette.selection);
     }
 
+    pub fn set_unfocused_cursor_style(&mut self, style: crate::model::UnfocusedCursorStyle) {
+        self.cursor.set_unfocused_style(style);
+    }
+
     /// Returns false for a rejected target, leaving the valid projection intact.
     pub fn sync_viewport(&mut self, viewport: RenderViewport, grid_changed: bool) -> bool {
         // Malformed records must not replace the last valid projection. A zero

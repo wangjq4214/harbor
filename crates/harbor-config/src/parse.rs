@@ -9,12 +9,12 @@ use std::{
 use toml::{Table, Value};
 
 use crate::{
-    AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings,
-    DEFAULT_UI_FONT_SIZE, Diagnostic, DiagnosticLevel, EditorSettings, FONT_SIZE, FONT_SIZE_MAX,
-    FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy, Palette, ProjectEnvironment,
-    RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba, Settings, SettingsLoad,
-    ShellDefinition, ShellId, ShellSettings, TrustedProgramRule, UI_FONT_SIZE_MAX,
-    UI_FONT_SIZE_MIN, UiFontSettings, WorkspaceSettings,
+    AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings, CursorSettings,
+    CursorShape, DEFAULT_UI_FONT_SIZE, Diagnostic, DiagnosticLevel, EditorSettings, FONT_SIZE,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy, Palette,
+    ProjectEnvironment, RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba,
+    Settings, SettingsLoad, ShellDefinition, ShellId, ShellSettings, TrustedProgramRule,
+    UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFontSettings, UnfocusedCursorStyle, WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
     resume::is_path_like_program,
@@ -245,6 +245,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
         root,
         &[
             "font",
+            "cursor",
             "shells",
             "shell",
             "profiles",
@@ -263,6 +264,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
 
     let mut settings = Settings::default();
     parse_font(root.get("font"), &mut settings.font, &mut diagnostics);
+    parse_cursor(root.get("cursor"), &mut settings.cursor, &mut diagnostics);
     parse_history(root.get("history"), &mut settings.history, &mut diagnostics);
     settings.shells = shells::parse(root.get("shells"), &mut diagnostics);
     parse_shell(
@@ -304,6 +306,50 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
     SettingsLoad {
         settings,
         diagnostics,
+    }
+}
+
+fn parse_cursor(
+    value: Option<&Value>,
+    settings: &mut CursorSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("cursor must be a table; using cursor defaults"));
+        return;
+    };
+    for field in table.keys() {
+        if !matches!(field.as_str(), "shape" | "blink" | "unfocused") {
+            diagnostics.push(error(format!(
+                "cursor.{field} is not a supported cursor field; ignoring"
+            )));
+        }
+    }
+    if let Some(value) = table.get("shape") {
+        match value.as_str() {
+            Some("block") => settings.shape = CursorShape::Block,
+            Some("underline") => settings.shape = CursorShape::Underline,
+            Some("bar") => settings.shape = CursorShape::Bar,
+            _ => diagnostics.push(error(
+                "cursor.shape must be block, underline, or bar; using block",
+            )),
+        }
+    }
+    if let Some(value) = table.get("blink") {
+        match value.as_bool() {
+            Some(blink) => settings.blink = blink,
+            None => diagnostics.push(error("cursor.blink must be a boolean; using true")),
+        }
+    }
+    if let Some(value) = table.get("unfocused") {
+        match value.as_str() {
+            Some("hidden") => settings.unfocused = UnfocusedCursorStyle::Hidden,
+            Some("hollow") => settings.unfocused = UnfocusedCursorStyle::Hollow,
+            _ => diagnostics.push(error(
+                "cursor.unfocused must be hidden or hollow; using hidden",
+            )),
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
 use harbor_app::workspace::WorkspaceUiController;
-use harbor_config::{FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings};
+use harbor_config::{FONT_SIZE_MAX, FONT_SIZE_MIN, FontSettings, UnfocusedCursorStyle};
 use harbor_ipc::protocol::{
     ClientMessage, PaneGeometryDto, PaneIdDto, PaneNodeDto, PaneResizeDto, SessionIdDto,
     SessionSnapshotDto, WorkspaceTopologyDto,
@@ -184,6 +184,7 @@ pub(super) struct RemotePaneRegistry {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     fonts: TerminalFontState,
+    unfocused_cursor: UnfocusedCursorStyle,
     backdrop_available: bool,
     topology: WorkspaceTopologyDto,
     panes: HashMap<SessionIdDto, RemotePaneEntry>,
@@ -228,6 +229,7 @@ impl RemotePaneRegistry {
             queue,
             format,
             fonts,
+            unfocused_cursor: UnfocusedCursorStyle::default(),
             backdrop_available,
             topology: WorkspaceTopologyDto {
                 groups: Vec::new(),
@@ -300,6 +302,22 @@ impl RemotePaneRegistry {
         let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
         if self.fonts.apply_config(gpu, next_fonts) {
             self.invalidate_panes_for_font_change();
+        }
+    }
+
+    pub(super) fn set_unfocused_cursor_style(&mut self, style: UnfocusedCursorStyle) {
+        if self.unfocused_cursor == style {
+            return;
+        }
+        self.unfocused_cursor = style;
+        for entry in self.panes.values() {
+            let renderer = entry.bridge.renderer();
+            if let Ok(mut guard) = renderer.lock()
+                && let Some(pipeline) = guard.as_mut()
+            {
+                pipeline.set_unfocused_cursor_style(style);
+                entry.remote.mark_dirty();
+            }
         }
     }
 
@@ -418,7 +436,8 @@ impl RemotePaneRegistry {
                 self.fonts.shared_resources.clone(),
                 &init_proj,
             ) {
-                Ok(renderer) => {
+                Ok(mut renderer) => {
+                    renderer.set_unfocused_cursor_style(self.unfocused_cursor);
                     entry.bridge.attach_renderer(renderer);
                     entry.remote.mark_dirty();
                 }

@@ -357,6 +357,9 @@ impl ServerWorkspace {
             let _ = session
                 .terminal
                 .apply_configuration(self.settings.colors, self.settings.history);
+            session
+                .terminal
+                .set_default_cursor_style(self.settings.cursor.shape, self.settings.cursor.blink);
             updates.push(session.capture_terminal_update(now, true));
         }
 

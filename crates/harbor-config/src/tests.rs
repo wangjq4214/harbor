@@ -1552,3 +1552,90 @@ fn font_and_ui_font_invalid_shapes_recover_at_startup_and_reject_on_reload() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cursor_settings_parse_recover_and_reject_invalid_reload_candidates() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    // Defaults when [cursor] is omitted.
+    assert_eq!(parse("").settings.cursor, CursorSettings::default());
+
+    // Valid values across all options.
+    let valid = "[cursor]\nshape = \"bar\"\nblink = false\nunfocused = \"hollow\"\n";
+    let loaded = parse(valid);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert_eq!(
+        loaded.settings.cursor,
+        CursorSettings {
+            shape: CursorShape::Bar,
+            blink: false,
+            unfocused: UnfocusedCursorStyle::Hollow,
+        }
+    );
+    assert!(candidate_from_source(&config_path, valid).is_ok());
+
+    // All valid shape/unfocused variants parse cleanly.
+    for (shape, expected) in [
+        ("block", CursorShape::Block),
+        ("underline", CursorShape::Underline),
+        ("bar", CursorShape::Bar),
+    ] {
+        let src = format!("[cursor]\nshape = \"{shape}\"\n");
+        let l = parse(&src);
+        assert!(l.diagnostics.is_empty());
+        assert_eq!(l.settings.cursor.shape, expected);
+    }
+
+    // Invalid inputs emit errors and fail atomic live reload.
+    for invalid in [
+        "cursor = \"bar\"",
+        "[cursor]\nshape = \"triangle\"",
+        "[cursor]\nshape = 123",
+        "[cursor]\nblink = \"yes\"",
+        "[cursor]\nunfocused = \"beam\"",
+        "[cursor]\nunfocused = true",
+        "[cursor]\nextra_field = true",
+    ] {
+        let startup = parse(invalid);
+        assert!(
+            startup
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "expected startup error for: {invalid}"
+        );
+        assert_eq!(
+            startup.settings.cursor,
+            CursorSettings::default(),
+            "{invalid}"
+        );
+        assert!(
+            candidate_from_source(&config_path, invalid).is_err(),
+            "expected live reload rejection for: {invalid}"
+        );
+    }
+
+    // Startup recovers invalid fields independently while preserving valid siblings.
+    let mixed = "[cursor]\nshape = \"triangle\"\nblink = false\nunfocused = \"hollow\"\n";
+    let loaded = parse(mixed);
+    assert_eq!(
+        loaded.settings.cursor,
+        CursorSettings {
+            shape: CursorShape::Block,
+            blink: false,
+            unfocused: UnfocusedCursorStyle::Hollow,
+        }
+    );
+    assert_eq!(
+        loaded
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .count(),
+        1
+    );
+    assert!(candidate_from_source(&config_path, mixed).is_err());
+
+    fs::remove_dir_all(dir).unwrap();
+}

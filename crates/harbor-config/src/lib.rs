@@ -58,6 +58,7 @@ use paths::{PORTABLE_CONFIG, PORTABLE_MARKER, config_path, default_launch_direct
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub font: FontSettings,
+    pub cursor: CursorSettings,
     pub history: HistoryLimits,
     /// Reusable shell catalog (`[shells.<id>]`), keyed by persistent TOML identity.
     pub shells: BTreeMap<ShellId, ShellDefinition>,
@@ -71,6 +72,41 @@ pub struct Settings {
     pub editor: Option<EditorSettings>,
     pub workspace: WorkspaceSettings,
     pub resume: ResumeSettings,
+}
+
+/// Default terminal cursor shape (`[cursor].shape`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
+/// Terminal cursor styling while its pane or window is unfocused (`[cursor].unfocused`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UnfocusedCursorStyle {
+    #[default]
+    Hidden,
+    Hollow,
+}
+
+/// Default terminal cursor configuration (`[cursor]`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CursorSettings {
+    pub shape: CursorShape,
+    pub blink: bool,
+    pub unfocused: UnfocusedCursorStyle,
+}
+
+impl Default for CursorSettings {
+    fn default() -> Self {
+        Self {
+            shape: CursorShape::Block,
+            blink: true,
+            unfocused: UnfocusedCursorStyle::Hidden,
+        }
+    }
 }
 
 /// External editor launch settings (`[editor]`).

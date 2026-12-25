@@ -34,7 +34,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 
 | Options | Accepted effect |
 | --- | --- |
-| `appearance.*`, `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
+| `appearance.*`, `cursor.*`, `history.*`, `font.*`, `colors.*`, `keybindings.*` | Live for applicable existing and future terminal/application resources |
 | `shells.<id>.*` | Reusable catalog for `[shell]` and `[profiles.<id>]`; affects **new sessions only** after reload; not listed directly in the Profile Chooser |
 | `shell.shell`, `shell.program`, `shell.args`, `shell.extra_args`, `shell.environment`, `shell.directory` | First startup child, then **new sessions only** after reload; existing children are unchanged |
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
@@ -62,6 +62,27 @@ Terminal content uses top-level `[font]`; application UI / chrome (tab rail, com
 Both surfaces resolve missing glyphs in order: configured primary family (or OS default when omitted) → configured `fallback` list in order (duplicates are deduplicated preserving first-seen order) → DirectWrite system fallback. Omitting `font.ui.family` while setting `font.ui.fallback` keeps the OS default UI primary font while adding fallback glyphs (for example, Nerd Font icons in tab titles).
 
 Syntax, type, shape, or range errors recover per field at startup and reject the entire reload candidate atomically. Unavailable/uninstalled font family names in `family` or `fallback` emit a warning diagnostic and are skipped cleanly so startup and live reload still succeed across machines with different installed fonts. Missing-character fallback is separate from primary grid metrics. Direct font-file loading and per-profile font overrides are not supported.
+
+## Cursor options
+
+Top-level `[cursor]` configures default terminal cursor appearance and unfocused rendering independently of application chrome `[appearance]`:
+
+| Option | Type / accepted values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `cursor.shape` | `"block"`, `"underline"`, or `"bar"` | `"block"` | `"block"` |
+| `cursor.blink` | Boolean (`true` or `false`) | `true` | `true` |
+| `cursor.unfocused` | `"hidden"` or `"hollow"` | `"hidden"` | `"hidden"` |
+
+Unknown keys under `[cursor]` are errors. Startup recovers invalid fields independently with diagnostics; manual and watched live reload reject the entire candidate atomically.
+
+Like terminal colors (`OSC 10/11/12`), cursor style uses a baseline-plus-override model:
+
+- New sessions initialize from `cursor.shape` and `cursor.blink` with no active override.
+- `DECSCUSR 1–6` (`CSI 1..=6 SP q`) sets an explicit application/shell override.
+- Both `DECSCUSR 0` (`CSI 0 SP q`) and omitted-parameter `CSI SP q`, as well as `RIS` (`ESC c`), clear any explicit override and restore the configured `cursor.shape` and `cursor.blink`.
+- Live reload updates the reset baseline across active and saved/parked primary and alternate buffers: buffers without an active `DECSCUSR 1–6` override adopt the new baseline immediately, while buffers with an active override preserve it until `DECSCUSR 0`, `CSI SP q`, or `RIS`.
+- `DECRQSS` (`DCS $ q SP q ST`) reports the canonical `1–6` code for the currently effective cursor style.
+- `cursor.unfocused = "hollow"` draws a steady (non-blinking) hollow outline rectangle for unfocused panes without scheduling idle blink wakeups; `"hidden"` keeps unfocused cursors hidden.
 
 ## History limits
 

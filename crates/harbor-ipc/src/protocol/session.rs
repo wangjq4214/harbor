@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use harbor_config::{
-    AppearanceSettings, EditorSettings, Palette, ProfileId, ProjectRecipe, RawKeybindings,
-    SessionProfile, ShellSettings,
+    AppearanceSettings, CursorSettings, EditorSettings, Palette, ProfileId, ProjectRecipe,
+    RawKeybindings, SessionProfile, ShellSettings,
 };
 use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::input::TerminalEvent;
@@ -380,6 +380,7 @@ pub struct ConfigUpdateDto {
     pub ui_font_size: f32,
     pub ui_font_fallback: Vec<String>,
     pub palette: Palette,
+    pub cursor: CursorSettings,
     pub appearance: AppearanceSettings,
     pub raw_keybindings: RawKeybindings,
     pub profiles: BTreeMap<ProfileId, SessionProfile>,

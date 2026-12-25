@@ -47,6 +47,14 @@ impl Terminal {
         Ok(())
     }
 
+    /// Updates the configured default cursor baseline across active and saved/parked buffers.
+    /// Buffers with an active `DECSCUSR 1..=6` override preserve it until `DECSCUSR 0` or `RIS`.
+    pub fn set_default_cursor_style(&mut self, shape: crate::model::CursorShape, blink: bool) {
+        if self.screen.set_default_cursor_style(shape, blink) {
+            self.invalidate_update();
+        }
+    }
+
     /// Detached configuration preparation with the same nonblocking acquisition
     /// precondition as prepare_configuration_resize. Same-size palette/history
     /// preparation does not cancel an unrelated ordinary resize.
@@ -520,5 +528,97 @@ mod tests {
         assert_eq!(terminal.screen.history_limits(), shrink);
         assert_eq!(terminal.screen.history_content_bytes(), 0);
         assert!(terminal.projection_requires_full_update());
+    }
+
+    #[test]
+    fn cursor_style_startup_decscusr_reset_reload_and_buffers() {
+        use crate::model::CursorShape;
+        use crate::parser::TerminalParser;
+
+        // Configured startup style (steady underline).
+        let mut terminal = Terminal::builder(TerminalSize { rows: 4, cols: 10 })
+            .cursor_shape(CursorShape::Underline)
+            .cursor_blink(false)
+            .build();
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Underline);
+        assert!(!terminal.snapshot().cursor_blink);
+
+        // DECRQSS reports canonical 4 (steady underline).
+        terminal.put_bytes(b"\x1bP$q q\x1b\\");
+        assert_eq!(terminal.screen.drain_replies(), b"\x1bP1$r4 q\x1b\\");
+
+        // Steady configured default schedules no blink deadline when focused.
+        let now = Instant::now();
+        terminal
+            .handle_event(crate::input::TerminalEvent::Focus(
+                crate::input::TerminalFocusEvent::Gained,
+            ))
+            .unwrap();
+        let u = terminal.read_update(now);
+        assert!(terminal.acknowledge_update(&u));
+        assert!(terminal.frame_demand(now).deadline.is_none());
+
+        // DECSCUSR 5 overrides to blinking bar; DECRQSS reports 5.
+        terminal.put_bytes(b"\x1b[5 q");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Bar);
+        assert!(terminal.snapshot().cursor_blink);
+        terminal.put_bytes(b"\x1bP$q q\x1b\\");
+        assert_eq!(terminal.screen.drain_replies(), b"\x1bP1$r5 q\x1b\\");
+
+        // DECSCUSR 0 restores configured default (steady underline).
+        terminal.put_bytes(b"\x1b[0 q");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Underline);
+        assert!(!terminal.snapshot().cursor_blink);
+
+        // Omitted-parameter CSI SP q also restores configured default.
+        terminal.put_bytes(b"\x1b[2 q");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Block);
+        terminal.put_bytes(b"\x1b[ q");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Underline);
+        assert!(!terminal.snapshot().cursor_blink);
+
+        // DECSTR preserves active DECSCUSR override; RIS restores configured default.
+        terminal.put_bytes(b"\x1b[6 q");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Bar);
+        terminal.put_bytes(b"\x1b[!p");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Bar);
+        assert!(!terminal.snapshot().cursor_blink);
+        terminal.put_bytes(b"\x1bc");
+        assert_eq!(terminal.snapshot().cursor_shape, CursorShape::Underline);
+        assert!(!terminal.snapshot().cursor_blink);
+
+        // Live reload: buffer without override adopts new baseline immediately;
+        // buffer with DECSCUSR 1..=6 override preserves it until DECSCUSR 0 / RIS.
+        let mut screen = crate::screen::Screen::with_palette_history_and_cursor(
+            4,
+            10,
+            Palette::default(),
+            harbor_config::HistoryLimits::default(),
+            CursorShape::Block,
+            true,
+        );
+        let mut parser = TerminalParser::default();
+        // Primary stays at baseline (no override). Enter alt screen and override alt to steady block (2).
+        screen.enter_alt(true);
+        parser.put_bytes(&mut screen, b"\x1b[2 q");
+        assert_eq!(screen.cursor_shape(), CursorShape::Block);
+        assert!(!screen.cursor_blink());
+
+        // Reload baseline to blinking bar while in alt screen.
+        assert!(!screen.set_default_cursor_style(CursorShape::Bar, true));
+        // Active alt buffer kept its explicit override.
+        assert_eq!(screen.cursor_shape(), CursorShape::Block);
+        assert!(!screen.cursor_blink());
+        // Exiting to saved primary shows the updated baseline (blinking bar).
+        screen.exit_alt();
+        assert_eq!(screen.cursor_shape(), CursorShape::Bar);
+        assert!(screen.cursor_blink());
+        // Re-entering parked alt still retains its explicit steady block override until reset.
+        screen.enter_alt(false);
+        assert_eq!(screen.cursor_shape(), CursorShape::Block);
+        assert!(!screen.cursor_blink());
+        parser.put_bytes(&mut screen, b"\x1b[0 q");
+        assert_eq!(screen.cursor_shape(), CursorShape::Bar);
+        assert!(screen.cursor_blink());
     }
 }

@@ -178,9 +178,10 @@ impl VtHandler for ScreenHandler<'_> {
 
         if !intermediates.is_empty() {
             match (intermediates, action) {
-                (b" ", b'q') => self
-                    .screen
-                    .set_cursor_style(CursorStyleArg::from_param(params.get_or(0, 1))),
+                (b" ", b'q') => match params.get_or(0, 0) {
+                    0 => self.screen.reset_cursor_style(),
+                    ps => self.screen.set_cursor_style(CursorStyleArg::from_param(ps)),
+                },
                 (b"!", b'p') => self.screen.soft_reset(),
                 (b"\"", b'q') => self
                     .screen

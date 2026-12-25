@@ -5,6 +5,7 @@ use harbor_text::TextMetrics;
 use std::sync::Arc;
 
 use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
+use crate::model::UnfocusedCursorStyle;
 use crate::render::RenderViewport;
 use crate::snapshot::CursorShape;
 
@@ -17,6 +18,7 @@ struct LastCursorState {
     y: usize,
     width_cells: u8,
     shape: CursorShape,
+    hollow: bool,
 }
 
 /// Resolves the rendered `(start_col, width_cells)` for the cursor quad.
@@ -55,27 +57,53 @@ fn cursor_cell_span(snap: &TerminalSnapshot, shape: CursorShape) -> (usize, u8) 
     }
 }
 
+#[cfg(test)]
 fn should_render_cursor(
     snap: &TerminalSnapshot,
     blink_visible: bool,
     preedit_active: bool,
     focused: bool,
 ) -> bool {
-    focused && !preedit_active && snap.cursor_visible && (!snap.cursor_blink || blink_visible)
+    should_render_cursor_with_style(
+        snap,
+        blink_visible,
+        preedit_active,
+        focused,
+        UnfocusedCursorStyle::Hidden,
+    )
+}
+
+fn should_render_cursor_with_style(
+    snap: &TerminalSnapshot,
+    blink_visible: bool,
+    preedit_active: bool,
+    focused: bool,
+    unfocused_style: UnfocusedCursorStyle,
+) -> bool {
+    if preedit_active || !snap.cursor_visible {
+        return false;
+    }
+    if focused {
+        !snap.cursor_blink || blink_visible
+    } else {
+        matches!(unfocused_style, UnfocusedCursorStyle::Hollow)
+    }
 }
 
 /// Concrete GPU cursor projection; blink timing belongs to the engine.
 pub struct Cursor {
-    /// wgpu render pipeline for the solid-color cursor quad.
+    /// wgpu render pipeline for the solid-color cursor quad(s).
     pipeline: Arc<wgpu::RenderPipeline>,
-    /// Pre-allocated 6-vertex quad buffer (rewritten when cursor position or
-    /// visibility changes).
+    /// Pre-allocated 24-vertex buffer: 6 vertices for focused solid cursor, or
+    /// 24 vertices (4 non-overlapping edge quads) for unfocused hollow outline.
     vertex_buffer: wgpu::Buffer,
-    /// A cached visible, in-bounds quad; None means there is nothing to draw.
-    /// Invalidation leaves the previous quad drawable until the next prepare.
+    vertex_count: u32,
+    /// A cached visible, in-bounds cursor; None means there is nothing to draw.
+    /// Invalidation leaves the previous geometry drawable until the next prepare.
     last_cursor: Option<LastCursorState>,
     color: Rgba,
-    /// Set true when window size, metrics, or color change.
+    unfocused_style: UnfocusedCursorStyle,
+    /// Set true when window size, metrics, color, or unfocused style change.
     dirty: bool,
 }
 
@@ -99,12 +127,14 @@ impl Cursor {
         color: Rgba,
     ) -> Self {
         let vertex_buffer =
-            gpu::create_colored_vertex_buffer(gpu.device(), &[ColoredVertex::default(); 6]);
+            gpu::create_colored_vertex_buffer(gpu.device(), &[ColoredVertex::default(); 24]);
         Self {
             pipeline,
             vertex_buffer,
+            vertex_count: 0,
             last_cursor: None,
             color,
+            unfocused_style: UnfocusedCursorStyle::default(),
             dirty: true,
         }
     }
@@ -112,6 +142,13 @@ impl Cursor {
     pub(crate) fn set_color(&mut self, color: Rgba) {
         self.color = color;
         self.dirty = true;
+    }
+
+    pub fn set_unfocused_style(&mut self, style: UnfocusedCursorStyle) {
+        if self.unfocused_style != style {
+            self.unfocused_style = style;
+            self.dirty = true;
+        }
     }
 
     pub fn commit_frame(&mut self) {
@@ -140,16 +177,25 @@ impl Cursor {
     ) {
         let Some(snap) = snap else {
             self.last_cursor = None;
+            self.vertex_count = 0;
             return;
         };
 
-        let visible = should_render_cursor(snap, blink_visible, preedit_active, focused);
+        let visible = should_render_cursor_with_style(
+            snap,
+            blink_visible,
+            preedit_active,
+            focused,
+            self.unfocused_style,
+        );
+        let hollow = !focused && matches!(self.unfocused_style, UnfocusedCursorStyle::Hollow);
         let (render_col, width_cells) = cursor_cell_span(snap, snap.cursor_shape);
         let state = LastCursorState {
             x: render_col,
             y: snap.cursor_y,
             width_cells,
             shape: snap.cursor_shape,
+            hollow,
         };
 
         // Keep the original cache check ahead of the bounds/viewport checks:
@@ -162,60 +208,111 @@ impl Cursor {
             let (surf_w, surf_h) = viewport.surface_dimensions();
             let (cell_x, cell_y) = viewport.cell_pos(state.y, state.x);
             let cursor_width = viewport.cell_width * f32::from(state.width_cells);
+            let color = self.color.components();
 
-            let (left, top, right, bottom) = match state.shape {
-                CursorShape::Block => (
-                    cell_x,
-                    cell_y,
-                    cell_x + cursor_width,
-                    cell_y + viewport.line_height,
-                ),
-                CursorShape::Underline => {
-                    let thickness = (viewport.line_height * 0.1).max(2.0);
-                    (
-                        cell_x,
-                        cell_y + viewport.line_height - thickness,
-                        cell_x + cursor_width,
-                        cell_y + viewport.line_height,
-                    )
-                }
-                CursorShape::Bar => {
-                    let thickness = (viewport.cell_width * 0.15).max(2.0);
-                    (
+            if hollow {
+                let left = cell_x;
+                let top = cell_y;
+                let right = cell_x + cursor_width;
+                let bottom = cell_y + viewport.line_height;
+                let stroke = (viewport.line_height * 0.08)
+                    .clamp(1.0, 2.0)
+                    .round()
+                    .min(cursor_width * 0.5)
+                    .min(viewport.line_height * 0.5);
+                let top_edge = ColoredVertex::from_pixel_rect(
+                    left,
+                    top,
+                    right,
+                    top + stroke,
+                    color,
+                    surf_w,
+                    surf_h,
+                );
+                let bottom_edge = ColoredVertex::from_pixel_rect(
+                    left,
+                    bottom - stroke,
+                    right,
+                    bottom,
+                    color,
+                    surf_w,
+                    surf_h,
+                );
+                let left_edge = ColoredVertex::from_pixel_rect(
+                    left,
+                    top + stroke,
+                    left + stroke,
+                    bottom - stroke,
+                    color,
+                    surf_w,
+                    surf_h,
+                );
+                let right_edge = ColoredVertex::from_pixel_rect(
+                    right - stroke,
+                    top + stroke,
+                    right,
+                    bottom - stroke,
+                    color,
+                    surf_w,
+                    surf_h,
+                );
+                let mut vertices = [ColoredVertex::default(); 24];
+                vertices[0..6].copy_from_slice(&top_edge);
+                vertices[6..12].copy_from_slice(&bottom_edge);
+                vertices[12..18].copy_from_slice(&left_edge);
+                vertices[18..24].copy_from_slice(&right_edge);
+                gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                self.vertex_count = 24;
+            } else {
+                let (left, top, right, bottom) = match state.shape {
+                    CursorShape::Block => (
                         cell_x,
                         cell_y,
-                        cell_x + thickness,
+                        cell_x + cursor_width,
                         cell_y + viewport.line_height,
-                    )
-                }
-            };
+                    ),
+                    CursorShape::Underline => {
+                        let thickness = (viewport.line_height * 0.1).max(2.0);
+                        (
+                            cell_x,
+                            cell_y + viewport.line_height - thickness,
+                            cell_x + cursor_width,
+                            cell_y + viewport.line_height,
+                        )
+                    }
+                    CursorShape::Bar => {
+                        let thickness = (viewport.cell_width * 0.15).max(2.0);
+                        (
+                            cell_x,
+                            cell_y,
+                            cell_x + thickness,
+                            cell_y + viewport.line_height,
+                        )
+                    }
+                };
 
-            let vertices = ColoredVertex::from_pixel_rect(
-                left,
-                top,
-                right,
-                bottom,
-                self.color.components(),
-                surf_w,
-                surf_h,
-            );
-            gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                let vertices =
+                    ColoredVertex::from_pixel_rect(left, top, right, bottom, color, surf_w, surf_h);
+                gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                self.vertex_count = 6;
+            }
             self.last_cursor = Some(state);
         } else {
             self.last_cursor = None;
+            self.vertex_count = 0;
         }
         self.commit_frame();
     }
 
-    /// Sets the pipeline and issues the draw call if a quad is cached.
+    /// Sets the pipeline and issues the draw call if a cursor is cached.
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
-        if self.last_cursor.is_none() {
+        if self.last_cursor.is_none() || self.vertex_count == 0 {
             return;
         }
 
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..6, 0..1);
+        pass.draw(0..self.vertex_count, 0..1);
     }
 
     pub fn invalidate_projection(&mut self) {
@@ -453,6 +550,66 @@ mod tests {
             blink.phase_visible(hidden_at),
             false,
             false
+        ));
+    }
+
+    #[test]
+    fn unfocused_hollow_renders_steady_and_respects_preedit_and_dectcem() {
+        use super::{UnfocusedCursorStyle, should_render_cursor_with_style};
+
+        let mut terminal = Terminal::new_headless(3, 3);
+        let snap = terminal.snapshot();
+
+        // Hidden keeps unfocused cursor invisible in all blink phases.
+        assert!(!should_render_cursor_with_style(
+            &snap,
+            true,
+            false,
+            false,
+            UnfocusedCursorStyle::Hidden
+        ));
+        assert!(!should_render_cursor_with_style(
+            &snap,
+            false,
+            false,
+            false,
+            UnfocusedCursorStyle::Hidden
+        ));
+
+        // Hollow renders unfocused cursor steadily regardless of blink phase.
+        assert!(should_render_cursor_with_style(
+            &snap,
+            true,
+            false,
+            false,
+            UnfocusedCursorStyle::Hollow
+        ));
+        assert!(should_render_cursor_with_style(
+            &snap,
+            false,
+            false,
+            false,
+            UnfocusedCursorStyle::Hollow
+        ));
+
+        // Preedit suppresses hollow unfocused cursor.
+        assert!(!should_render_cursor_with_style(
+            &snap,
+            true,
+            true,
+            false,
+            UnfocusedCursorStyle::Hollow
+        ));
+
+        // DECTCEM hide suppresses hollow unfocused cursor.
+        terminal.put_bytes(b"\x1b[?25l");
+        let hidden = terminal.snapshot();
+        assert!(!should_render_cursor_with_style(
+            &hidden,
+            true,
+            false,
+            false,
+            UnfocusedCursorStyle::Hollow
         ));
     }
 

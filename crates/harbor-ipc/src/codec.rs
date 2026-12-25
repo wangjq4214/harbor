@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use harbor_config::{
     AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
-    EditorSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
-    RawKeybindings, Rgba, SessionProfile, ShellSettings,
+    CursorSettings, EditorSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe,
+    RawKeybinding, RawKeybindings, Rgba, SessionProfile, ShellSettings, UnfocusedCursorStyle,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::graphics::{
@@ -826,6 +826,17 @@ impl_struct_codec!(ProjectRecipe {
     environment: ProjectEnvironment,
     directory: String,
     agent: Option<AgentInvocation>,
+});
+
+impl_enum_codec!(UnfocusedCursorStyle, "UnfocusedCursorStyle" {
+    0 => Hidden,
+    1 => Hollow,
+});
+
+impl_struct_codec!(CursorSettings {
+    shape: CursorShape,
+    blink: bool,
+    unfocused: UnfocusedCursorStyle,
 });
 
 impl_struct_codec!(SessionProfile {
