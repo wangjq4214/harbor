@@ -287,16 +287,29 @@ fn spawn_sibling_server(endpoint: &PipeEndpoint) -> Result<()> {
     }
 
     let mut cmd = std::process::Command::new(&server_exe);
+    cmd.arg("--daemonize");
     endpoint.apply_to_command(&mut cmd);
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-    }
-    cmd.spawn()
+    let mut child = harbor_ipc::process::spawn_detached_with_breakaway_fallback(&mut cmd)
         .with_context(|| format!("spawn sibling {}", server_exe.display()))?;
+    #[cfg(not(windows))]
+    let mut child = {
+        use std::process::Stdio;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("spawn sibling {}", server_exe.display()))?
+    };
+    let status = child
+        .wait()
+        .with_context(|| format!("wait for {} --daemonize", server_exe.display()))?;
+    if !status.success() {
+        anyhow::bail!(
+            "{} --daemonize exited with status {status}",
+            server_exe.display()
+        );
+    }
     Ok(())
 }
 

@@ -2,6 +2,8 @@
 
 pub mod codec;
 pub mod endpoint;
+#[cfg(windows)]
+pub mod process;
 pub mod protocol;
 #[cfg(windows)]
 pub mod transport;
