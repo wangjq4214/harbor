@@ -43,67 +43,88 @@ impl SceneDelta {
             Modified(SceneItem),
         }
 
-        let mut changes = Vec::new();
+        let initial_cap = self.added.len()
+            + self.modified.len()
+            + self.removed.len()
+            + later.added.len()
+            + later.modified.len()
+            + later.removed.len();
+        let mut changes: Vec<(u64, Option<Change>)> = Vec::with_capacity(initial_cap);
+        let mut index_by_id: HashMap<u64, usize> = HashMap::with_capacity(initial_cap);
         for item in self.added.drain(..) {
-            changes.push((item.id, Change::Added(item)));
+            let idx = changes.len();
+            index_by_id.insert(item.id, idx);
+            changes.push((item.id, Some(Change::Added(item))));
         }
         for item in self.modified.drain(..) {
-            changes.push((item.id, Change::Modified(item)));
+            let idx = changes.len();
+            index_by_id.insert(item.id, idx);
+            changes.push((item.id, Some(Change::Modified(item))));
         }
         for id in self.removed.drain(..) {
-            changes.push((id, Change::Removed));
+            let idx = changes.len();
+            index_by_id.insert(id, idx);
+            changes.push((id, Some(Change::Removed)));
         }
 
         for item in later.added {
-            if let Some((_, change)) = changes.iter_mut().find(|(id, _)| *id == item.id) {
+            if let Some(&idx) = index_by_id.get(&item.id) {
+                let slot = &mut changes[idx].1;
                 // An item removed since the renderer baseline already has a
                 // slot, so reintroducing it is an in-place modification.
-                *change = if matches!(&*change, Change::Removed) {
+                *slot = Some(if matches!(slot, Some(Change::Removed)) {
                     Change::Modified(item)
                 } else {
                     Change::Added(item)
-                };
+                });
             } else {
-                changes.push((item.id, Change::Added(item)));
+                let idx = changes.len();
+                index_by_id.insert(item.id, idx);
+                changes.push((item.id, Some(Change::Added(item))));
             }
         }
 
         for item in later.modified {
-            if let Some((_, change)) = changes.iter_mut().find(|(id, _)| *id == item.id) {
+            if let Some(&idx) = index_by_id.get(&item.id) {
+                let slot = &mut changes[idx].1;
                 // Keep an unencoded addition as an addition, but replace it
                 // with its latest contents.
-                *change = if matches!(&*change, Change::Added(_)) {
+                *slot = Some(if matches!(slot, Some(Change::Added(_))) {
                     Change::Added(item)
                 } else {
                     Change::Modified(item)
-                };
+                });
             } else {
-                changes.push((item.id, Change::Modified(item)));
+                let idx = changes.len();
+                index_by_id.insert(item.id, idx);
+                changes.push((item.id, Some(Change::Modified(item))));
             }
         }
 
         for id in later.removed {
-            if let Some(index) = changes
-                .iter()
-                .position(|(existing_id, _)| *existing_id == id)
-            {
-                if matches!(&changes[index].1, Change::Added(_)) {
+            if let Some(&idx) = index_by_id.get(&id) {
+                let slot = &mut changes[idx].1;
+                if matches!(slot, Some(Change::Added(_))) {
                     // The renderer never saw this item, so its addition and
                     // removal cancel out.
-                    changes.remove(index);
+                    *slot = None;
+                    index_by_id.remove(&id);
                 } else {
-                    changes[index].1 = Change::Removed;
+                    *slot = Some(Change::Removed);
                 }
             } else {
-                changes.push((id, Change::Removed));
+                let idx = changes.len();
+                index_by_id.insert(id, idx);
+                changes.push((id, Some(Change::Removed)));
             }
         }
 
         for (id, change) in changes {
             match change {
-                Change::Added(item) => self.added.push(item),
-                Change::Removed => self.removed.push(id),
-                Change::Modified(item) => self.modified.push(item),
+                Some(Change::Added(item)) => self.added.push(item),
+                Some(Change::Removed) => self.removed.push(id),
+                Some(Change::Modified(item)) => self.modified.push(item),
+                None => {}
             }
         }
     }
@@ -111,10 +132,18 @@ impl SceneDelta {
 
 // ── SceneGraph ──────────────────────────────────────────────────────────────
 
+#[derive(Default)]
+struct SceneDiffScratch {
+    old_by_id: HashMap<u64, usize>,
+    reserved_ids: HashSet<u64>,
+    seen_ids: HashSet<u64>,
+}
+
 /// Retained ordered scene that diffs incoming SceneItems against retained state.
 pub struct SceneGraph {
     items: Vec<SceneItem>,
     next_id: u64,
+    scratch: SceneDiffScratch,
 }
 
 impl Default for SceneGraph {
@@ -128,30 +157,77 @@ impl SceneGraph {
         SceneGraph {
             items: Vec::new(),
             next_id: 1,
+            scratch: SceneDiffScratch::default(),
         }
+    }
+
+    /// Diffs `incoming` into retained state and returns the previous retained
+    /// `Vec` so callers can recycle its allocation.
+    pub(crate) fn diff_reuse(&mut self, incoming: Vec<SceneItem>) -> (SceneDelta, Vec<SceneItem>) {
+        let mut previous = Vec::new();
+        let delta = self.diff_inner(incoming, &mut previous);
+        (delta, previous)
     }
 
     /// Diffs incoming items against retained items by paint_order, primitive,
     /// and id. Matches on id; creates new ids for unmatched items.
-    pub fn diff(&mut self, mut incoming: Vec<SceneItem>) -> SceneDelta {
+    pub fn diff(&mut self, incoming: Vec<SceneItem>) -> SceneDelta {
+        let mut _previous = Vec::new();
+        self.diff_inner(incoming, &mut _previous)
+    }
+
+    fn diff_inner(
+        &mut self,
+        mut incoming: Vec<SceneItem>,
+        previous_out: &mut Vec<SceneItem>,
+    ) -> SceneDelta {
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut modified = Vec::new();
 
-        let old_by_id: HashMap<u64, &SceneItem> = self.items.iter().map(|i| (i.id, i)).collect();
-        let mut reserved_ids: HashSet<u64> = old_by_id.keys().copied().collect();
-        reserved_ids.extend(
-            incoming
+        // Fast path: identical length and exact same non-zero ID order needs no hash tables.
+        let same_id_order = self.items.len() == incoming.len()
+            && self
+                .items
                 .iter()
-                .filter_map(|item| (item.id != 0).then_some(item.id)),
-        );
+                .zip(incoming.iter())
+                .all(|(old, new)| new.id != 0 && old.id == new.id);
+        if same_id_order {
+            for (old, item) in self.items.iter().zip(incoming.iter()) {
+                if old.paint_order != item.paint_order
+                    || old.primitive != item.primitive
+                    || old.clips != item.clips
+                {
+                    modified.push(item.clone());
+                }
+            }
+            *previous_out = std::mem::replace(&mut self.items, incoming);
+            return SceneDelta {
+                added,
+                removed,
+                modified,
+            };
+        }
 
-        let mut seen_ids: HashSet<u64> = HashSet::new();
+        self.scratch.old_by_id.clear();
+        self.scratch.reserved_ids.clear();
+        self.scratch.seen_ids.clear();
+
+        for (index, item) in self.items.iter().enumerate() {
+            self.scratch.old_by_id.insert(item.id, index);
+            self.scratch.reserved_ids.insert(item.id);
+        }
+        for item in &incoming {
+            if item.id != 0 {
+                self.scratch.reserved_ids.insert(item.id);
+            }
+        }
+
         let mut next_id = self.next_id;
 
         for item in &mut incoming {
             if item.id == 0 {
-                while next_id == 0 || !reserved_ids.insert(next_id) {
+                while next_id == 0 || !self.scratch.reserved_ids.insert(next_id) {
                     next_id = next_id
                         .checked_add(1)
                         .expect("scene item ID allocator exhausted");
@@ -162,8 +238,9 @@ impl SceneGraph {
                     .expect("scene item ID allocator exhausted");
             }
 
-            seen_ids.insert(item.id);
-            if let Some(old) = old_by_id.get(&item.id) {
+            self.scratch.seen_ids.insert(item.id);
+            if let Some(&old_index) = self.scratch.old_by_id.get(&item.id) {
+                let old = &self.items[old_index];
                 if old.paint_order != item.paint_order
                     || old.primitive != item.primitive
                     || old.clips != item.clips
@@ -179,13 +256,12 @@ impl SceneGraph {
 
         // Collect removals in retained order.
         for old in &self.items {
-            if !seen_ids.contains(&old.id) {
+            if !self.scratch.seen_ids.contains(&old.id) {
                 removed.push(old.id);
             }
         }
 
-        drop(old_by_id);
-        self.items = incoming;
+        *previous_out = std::mem::replace(&mut self.items, incoming);
 
         SceneDelta {
             added,

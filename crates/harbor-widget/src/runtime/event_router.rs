@@ -18,6 +18,42 @@ use std::any::Any;
 
 const MAX_FOCUS_TRANSITION_DEPTH: u8 = 8;
 
+/// Distinct invalidation requested by event routing without forcing a rebuild.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EventInvalidation {
+    pub(crate) layout: bool,
+    pub(crate) paint: bool,
+}
+
+impl EventInvalidation {
+    pub(crate) const NONE: Self = Self {
+        layout: false,
+        paint: false,
+    };
+    pub(crate) const PAINT: Self = Self {
+        layout: false,
+        paint: true,
+    };
+    pub(crate) const LAYOUT: Self = Self {
+        layout: true,
+        paint: true,
+    };
+
+    pub(crate) fn any(self) -> bool {
+        self.layout || self.paint
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.layout |= other.layout;
+        self.paint |= other.paint;
+    }
+
+    pub(crate) fn merged(mut self, other: Self) -> Self {
+        self.merge(other);
+        self
+    }
+}
+
 /// Tracks preedit ownership across focus shifts and tree rebuilds so a retired
 /// session swallows a trailing commit even if focus returns to the same fiber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +95,8 @@ pub(crate) struct EventRouter {
     layout_available: bool,
     last_focus_scope: Option<FiberId>,
     pending_external_input: Vec<(ExternalDrawId, UiEvent)>,
+    pending_layout_fibers: Vec<FiberId>,
+    pending_paint_fibers: Vec<FiberId>,
     // A consumed key-down owns its repeats and release even after shortcut rebuild.
     consumed_shortcuts: Vec<ConsumedShortcut>,
 }
@@ -80,6 +118,8 @@ impl EventRouter {
             layout_available: false,
             last_focus_scope: None,
             pending_external_input: Vec::new(),
+            pending_layout_fibers: Vec::new(),
+            pending_paint_fibers: Vec::new(),
             consumed_shortcuts: Vec::new(),
         }
     }
@@ -137,16 +177,16 @@ impl EventRouter {
         arena: &FiberArena,
         request: u64,
         result: Result<String, crate::effects::ClipboardEffectError>,
-    ) -> bool {
+    ) -> EventInvalidation {
         let Some((id, target)) = self.clipboard_target else {
-            return false;
+            return EventInvalidation::NONE;
         };
         if id != request {
-            return false;
+            return EventInvalidation::NONE;
         }
         self.clipboard_target = None;
         if self.focused_event_target(arena) != Some(target) || !arena.contains(target) {
-            return false;
+            return EventInvalidation::NONE;
         }
         self.route_to_single(arena, target, &UiEvent::Clipboard { request, result })
     }
@@ -165,6 +205,14 @@ impl EventRouter {
 
     pub(crate) fn drain_external_input(&mut self) -> Vec<(ExternalDrawId, UiEvent)> {
         std::mem::take(&mut self.pending_external_input)
+    }
+
+    pub(crate) fn take_layout_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.pending_layout_fibers)
+    }
+
+    pub(crate) fn take_paint_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.pending_paint_fibers)
     }
 
     /// Snapshot the public identity before reconciliation can unmount its Fiber.
@@ -231,17 +279,17 @@ impl EventRouter {
         arena: &FiberArena,
         root: Option<FiberId>,
         handle: u64,
-    ) -> bool {
+    ) -> EventInvalidation {
         let Some(root) = root else {
             self.pending_focus_handle = Some(handle);
-            return false;
+            return EventInvalidation::NONE;
         };
         if let Some(target) = Self::find_by_focus_handle(arena, root, handle) {
             self.pending_focus_handle = None;
             self.transition_focus_with_visibility(arena, Some(target), true)
         } else {
             self.pending_focus_handle = Some(handle);
-            false
+            EventInvalidation::NONE
         }
     }
 
@@ -252,7 +300,7 @@ impl EventRouter {
         arena: &FiberArena,
         root_id: Option<FiberId>,
         event: &UiEvent,
-    ) -> bool {
+    ) -> EventInvalidation {
         match event {
             UiEvent::ImePreedit(preedit) if !preedit.text.is_empty() => {
                 self.ime_session = match self.focused_event_target(arena) {
@@ -265,7 +313,7 @@ impl EventRouter {
                     ImeSession::Inactive => {}
                     ImeSession::Active(owner)
                         if Some(owner) == self.focused_event_target(arena) => {}
-                    ImeSession::Active(_) | ImeSession::Retired => return true,
+                    ImeSession::Active(_) | ImeSession::Retired => return EventInvalidation::PAINT,
                 }
             }
             UiEvent::Focus(FocusEvent::Lost) => {
@@ -282,7 +330,7 @@ impl EventRouter {
                     .position(|shortcut| shortcut.matches_key(*key))
                 {
                     self.consumed_shortcuts.remove(index);
-                    return true;
+                    return EventInvalidation::PAINT;
                 }
             }
             UiEvent::Keyboard(KeyboardEvent::KeyDown { key, .. }) => {
@@ -303,19 +351,19 @@ impl EventRouter {
                         let _ = self.invoke_action(arena, *source, action.as_ref());
                         let _ = self.finish_event(arena, EventCtx::new());
                     }
-                    return true;
+                    return EventInvalidation::PAINT;
                 }
             }
             _ => {}
         }
         let Some(root_id) = root_id else {
-            return false;
+            return EventInvalidation::NONE;
         };
 
-        let mut hover_needs_redraw = false;
+        let mut hover_inv = EventInvalidation::NONE;
         match event {
             UiEvent::Pointer(pointer) if pointer.phase == PointerPhase::Move => {
-                hover_needs_redraw = self.update_hover_path(
+                hover_inv = self.update_hover_path(
                     arena,
                     root_id,
                     pointer.pointer_id,
@@ -323,8 +371,7 @@ impl EventRouter {
                 );
             }
             UiEvent::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
-                hover_needs_redraw =
-                    self.update_hover_path(arena, root_id, pointer.pointer_id, None);
+                hover_inv = self.update_hover_path(arena, root_id, pointer.pointer_id, None);
             }
             UiEvent::PointerBoundary(boundary) => {
                 let position = match boundary.kind {
@@ -387,16 +434,17 @@ impl EventRouter {
                             action: Some((source, action)),
                             editor: None,
                         });
-                        let focus_visibility_changed = self.input.focused.is_some()
+                        let focus_inv = if self.input.focused.is_some()
                             && !self.input.focus_visible()
-                            && self.transition_focus_with_visibility(
-                                arena,
-                                self.input.focused,
-                                true,
-                            );
-                        let commands_committed = self.finish_event(arena, EventCtx::new());
-                        let _ = (focus_visibility_changed, commands_committed);
-                        return true;
+                        {
+                            self.transition_focus_with_visibility(arena, self.input.focused, true)
+                        } else {
+                            EventInvalidation::NONE
+                        };
+                        let commands_inv = self.finish_event(arena, EventCtx::new());
+                        return EventInvalidation::PAINT
+                            .merged(focus_inv)
+                            .merged(commands_inv);
                     }
                 }
             }
@@ -409,10 +457,10 @@ impl EventRouter {
                     if let Some(captor) = self.input.captor(pointer.pointer_id) {
                         self.input.release_pointer(pointer.pointer_id);
                         if arena.contains(captor) {
-                            return self.route_to_single(arena, captor, event) | hover_needs_redraw;
+                            return self.route_to_single(arena, captor, event).merged(hover_inv);
                         }
                     }
-                    return hover_needs_redraw;
+                    return hover_inv;
                 }
                 self.input
                     .captor(pointer.pointer_id)
@@ -420,7 +468,7 @@ impl EventRouter {
                     .or_else(|| Self::hit_test_walk(arena, root_id, pointer.position))
             }
             UiEvent::Keyboard(_) | UiEvent::ImePreedit(_) | UiEvent::Focus(_) => self.input.focused,
-            UiEvent::Clipboard { .. } => return false,
+            UiEvent::Clipboard { .. } => return EventInvalidation::NONE,
             UiEvent::PointerBoundary(_) => None,
         };
 
@@ -470,11 +518,11 @@ impl EventRouter {
         }
         // Consumption only stops delivery. Always commit this walk, even when
         // an earlier, independently delivered hover notification requested paint.
-        let event_needs_redraw = self.finish_event(arena, ctx);
+        let event_inv = self.finish_event(arena, ctx);
         // Re-query dynamic hover cursors after the event handler has run so
         // same-turn pointer moves and modifier key transitions update immediately.
         self.refresh_hover_cursor(arena);
-        hover_needs_redraw || event_needs_redraw
+        hover_inv.merged(event_inv)
     }
 
     pub(crate) fn route_to_single(
@@ -482,13 +530,13 @@ impl EventRouter {
         arena: &FiberArena,
         fiber_id: FiberId,
         event: &UiEvent,
-    ) -> bool {
+    ) -> EventInvalidation {
         let mut ctx = EventCtx::new();
         Self::invoke_handler(arena, fiber_id, event, &mut ctx);
         self.finish_event(arena, ctx)
     }
 
-    pub(crate) fn finish_event(&mut self, arena: &FiberArena, ctx: EventCtx) -> bool {
+    pub(crate) fn finish_event(&mut self, arena: &FiberArena, ctx: EventCtx) -> EventInvalidation {
         self.finish_event_with_depth(arena, ctx, 0)
     }
 
@@ -497,7 +545,7 @@ impl EventRouter {
         arena: &FiberArena,
         mut ctx: EventCtx,
         focus_depth: u8,
-    ) -> bool {
+    ) -> EventInvalidation {
         if let Some((key, editor)) = ctx.take_consumed_key() {
             let key = KeyChord::new(key, Default::default()).key();
             if !self.consumed_shortcuts.iter().any(|press| press.key == key) {
@@ -518,6 +566,8 @@ impl EventRouter {
         if let Some(text) = ctx.take_clipboard_write() {
             self.pending_clipboard = Some(text);
         }
+        self.pending_layout_fibers.extend(ctx.take_layout_fibers());
+        self.pending_paint_fibers.extend(ctx.take_paint_fibers());
         let external = ctx.take_external_input();
         if !external.is_empty() {
             self.pending_external_input.extend(external);
@@ -545,14 +595,14 @@ impl EventRouter {
             }
         }
 
-        let focus_needs_paint = if focus_depth < MAX_FOCUS_TRANSITION_DEPTH {
+        let focus_inv = if focus_depth < MAX_FOCUS_TRANSITION_DEPTH {
             self.transition_focus_inner(arena, target_focus, target_visible, focus_depth)
         } else {
-            false
+            EventInvalidation::NONE
         };
         // Retire the old focus's gesture before installing this event's new
         // capture. Its FocusLost release must not revoke the new press.
-        let mut cancel_needs_paint = false;
+        let mut cancel_inv = EventInvalidation::NONE;
         for command in pointer_commands {
             match command {
                 EventCommand::CapturePointer { pointer_id, captor } => {
@@ -575,7 +625,14 @@ impl EventRouter {
                             )),
                             &mut cancel_ctx,
                         );
-                        cancel_needs_paint |= cancel_ctx.needs_paint();
+                        self.pending_layout_fibers
+                            .extend(cancel_ctx.take_layout_fibers());
+                        self.pending_paint_fibers
+                            .extend(cancel_ctx.take_paint_fibers());
+                        cancel_inv.merge(EventInvalidation {
+                            layout: cancel_ctx.needs_layout(),
+                            paint: cancel_ctx.needs_paint(),
+                        });
                     }
                 }
                 EventCommand::ReleasePointer(pointer_id) => {
@@ -585,7 +642,12 @@ impl EventRouter {
                 }
             }
         }
-        ctx.needs_paint() || focus_needs_paint || cancel_needs_paint
+        EventInvalidation {
+            layout: ctx.needs_layout(),
+            paint: ctx.needs_paint(),
+        }
+        .merged(focus_inv)
+        .merged(cancel_inv)
     }
 
     fn update_hover_path(
@@ -594,7 +656,7 @@ impl EventRouter {
         root: FiberId,
         pointer_id: u64,
         position: Option<Point>,
-    ) -> bool {
+    ) -> EventInvalidation {
         let next_path = position
             .and_then(|point| Self::hit_test_walk(arena, root, point))
             .map(|target| Self::build_ancestor_path(arena, Some(target)))
@@ -608,10 +670,10 @@ impl EventRouter {
 
         let leaving: Vec<_> = self.hover_path[common..].iter().rev().copied().collect();
         let entering: Vec<_> = next_path[common..].to_vec();
-        let mut needs_redraw = false;
+        let mut inv = EventInvalidation::NONE;
         for fiber in leaving {
             if Self::accepts_pointer_boundaries(arena, fiber) {
-                needs_redraw |= self.route_to_single(
+                inv.merge(self.route_to_single(
                     arena,
                     fiber,
                     &UiEvent::PointerBoundary(crate::input::event::PointerBoundaryEvent {
@@ -619,12 +681,12 @@ impl EventRouter {
                         position,
                         kind: PointerBoundaryKind::Leave,
                     }),
-                );
+                ));
             }
         }
         for fiber in entering {
             if Self::accepts_pointer_boundaries(arena, fiber) {
-                needs_redraw |= self.route_to_single(
+                inv.merge(self.route_to_single(
                     arena,
                     fiber,
                     &UiEvent::PointerBoundary(crate::input::event::PointerBoundaryEvent {
@@ -632,14 +694,14 @@ impl EventRouter {
                         position,
                         kind: PointerBoundaryKind::Enter,
                     }),
-                );
+                ));
             }
         }
         self.hover_path = next_path;
         self.input.hovered = self.hover_path.last().copied();
 
         self.refresh_hover_cursor(arena);
-        needs_redraw
+        inv
     }
 
     fn refresh_hover_cursor(&mut self, arena: &FiberArena) {

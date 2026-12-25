@@ -1,13 +1,47 @@
-use super::{FiberArena, FiberId};
+use super::{DirtyFlags, FiberArena, FiberId};
 use crate::scene::SceneItem;
+use crate::scene::clip::RoundedClip;
 use crate::text::TextMetrics;
 use crate::view::PaintPhase;
+
+// ── Paint cache & scratch ────────────────────────────────────────────────────
+
+/// Cached painted output for a clean fiber subtree under a specific clip chain.
+pub(crate) struct CachedPaint {
+    clips: Vec<RoundedClip>,
+    items: Vec<SceneItem>,
+}
+
+/// Reusable scratch buffers shared across paint passes inside a `Runtime`.
+#[derive(Default)]
+pub(crate) struct PaintScratch {
+    items: Vec<SceneItem>,
+    clip_stack: Vec<RoundedClip>,
+}
+
+impl PaintScratch {
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+        self.clip_stack.clear();
+    }
+
+    pub(crate) fn take_items(&mut self) -> Vec<SceneItem> {
+        let cap = self.items.len().max(self.items.capacity());
+        std::mem::replace(&mut self.items, Vec::with_capacity(cap))
+    }
+
+    pub(crate) fn return_items(&mut self, mut items: Vec<SceneItem>) {
+        items.clear();
+        self.items = items;
+    }
+}
 
 // ── Paint ────────────────────────────────────────────────────────────────────
 
 /// Walks the fiber tree as before-child primitives, descendants, then
 /// after-child primitives. Each local phase owns an independent stable scene
 /// identity list so descendant changes cannot perturb after-child identities.
+#[cfg(test)]
 pub(crate) fn paint_fiber(
     arena: &mut FiberArena,
     id: FiberId,
@@ -16,52 +50,115 @@ pub(crate) fn paint_fiber(
     metrics: &TextMetrics,
 ) -> Vec<SceneItem> {
     let portals = super::portal_roots(arena, id);
-    let mut items = if portals.first() == Some(&id) {
-        Vec::new()
-    } else {
-        paint_fiber_with_clips(arena, id, base_order, next_scene_id, metrics, &[])
-    };
-    for portal in portals {
+    let mut scratch = PaintScratch::default();
+    paint_fiber_with_scratch(
+        arena,
+        id,
+        &portals,
+        base_order,
+        next_scene_id,
+        metrics,
+        false,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_fiber_with_scratch(
+    arena: &mut FiberArena,
+    id: FiberId,
+    portals: &[FiberId],
+    base_order: u32,
+    next_scene_id: &mut u64,
+    metrics: &TextMetrics,
+    use_cache: bool,
+    scratch: &mut PaintScratch,
+) -> Vec<SceneItem> {
+    scratch.items.clear();
+    scratch.clip_stack.clear();
+    let mut order = base_order;
+
+    if portals.first() != Some(&id) {
+        paint_fiber_into(
+            arena,
+            id,
+            &mut order,
+            next_scene_id,
+            metrics,
+            use_cache,
+            &mut scratch.clip_stack,
+            &mut scratch.items,
+        );
+    }
+    for &portal in portals {
         let root_clip = arena
             .get(portal)
             .and_then(|f| f.layout_rect())
             .and_then(|rect| {
-                crate::scene::clip::RoundedClip::new(
+                RoundedClip::new(
                     rect,
                     crate::BorderRadius::default(),
                     crate::ClipBehavior::HardEdge,
                 )
                 .ok()
             });
-        let order = base_order + items.len() as u32;
-        items.extend(paint_fiber_with_clips(
+        let pushed = if let Some(clip) = root_clip {
+            scratch.clip_stack.push(clip);
+            true
+        } else {
+            false
+        };
+        paint_fiber_into(
             arena,
             portal,
-            order,
+            &mut order,
             next_scene_id,
             metrics,
-            root_clip.as_slice(),
-        ));
+            use_cache,
+            &mut scratch.clip_stack,
+            &mut scratch.items,
+        );
+        if pushed {
+            scratch.clip_stack.pop();
+        }
     }
-    items
+    scratch.take_items()
 }
 
-fn paint_fiber_with_clips(
+#[allow(clippy::too_many_arguments)]
+fn paint_fiber_into(
     arena: &mut FiberArena,
     id: FiberId,
-    base_order: u32,
+    order: &mut u32,
     next_scene_id: &mut u64,
     metrics: &TextMetrics,
-    inherited_clips: &[crate::scene::clip::RoundedClip],
-) -> Vec<SceneItem> {
-    let mut items = Vec::new();
-    let mut order = base_order;
+    use_cache: bool,
+    clip_stack: &mut Vec<RoundedClip>,
+    out: &mut Vec<SceneItem>,
+) {
+    // Clean-subtree cache hit: reuse emitted items with rebased paint_order.
+    if use_cache
+        && let Some(fiber) = arena.get(id)
+        && !fiber.flags.contains(DirtyFlags::PAINT_DIRTY)
+        && let Some(cached) = fiber.cached_paint.as_ref()
+        && cached.clips.as_slice() == clip_stack.as_slice()
+    {
+        out.reserve(cached.items.len());
+        for item in &cached.items {
+            let mut rebased = item.clone();
+            rebased.paint_order = *order;
+            *order += 1;
+            out.push(rebased);
+        }
+        return;
+    }
 
-    let (before_primitives, children, after_primitives, descendant_clip) = {
-        let fiber = match arena.get(id) {
-            Some(fiber) => fiber,
-            None => return items,
+    let start_len = out.len();
+    let (before_primitives, after_primitives, descendant_clip, child_count) = {
+        let Some(fiber) = arena.get(id) else {
+            return;
         };
+        let count = fiber.children.len();
         match (&fiber.view, fiber.layout_rect) {
             (Some(view), Some(rect)) => (
                 view.paint_primitives_with_slots_for_phase(
@@ -69,35 +166,45 @@ fn paint_fiber_with_clips(
                     rect,
                     metrics,
                 ),
-                fiber.children.clone(),
                 view.paint_primitives_with_slots_for_phase(
                     PaintPhase::AfterChildren,
                     rect,
                     metrics,
                 ),
                 view.descendant_clip(rect),
+                count,
             ),
-            _ => (Vec::new(), fiber.children.clone(), Vec::new(), None),
+            _ => (Vec::new(), Vec::new(), None, count),
         }
     };
 
-    append_scene_items(
-        &mut items,
-        &mut arena
-            .get_mut(id)
-            .expect("fiber was present during paint")
-            .scene_item_slots,
-        before_primitives,
-        inherited_clips,
-        &mut order,
-        next_scene_id,
-    );
-
-    let mut child_clips = inherited_clips.to_vec();
-    if let Some(clip) = descendant_clip {
-        child_clips.push(clip);
+    if !before_primitives.is_empty() {
+        append_scene_items(
+            out,
+            &mut arena
+                .get_mut(id)
+                .expect("fiber was present during paint")
+                .scene_item_slots,
+            before_primitives,
+            clip_stack,
+            order,
+            next_scene_id,
+        );
     }
-    for child_id in children {
+
+    let pushed_clip = if let Some(clip) = descendant_clip {
+        clip_stack.push(clip);
+        true
+    } else {
+        false
+    };
+    for child_index in 0..child_count {
+        let Some(child_id) = arena
+            .get(id)
+            .and_then(|fiber| fiber.children.get(child_index).copied())
+        else {
+            break;
+        };
         if arena
             .get(child_id)
             .and_then(|f| f.view.as_ref())
@@ -105,32 +212,49 @@ fn paint_fiber_with_clips(
         {
             continue;
         }
-        let child_items =
-            paint_fiber_with_clips(arena, child_id, order, next_scene_id, metrics, &child_clips);
-        order += child_items.len() as u32;
-        items.extend(child_items);
+        paint_fiber_into(
+            arena,
+            child_id,
+            order,
+            next_scene_id,
+            metrics,
+            use_cache,
+            clip_stack,
+            out,
+        );
+    }
+    if pushed_clip {
+        clip_stack.pop();
     }
 
-    append_scene_items(
-        &mut items,
-        &mut arena
-            .get_mut(id)
-            .expect("fiber was present during paint")
-            .after_scene_item_slots,
-        after_primitives,
-        inherited_clips,
-        &mut order,
-        next_scene_id,
-    );
+    if !after_primitives.is_empty() {
+        append_scene_items(
+            out,
+            &mut arena
+                .get_mut(id)
+                .expect("fiber was present during paint")
+                .after_scene_item_slots,
+            after_primitives,
+            clip_stack,
+            order,
+            next_scene_id,
+        );
+    }
 
-    items
+    if use_cache && let Some(fiber) = arena.get_mut(id) {
+        fiber.cached_paint = Some(CachedPaint {
+            clips: clip_stack.clone(),
+            items: out[start_len..].to_vec(),
+        });
+        fiber.flags.remove(DirtyFlags::PAINT_DIRTY);
+    }
 }
 
 fn append_scene_items(
     items: &mut Vec<SceneItem>,
     slots: &mut Vec<(u32, u64)>,
     primitives: Vec<(u32, crate::scene::primitive::Primitive)>,
-    clips: &[crate::scene::clip::RoundedClip],
+    clips: &[RoundedClip],
     order: &mut u32,
     next_scene_id: &mut u64,
 ) {
@@ -151,7 +275,11 @@ fn append_scene_items(
         items.push(SceneItem {
             id,
             primitive,
-            clips: clips.to_vec(),
+            clips: if clips.is_empty() {
+                Vec::new()
+            } else {
+                clips.to_vec()
+            },
             paint_order: *order,
         });
         *order += 1;

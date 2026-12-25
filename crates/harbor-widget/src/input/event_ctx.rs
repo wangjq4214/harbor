@@ -49,6 +49,9 @@ pub(crate) enum EventCommand {
 pub struct EventCtx {
     commands: Vec<EventCommand>,
     needs_paint: bool,
+    needs_layout: bool,
+    paint_fibers: Vec<FiberId>,
+    layout_fibers: Vec<FiberId>,
     clipboard_write: Option<String>,
     editor_clipboard: Option<crate::effects::EditorClipboardRequest>,
     clipboard_request_id: u64,
@@ -67,6 +70,9 @@ impl EventCtx {
         EventCtx {
             commands: Vec::new(),
             needs_paint: false,
+            needs_layout: false,
+            paint_fibers: Vec::new(),
+            layout_fibers: Vec::new(),
             clipboard_write: None,
             editor_clipboard: None,
             clipboard_request_id,
@@ -176,6 +182,27 @@ impl EventCtx {
     /// Mark the current widget as needing a repaint.
     pub fn invalidate_paint(&mut self) {
         self.needs_paint = true;
+        if let Some(id) = self.current_fiber {
+            self.paint_fibers.push(id);
+        }
+    }
+
+    /// Mark the current widget as needing re-layout and repaint (e.g., scroll
+    /// offset, split ratio, or editable text geometry changed without a Signal).
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.needs_layout = true;
+        self.needs_paint = true;
+        if let Some(id) = self.current_fiber {
+            self.layout_fibers.push(id);
+        }
+    }
+
+    pub(crate) fn take_paint_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.paint_fibers)
+    }
+
+    pub(crate) fn take_layout_fibers(&mut self) -> Vec<FiberId> {
+        std::mem::take(&mut self.layout_fibers)
     }
 
     /// Drain accumulated commands for post-walk application.
@@ -186,6 +213,11 @@ impl EventCtx {
     /// Whether any handler requested a paint invalidation.
     pub fn needs_paint(&self) -> bool {
         self.needs_paint
+    }
+
+    /// Whether any handler requested a layout invalidation.
+    pub(crate) fn needs_layout(&self) -> bool {
+        self.needs_layout
     }
 
     /// Queues an input event targeting an external draw handler for deferred delivery.

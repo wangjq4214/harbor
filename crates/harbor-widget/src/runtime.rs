@@ -14,8 +14,9 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, layout_fiber, paint_fiber,
-    rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, PaintScratch,
+    ReconcileChanges, layout_fiber_with_scratch, paint_fiber_with_scratch, propagate_dirty,
+    rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -52,6 +53,7 @@ struct PendingLayoutNotification {
 /// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
 #[derive(Default)]
 struct ExternalRegistry {
+    by_fiber: HashMap<FiberId, ExternalRegistrations>,
     draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
     ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
@@ -61,13 +63,58 @@ struct ExternalRegistry {
 }
 
 impl ExternalRegistry {
-    fn install(&mut self, externals: &mut ExternalRegistrations) {
+    fn replace_fiber(&mut self, id: FiberId, regs: ExternalRegistrations) {
+        self.by_fiber.insert(id, regs);
+    }
+
+    fn remove_fiber(&mut self, id: FiberId) -> bool {
+        self.by_fiber.remove(&id).is_some()
+    }
+
+    fn rebuild_maps(
+        &mut self,
+        arena: &FiberArena,
+        root_id: Option<FiberId>,
+        scratch: &mut Vec<FiberId>,
+    ) {
         self.draws.clear();
-        self.draws.extend(externals.draws.drain(..));
         self.schedules.clear();
-        self.schedules.extend(externals.schedules.drain(..));
         self.ime.clear();
-        self.ime.extend(externals.ime.drain(..));
+        let mut has_conflict = false;
+        for regs in self.by_fiber.values() {
+            for (id, handler) in &regs.draws {
+                has_conflict |= self.draws.insert(*id, Arc::clone(handler)).is_some();
+            }
+            for (id, schedule) in &regs.schedules {
+                has_conflict |= self.schedules.insert(*id, Arc::clone(schedule)).is_some();
+            }
+            for (id, provider) in &regs.ime {
+                has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
+            }
+        }
+        if has_conflict && let Some(root_id) = root_id {
+            self.draws.clear();
+            self.schedules.clear();
+            self.ime.clear();
+            scratch.clear();
+            scratch.push(root_id);
+            while let Some(fiber_id) = scratch.pop() {
+                if let Some(regs) = self.by_fiber.get(&fiber_id) {
+                    for (id, handler) in &regs.draws {
+                        self.draws.insert(*id, Arc::clone(handler));
+                    }
+                    for (id, schedule) in &regs.schedules {
+                        self.schedules.insert(*id, Arc::clone(schedule));
+                    }
+                    for (id, provider) in &regs.ime {
+                        self.ime.insert(*id, Arc::clone(provider));
+                    }
+                }
+                if let Some(fiber) = arena.get(fiber_id) {
+                    scratch.extend(fiber.children.iter().rev().copied());
+                }
+            }
+        }
     }
 
     fn collect_schedule(&mut self, now: Instant) -> RuntimeEffects {
@@ -168,6 +215,13 @@ pub struct Runtime {
     encoder: FrameEncoder,
     pending_effects: RuntimeEffects,
     pending_layout_notifications: Vec<PendingLayoutNotification>,
+    reconcile_changes: ReconcileChanges,
+    layout_scratch: LayoutScratch,
+    paint_scratch: PaintScratch,
+    metrics_stamp: u64,
+    geometry_stamp: u64,
+    traverse_scratch: Vec<FiberId>,
+    child_rects_scratch: Vec<Rect>,
 }
 
 impl Default for Runtime {
@@ -200,6 +254,13 @@ impl Runtime {
             encoder: FrameEncoder::new(),
             pending_effects: RuntimeEffects::default(),
             pending_layout_notifications: Vec::new(),
+            reconcile_changes: ReconcileChanges::default(),
+            layout_scratch: LayoutScratch::default(),
+            paint_scratch: PaintScratch::default(),
+            metrics_stamp: 1,
+            geometry_stamp: 0,
+            traverse_scratch: Vec::new(),
+            child_rects_scratch: Vec::new(),
         }
     }
 
@@ -214,6 +275,7 @@ impl Runtime {
             return;
         }
         self.text_metrics = text_metrics;
+        self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
         self.invalidate_layout();
     }
 
@@ -224,6 +286,7 @@ impl Runtime {
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         self.encoder.replace_text_fonts(fonts);
         self.text_metrics = metrics;
+        self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
         self.invalidate_layout();
         self.pending_effects.merge(RuntimeEffects::request_redraw());
     }
@@ -241,6 +304,9 @@ impl Runtime {
         let old_externals = std::mem::take(&mut self.externals);
         self.animations.clear();
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
+        self.layout_scratch.clear();
+        self.paint_scratch.clear();
+        self.geometry_stamp = 0;
         let mut next_events = EventRouter::new();
         next_events.retire_ime_from(&self.events);
         let old_events = std::mem::replace(&mut self.events, next_events);
@@ -366,8 +432,115 @@ impl Runtime {
         if let Some(root_id) = self.root_id
             && let Some(fiber) = self.arena.get_mut(root_id)
         {
-            fiber.flags.insert(DirtyFlags::LAYOUT_DIRTY);
+            fiber
+                .flags
+                .insert(DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY);
         }
+    }
+
+    /// Marks every portal subtree paint-dirty so sibling-driven portal state
+    /// (such as Tooltip's shared Hover cell) never serves stale cached paint.
+    fn invalidate_portal_paint(&mut self) {
+        self.traverse_scratch.clear();
+        self.traverse_scratch
+            .extend_from_slice(self.layout_scratch.portals());
+        while let Some(id) = self.traverse_scratch.pop() {
+            if let Some(fiber) = self.arena.get_mut(id) {
+                fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+                self.traverse_scratch.extend_from_slice(&fiber.children);
+            }
+        }
+        for i in 0..self.layout_scratch.portals().len() {
+            let portal = self.layout_scratch.portals()[i];
+            propagate_dirty(&mut self.arena, portal, DirtyFlags::PAINT_DIRTY);
+        }
+    }
+
+    /// Paint-only invalidation skips both Component rebuild and layout.
+    fn invalidate_paint(&mut self) {
+        if let Some(root_id) = self.root_id
+            && let Some(fiber) = self.arena.get_mut(root_id)
+        {
+            fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+        }
+        self.invalidate_portal_paint();
+    }
+
+    fn apply_reconcile_changes(&mut self) {
+        let mut externals_dirty = false;
+        for id in self.reconcile_changes.unmounted.drain(..) {
+            self.animations.remove_fiber(id);
+            externals_dirty |= self.externals.remove_fiber(id);
+        }
+        for id in self.reconcile_changes.cleared_externals.drain(..) {
+            externals_dirty |= self.externals.remove_fiber(id);
+        }
+        for id in self.reconcile_changes.cleared_animations.drain(..) {
+            self.animations.remove_fiber(id);
+        }
+        for (id, mut regs) in self.reconcile_changes.replaced.drain(..) {
+            self.animations
+                .replace_fiber(id, std::mem::take(&mut regs.animations));
+            if regs.has_externals() {
+                self.externals.replace_fiber(id, regs);
+                externals_dirty = true;
+            } else {
+                externals_dirty |= self.externals.remove_fiber(id);
+            }
+        }
+        if externals_dirty {
+            self.externals
+                .rebuild_maps(&self.arena, self.root_id, &mut self.traverse_scratch);
+        }
+    }
+
+    fn collect_rebuild_targets(
+        &self,
+        dirty: hashbrown::HashSet<FiberId>,
+        root_id: FiberId,
+    ) -> Vec<FiberId> {
+        let mut deferred_set = hashbrown::HashSet::new();
+        for id in dirty {
+            if !self.arena.contains(id) {
+                continue;
+            }
+            let mut cursor = Some(id);
+            let target = loop {
+                let Some(cid) = cursor else {
+                    break Some(root_id);
+                };
+                let Some(fiber) = self.arena.get(cid) else {
+                    break None;
+                };
+                if cid == root_id || fiber.component.is_some() {
+                    break Some(cid);
+                }
+                cursor = fiber.parent;
+            };
+            if let Some(target) = target {
+                deferred_set.insert(target);
+            }
+        }
+        if deferred_set.is_empty() {
+            return Vec::new();
+        }
+        if deferred_set.contains(&root_id) {
+            return vec![root_id];
+        }
+        deferred_set
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let mut cursor = self.arena.get(id).and_then(|fiber| fiber.parent);
+                while let Some(ancestor) = cursor {
+                    if deferred_set.contains(&ancestor) {
+                        return false;
+                    }
+                    cursor = self.arena.get(ancestor).and_then(|fiber| fiber.parent);
+                }
+                true
+            })
+            .collect()
     }
 
     /// Commits geometry before either painting or routing subsequent input.
@@ -376,10 +549,17 @@ impl Runtime {
         let dirty = take_dirty(self.runtime_id);
         let mut did_tree_work = false;
         if let Some(root_id) = self.root_id {
-            if !dirty.is_empty() {
-                // Signals only enqueue fibers (without setting flags). Rebuild the
-                // full root conservatively: changed content/factors affect siblings.
-                self.rebuild_root(root_id);
+            let targets = if dirty.is_empty() {
+                Vec::new()
+            } else {
+                self.collect_rebuild_targets(dirty, root_id)
+            };
+            if !targets.is_empty() {
+                if targets.len() == 1 && targets[0] == root_id {
+                    self.rebuild_root(root_id);
+                } else {
+                    self.rebuild_subtrees(root_id, &targets);
+                }
                 did_tree_work = true;
             } else if self
                 .arena
@@ -387,6 +567,16 @@ impl Runtime {
                 .is_some_and(|fiber| fiber.flags.contains(DirtyFlags::LAYOUT_DIRTY))
             {
                 self.layout_and_paint(root_id);
+                did_tree_work = true;
+            } else if self
+                .arena
+                .get(root_id)
+                .is_some_and(|fiber| fiber.flags.contains(DirtyFlags::PAINT_DIRTY))
+            {
+                self.run_paint_pass();
+                if let Some(root) = self.arena.get_mut(root_id) {
+                    root.flags.remove(DirtyFlags::PAINT_DIRTY);
+                }
                 did_tree_work = true;
             }
         }
@@ -399,13 +589,15 @@ impl Runtime {
 
     /// Only the current focused target can keep a local animation deadline alive.
     fn collect_focused_animation(&mut self, now: Instant) -> RuntimeEffects {
-        let (repaint, deadline) = self
-            .events
-            .focused_event_target(&self.arena)
+        let focused = self.events.focused_event_target(&self.arena);
+        let (repaint, deadline) = focused
             .and_then(|id| self.arena.get(id))
             .and_then(|fiber| fiber.view.as_ref())
             .map_or((false, None), |view| view.focused_animation(now));
         if repaint {
+            if let Some(target) = focused {
+                propagate_dirty(&mut self.arena, target, DirtyFlags::PAINT_DIRTY);
+            }
             self.run_paint_pass();
         }
         RuntimeEffects {
@@ -439,13 +631,47 @@ impl Runtime {
             .as_ref()
             .unwrap_or_else(|| panic!("rebuild_root called without a stored root description"))
             .clone();
-        let mut externals = ExternalRegistrations::default();
-        rebuild_root_fiber(&mut self.arena, root_id, view, &mut externals);
-        self.animations.install(&mut externals.animations);
-        self.externals.install(&mut externals);
+        self.reconcile_changes.clear();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
+        self.apply_reconcile_changes();
 
         // Resolve stale input identities before painting so fallback focus and
         // cursor state are reflected in the same frame.
+        self.events
+            .clear_dead_targets(&self.arena, self.root_id, focused_handle);
+
+        self.layout_and_paint(root_id);
+    }
+
+    /// Rebuilds only the deduplicated dirty deferred subtrees, preserving
+    /// sibling fibers, external handlers, and animations.
+    fn rebuild_subtrees(&mut self, root_id: FiberId, targets: &[FiberId]) {
+        let focused_handle = self.events.focused_handle(&self.arena);
+        self.events.set_layout_available(false);
+        let _scope = RuntimeScope::enter(self.runtime_id);
+        self.reconcile_changes.clear();
+        for &target_id in targets {
+            let Some(component) = self
+                .arena
+                .get(target_id)
+                .and_then(|fiber| fiber.component.clone())
+            else {
+                continue;
+            };
+            rebuild_deferred_fiber(
+                &mut self.arena,
+                target_id,
+                component,
+                &mut self.reconcile_changes,
+            );
+            propagate_dirty(
+                &mut self.arena,
+                target_id,
+                DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY,
+            );
+        }
+        self.apply_reconcile_changes();
+
         self.events
             .clear_dead_targets(&self.arena, self.root_id, focused_handle);
 
@@ -466,10 +692,17 @@ impl Runtime {
                 .as_ref()
                 .map_or(1.0, |v| v.scale_factor),
         );
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        let full_text_geometry = self.geometry_stamp != self.metrics_stamp;
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             if let Some(fiber) = self.arena.get(id) {
-                pending.extend_from_slice(&fiber.children);
+                let needs_visit =
+                    full_text_geometry || fiber.flags.contains(DirtyFlags::LAYOUT_DIRTY);
+                if !needs_visit {
+                    continue;
+                }
+                self.traverse_scratch.extend_from_slice(&fiber.children);
                 if let Some(view) = &fiber.view {
                     let text_scale = view.text_scale();
                     view.prepare_text_geometry(&self.text_metrics, &mut |ch| {
@@ -486,12 +719,16 @@ impl Runtime {
                 }
             }
         }
-        let outcome = layout_fiber(
+        self.geometry_stamp = self.metrics_stamp;
+        let outcome = layout_fiber_with_scratch(
             &mut self.arena,
             root_id,
             constraints,
             Point::ZERO,
             &self.text_metrics,
+            self.metrics_stamp,
+            true,
+            &mut self.layout_scratch,
         );
         if outcome.committed {
             self.events.set_layout_available(true);
@@ -503,41 +740,42 @@ impl Runtime {
         // The layout transaction retains prior/fallback geometry on failure.
         // Consume this attempt even then: only a new invalidation may retry it.
         // A root pass completes work for descendants as well as the root.
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             if let Some(fiber) = self.arena.get_mut(id) {
                 fiber.flags = DirtyFlags::NONE;
-                pending.extend_from_slice(&fiber.children);
+                self.traverse_scratch.extend_from_slice(&fiber.children);
             }
         }
         outcome
     }
 
     fn collect_post_layout(&mut self, root_id: FiberId) {
-        let mut pending = vec![root_id];
-        while let Some(id) = pending.pop() {
+        self.traverse_scratch.clear();
+        self.traverse_scratch.push(root_id);
+        while let Some(id) = self.traverse_scratch.pop() {
             let Some(fiber) = self.arena.get(id) else {
                 continue;
             };
-            let children = fiber.children.clone();
             let rect = fiber.layout_rect;
             let view = fiber.view.clone();
-            pending.extend_from_slice(&children);
+            self.traverse_scratch.extend_from_slice(&fiber.children);
             let (Some(rect), Some(view)) = (rect, view) else {
                 continue;
             };
-            let child_rects = children
-                .iter()
-                .filter(|child| {
-                    !self
-                        .arena
-                        .get(**child)
-                        .and_then(|f| f.view.as_ref())
-                        .is_some_and(|v| v.is_portal())
-                })
-                .filter_map(|child| self.arena.get(*child).and_then(|fiber| fiber.layout_rect))
-                .collect::<Vec<_>>();
-            view.post_layout(rect, &child_rects);
+            self.child_rects_scratch.clear();
+            if let Some(fiber) = self.arena.get(id) {
+                for &child in &fiber.children {
+                    if let Some(cf) = self.arena.get(child)
+                        && !cf.view.as_ref().is_some_and(|v| v.is_portal())
+                        && let Some(cr) = cf.layout_rect
+                    {
+                        self.child_rects_scratch.push(cr);
+                    }
+                }
+            }
+            view.post_layout(rect, &self.child_rects_scratch);
 
             if !rect.is_valid() {
                 continue;
@@ -691,7 +929,14 @@ impl Runtime {
         if self.current_viewport.as_ref() == Some(&viewport) {
             return false;
         }
+        let prev_scale_changed = self
+            .current_viewport
+            .as_ref()
+            .is_some_and(|prev| prev.scale_factor.to_bits() != viewport.scale_factor.to_bits());
         self.current_viewport = Some(viewport);
+        if prev_scale_changed {
+            self.metrics_stamp = self.metrics_stamp.wrapping_add(1);
+        }
         self.invalidate_layout();
         true
     }
@@ -703,15 +948,37 @@ impl Runtime {
     /// Routes the event through capture → target → bubble phases,
     /// then applies any commands issued by handlers. Returns only this event's
     /// effects; prior work committed for routing is retained for the next update.
+    fn apply_event_invalidation(&mut self, inv: crate::runtime::event_router::EventInvalidation) {
+        let layout_fibers = self.events.take_layout_fibers();
+        let paint_fibers = self.events.take_paint_fibers();
+        if !layout_fibers.is_empty() {
+            for fiber in layout_fibers {
+                propagate_dirty(
+                    &mut self.arena,
+                    fiber,
+                    DirtyFlags::LAYOUT_DIRTY | DirtyFlags::PAINT_DIRTY,
+                );
+            }
+        } else if inv.layout {
+            self.invalidate_layout();
+        }
+        if !paint_fibers.is_empty() {
+            for fiber in paint_fibers {
+                propagate_dirty(&mut self.arena, fiber, DirtyFlags::PAINT_DIRTY);
+            }
+            self.invalidate_portal_paint();
+        } else if inv.paint && !inv.layout {
+            self.invalidate_paint();
+        }
+    }
+
     pub fn dispatch(&mut self, event: UiEvent) -> RuntimeEffects {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
         let _scope = RuntimeScope::enter(self.runtime_id);
-        let needs_redraw = self.events.route_event(&self.arena, self.root_id, &event);
-        if needs_redraw && let Some(root_id) = self.root_id {
-            mark_dirty_for(self.runtime_id, root_id);
-        }
-        let mut effects = RuntimeEffects::from_redraw(needs_redraw);
+        let inv = self.events.route_event(&self.arena, self.root_id, &event);
+        self.apply_event_invalidation(inv);
+        let mut effects = RuntimeEffects::from_redraw(inv.any());
         if let Some(text) = self.events.take_clipboard() {
             effects.clipboard = Some(ClipboardEffect::write(text));
         }
@@ -737,11 +1004,9 @@ impl Runtime {
     ) -> RuntimeEffects {
         let pending = self.flush_pending_work();
         self.pending_effects.merge(pending);
-        let redraw = self.events.complete_clipboard(&self.arena, request, result);
-        if redraw && let Some(root) = self.root_id {
-            mark_dirty_for(self.runtime_id, root);
-        }
-        RuntimeEffects::from_redraw(redraw)
+        let inv = self.events.complete_clipboard(&self.arena, request, result);
+        self.apply_event_invalidation(inv);
+        RuntimeEffects::from_redraw(inv.any())
     }
 
     /// Cancel input actions when a host gates/replaces an input-owning subtree.
@@ -790,14 +1055,18 @@ impl Runtime {
             return;
         };
 
-        let items = paint_fiber(
+        let items = paint_fiber_with_scratch(
             &mut self.arena,
             root_id,
+            self.layout_scratch.portals(),
             0,
             &mut self.next_scene_item_id,
             &self.text_metrics,
+            true,
+            &mut self.paint_scratch,
         );
-        let delta = self.scene_graph.diff(items);
+        let (delta, recycled) = self.scene_graph.diff_reuse(items);
+        self.paint_scratch.return_items(recycled);
 
         if let Some(pending_delta) = &mut self.pending_delta {
             pending_delta.coalesce(delta);
@@ -882,13 +1151,11 @@ impl Runtime {
     /// reconciliation creates a matching enabled Focus wrapper.
     pub fn request_focus(&mut self, handle: &crate::widgets::FocusHandle) -> RuntimeEffects {
         let _scope = RuntimeScope::enter(self.runtime_id);
-        let changed = self
+        let inv = self
             .events
             .request_focus_handle(&self.arena, self.root_id, handle.0);
-        if changed {
-            if let Some(root_id) = self.root_id {
-                mark_dirty_for(self.runtime_id, root_id);
-            }
+        if inv.any() {
+            self.apply_event_invalidation(inv);
             let mut effects = RuntimeEffects::request_redraw();
             effects.merge(self.sync_focused_ime());
             effects
@@ -934,10 +1201,9 @@ impl Runtime {
     /// Applies a programmatic focus transition and notifies both endpoints.
     fn transition_focus(&mut self, next: Option<FiberId>) {
         let _scope = RuntimeScope::enter(self.runtime_id);
-        if self.events.transition_focus(&self.arena, next)
-            && let Some(root_id) = self.root_id
-        {
-            mark_dirty_for(self.runtime_id, root_id);
+        let inv = self.events.transition_focus(&self.arena, next);
+        if inv.any() {
+            self.apply_event_invalidation(inv);
             self.pending_effects.merge(RuntimeEffects::request_redraw());
             let ime = self.sync_focused_ime();
             self.pending_effects.merge(ime);
@@ -958,17 +1224,21 @@ impl Runtime {
 
     #[cfg(test)]
     fn route_event(&mut self, event: &UiEvent) -> bool {
-        self.events.route_event(&self.arena, self.root_id, event)
+        self.events
+            .route_event(&self.arena, self.root_id, event)
+            .any()
     }
 
     #[cfg(test)]
     fn route_to_single(&mut self, fiber_id: FiberId, event: &UiEvent) -> bool {
-        self.events.route_to_single(&self.arena, fiber_id, event)
+        self.events
+            .route_to_single(&self.arena, fiber_id, event)
+            .any()
     }
 
     #[cfg(test)]
     fn finish_event(&mut self, ctx: EventCtx) -> bool {
-        self.events.finish_event(&self.arena, ctx)
+        self.events.finish_event(&self.arena, ctx).any()
     }
 
     #[cfg(test)]
@@ -984,6 +1254,62 @@ impl Runtime {
     #[cfg(test)]
     fn tree_has_modal(&self, fiber_id: FiberId) -> bool {
         EventRouter::tree_has_modal(&self.arena, fiber_id)
+    }
+
+    #[doc(hidden)]
+    pub fn bench_reconcile_only(&mut self) {
+        let Some(root_id) = self.root_id else {
+            return;
+        };
+        let _scope = RuntimeScope::enter(self.runtime_id);
+        let view = self
+            .root_view
+            .as_ref()
+            .expect("bench_reconcile_only called without root view")
+            .clone();
+        self.reconcile_changes.clear();
+        rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
+        self.apply_reconcile_changes();
+    }
+
+    #[doc(hidden)]
+    pub fn bench_layout_only(&mut self) {
+        let Some(root_id) = self.root_id else {
+            return;
+        };
+        let viewport_size = self
+            .current_viewport
+            .as_ref()
+            .map(|v| v.logical_size)
+            .unwrap_or(Size::new(800.0, 600.0));
+        let constraints = BoxConstraints::loose(viewport_size);
+        let _ = layout_fiber_with_scratch(
+            &mut self.arena,
+            root_id,
+            constraints,
+            Point::ZERO,
+            &self.text_metrics,
+            self.metrics_stamp,
+            true,
+            &mut self.layout_scratch,
+        );
+    }
+
+    #[doc(hidden)]
+    pub fn bench_paint_only(&mut self) -> Vec<crate::scene::SceneItem> {
+        let Some(root_id) = self.root_id else {
+            return Vec::new();
+        };
+        paint_fiber_with_scratch(
+            &mut self.arena,
+            root_id,
+            self.layout_scratch.portals(),
+            0,
+            &mut self.next_scene_item_id,
+            &self.text_metrics,
+            true,
+            &mut self.paint_scratch,
+        )
     }
 }
 

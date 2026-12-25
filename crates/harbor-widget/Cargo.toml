@@ -32,4 +32,14 @@ backend-dx12 = ["wgpu/dx12"]
 backend-vulkan = ["wgpu/vulkan"]
 
 [dev-dependencies]
+criterion = { workspace = true }
+dhat = { workspace = true }
 pollster = { workspace = true }
+
+[[bench]]
+name = "pipeline_bench"
+harness = false
+
+[[bench]]
+name = "pipeline_allocs"
+harness = false

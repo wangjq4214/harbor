@@ -9,14 +9,21 @@ mod layout;
 mod paint;
 mod reconcile;
 
+pub(crate) use arena::propagate_dirty;
 pub use arena::{DirtyFlags, Fiber, FiberArena, FiberId};
 pub use reconcile::{ReconcileDiagnostic, ReconcileSiblingList};
 
-pub(crate) use layout::{LayoutOutcome, layout_fiber};
+#[cfg(test)]
+pub(crate) use layout::layout_fiber;
+pub(crate) use layout::{LayoutOutcome, LayoutScratch, layout_fiber_with_scratch};
+#[cfg(test)]
 pub(crate) use paint::paint_fiber;
+pub(crate) use paint::{PaintScratch, paint_fiber_with_scratch};
 #[cfg(test)]
 pub(crate) use reconcile::reconcile_children_with_externals;
-pub(crate) use reconcile::{rebuild_root_fiber, unmount_fiber};
+pub(crate) use reconcile::{
+    ReconcileChanges, rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
+};
 
 /// Root overlays in logical declaration order. Lifetime remains in the Fiber tree.
 pub(crate) fn portal_roots(arena: &FiberArena, root: FiberId) -> Vec<FiberId> {

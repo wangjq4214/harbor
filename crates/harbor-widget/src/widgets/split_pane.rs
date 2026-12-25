@@ -192,7 +192,7 @@ impl AnyView for SplitPane {
                                 / available,
                         );
                     }
-                    ctx.invalidate_paint();
+                    ctx.invalidate_layout();
                 }
                 PointerPhase::Up if pointer.button == PointerButton::Left => {
                     self.controller.gesture.set(None);

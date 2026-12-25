@@ -116,6 +116,12 @@ impl TextEditingController {
         self.value.version()
     }
 
+    /// Subscribes the current component build to value changes on this controller,
+    /// including programmatic writes such as [`Self::set_text`].
+    pub fn track(&self, cx: &mut crate::view::BuildCx) {
+        cx.track(&self.value);
+    }
+
     pub(crate) fn same_controller(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.history, &other.history)
     }

@@ -303,13 +303,9 @@ fn replaced_and_removed_local_callbacks_release_captures_and_use_current_closure
         });
         update(&mut runtime);
         let old = captures.borrow().last().unwrap().clone();
-        if matches!(kind, CallbackKind::Color) {
-            // Content constructors are released after materializing the icon;
-            // the component recreates the tint callback on its next build.
-            assert!(old.upgrade().is_none());
-        } else {
-            assert!(old.upgrade().is_some(), "{kind:?} mounted capture");
-        }
+        // Deferred content slots retain their component while mounted so
+        // partial-subtree rebuilds can re-evaluate them on local signal writes.
+        assert!(old.upgrade().is_some(), "{kind:?} mounted capture");
         version.set(2);
         calls.borrow_mut().clear();
         update(&mut runtime);

@@ -894,6 +894,33 @@ fn should_drop_external_draws_when_root_is_replaced_with_plain_widget() {
 }
 
 #[test]
+fn should_use_last_registered_schedule_in_tree_order_when_external_surfaces_share_draw_id() {
+    let first_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let first_observed = Arc::clone(&first_calls);
+    let first_schedule: Arc<ExternalScheduleFn> = Arc::new(move |_, _| {
+        first_observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ExternalScheduleDemand::empty()
+    });
+    let last_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let last_observed = Arc::clone(&last_calls);
+    let last_schedule: Arc<ExternalScheduleFn> = Arc::new(move |_, _| {
+        last_observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ExternalScheduleDemand::empty()
+    });
+
+    let mut rt = Runtime::new();
+    rt.set_root(
+        Column::new()
+            .push_child(ExternalSurface::new(42).schedule_with(first_schedule))
+            .push_child(ExternalSurface::new(42).schedule_with(last_schedule)),
+    );
+    rt.update(Instant::now());
+
+    assert_eq!(first_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(last_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn focused_external_ime_provider_tracks_layout_and_disables_after_focus_leaves() {
     let provider: Arc<ExternalImeFn> = Arc::new(|_, context| {
         Some(ImeEffect {
