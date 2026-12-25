@@ -2010,3 +2010,341 @@ fn osc7577_child_process_report_persists_under_default_shell() {
     let _ = client_handshake(&mut quit_stream2, ConnectMode::RequestQuit).unwrap();
     assert!(server2.wait_exit(Duration::from_secs(5)).success());
 }
+
+// ── Daemonized server & Job Object breakaway tests ──────────────────────────
+
+struct OwnedWinHandle(windows::Win32::Foundation::HANDLE);
+
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: `OwnedWinHandle` uniquely owns a valid Win32 handle.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct DetachedServerGuard {
+    pipe_name: String,
+    active: bool,
+}
+
+impl DetachedServerGuard {
+    fn new(pipe_name: String) -> Self {
+        Self {
+            pipe_name,
+            active: true,
+        }
+    }
+
+    fn quit_and_wait(&mut self, timeout: Duration) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        if let Ok(mut stream) = PipeStream::connect(&self.pipe_name, Duration::from_millis(500)) {
+            let _ = client_handshake(&mut stream, ConnectMode::RequestQuit);
+        }
+        wait_for_server_unavailable(&self.pipe_name, timeout);
+    }
+}
+
+impl Drop for DetachedServerGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.quit_and_wait(Duration::from_secs(5));
+        }
+    }
+}
+
+fn wait_for_server_unavailable(pipe_name: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match PipeStream::connect(pipe_name, Duration::ZERO) {
+            Err(IpcError::ServerUnavailable(_)) => return,
+            Ok(stream) => drop(stream),
+            Err(_) => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for server on {pipe_name} to stop"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[repr(C)]
+struct ProcessBasicInformation {
+    exit_status: i32,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process_handle: *mut core::ffi::c_void,
+        process_information_class: u32,
+        process_information: *mut core::ffi::c_void,
+        process_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+fn query_parent_pid(pid: u32) -> Option<u32> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` returns a valid handle on success, wrapped in `OwnedWinHandle`.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let handle = OwnedWinHandle(raw);
+
+    let mut info = ProcessBasicInformation {
+        exit_status: 0,
+        peb_base_address: 0,
+        affinity_mask: 0,
+        base_priority: 0,
+        unique_process_id: 0,
+        inherited_from_unique_process_id: 0,
+    };
+    let mut return_length = 0_u32;
+    const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+    // SAFETY: `info` matches Windows `PROCESS_BASIC_INFORMATION` layout on this arch.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.0.0,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            (&raw mut info).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            &mut return_length,
+        )
+    };
+    if status < 0 || info.unique_process_id != pid as usize {
+        return None;
+    }
+    u32::try_from(info.inherited_from_unique_process_id).ok()
+}
+
+fn create_test_job(allow_breakaway: bool) -> OwnedWinHandle {
+    use windows::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows::core::PCWSTR;
+
+    // SAFETY: Creates an unnamed Job Object wrapped immediately in `OwnedWinHandle`.
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.expect("CreateJobObjectW");
+    let job = OwnedWinHandle(job);
+
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if allow_breakaway {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
+    // SAFETY: `limits` points to a properly sized initialized struct.
+    unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    }
+    .expect("SetInformationJobObject");
+    job
+}
+
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn run_daemonize_in_job(server_exe: &Path, cwd: &Path, pipe: &str, job: &OwnedWinHandle) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows::Win32::System::Threading::{
+        CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread,
+        STARTUPINFOW, WaitForSingleObject,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    let cmdline = [
+        server_exe.to_string_lossy().into_owned(),
+        "--daemonize".to_owned(),
+        "--pipe".to_owned(),
+        pipe.to_owned(),
+        "--no-tray".to_owned(),
+    ]
+    .iter()
+    .map(|arg| quote_win_arg(arg))
+    .collect::<Vec<_>>()
+    .join(" ");
+
+    let mut cmdline_w: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let cwd_w: Vec<u16> = cwd
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut proc_info = PROCESS_INFORMATION::default();
+
+    // SAFETY: All pointers reference live NUL-terminated UTF-16 buffers / stack structs.
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(cmdline_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_SUSPENDED,
+            None,
+            PCWSTR(cwd_w.as_ptr()),
+            &startup,
+            &mut proc_info,
+        )
+    }
+    .expect("CreateProcessW suspended harbor-server --daemonize");
+
+    let proc_handle = OwnedWinHandle(proc_info.hProcess);
+    let thread_handle = OwnedWinHandle(proc_info.hThread);
+
+    // SAFETY: Assigns the suspended child into `job` before resuming so breakaway rules apply.
+    unsafe { AssignProcessToJobObject(job.0, proc_handle.0) }
+        .expect("AssignProcessToJobObject for daemonize launcher");
+    // SAFETY: Resumes the suspended primary thread of the child we created.
+    let resume_rc = unsafe { ResumeThread(thread_handle.0) };
+    assert_ne!(resume_rc, u32::MAX, "ResumeThread failed");
+
+    // SAFETY: Waits up to 5s for the short-lived `--daemonize` launcher to exit.
+    let wait_rc = unsafe { WaitForSingleObject(proc_handle.0, 5_000) };
+    assert_eq!(wait_rc.0, 0, "daemonize launcher did not exit within 5s");
+
+    let mut exit_code = 1_u32;
+    // SAFETY: `proc_handle` is a valid exited process handle.
+    unsafe { GetExitCodeProcess(proc_handle.0, &mut exit_code) }.expect("GetExitCodeProcess");
+    assert_eq!(
+        exit_code, 0,
+        "harbor-server --daemonize exited with non-zero code {exit_code}"
+    );
+}
+
+#[test]
+fn daemonized_server_detaches_from_launcher_process_tree() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("daemonize-detach");
+    let mut guard = DetachedServerGuard::new(pipe.clone());
+
+    let mut launcher = Command::new(&app.server_exe)
+        .args(["--daemonize", "--pipe", &pipe, "--no-tray"])
+        .current_dir(&app.app_dir)
+        .env("HARBOR_SUPPRESS_FATAL_DIALOG", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn harbor-server --daemonize");
+    let launcher_pid = launcher.id();
+    let launcher_status = launcher.wait().expect("wait for daemonize launcher");
+    assert!(
+        launcher_status.success(),
+        "expected --daemonize launcher to exit 0, got {launcher_status:?}"
+    );
+
+    wait_for_server_ready(&pipe, Duration::from_secs(5));
+    let status = probe_status(&pipe);
+    assert_ne!(status.server_pid, launcher_pid);
+    assert_ne!(status.server_pid, std::process::id());
+    assert_ne!(
+        query_parent_pid(status.server_pid),
+        Some(std::process::id()),
+        "daemonized server must not remain a direct child of the test process"
+    );
+
+    let (mut client, snapshot) = TestClient::attach(&pipe);
+    let session_id = first_session_id(&snapshot);
+    let marker = "HARBOR_E2E_DAEMONIZE_ECHO_9933";
+    client.send_command_line(session_id, &format!("echo {marker}"));
+    client.wait_for_text(session_id, marker, Duration::from_secs(6));
+    client.detach();
+
+    guard.quit_and_wait(Duration::from_secs(5));
+}
+
+#[test]
+fn daemonized_server_breaks_away_from_job_when_allowed() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("daemonize-job-allow");
+    let mut guard = DetachedServerGuard::new(pipe.clone());
+
+    let job = create_test_job(true);
+    run_daemonize_in_job(&app.server_exe, &app.app_dir, &pipe, &job);
+
+    wait_for_server_ready(&pipe, Duration::from_secs(5));
+    let before = probe_status(&pipe);
+
+    drop(job);
+    std::thread::sleep(Duration::from_millis(250));
+
+    let after = probe_status(&pipe);
+    assert_eq!(
+        after.server_pid, before.server_pid,
+        "server should survive closing a Job Object that allows breakaway"
+    );
+
+    guard.quit_and_wait(Duration::from_secs(5));
+}
+
+#[test]
+fn daemonized_server_falls_back_cleanly_when_job_disallows_breakaway() {
+    let app = IsolatedAppDir::new(true);
+    let pipe = next_unique_pipe("daemonize-job-deny");
+
+    let job = create_test_job(false);
+    run_daemonize_in_job(&app.server_exe, &app.app_dir, &pipe, &job);
+
+    wait_for_server_ready(&pipe, Duration::from_secs(5));
+    let status = probe_status(&pipe);
+    assert_ne!(status.server_pid, 0);
+
+    // Closing the non-breakaway KILL_ON_JOB_CLOSE job must tear down the fallback server.
+    drop(job);
+    wait_for_server_unavailable(&pipe, Duration::from_secs(5));
+}
