@@ -60,10 +60,10 @@ libloading = "0.8.9"
 png = "0.18"
 proc-macro-crate = "3"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "unicode-gencat", "perf"] }
+serde_json = "1"
 slotmap = "1"
 toml = "0.9"
 toml_edit = "0.25"
-trybuild = "1"
 unicode-segmentation = "1.12"
 windows-numerics = "0.3"
 

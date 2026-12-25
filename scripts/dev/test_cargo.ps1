@@ -31,7 +31,7 @@ foreach ($arg in $cargoArgs) {
     }
 }
 Push-Location $repoRoot
-# The Cargo fork's shared workspace units break nested trybuild builds. Upstream
+# The Cargo fork's shared workspace units break nested UI and fixture builds. Upstream
 # Cargo ignores this variable; apply it to both invocations and their children.
 $shareWorkspaceUnits = [Environment]::GetEnvironmentVariable('CARGO_SHARE_WORKSPACE_UNITS', 'Process')
 try {
