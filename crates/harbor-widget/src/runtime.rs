@@ -71,19 +71,48 @@ impl ExternalRegistry {
         self.by_fiber.remove(&id).is_some()
     }
 
-    fn rebuild_maps(&mut self) {
+    fn rebuild_maps(
+        &mut self,
+        arena: &FiberArena,
+        root_id: Option<FiberId>,
+        scratch: &mut Vec<FiberId>,
+    ) {
         self.draws.clear();
         self.schedules.clear();
         self.ime.clear();
+        let mut has_conflict = false;
         for regs in self.by_fiber.values() {
             for (id, handler) in &regs.draws {
-                self.draws.insert(*id, Arc::clone(handler));
+                has_conflict |= self.draws.insert(*id, Arc::clone(handler)).is_some();
             }
             for (id, schedule) in &regs.schedules {
-                self.schedules.insert(*id, Arc::clone(schedule));
+                has_conflict |= self.schedules.insert(*id, Arc::clone(schedule)).is_some();
             }
             for (id, provider) in &regs.ime {
-                self.ime.insert(*id, Arc::clone(provider));
+                has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
+            }
+        }
+        if has_conflict && let Some(root_id) = root_id {
+            self.draws.clear();
+            self.schedules.clear();
+            self.ime.clear();
+            scratch.clear();
+            scratch.push(root_id);
+            while let Some(fiber_id) = scratch.pop() {
+                if let Some(regs) = self.by_fiber.get(&fiber_id) {
+                    for (id, handler) in &regs.draws {
+                        self.draws.insert(*id, Arc::clone(handler));
+                    }
+                    for (id, schedule) in &regs.schedules {
+                        self.schedules.insert(*id, Arc::clone(schedule));
+                    }
+                    for (id, provider) in &regs.ime {
+                        self.ime.insert(*id, Arc::clone(provider));
+                    }
+                }
+                if let Some(fiber) = arena.get(fiber_id) {
+                    scratch.extend(fiber.children.iter().rev().copied());
+                }
             }
         }
     }
@@ -460,7 +489,8 @@ impl Runtime {
             }
         }
         if externals_dirty {
-            self.externals.rebuild_maps();
+            self.externals
+                .rebuild_maps(&self.arena, self.root_id, &mut self.traverse_scratch);
         }
     }
 
