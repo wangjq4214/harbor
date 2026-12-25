@@ -18,8 +18,8 @@ use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::{FontSettings, UiFontSettings};
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchStatusDto,
-    ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
+    ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchScopeDto,
+    SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
     WorkspaceTopologyDto,
 };
 
@@ -108,6 +108,7 @@ pub(crate) struct RemoteSessionCoordinator {
     editor: EditorState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
+    scratchpad_search: RemoteSearchState,
     file_drop: FileDropState,
 }
 
@@ -447,6 +448,7 @@ impl RemoteSessionCoordinator {
             },
             config_diagnostics: Vec::new(),
             search: RemoteSearchState::default(),
+            scratchpad_search: RemoteSearchState::default(),
             file_drop: FileDropState::default(),
         };
 
@@ -623,19 +625,55 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn advance_timers(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let mut changed = false;
+        let mut earliest: Option<Instant> = None;
+
         let (label, deadline) = self.search.advance_busy_timer(now);
         if let Some(label) = label {
             self.workspace_ui.publish_search_status(&label);
-            (true, deadline)
-        } else {
-            (false, deadline)
+            changed = true;
         }
+        if let Some(d) = deadline {
+            earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
+        }
+
+        let (sp_label, sp_deadline) = self.scratchpad_search.advance_busy_timer(now);
+        if let Some(label) = sp_label {
+            self.workspace_ui.scratchpad().publish_search_status(&label);
+            changed = true;
+        }
+        if let Some(d) = sp_deadline {
+            earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
+        }
+
+        (changed, earliest)
     }
 
     pub(super) fn clear_all_search_highlights(&mut self) {
         for sid in self.search.clear() {
             self.panes.clear_highlight_spans(&sid);
         }
+    }
+
+    pub(super) fn clear_scratchpad_search_highlights(&mut self) {
+        for sid in self.scratchpad_search.clear() {
+            self.panes.clear_highlight_spans(&sid);
+        }
+    }
+
+    pub(super) fn cancel_scratchpad_search(&mut self) {
+        self.clear_scratchpad_search_highlights();
+        if let Some(sp_sid) = self.panes.scratchpad_session_id() {
+            self.panes.clear_highlight_spans(&sp_sid);
+            self.ipc.send(&ClientMessage::SearchQuery {
+                session_id: sp_sid,
+                query: None,
+                options: SearchOptionsDto::default(),
+                scope: SearchScopeDto::CurrentPane,
+                step: None,
+            });
+        }
+        self.workspace_ui.scratchpad().close_search();
     }
 
     fn apply_search_matches(
@@ -659,6 +697,29 @@ impl RemoteSessionCoordinator {
             self.panes.clear_highlight_spans(&stale);
         }
         self.workspace_ui.publish_search_status(&label);
+    }
+
+    fn apply_scratchpad_search_matches(
+        &mut self,
+        status: SearchStatusDto,
+        active_index: Option<usize>,
+        total: usize,
+        session_spans: Vec<SessionSearchSpansDto>,
+        now: Instant,
+    ) {
+        let mut next_sessions = HashSet::with_capacity(session_spans.len());
+        for entry in session_spans {
+            next_sessions.insert(entry.session_id);
+            self.panes
+                .set_highlight_spans(&entry.session_id, entry.spans);
+        }
+        let (stale_sessions, label) =
+            self.scratchpad_search
+                .apply_matches(status, active_index, total, next_sessions, now);
+        for stale in stale_sessions {
+            self.panes.clear_highlight_spans(&stale);
+        }
+        self.workspace_ui.scratchpad().publish_search_status(&label);
     }
 
     pub(super) fn send_current_search_query(
@@ -688,6 +749,38 @@ impl RemoteSessionCoordinator {
                 regex: options.regex,
             },
             scope: ipc_scope,
+            step,
+        });
+    }
+
+    pub(super) fn send_current_scratchpad_search_query(
+        &mut self,
+        step: Option<harbor_ipc::protocol::SearchStepDto>,
+    ) {
+        let Some((source, query)) = self.workspace_ui.scratchpad().search_query() else {
+            return;
+        };
+        let Some(options) = self.workspace_ui.scratchpad().search_options() else {
+            return;
+        };
+        if query.is_empty() {
+            self.clear_scratchpad_search_highlights();
+            self.workspace_ui
+                .scratchpad()
+                .publish_search_status("No Result");
+        }
+        let target_session = self
+            .panes
+            .scratchpad_session_id()
+            .unwrap_or(SessionIdDto(source.0));
+        self.ipc.send(&ClientMessage::SearchQuery {
+            session_id: target_session,
+            query: (!query.is_empty()).then_some(query),
+            options: SearchOptionsDto {
+                case_sensitive: options.case_sensitive,
+                regex: options.regex,
+            },
+            scope: SearchScopeDto::CurrentPane,
             step,
         });
     }
@@ -731,6 +824,9 @@ impl RemoteSessionCoordinator {
                     logical_w,
                     &self.workspace_ui,
                 );
+                if sp_sync.closed_or_lost {
+                    self.clear_scratchpad_search_highlights();
+                }
                 if preserve_search && let Some(active) = self.panes.active_session_id() {
                     self.workspace_ui
                         .retarget_search_source(SessionId(active.0));
@@ -848,14 +944,24 @@ impl RemoteSessionCoordinator {
                 effects = HostEffects::invalidate_and_frame();
             }
             ServerMessage::SearchMatches {
-                session_id: _,
+                session_id,
                 status,
                 active_session_id: _,
                 active_index,
                 total,
                 session_spans,
             } => {
-                self.apply_search_matches(status, active_index, total, session_spans, now);
+                if self.panes.scratchpad_session_id() == Some(session_id) {
+                    self.apply_scratchpad_search_matches(
+                        status,
+                        active_index,
+                        total,
+                        session_spans,
+                        now,
+                    );
+                } else {
+                    self.apply_search_matches(status, active_index, total, session_spans, now);
+                }
                 effects = HostEffects::frame();
             }
             ServerMessage::Pong { .. } => {}

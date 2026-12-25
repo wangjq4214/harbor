@@ -243,17 +243,20 @@ impl WorkspaceUiController {
         active_bridge: Option<&TerminalWidgetBridge>,
         target: Option<SessionId>,
     ) -> CommandContext {
-        let scratchpad_bridge = self
-            .scratchpad
-            .is_expanded()
+        let scratchpad_expanded = self.scratchpad.is_expanded();
+        let scratchpad_bridge = scratchpad_expanded
             .then(|| self.scratchpad.bridge())
             .flatten();
-        command_context(
+        let mut ctx = command_context(
             state,
             scratchpad_bridge.as_ref().or(active_bridge),
             target,
             self.scratchpad.has_live_session(),
-        )
+        );
+        if scratchpad_expanded {
+            ctx.search_open = self.scratchpad.is_search_open();
+        }
+        ctx
     }
 
     fn palette_context(&self) -> CommandContext {

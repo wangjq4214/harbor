@@ -315,14 +315,18 @@ impl RemoteSessionCoordinator {
                 let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
                     return CommandEffect::default();
                 };
-                if !self.workspace_ui.scratchpad().is_expanded() {
+                let focus = if self.workspace_ui.scratchpad().is_expanded() {
+                    self.cancel_scratchpad_search();
+                    self.workspace_ui.scratchpad().focus_handle()
+                } else {
                     self.clear_all_search_highlights();
                     self.workspace_ui.close_search();
-                }
+                    self.workspace_ui.terminal_focus()
+                };
                 self.ipc
                     .send(&ClientMessage::ResetTerminal { session_id: sid });
                 self.complete_palette(request.command, from_palette, CommandCompletion::Applied);
-                CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
+                CommandEffect::focus_and_frame(focus)
             }
             AppCommand::NextAttentionPane => {
                 self.ipc.send(&ClientMessage::NextAttentionPane);
@@ -336,7 +340,9 @@ impl RemoteSessionCoordinator {
             | AppCommand::SearchToggleRegex
             | AppCommand::SearchCycleScope
             | AppCommand::SearchNext
-            | AppCommand::SearchPrevious => self.dispatch_search_command(request.command),
+            | AppCommand::SearchPrevious => {
+                self.dispatch_search_command(request.command, from_palette)
+            }
             AppCommand::ReloadConfiguration => {
                 self.ipc.send(&ClientMessage::ReloadConfiguration);
                 CommandEffect::default()
@@ -377,6 +383,7 @@ impl RemoteSessionCoordinator {
         match command {
             AppCommand::ToggleScratchpad => {
                 let effect = if self.workspace_ui.scratchpad().is_expanded() {
+                    self.cancel_scratchpad_search();
                     self.workspace_ui.scratchpad().minimize(Instant::now());
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().has_live_session() {
@@ -396,6 +403,7 @@ impl RemoteSessionCoordinator {
                 effect
             }
             AppCommand::MinimizeScratchpad => {
+                self.cancel_scratchpad_search();
                 if self.workspace_ui.scratchpad().minimize(Instant::now()) {
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else {
@@ -404,6 +412,7 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::PromoteScratchpadToTab | AppCommand::CloseScratchpad => {
                 if self.workspace_ui.scratchpad().has_live_session() {
+                    self.cancel_scratchpad_search();
                     let action = if command == AppCommand::PromoteScratchpadToTab {
                         ScratchpadActionDto::PromoteToTab
                     } else {
@@ -459,13 +468,67 @@ impl RemoteSessionCoordinator {
         }
     }
 
-    fn dispatch_search_command(&mut self, command: AppCommand) -> CommandEffect {
+    fn dispatch_search_command(
+        &mut self,
+        command: AppCommand,
+        from_palette: bool,
+    ) -> CommandEffect {
+        if self.workspace_ui.scratchpad().is_expanded() {
+            return match command {
+                AppCommand::SearchOpen => {
+                    let Some(focus) = self.workspace_ui.scratchpad().open_search() else {
+                        return CommandEffect::default();
+                    };
+                    self.complete_palette(command, from_palette, CommandCompletion::Applied);
+                    CommandEffect::focus_and_frame(focus)
+                }
+                AppCommand::SearchClose => {
+                    self.cancel_scratchpad_search();
+                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad().focus_handle())
+                }
+                AppCommand::SearchChanged => {
+                    self.send_current_scratchpad_search_query(None);
+                    CommandEffect::default()
+                }
+                AppCommand::SearchToggleCaseSensitive | AppCommand::SearchToggleRegex => {
+                    let changed = match command {
+                        AppCommand::SearchToggleCaseSensitive => self
+                            .workspace_ui
+                            .scratchpad()
+                            .toggle_search_case_sensitive()
+                            .is_some(),
+                        AppCommand::SearchToggleRegex => self
+                            .workspace_ui
+                            .scratchpad()
+                            .toggle_search_regex()
+                            .is_some(),
+                        _ => unreachable!(),
+                    };
+                    if changed {
+                        self.send_current_scratchpad_search_query(None);
+                    }
+                    CommandEffect::frame()
+                }
+                AppCommand::SearchCycleScope => CommandEffect::default(),
+                AppCommand::SearchNext | AppCommand::SearchPrevious => {
+                    let step = if command == AppCommand::SearchNext {
+                        SearchStepDto::Next
+                    } else {
+                        SearchStepDto::Previous
+                    };
+                    self.send_current_scratchpad_search_query(Some(step));
+                    CommandEffect::default()
+                }
+                _ => unreachable!("non-search command routed to dispatch_search_command"),
+            };
+        }
         match command {
             AppCommand::SearchOpen => {
                 let Some(sid) = self.panes.active_session_id() else {
                     return CommandEffect::default();
                 };
                 self.workspace_ui.open_search(SessionId(sid.0));
+                self.complete_palette(command, from_palette, CommandCompletion::Applied);
                 CommandEffect::focus_and_frame(self.workspace_ui.search_focus())
             }
             AppCommand::SearchClose => {

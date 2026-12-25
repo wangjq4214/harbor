@@ -735,3 +735,239 @@ mod gpu {
         }
     }
 }
+
+#[test]
+fn scratchpad_search_bar_isolation_non_collapse_and_narrow_bounds() {
+    let (ui, mut runtime, _ws_bytes, sp_bytes) = scratchpad_fixture(1000, 640);
+
+    // Open a main workspace search in PopupSlot before opening scratchpad search.
+    ui.open_search(SessionId(1));
+    ui.store
+        .state()
+        .read()
+        .popups
+        .get::<harbor_app::workspace::SearchUiState>()
+        .expect("main search open")
+        .input
+        .set_text("main-query");
+    ui.publish_search_status("2 / 5");
+    runtime.request_focus(&ui.scratchpad().focus_handle());
+    runtime.update(Instant::now());
+
+    // Ctrl+F while expanded and focused dispatches SearchOpen (not leaking to PTY).
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Character('f'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+    )));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, AppCommand::SearchOpen);
+    assert!(sp_bytes.lock().unwrap().is_empty());
+
+    // Open scratchpad search and verify main workspace PopupSlot search is undisturbed.
+    let sp_search_focus = ui
+        .scratchpad()
+        .open_search()
+        .expect("open scratchpad search");
+    runtime.request_focus(&sp_search_focus);
+    runtime.update(Instant::now());
+    assert!(ui.scratchpad().is_search_open());
+    assert_eq!(ui.search_query(), Some((SessionId(1), "main-query".into())));
+    assert_eq!(
+        ui.store
+            .state()
+            .read()
+            .popups
+            .get::<harbor_app::workspace::SearchUiState>()
+            .unwrap()
+            .status,
+        "2 / 5"
+    );
+
+    // Search bar renders top-right inside floating window with no scope cycle button.
+    let win_rect = fiber_rect(&runtime, "scratchpad-floating-window").expect("window rect");
+    let bar_rect = fiber_rect(&runtime, "scratchpad-search-bar").expect("search bar rect");
+    assert!(bar_rect.min.x >= win_rect.min.x - 0.5);
+    assert!(bar_rect.max.x <= win_rect.max.x + 0.5);
+    assert!(bar_rect.min.y >= win_rect.min.y - 0.5);
+    assert!(bar_rect.max.y <= win_rect.max.y + 0.5);
+    assert!(
+        fiber_rect(&runtime, "scratchpad-search-scope-button").is_none(),
+        "scope cycle button must be hidden in scratchpad search"
+    );
+    let sp_bar_idx = fiber_index(&runtime, "scratchpad-search-bar").expect("bar idx");
+    let sp_term_idx = fiber_index(&runtime, "scratchpad-terminal-card").expect("terminal card idx");
+    assert!(
+        sp_bar_idx < sp_term_idx,
+        "search bar must paint above scratchpad terminal card"
+    );
+
+    // Clicking inside search input, toggles, prev, next, and close must NEVER trigger MinimizeScratchpad.
+    for (key, expected_cmd) in [
+        ("scratchpad-search-input", None),
+        (
+            "scratchpad-search-case-button",
+            Some(AppCommand::SearchToggleCaseSensitive),
+        ),
+        (
+            "scratchpad-search-regex-button",
+            Some(AppCommand::SearchToggleRegex),
+        ),
+        (
+            "scratchpad-search-prev-button",
+            Some(AppCommand::SearchPrevious),
+        ),
+        (
+            "scratchpad-search-next-button",
+            Some(AppCommand::SearchNext),
+        ),
+        (
+            "scratchpad-search-close-button",
+            Some(AppCommand::SearchClose),
+        ),
+    ] {
+        let rect = fiber_rect(&runtime, key).expect(key);
+        let center = Point::new(
+            (rect.min.x + rect.max.x) * 0.5,
+            (rect.min.y + rect.max.y) * 0.5,
+        );
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            center,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            center,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )));
+        let clicked = ui.drain_actions();
+        assert!(
+            clicked
+                .iter()
+                .all(|a| a.command != AppCommand::MinimizeScratchpad),
+            "interacting with {key} must not minimize scratchpad: {clicked:?}"
+        );
+        assert!(ui.scratchpad().is_expanded());
+        if let Some(cmd) = expected_cmd {
+            assert_eq!(clicked.len(), 1, "expected action from {key}");
+            assert_eq!(clicked[0].command, cmd);
+        }
+    }
+
+    // Escape inside search input dispatches SearchClose and does not collapse scratchpad.
+    let input_rect = fiber_rect(&runtime, "scratchpad-search-input").expect("input rect");
+    let case_rect = fiber_rect(&runtime, "scratchpad-search-case-button").expect("case btn rect");
+    assert!(
+        (input_rect.size().height - 28.0).abs() < 0.5,
+        "search input must match 28dp icon button height (input={input_rect:?})"
+    );
+    assert!(
+        (input_rect.min.y - case_rect.min.y).abs() < 0.5
+            && (input_rect.max.y - case_rect.max.y).abs() < 0.5,
+        "search input must align vertically flush with adjacent icon buttons (input={input_rect:?}, case={case_rect:?})"
+    );
+    let input_center = Point::new(
+        (input_rect.min.x + input_rect.max.x) * 0.5,
+        (input_rect.min.y + input_rect.max.y) * 0.5,
+    );
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        input_center,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+        input_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    let _ = ui.drain_actions();
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    let esc_actions = ui.drain_actions();
+    assert!(
+        esc_actions
+            .iter()
+            .any(|a| a.command == AppCommand::SearchClose),
+        "Escape in search input must dispatch SearchClose: {esc_actions:?}"
+    );
+    assert!(ui.scratchpad().is_expanded());
+
+    // Resize scratchpad to minimum width (320dp) and verify bar clamps cleanly inside floating window.
+    ui.scratchpad().set_rect(
+        ScratchpadRect {
+            x: 20.0,
+            y: 20.0,
+            width: 320.0,
+            height: 240.0,
+        },
+        1000.0,
+        640.0,
+    );
+    runtime.update(Instant::now());
+    let narrow_win = fiber_rect(&runtime, "scratchpad-floating-window").expect("narrow win");
+    let narrow_bar = fiber_rect(&runtime, "scratchpad-search-bar").expect("narrow bar");
+    assert_eq!((narrow_win.max.x - narrow_win.min.x).round(), 320.0);
+    assert!(
+        narrow_bar.min.x >= narrow_win.min.x - 0.5 && narrow_bar.max.x <= narrow_win.max.x + 0.5,
+        "narrow search bar must fit inside 320dp scratchpad (bar={narrow_bar:?}, win={narrow_win:?})"
+    );
+    let close_rect = fiber_rect(&runtime, "scratchpad-search-close-button").expect("close btn");
+    assert!(
+        close_rect.max.x <= narrow_win.max.x + 0.5,
+        "close button must remain inside 320dp scratchpad"
+    );
+
+    // Close scratchpad search and confirm main workspace search is still open.
+    assert!(ui.scratchpad().close_search());
+    runtime.request_focus(&ui.scratchpad().focus_handle());
+    runtime.update(Instant::now());
+    assert!(fiber_rect(&runtime, "scratchpad-search-bar").is_none());
+    assert_eq!(ui.search_query(), Some((SessionId(1), "main-query".into())));
+
+    // With main workspace search open in PopupSlot but scratchpad search closed,
+    // SearchOpen-gated shortcuts (F3) and Escape pass through to the scratchpad PTY.
+    sp_bytes.lock().unwrap().clear();
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::F3,
+        Modifiers::default(),
+    )));
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::Escape,
+        Modifiers::default(),
+    )));
+    assert!(
+        ui.drain_actions().is_empty(),
+        "F3 and Escape must pass through to scratchpad PTY when scratchpad search is closed"
+    );
+    assert_eq!(*sp_bytes.lock().unwrap(), b"\x1bOR\x1b");
+
+    // Reopening scratchpad search enables F3 again targeting scratchpad search.
+    let sp_search_focus = ui
+        .scratchpad()
+        .open_search()
+        .expect("reopen scratchpad search");
+    runtime.request_focus(&sp_search_focus);
+    runtime.update(Instant::now());
+    runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
+        Key::F3,
+        Modifiers::default(),
+    )));
+    let f3_actions = ui.drain_actions();
+    assert_eq!(f3_actions.len(), 1);
+    assert_eq!(f3_actions[0].command, AppCommand::SearchNext);
+}

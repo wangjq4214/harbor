@@ -5,10 +5,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
+use crate::search_bar::{SearchBarDispatch, SearchBarKeys, SearchBarPanelProps, search_bar_panel};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, ResolvedKeybindings},
     scratchpad::{
-        ScratchpadController, ScratchpadRect, ScratchpadResizeEdge, ScratchpadVisibility,
+        ScratchpadController, ScratchpadRect, ScratchpadResizeEdge, ScratchpadSearchState,
+        ScratchpadVisibility,
     },
     tab_view::TabFocusPolicy,
     terminal_view::terminal_widget,
@@ -128,6 +130,7 @@ pub(crate) fn scratchpad_portal(
             controller,
             &session.title,
             sp_state.bridge,
+            sp_state.search,
             portal_viewport,
             is_dragging,
             drag_anchor,
@@ -245,6 +248,7 @@ fn expanded_floating_window(
     controller: &WorkspaceUiController,
     title: &str,
     bridge: Option<harbor_app::terminal_view::TerminalWidgetBridge>,
+    search: Option<ScratchpadSearchState>,
     portal_viewport: Signal<Size>,
     is_dragging: Signal<bool>,
     drag_anchor: DragAnchor,
@@ -495,6 +499,9 @@ fn expanded_floating_window(
                 .expect("valid scratchpad window size")
             => Stack::new().keyed("scratchpad-floating-window") => {
                 glass.glass_panel().keyed("scratchpad-floating-glass") => window_contents;
+                if let Some(search) = search.as_ref() {
+                    scratchpad_search_overlay(cx, controller, search, rect.width, appearance);
+                }
                 for handle in handles {
                     handle;
                 }
@@ -519,6 +526,62 @@ fn expanded_floating_window(
                     .keyed("scratchpad-outside-click-barrier");
                 floating_window;
             }
+    }
+}
+
+fn scratchpad_search_overlay(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    search: &ScratchpadSearchState,
+    window_width: f32,
+    appearance: ResolvedAppearance,
+) -> View {
+    let bar_width = (window_width - 28.0).clamp(200.0, 481.0);
+    let status_width = if bar_width < 400.0 { 64.0 } else { 108.0 };
+    let panel = search_bar_panel(
+        cx,
+        controller,
+        SearchBarPanelProps {
+            input: search.input.clone(),
+            status: &search.status,
+            case_sensitive: search.case_sensitive,
+            regex: search.regex,
+            scope: None,
+            focus_handle: controller.scratchpad().search_focus(),
+            panel_width: bar_width,
+            status_width,
+            keys: SearchBarKeys {
+                panel: Some("scratchpad-search-bar"),
+                input: Some("scratchpad-search-input"),
+                case_button: Some("scratchpad-search-case-button"),
+                regex_button: Some("scratchpad-search-regex-button"),
+                prev_button: Some("scratchpad-search-prev-button"),
+                next_button: Some("scratchpad-search-next-button"),
+                close_button: Some("scratchpad-search-close-button"),
+            },
+            dispatch: SearchBarDispatch::Scratchpad {
+                generation: search.generation,
+            },
+            resolved_appearance: appearance,
+        },
+    );
+    harbor_widget::view! {
+        Align::new(Alignment2D::TOP_RIGHT)
+            .loose()
+            .insets(Insets::trbl(43.0, 14.0, 0.0, 14.0))
+            .expect("valid scratchpad search bar insets")
+            => PointerListener::new()
+                .on_pointer(|pointer, ctx, _| {
+                    if !ctx.is_capture_phase()
+                        && matches!(pointer.phase, PointerPhase::Down | PointerPhase::Up)
+                    {
+                        EventHandled::Handled
+                    } else {
+                        EventHandled::Ignored
+                    }
+                })
+                .keyed("scratchpad-search-click-guard")
+            => panel;
     }
 }
 

@@ -486,11 +486,12 @@ impl AnyView for EditorView {
     fn focused_ime(&self, rect: Rect) -> Option<ImeEffect> {
         let mut runtime = self.runtime.borrow_mut();
         runtime.reveal(rect.size().width);
+        let y_offset = ((rect.size().height - runtime.line_height) * 0.5).max(0.0);
         Some(ImeEffect {
             allowed: Some(self.config.enabled && !self.config.read_only && runtime.focused),
             position: Some(Point::new(
                 rect.min.x + runtime.caret - runtime.scroll,
-                rect.min.y,
+                rect.min.y + y_offset,
             )),
             size: Some(Size::new(1.0, runtime.line_height.max(1.0))),
         })
@@ -499,7 +500,8 @@ impl AnyView for EditorView {
     fn paint_primitives(&self, rect: Rect, metrics: &TextMetrics) -> Vec<Primitive> {
         let mut runtime = self.runtime.borrow_mut();
         runtime.reveal(rect.size().width);
-        let origin = Point::new(rect.min.x - runtime.scroll, rect.min.y);
+        let y_offset = ((rect.size().height - metrics.line_height) * 0.5).max(0.0);
+        let origin = Point::new(rect.min.x - runtime.scroll, rect.min.y + y_offset);
         let mut out = Vec::new();
         let quad = |left: f32, right: f32, y: f32, height: f32, color| {
             Primitive::quad(
@@ -718,5 +720,45 @@ mod tests {
         controller.compose(crate::input::event::ImePreedit::new("draft", None));
         view.prepare_text_geometry(&metrics, &mut measure);
         assert!(!runtime.borrow().caret_visible);
+    }
+
+    #[test]
+    fn single_line_editor_centers_text_and_ime_when_box_exceeds_line_height() {
+        let controller = TextEditingController::new("pqgy");
+        let runtime = Rc::new(RefCell::new(EditingRuntime::new(controller.clone())));
+        runtime.borrow_mut().focused = true;
+        let view = EditorView {
+            config: EditableText::new(controller),
+            runtime,
+        };
+        let metrics = TextMetrics {
+            line_height: 18.0,
+            ..crate::runtime::DEFAULT_TEXT_METRICS
+        };
+        view.prepare_text_geometry(&metrics, &mut |_| 7.0);
+        let tall_rect = Rect::from_min_size(Point::new(10.0, 20.0), Size::new(200.0, 24.0));
+        let primitives = view.paint_primitives(tall_rect, &metrics);
+        let text_origin = primitives
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .expect("text primitive");
+        assert!((text_origin.y - 23.0).abs() < 0.01);
+        let ime = view.focused_ime(tall_rect).expect("ime effect");
+        assert!((ime.position.unwrap().y - 23.0).abs() < 0.01);
+
+        // When height <= line_height, origin stays at rect.min.y.
+        let tight_rect = Rect::from_min_size(Point::new(10.0, 20.0), Size::new(200.0, 16.0));
+        let tight_primitives = view.paint_primitives(tight_rect, &metrics);
+        let tight_origin = tight_primitives
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .expect("tight text primitive");
+        assert!((tight_origin.y - 20.0).abs() < 0.01);
     }
 }

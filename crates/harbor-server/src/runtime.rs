@@ -1138,10 +1138,10 @@ fn run_server_loop(
                 state.send_all(&search_msgs);
             }
         }
-        if let Some(dirty_msg) = state.workspace.take_dirty_search_update()
-            && state.has_writable_client()
-        {
-            state.send(&dirty_msg);
+        if state.has_writable_client() {
+            while let Some(dirty_msg) = state.workspace.take_dirty_search_update() {
+                state.send(&dirty_msg);
+            }
         }
 
         let Some(event) = event else {

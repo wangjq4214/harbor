@@ -4500,6 +4500,313 @@ fn scratchpad_lifecycle_isolation_promote_and_persistence_exclusion() {
 }
 
 #[test]
+fn scratchpad_search_is_isolated_from_main_workspace_and_cleans_up_on_close_or_promote() {
+    use harbor_ipc::protocol::{
+        ScratchpadActionDto, SearchOptionsDto, SearchScopeDto, SearchStatusDto, SearchStepDto,
+    };
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let main_sid = SessionIdDto(1);
+    let sp_sid = SessionIdDto(900);
+    let tab1 = TabIdDto(1);
+
+    insert_io_session(&mut ws, main_sid, SharedWriter::default());
+    ws.topology
+        .tabs
+        .push(ServerTab::single(tab1, None, PaneIdDto(1), main_sid));
+    ws.topology.rail_order.push(RailItemDto::Tab(tab1));
+    ws.topology.active_tab = Some(tab1);
+
+    // Populate main workspace session with "needle" and scrollback.
+    let main_lines = (0..30)
+        .map(|i| {
+            if i == 2 {
+                "main needle alpha".to_owned()
+            } else {
+                format!("main filler {i}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    ws.sessions
+        .get_mut(&main_sid)
+        .unwrap()
+        .terminal
+        .put_str(&main_lines);
+
+    // Populate scratchpad session with mixed-case and regex-matchable lines.
+    insert_io_session(&mut ws, sp_sid, SharedWriter::default());
+    let sp_lines = (0..30)
+        .map(|i| match i {
+            1 => "pad Alpha one".to_owned(),
+            4 => "pad alpha two".to_owned(),
+            7 => "pad regex 42!".to_owned(),
+            _ => format!("pad filler {i}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    ws.sessions
+        .get_mut(&sp_sid)
+        .unwrap()
+        .terminal
+        .put_str(&sp_lines);
+    ws.topology.scratchpad_session = Some(sp_sid);
+
+    let now = Instant::now();
+    let run_to_done = |ws: &mut ServerWorkspace, expected_sid: SessionIdDto| {
+        let mut last = None;
+        for _ in 0..64 {
+            if !ws.has_pending_search() {
+                break;
+            }
+            for msg in ws.advance_search() {
+                if let ServerMessage::SearchMatches { session_id, .. } = &msg
+                    && *session_id == expected_sid
+                {
+                    last = Some(msg);
+                }
+            }
+        }
+        last.expect("expected SearchMatches for target slot")
+    };
+
+    // Start main workspace search first.
+    let main_start = ws.search_query(
+        main_sid,
+        Some("needle"),
+        SearchOptionsDto {
+            case_sensitive: true,
+            regex: false,
+        },
+        SearchScopeDto::CurrentTab,
+        None,
+        now,
+    );
+    assert!(!main_start.topology_changed);
+    let ServerMessage::SearchMatches {
+        session_id: main_msg_sid,
+        total: main_total,
+        status: main_status,
+        ..
+    } = run_to_done(&mut ws, main_sid)
+    else {
+        panic!("expected SearchMatches");
+    };
+    assert_eq!(main_msg_sid, main_sid);
+    assert_eq!(main_status, SearchStatusDto::Complete);
+    assert_eq!(main_total, 1);
+
+    // Scratchpad literal case-sensitive search (even if client passes AllTabs, scope is forced CurrentPane).
+    let sp_lit = ws.search_query(
+        sp_sid,
+        Some("Alpha"),
+        SearchOptionsDto {
+            case_sensitive: true,
+            regex: false,
+        },
+        SearchScopeDto::AllTabs,
+        None,
+        now,
+    );
+    assert!(!sp_lit.topology_changed);
+    let ServerMessage::SearchMatches {
+        session_id,
+        total,
+        status,
+        ..
+    } = run_to_done(&mut ws, sp_sid)
+    else {
+        panic!("expected SearchMatches");
+    };
+    assert_eq!(session_id, sp_sid);
+    assert_eq!(status, SearchStatusDto::Complete);
+    assert_eq!(total, 1);
+
+    // Case-insensitive search finds both "Alpha" and "alpha".
+    ws.search_query(
+        sp_sid,
+        Some("alpha"),
+        SearchOptionsDto {
+            case_sensitive: false,
+            regex: false,
+        },
+        SearchScopeDto::AllTabs,
+        None,
+        now,
+    );
+    let ServerMessage::SearchMatches { total, status, .. } = run_to_done(&mut ws, sp_sid) else {
+        panic!("expected SearchMatches");
+    };
+    assert_eq!(status, SearchStatusDto::Complete);
+    assert_eq!(total, 2);
+
+    // Step Next & Previous inside scratchpad without changing active tab/pane.
+    let next_outcome = ws.search_query(
+        sp_sid,
+        Some("alpha"),
+        SearchOptionsDto {
+            case_sensitive: false,
+            regex: false,
+        },
+        SearchScopeDto::CurrentPane,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    assert!(!next_outcome.topology_changed);
+    assert_eq!(ws.topology.active_tab, Some(tab1));
+    assert_eq!(ws.topology.active_session_id(), Some(main_sid));
+    let Some(ServerMessage::SearchMatches {
+        active_index,
+        active_session_id,
+        total,
+        ..
+    }) = next_outcome.messages.last()
+    else {
+        panic!("expected SearchMatches on step next");
+    };
+    assert_eq!(*active_session_id, Some(sp_sid));
+    assert_eq!(*active_index, Some(1));
+    assert_eq!(*total, 2);
+
+    let prev_outcome = ws.search_query(
+        sp_sid,
+        Some("alpha"),
+        SearchOptionsDto {
+            case_sensitive: false,
+            regex: false,
+        },
+        SearchScopeDto::CurrentPane,
+        Some(SearchStepDto::Previous),
+        now,
+    );
+    assert!(!prev_outcome.topology_changed);
+    assert_eq!(ws.topology.active_tab, Some(tab1));
+    assert_eq!(ws.topology.active_session_id(), Some(main_sid));
+    let Some(ServerMessage::SearchMatches { active_index, .. }) = prev_outcome.messages.last()
+    else {
+        panic!("expected SearchMatches on step prev");
+    };
+    assert_eq!(*active_index, Some(0));
+
+    // Regex search matches digits.
+    ws.search_query(
+        sp_sid,
+        Some(r"regex \d+!"),
+        SearchOptionsDto {
+            case_sensitive: true,
+            regex: true,
+        },
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    let ServerMessage::SearchMatches { total, status, .. } = run_to_done(&mut ws, sp_sid) else {
+        panic!("expected SearchMatches");
+    };
+    assert_eq!(status, SearchStatusDto::Complete);
+    assert_eq!(total, 1);
+
+    // Main workspace search remained completely intact after scratchpad searches and navigation.
+    let main_step = ws.search_query(
+        main_sid,
+        Some("needle"),
+        SearchOptionsDto {
+            case_sensitive: true,
+            regex: false,
+        },
+        SearchScopeDto::CurrentTab,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    let Some(ServerMessage::SearchMatches {
+        session_id,
+        total,
+        active_session_id,
+        ..
+    }) = main_step.messages.last()
+    else {
+        panic!("expected main SearchMatches");
+    };
+    assert_eq!(*session_id, main_sid);
+    assert_eq!(*active_session_id, Some(main_sid));
+    assert_eq!(*total, 1);
+
+    // Promote clears scratchpad search slot without disturbing main workspace search.
+    let (promoted, _) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::PromoteToTab, &wake_tx)
+        .unwrap();
+    assert!(promoted);
+    assert!(!ws.scratchpad_search.has_pending());
+    assert!(ws.take_dirty_search_update().is_none());
+
+    // Closing a scratchpad with an active search emits a dirty clear for the scratchpad only.
+    let sp_sid2 = SessionIdDto(901);
+    insert_io_session(&mut ws, sp_sid2, SharedWriter::default());
+    ws.sessions
+        .get_mut(&sp_sid2)
+        .unwrap()
+        .terminal
+        .put_str("bye needle");
+    ws.topology.scratchpad_session = Some(sp_sid2);
+    ws.search_query(
+        sp_sid2,
+        Some("bye"),
+        SearchOptionsDto::default(),
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    let _ = run_to_done(&mut ws, sp_sid2);
+    let (closed, _) = ws
+        .execute_scratchpad_action(ScratchpadActionDto::Close, &wake_tx)
+        .unwrap();
+    assert!(closed);
+    let dirty = ws.take_dirty_search_update().expect("dirty clear update");
+    assert!(matches!(
+        dirty,
+        ServerMessage::SearchMatches {
+            session_id,
+            total: 0,
+            status: SearchStatusDto::Idle,
+            ..
+        } if session_id == sp_sid2
+    ));
+    assert!(ws.take_dirty_search_update().is_none());
+
+    // Main workspace search is still intact after scratchpad close.
+    let main_step_after = ws.search_query(
+        main_sid,
+        Some("needle"),
+        SearchOptionsDto {
+            case_sensitive: true,
+            regex: false,
+        },
+        SearchScopeDto::CurrentTab,
+        Some(SearchStepDto::Next),
+        now,
+    );
+    let Some(ServerMessage::SearchMatches {
+        session_id,
+        total,
+        active_session_id,
+        ..
+    }) = main_step_after.messages.last()
+    else {
+        panic!("expected main SearchMatches after close");
+    };
+    assert_eq!(*session_id, main_sid);
+    assert_eq!(*active_session_id, Some(main_sid));
+    assert_eq!(*total, 1);
+}
+
+#[test]
 fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts() {
     let mut ws = ServerWorkspace::new(
         None,
