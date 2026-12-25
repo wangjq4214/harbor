@@ -29,6 +29,8 @@ CORE = {
     **{f"resize_{kind}_{cols}": f"Primary resize {kind} / 160 → {cols} cols"
        for kind in ("ascii", "unicode") for cols in (80, 200)},
     "resize_alternate": "Alternate resize / 24×160 → 40×80",
+    "resize_height_only_40_160": "Primary resize height-only / 24×160 → 40×160",
+    "resize_height_only_16_160": "Primary resize height-only / 40×160 → 16×160",
     "resize_ascii_16000_80": "Primary resize ascii / 16000 history / 160 → 80 cols",
     "search_literal_hit_4000": "Literal search (hit) / 4000 history",
     "search_literal_miss_4000": "Literal search (miss) / 4000 history",

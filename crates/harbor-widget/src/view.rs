@@ -64,11 +64,8 @@ pub(crate) struct ExternalRegistrations {
 }
 
 impl ExternalRegistrations {
-    pub(crate) fn append(&mut self, other: &mut Self) {
-        self.draws.append(&mut other.draws);
-        self.schedules.append(&mut other.schedules);
-        self.ime.append(&mut other.ime);
-        self.animations.append(&mut other.animations);
+    pub(crate) fn has_externals(&self) -> bool {
+        !self.draws.is_empty() || !self.schedules.is_empty() || !self.ime.is_empty()
     }
 }
 

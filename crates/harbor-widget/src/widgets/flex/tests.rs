@@ -45,7 +45,7 @@ fn layout_tree(
         staging,
         &[],
         vec![View::deferred(component)],
-        &mut crate::view::ExternalRegistrations::default(),
+        &mut crate::fiber::ReconcileChanges::default(),
     )[0];
     arena.remove(staging);
     arena.get_mut(root).unwrap().parent = None;

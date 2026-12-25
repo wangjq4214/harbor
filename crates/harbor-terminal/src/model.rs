@@ -2,6 +2,7 @@
 
 use harbor_config::Color;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 // ── CellAttrs ─────────────────────────────────────────────────────────────────
 
@@ -188,13 +189,13 @@ impl CellExtra {
             && self.hyperlink.is_none()
     }
 
-    /// Wraps non-default extra metadata into `Some(Box::new(self))`, collapsing default values to `None`.
+    /// Wraps non-default extra metadata into `Some(Arc::new(self))`, collapsing default values to `None`.
     #[inline]
-    pub fn into_option(self) -> Option<Box<Self>> {
+    pub fn into_option(self) -> Option<Arc<Self>> {
         if self.is_default() {
             None
         } else {
-            Some(Box::new(self))
+            Some(Arc::new(self))
         }
     }
 }
@@ -218,8 +219,8 @@ pub struct Cell {
     pub attrs: CellAttrs,
     /// True if this character is protected against selective erasure (DECSCA).
     pub protected: bool,
-    /// Boxed cold metadata (`suffix`, `text_overflow`, `underline_color`, `hyperlink`).
-    pub extra: Option<Box<CellExtra>>,
+    /// Shared copy-on-write cold metadata (`suffix`, `text_overflow`, `underline_color`, `hyperlink`).
+    pub extra: Option<Arc<CellExtra>>,
 }
 
 impl PartialEq for Cell {
@@ -235,7 +236,7 @@ impl PartialEq for Cell {
             && self.protected == other.protected
             && match (&self.extra, &other.extra) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (Some(a), None) | (None, Some(a)) => a.is_default(),
             }
     }
@@ -258,6 +259,14 @@ impl Default for Cell {
 }
 
 impl Cell {
+    #[inline]
+    fn extra_mut(&mut self) -> &mut CellExtra {
+        Arc::make_mut(
+            self.extra
+                .get_or_insert_with(|| Arc::new(CellExtra::default())),
+        )
+    }
+
     /// Trailing scalars stored for this cell (empty when no extra metadata is allocated).
     #[inline]
     pub fn suffix(&self) -> &str {
@@ -271,19 +280,13 @@ impl Cell {
 
     #[inline]
     pub fn push_suffix(&mut self, ch: char) {
-        self.extra
-            .get_or_insert_with(Default::default)
-            .suffix
-            .push(ch);
+        self.extra_mut().suffix.push(ch);
     }
 
     #[inline]
     pub fn push_suffix_str(&mut self, s: &str) {
         if !s.is_empty() {
-            self.extra
-                .get_or_insert_with(Default::default)
-                .suffix
-                .push_str(s);
+            self.extra_mut().suffix.push_str(s);
         }
     }
 
@@ -292,13 +295,14 @@ impl Cell {
         if suffix.is_empty() {
             self.clear_suffix();
         } else {
-            self.extra.get_or_insert_with(Default::default).suffix = suffix;
+            self.extra_mut().suffix = suffix;
         }
     }
 
     #[inline]
     pub fn clear_suffix(&mut self) {
-        if let Some(extra) = self.extra.as_deref_mut() {
+        if self.extra.as_deref().is_some_and(|e| !e.suffix.is_empty()) {
+            let extra = Arc::make_mut(self.extra.as_mut().expect("checked Some"));
             extra.suffix.clear();
             if extra.is_default() {
                 self.extra = None;
@@ -316,16 +320,19 @@ impl Cell {
     #[inline]
     pub fn set_underline_color(&mut self, color: Color) {
         if color == Color::Default {
-            if let Some(extra) = self.extra.as_deref_mut() {
+            if self
+                .extra
+                .as_deref()
+                .is_some_and(|e| e.underline_color != Color::Default)
+            {
+                let extra = Arc::make_mut(self.extra.as_mut().expect("checked Some"));
                 extra.underline_color = Color::Default;
                 if extra.is_default() {
                     self.extra = None;
                 }
             }
-        } else {
-            self.extra
-                .get_or_insert_with(Default::default)
-                .underline_color = color;
+        } else if self.underline_color() != color {
+            self.extra_mut().underline_color = color;
         }
     }
 
@@ -337,14 +344,15 @@ impl Cell {
     #[inline]
     pub fn set_hyperlink(&mut self, link: Option<HyperlinkId>) {
         if link.is_none() {
-            if let Some(extra) = self.extra.as_deref_mut() {
+            if self.extra.as_deref().is_some_and(|e| e.hyperlink.is_some()) {
+                let extra = Arc::make_mut(self.extra.as_mut().expect("checked Some"));
                 extra.hyperlink = None;
                 if extra.is_default() {
                     self.extra = None;
                 }
             }
-        } else {
-            self.extra.get_or_insert_with(Default::default).hyperlink = link;
+        } else if self.hyperlink() != link {
+            self.extra_mut().hyperlink = link;
         }
     }
 
@@ -358,16 +366,19 @@ impl Cell {
     #[inline]
     pub fn set_text_overflow(&mut self, overflow: TextUnitOverflow) {
         if overflow == TextUnitOverflow::default() {
-            if let Some(extra) = self.extra.as_deref_mut() {
+            if self
+                .extra
+                .as_deref()
+                .is_some_and(|e| e.text_overflow != TextUnitOverflow::default())
+            {
+                let extra = Arc::make_mut(self.extra.as_mut().expect("checked Some"));
                 extra.text_overflow = overflow;
                 if extra.is_default() {
                     self.extra = None;
                 }
             }
-        } else {
-            self.extra
-                .get_or_insert_with(Default::default)
-                .text_overflow = overflow;
+        } else if self.text_overflow() != overflow {
+            self.extra_mut().text_overflow = overflow;
         }
     }
 
@@ -390,10 +401,7 @@ impl Cell {
     }
 
     pub(crate) fn discard_text_extension(&mut self, ch: char) {
-        self.extra
-            .get_or_insert_with(Default::default)
-            .text_overflow
-            .tail_is_zwj = Some(ch == '\u{200d}');
+        self.extra_mut().text_overflow.tail_is_zwj = Some(ch == '\u{200d}');
     }
 
     /// Grid width, including legacy callers constructing a wide `ch` directly.
@@ -479,7 +487,7 @@ impl Cell {
         self.attrs = attrs;
         self.protected = protected;
         self.extra = hyperlink.map(|link| {
-            Box::new(CellExtra {
+            Arc::new(CellExtra {
                 hyperlink: Some(link),
                 ..CellExtra::default()
             })
@@ -1011,6 +1019,75 @@ mod tests {
 
     #[test]
     fn cell_stays_compact() {
-        assert!(std::mem::size_of::<super::Cell>() <= 32);
+        assert_eq!(std::mem::size_of::<super::Cell>(), 32);
+    }
+
+    #[test]
+    fn cell_extra_arc_shares_on_clone_and_isolates_mutations() {
+        use std::sync::Arc;
+
+        let link1 = super::HyperlinkId::from_u32(1).unwrap();
+        let link2 = super::HyperlinkId::from_u32(2).unwrap();
+        let mut base = super::Cell {
+            ch: 'e',
+            ..super::Cell::default()
+        };
+        base.set_suffix("\u{301}".to_owned());
+        base.set_underline_color(Color::Indexed(3));
+        base.set_hyperlink(Some(link1));
+        base.set_text_overflow(super::TextUnitOverflow::from_tail_is_zwj(Some(false)));
+
+        let cloned = base.clone();
+        assert!(Arc::ptr_eq(
+            base.extra.as_ref().unwrap(),
+            cloned.extra.as_ref().unwrap()
+        ));
+        assert_eq!(base, cloned);
+
+        // No-op default setters on a clean field do not detach; setting a distinct
+        // value clones on write without affecting the sibling.
+        let mut s = base.clone();
+        s.push_suffix('\u{302}');
+        assert_eq!(base.suffix(), "\u{301}");
+        assert_eq!(s.suffix(), "\u{301}\u{302}");
+        assert!(!Arc::ptr_eq(
+            base.extra.as_ref().unwrap(),
+            s.extra.as_ref().unwrap()
+        ));
+
+        let mut s2 = base.clone();
+        s2.set_suffix("\u{308}".to_owned());
+        assert_eq!(base.suffix(), "\u{301}");
+        assert_eq!(s2.suffix(), "\u{308}");
+
+        let mut s3 = base.clone();
+        s3.clear_suffix();
+        assert_eq!(base.suffix(), "\u{301}");
+        assert_eq!(s3.suffix(), "");
+
+        let mut u = base.clone();
+        u.set_underline_color(Color::Indexed(5));
+        assert_eq!(base.underline_color(), Color::Indexed(3));
+        assert_eq!(u.underline_color(), Color::Indexed(5));
+
+        let mut h = base.clone();
+        h.set_hyperlink(Some(link2));
+        assert_eq!(base.hyperlink(), Some(link1));
+        assert_eq!(h.hyperlink(), Some(link2));
+
+        let mut o = base.clone();
+        o.set_text_overflow(super::TextUnitOverflow::from_tail_is_zwj(Some(true)));
+        assert_eq!(base.text_overflow().tail_is_zwj(), Some(false));
+        assert_eq!(o.text_overflow().tail_is_zwj(), Some(true));
+
+        // PartialEq treats None and Some(default) as equal.
+        let none_cell = super::Cell::default();
+        let default_extra = super::Cell {
+            extra: Some(Arc::new(super::CellExtra::default())),
+            ..super::Cell::default()
+        };
+        assert_eq!(none_cell, default_extra);
+        assert_eq!(default_extra, none_cell);
+        assert!(super::CellExtra::default().into_option().is_none());
     }
 }

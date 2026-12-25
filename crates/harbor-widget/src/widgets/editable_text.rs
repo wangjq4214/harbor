@@ -666,7 +666,7 @@ impl AnyView for EditorView {
             self.runtime.borrow_mut().reset_blink();
         }
         self.changed(&old);
-        ctx.invalidate_paint();
+        ctx.invalidate_layout();
         EventHandled::Handled
     }
 

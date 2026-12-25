@@ -329,6 +329,8 @@ impl BufferState {
         limits: harbor_config::HistoryLimits,
         normal_source: &NormalBuf,
     ) -> Result<PreparedPrimaryResize, PreparationError> {
+        #[cfg(test)]
+        FULL_PRIMARY_REFLOW_CALLS.with(|count| count.set(count.get() + 1));
         let cursor_floor = Some(
             self.cursor
                 .cursor
@@ -605,6 +607,14 @@ impl BufferState {
                 rectangular_selection: None,
             });
         }
+        if cols == self.cols()
+            && rows != self.rows()
+            && normal_source.is_none()
+            && let Some(roles) =
+                self.try_prepare_height_only_primary_buffer(rows, viewport, limits)?
+        {
+            return Ok(roles);
+        }
         let prepared = self.prepare_primary_resize_with_viewport(
             rows,
             cols,
@@ -670,6 +680,266 @@ impl BufferState {
             command_tracker,
             rectangular_selection: None,
         })
+    }
+
+    fn try_prepare_height_only_primary_buffer(
+        &self,
+        rows: usize,
+        viewport: ReflowViewport,
+        limits: harbor_config::HistoryLimits,
+    ) -> Result<Option<RoleBuffers>, PreparationError> {
+        let cursor_floor = Some(
+            self.cursor
+                .cursor
+                .y
+                .max(self.cursor.cursor.saved.as_ref().map_or(0, |s| s.cursor_y)),
+        );
+        let active_count = self.normal.active_retained_row_count(cursor_floor);
+        let source_history_start = self.normal.history_start();
+        let source_live_top = checked_live_top(&self.normal)?;
+        let live_cursor_pos = self.live_cursor_position();
+
+        let needs_saved_anchor = self
+            .cursor
+            .cursor
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.anchor.is_some());
+        let needs_review_anchor = self.normal.view_offset() != 0 && self.review_anchor.is_some();
+        let source_projection = (needs_saved_anchor || needs_review_anchor)
+            .then(|| ContentProjection::build(&self.normal))
+            .transpose()?;
+
+        let saved_resolved: Option<Option<(GenPos, bool)>> = match self.cursor.cursor.saved.as_ref()
+        {
+            None => None,
+            Some(saved) => {
+                if let Some(anchor) = saved.anchor {
+                    let applied = self.anchor_mutations.apply(anchor);
+                    let resolved = applied.and_then(|a| {
+                        source_projection
+                            .as_ref()
+                            .and_then(|p| p.resolve_cursor(a))
+                            .map(|proj| (proj.pos, proj.pending_wrap))
+                    });
+                    Some(resolved)
+                } else {
+                    Some(Some((
+                        GenPos::new(
+                            source_live_top.saturating_add(saved.cursor_y as u64),
+                            saved.cursor_x,
+                        ),
+                        saved.pending_wrap,
+                    )))
+                }
+            }
+        };
+
+        let review_resolved: Option<Option<GenPos>> = if self.normal.view_offset() == 0 {
+            None
+        } else if let Some(anchor) = self.review_anchor {
+            let applied = self.anchor_mutations.apply(anchor);
+            let resolved = applied.and_then(|a| {
+                source_projection
+                    .as_ref()
+                    .and_then(|p| p.resolve_selection(a))
+            });
+            Some(resolved)
+        } else {
+            let generation = source_history_start
+                + self
+                    .normal
+                    .scroll_count()
+                    .saturating_sub(self.normal.view_offset()) as u64;
+            Some(Some(GenPos::new(generation, 0)))
+        };
+
+        let mut cursor_floors = [(0usize, 0usize); 2];
+        let mut cursor_floors_len = 0usize;
+        if let Ok(row_idx) = usize::try_from(
+            live_cursor_pos
+                .generation
+                .saturating_sub(source_history_start),
+        ) && live_cursor_pos.generation >= source_history_start
+        {
+            cursor_floors[cursor_floors_len] = (row_idx, live_cursor_pos.col);
+            cursor_floors_len += 1;
+        }
+        if let Some(Some((saved_pos, _))) = saved_resolved
+            && saved_pos.generation >= source_history_start
+            && let Ok(row_idx) = usize::try_from(saved_pos.generation - source_history_start)
+        {
+            cursor_floors[cursor_floors_len] = (row_idx, saved_pos.col);
+            cursor_floors_len += 1;
+        }
+
+        let Some(prepared) = self.normal.prepare_height_only_resize(
+            rows,
+            active_count,
+            viewport == ReflowViewport::PreserveLiveTop,
+            limits,
+            &cursor_floors[..cursor_floors_len],
+        )?
+        else {
+            return Ok(None);
+        };
+
+        let mut normal = prepared.normal;
+        let dropped_rows = prepared.dropped_rows;
+        let generation_base = prepared.generation_base;
+        let target_rows = rows.max(1);
+        let cols = self.normal.cols();
+        let target_live_top = checked_live_top(&normal)?;
+        let target_live_end = target_live_top
+            .checked_add(
+                u64::try_from(target_rows).map_err(|_| PreparationError::ArithmeticOverflow)?,
+            )
+            .ok_or(PreparationError::ArithmeticOverflow)?;
+
+        let map_gen = |old_gen: u64| -> Option<u64> {
+            let old_idx = usize::try_from(old_gen.checked_sub(source_history_start)?).ok()?;
+            if old_idx >= active_count {
+                return None;
+            }
+            let new_idx = old_idx.checked_sub(dropped_rows)?;
+            let new_gen = generation_base.checked_add(u64::try_from(new_idx).ok()?)?;
+            (new_gen < target_live_end).then_some(new_gen)
+        };
+        let is_live =
+            |generation: u64| generation >= target_live_top && generation < target_live_end;
+        let map_pending_wrap = |new_gen: u64, col: usize, pending: bool| -> bool {
+            if !pending {
+                return false;
+            }
+            let extent = normal
+                .retained_row(new_gen)
+                .map_or(0, |r| r.metadata.meaningful_extent);
+            col < extent
+        };
+
+        let live_projected = map_gen(live_cursor_pos.generation)
+            .filter(|&g| is_live(g))
+            .map(|g| {
+                (
+                    GenPos::new(g, live_cursor_pos.col.min(cols.saturating_sub(1))),
+                    map_pending_wrap(g, live_cursor_pos.col, self.cursor.modes.pending_wrap),
+                )
+            })
+            .or_else(|| {
+                if self
+                    .normal
+                    .live_row_metadata(self.cursor.cursor.y)
+                    .meaningful_extent
+                    == 0
+                {
+                    let active_visible = active_count.saturating_sub(self.normal.scroll_count());
+                    let fallback_row = active_visible.min(self.normal.rows()).saturating_sub(1);
+                    let fallback_gen =
+                        source_live_top.checked_add(u64::try_from(fallback_row).ok()?)?;
+                    let new_gen = map_gen(fallback_gen).filter(|&g| is_live(g))?;
+                    Some((
+                        GenPos::new(new_gen, self.cursor.cursor.x.min(cols.saturating_sub(1))),
+                        false,
+                    ))
+                } else {
+                    None
+                }
+            });
+        let Some((live_pos, live_pending_wrap)) = live_projected else {
+            return Err(PreparationError::UnresolvedLiveCursor);
+        };
+
+        let saved_projected = match saved_resolved {
+            Some(Some((old_pos, old_pending))) => map_gen(old_pos.generation)
+                .filter(|&g| is_live(g))
+                .map(|g| {
+                    (
+                        GenPos::new(g, old_pos.col.min(cols.saturating_sub(1))),
+                        map_pending_wrap(g, old_pos.col, old_pending),
+                    )
+                }),
+            None | Some(None) => None,
+        };
+
+        let review_pos = match review_resolved {
+            None => None,
+            Some(Some(old_pos)) => {
+                let mapped = map_gen(old_pos.generation).map_or_else(
+                    || GenPos::new(generation_base, 0),
+                    |g| {
+                        if g >= target_live_top {
+                            GenPos::new(target_live_top, 0)
+                        } else {
+                            GenPos::new(g, old_pos.col.min(cols.saturating_sub(1)))
+                        }
+                    },
+                );
+                Some(mapped)
+            }
+            Some(None) => Some(GenPos::new(generation_base, 0)),
+        };
+
+        let view_offset = match review_pos {
+            Some(pos) if pos.generation < target_live_top => {
+                usize::try_from(target_live_top - pos.generation)
+                    .map_err(|_| PreparationError::ArithmeticOverflow)?
+            }
+            _ => 0,
+        };
+        normal.set_view_offset(view_offset);
+
+        let needs_command_tracker = !self.is_alternate() && !self.command_tracker.is_empty();
+        let needs_projection =
+            saved_projected.is_some() || review_pos.is_some() || needs_command_tracker;
+        let projection = needs_projection
+            .then(|| ContentProjection::build(&normal))
+            .transpose()?;
+
+        let mut cursor = (*self.cursor).clone();
+        cursor.clamp_to_grid(rows, cols);
+        cursor.cursor.y = usize::try_from(live_pos.generation - target_live_top)
+            .map_err(|_| PreparationError::ArithmeticOverflow)?;
+        cursor.cursor.x = live_pos.col;
+        cursor.modes.pending_wrap = live_pending_wrap;
+        match saved_projected {
+            Some((pos, pending_wrap)) => {
+                if let Some(saved) = cursor.cursor.saved.as_mut() {
+                    let projection = projection
+                        .as_ref()
+                        .expect("projection built for saved cursor");
+                    saved.cursor_y = usize::try_from(pos.generation - target_live_top)
+                        .map_err(|_| PreparationError::ArithmeticOverflow)?;
+                    saved.cursor_x = pos.col;
+                    saved.pending_wrap = pending_wrap;
+                    saved.anchor = projection.cursor_anchor(pos, pending_wrap);
+                }
+            }
+            None => {
+                cursor.cursor.saved = None;
+            }
+        }
+        let review_anchor = review_pos.and_then(|pos| {
+            projection
+                .as_ref()
+                .expect("projection built for review")
+                .to_anchor(pos, Affinity::Before)
+        });
+        let command_tracker = needs_command_tracker.then(|| {
+            let projection = projection
+                .as_ref()
+                .expect("projection built for command tracker");
+            self.command_tracker
+                .reprojected(&self.anchor_mutations, projection)
+        });
+
+        Ok(Some(RoleBuffers {
+            normal,
+            projection,
+            cursor,
+            review_anchor,
+            command_tracker,
+            rectangular_selection: None,
+        }))
     }
 
     /// Alternate resize is rectangular: retained cells keep their position and content.
@@ -738,6 +1008,11 @@ impl BufferState {
             rectangular_selection,
         })
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static FULL_PRIMARY_REFLOW_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn checked_live_top(normal: &NormalBuf) -> Result<u64, PreparationError> {

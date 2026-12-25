@@ -297,7 +297,7 @@ impl PenState {
     /// Returns a blank cell tinted with the current SGR attributes, for erase ops.
     pub(crate) fn erase_cell(&self) -> Cell {
         let extra = (self.pen.underline_color != Color::Default).then(|| {
-            Box::new(crate::model::CellExtra {
+            std::sync::Arc::new(crate::model::CellExtra {
                 underline_color: self.pen.underline_color,
                 ..crate::model::CellExtra::default()
             })
@@ -533,7 +533,7 @@ mod tests {
                 fg: Color::Rgb(1, 2, 3),
                 bg: Color::Bright(5),
                 protected: true,
-                extra: Some(Box::new(crate::model::CellExtra {
+                extra: Some(std::sync::Arc::new(crate::model::CellExtra {
                     underline_color: Color::Indexed(6),
                     hyperlink: Some(hyperlink),
                     ..crate::model::CellExtra::default()

@@ -22,6 +22,30 @@ pub use construction::{
 };
 pub use harbor_widget_macros::view;
 
+/// Internal helpers used by `benches/` to time individual pipeline stages.
+#[doc(hidden)]
+pub mod __bench {
+    pub fn reconcile_only(runtime: &mut crate::runtime::Runtime) {
+        runtime.bench_reconcile_only();
+    }
+
+    pub fn layout_only(runtime: &mut crate::runtime::Runtime) {
+        runtime.bench_layout_only();
+    }
+
+    pub fn paint_only(runtime: &mut crate::runtime::Runtime) -> Vec<crate::scene::SceneItem> {
+        runtime.bench_paint_only()
+    }
+
+    pub fn scene_coalesce(
+        mut first: crate::scene::SceneDelta,
+        second: crate::scene::SceneDelta,
+    ) -> crate::scene::SceneDelta {
+        first.coalesce(second);
+        first
+    }
+}
+
 /// Public construction helpers consumed by generated view code.
 #[doc(hidden)]
 pub mod __macro_support {

@@ -1,21 +1,31 @@
-use super::{FiberArena, FiberId};
+use super::{DirtyFlags, FiberArena, FiberId};
 use crate::layout::child_layout::valid_diagnostic;
 use crate::layout::{
     BoxConstraints, ChildMeasurer, LayoutDiagnostic, LayoutError, ParentData, ParentLayout, Point,
     Rect, Size,
 };
-use crate::text::TextMetrics;
+use crate::text::{TextMetrics, text_metrics_equal};
+use hashbrown::HashSet;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 /// A complete candidate subtree. Cached alternatives never mutate the arena.
 struct MeasuredFiber {
     id: FiberId,
+    constraints: BoxConstraints,
     provisional: bool,
     size: Size,
     children: Vec<(Point, Rc<MeasuredFiber>)>,
     diagnostics: Vec<LayoutDiagnostic>,
+}
+
+/// Retained clean-subtree measurement stored on a `Fiber` after commit.
+pub(crate) struct CachedLayout {
+    constraints: BoxConstraints,
+    provisional: bool,
+    metrics: TextMetrics,
+    metrics_stamp: u64,
+    measured: Rc<MeasuredFiber>,
 }
 
 #[derive(Clone, Copy)]
@@ -24,17 +34,55 @@ struct Failure {
     error: LayoutError,
 }
 
+/// Reusable scratch allocations shared across layout passes inside a `Runtime`.
+#[derive(Default)]
+pub(crate) struct LayoutScratch {
+    active: HashSet<FiberId>,
+    seen: HashSet<FiberId>,
+    pending: Vec<FiberId>,
+    nodes: Vec<FiberId>,
+    portals: Vec<FiberId>,
+    commit_pending: Vec<(Rc<MeasuredFiber>, Point)>,
+    commits: Vec<(FiberId, Rect, Rc<MeasuredFiber>)>,
+    layouts: Vec<Rc<MeasuredFiber>>,
+}
+
+impl LayoutScratch {
+    /// Portal roots collected during the most recent layout pass.
+    pub(crate) fn portals(&self) -> &[FiberId] {
+        &self.portals
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.clear_for_pass();
+    }
+
+    fn clear_for_pass(&mut self) {
+        self.active.clear();
+        self.seen.clear();
+        self.pending.clear();
+        self.nodes.clear();
+        self.portals.clear();
+        self.commit_pending.clear();
+        self.commits.clear();
+        self.layouts.clear();
+    }
+}
+
 /// Shared by all nested measurements, including corrective passes. The first
 /// error is sticky so a custom parent cannot commit after swallowing a failure.
-struct LayoutPass<'a> {
+struct LayoutPass<'a, 's> {
     arena: &'a FiberArena,
     metrics: &'a TextMetrics,
+    metrics_stamp: u64,
+    use_cache: bool,
+    has_portals: bool,
     remaining: usize,
-    active: HashSet<FiberId>,
+    active: &'s mut HashSet<FiberId>,
     failure: Cell<Option<Failure>>,
 }
 
-impl LayoutPass<'_> {
+impl LayoutPass<'_, '_> {
     fn fail<T>(&self, id: FiberId, error: LayoutError) -> Result<T, LayoutError> {
         let failure = self.failure.get().unwrap_or(Failure { id, error });
         self.failure.set(Some(failure));
@@ -60,6 +108,21 @@ impl LayoutPass<'_> {
             return self.fail(id, LayoutError::WorkBudgetExceeded);
         }
         self.remaining -= 1;
+
+        // Clean-subtree cache hit: reuse prior committed subtree when inputs match.
+        if self.use_cache
+            && !provisional
+            && let Some(fiber) = self.arena.get(id)
+            && !fiber.flags.contains(DirtyFlags::LAYOUT_DIRTY)
+            && let Some(cached) = fiber.cached_layout.as_ref()
+            && !cached.provisional
+            && cached.metrics_stamp == self.metrics_stamp
+            && cached.constraints == constraints
+            && text_metrics_equal(&cached.metrics, self.metrics)
+        {
+            return Ok(Rc::clone(&cached.measured));
+        }
+
         self.active.insert(id);
         let result = self.measure_active(id, constraints, provisional);
         self.active.remove(&id);
@@ -78,24 +141,32 @@ impl LayoutPass<'_> {
         let fiber = self.arena.get(id).ok_or(LayoutError::StaleChild)?;
         let view = fiber.view.clone();
         // Portal edges have no ordinary layout slot (not even a flex gap).
-        let child_ids = fiber
-            .children
-            .iter()
-            .copied()
-            .filter(|child| {
-                !self
-                    .arena
-                    .get(*child)
-                    .and_then(|f| f.view.as_ref())
-                    .is_some_and(|view| view.is_portal())
-            })
-            .collect::<Vec<_>>();
+        let child_ids = if fiber.children.is_empty() {
+            Vec::new()
+        } else if self.has_portals {
+            fiber
+                .children
+                .iter()
+                .copied()
+                .filter(|child| {
+                    !self
+                        .arena
+                        .get(*child)
+                        .and_then(|f| f.view.as_ref())
+                        .is_some_and(|view| view.is_portal())
+                })
+                .collect::<Vec<_>>()
+        } else {
+            fiber.children.clone()
+        };
         let is_root = fiber.parent.is_none();
         let metrics = self.metrics;
+        let mut slots = Vec::with_capacity(child_ids.len());
+        slots.resize_with(child_ids.len(), ChildSlot::default);
         let mut children = FiberChildMeasurer {
             parent: id,
             provisional,
-            slots: (0..child_ids.len()).map(|_| ChildSlot::default()).collect(),
+            slots,
             child_ids,
             pass: self,
         };
@@ -179,6 +250,7 @@ impl LayoutPass<'_> {
         diagnostics.extend(result.diagnostics);
         Ok(Rc::new(MeasuredFiber {
             id,
+            constraints,
             provisional,
             size: result.size,
             children: measured_children,
@@ -193,15 +265,15 @@ struct ChildSlot {
     selected: Option<Rc<MeasuredFiber>>,
 }
 
-struct FiberChildMeasurer<'pass, 'arena> {
+struct FiberChildMeasurer<'pass, 'arena, 'scratch> {
     parent: FiberId,
     provisional: bool,
     child_ids: Vec<FiberId>,
     slots: Vec<ChildSlot>,
-    pass: &'pass mut LayoutPass<'arena>,
+    pass: &'pass mut LayoutPass<'arena, 'scratch>,
 }
 
-impl ChildMeasurer for FiberChildMeasurer<'_, '_> {
+impl ChildMeasurer for FiberChildMeasurer<'_, '_, '_> {
     fn len(&self) -> usize {
         self.child_ids.len()
     }
@@ -239,7 +311,7 @@ impl ChildMeasurer for FiberChildMeasurer<'_, '_> {
     }
 }
 
-impl FiberChildMeasurer<'_, '_> {
+impl FiberChildMeasurer<'_, '_, '_> {
     fn measure_child(
         &mut self,
         index: usize,
@@ -275,38 +347,47 @@ impl FiberChildMeasurer<'_, '_> {
     }
 }
 
-/// Count unique reachable live nodes without recursing through malformed cycles.
+#[cfg(test)]
 fn reachable_nodes(arena: &FiberArena, root: FiberId) -> Vec<FiberId> {
-    let mut seen = HashSet::new();
-    let mut pending = vec![root];
-    let mut nodes = Vec::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
+    let mut scratch = LayoutScratch::default();
+    collect_reachable_and_portals(arena, root, &mut scratch);
+    scratch.nodes
+}
+
+/// Count unique reachable live nodes and collect portal roots in one traversal
+/// without recursing through malformed cycles.
+fn collect_reachable_and_portals(arena: &FiberArena, root: FiberId, scratch: &mut LayoutScratch) {
+    scratch.seen.clear();
+    scratch.pending.clear();
+    scratch.nodes.clear();
+    scratch.portals.clear();
+    scratch.pending.push(root);
+    while let Some(id) = scratch.pending.pop() {
+        if !scratch.seen.insert(id) {
             continue;
         }
         if let Some(fiber) = arena.get(id) {
-            nodes.push(id);
-            pending.extend(fiber.children.iter().rev().copied());
+            scratch.nodes.push(id);
+            if fiber.view.as_ref().is_some_and(|view| view.is_portal()) {
+                scratch.portals.push(id);
+            }
+            scratch.pending.extend(fiber.children.iter().rev().copied());
         }
     }
-    nodes
-}
-
-struct Commit<'a> {
-    layout: &'a MeasuredFiber,
-    rect: Rect,
 }
 
 /// Validate absolute coordinates and edges for the *whole* selected candidate
 /// before writing any retained rect, including overflow from adding finite values.
-fn prepare_commit<'a>(
+fn prepare_commit(
     arena: &FiberArena,
-    layout: &'a MeasuredFiber,
+    layout: &Rc<MeasuredFiber>,
     origin: Point,
-) -> Result<Vec<Commit<'a>>, Failure> {
-    let mut pending = vec![(layout, origin)];
-    let mut seen = HashSet::new();
-    let mut commits = Vec::new();
+    seen: &mut HashSet<FiberId>,
+    pending: &mut Vec<(Rc<MeasuredFiber>, Point)>,
+    commits: &mut Vec<(FiberId, Rect, Rc<MeasuredFiber>)>,
+) -> Result<(), Failure> {
+    pending.clear();
+    pending.push((Rc::clone(layout), origin));
     while let Some((layout, origin)) = pending.pop() {
         let error = if !arena.contains(layout.id) {
             Some(LayoutError::StaleChild)
@@ -330,27 +411,29 @@ fn prepare_commit<'a>(
                 error: LayoutError::InvalidGeometry,
             });
         }
-        commits.push(Commit { layout, rect });
         for (relative, child) in layout.children.iter().rev() {
             pending.push((
-                child,
+                Rc::clone(child),
                 Point::new(origin.x + relative.x, origin.y + relative.y),
             ));
         }
+        commits.push((layout.id, rect, layout));
     }
-    Ok(commits)
+    Ok(())
 }
 
 /// Whether the selected candidate completed its atomic geometry commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutOutcome {
     pub committed: bool,
+    pub any_rect_changed: bool,
 }
 
 /// Bounded parent-directed measurement followed by one atomic geometry commit.
 /// Each actual node measurement consumes the shared 8 × reachable-node budget.
 /// Failure retains committed geometry/diagnostics; first-layout fallback is zero
 /// and non-hit-testable. A stale top-level id remains a failed/no-op outcome.
+#[cfg(test)]
 pub(crate) fn layout_fiber(
     arena: &mut FiberArena,
     id: FiberId,
@@ -358,15 +441,49 @@ pub(crate) fn layout_fiber(
     origin: Point,
     metrics: &TextMetrics,
 ) -> LayoutOutcome {
+    let mut scratch = LayoutScratch::default();
+    layout_fiber_with_scratch(
+        arena,
+        id,
+        constraints,
+        origin,
+        metrics,
+        0,
+        false,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_fiber_with_scratch(
+    arena: &mut FiberArena,
+    id: FiberId,
+    constraints: BoxConstraints,
+    origin: Point,
+    metrics: &TextMetrics,
+    metrics_stamp: u64,
+    use_cache: bool,
+    scratch: &mut LayoutScratch,
+) -> LayoutOutcome {
     if !arena.contains(id) {
-        return LayoutOutcome { committed: false };
+        scratch.clear_for_pass();
+        return LayoutOutcome {
+            committed: false,
+            any_rect_changed: false,
+        };
     }
-    let nodes = reachable_nodes(arena, id);
+    scratch.clear_for_pass();
+    collect_reachable_and_portals(arena, id, scratch);
+    let has_portals = !scratch.portals.is_empty();
+    let remaining = scratch.nodes.len().saturating_mul(8);
     let mut pass = LayoutPass {
         arena,
         metrics,
-        remaining: nodes.len().saturating_mul(8),
-        active: HashSet::new(),
+        metrics_stamp,
+        use_cache,
+        has_portals,
+        remaining,
+        active: &mut scratch.active,
         failure: Cell::new(None),
     };
     let measured = if origin.is_valid() {
@@ -379,50 +496,81 @@ pub(crate) fn layout_fiber(
         // Measure every escaped subtree against the same root extent, never the
         // declaring parent's constraints. Validate all geometry before any write.
         let overlay_constraints = BoxConstraints::tight(constraints.fill_bounded(layout.size));
-        let mut layouts = vec![layout];
-        for portal in super::portal_roots(arena, id)
-            .into_iter()
-            .filter(|p| *p != id)
-        {
+        scratch.layouts.push(layout);
+        for &portal in &scratch.portals {
+            if portal == id {
+                continue;
+            }
             let overlay = pass
                 .measure(portal, overlay_constraints, false)
                 .map_err(|error| pass.failure.get().unwrap_or(Failure { id: portal, error }))?;
-            layouts.push(overlay);
-        }
-        Ok(layouts)
-    });
-    drop(pass);
-    let result = result.and_then(|layouts| {
-        let mut commits = Vec::new();
-        for layout in &layouts {
-            commits.extend(prepare_commit(arena, layout, origin)?);
-        }
-        for commit in commits {
-            let fiber = arena
-                .get_mut(commit.layout.id)
-                .expect("validated live fiber");
-            fiber.layout_rect = Some(commit.rect);
-            fiber
-                .layout_diagnostics
-                .clone_from(&commit.layout.diagnostics);
-            fiber.layout_error = None;
+            scratch.layouts.push(overlay);
         }
         Ok(())
     });
+    let mut any_rect_changed = false;
+    let result = result.and_then(|()| {
+        scratch.seen.clear();
+        scratch.commits.clear();
+        for layout in &scratch.layouts {
+            prepare_commit(
+                arena,
+                layout,
+                origin,
+                &mut scratch.seen,
+                &mut scratch.commit_pending,
+                &mut scratch.commits,
+            )?;
+        }
+        for (node_id, rect, layout) in scratch.commits.drain(..) {
+            let changed = {
+                let fiber = arena.get_mut(node_id).expect("validated live fiber");
+                let changed = fiber.layout_rect != Some(rect);
+                if changed {
+                    any_rect_changed = true;
+                    fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
+                }
+                fiber.layout_rect = Some(rect);
+                fiber.layout_diagnostics.clone_from(&layout.diagnostics);
+                fiber.layout_error = None;
+                fiber.cached_layout = Some(CachedLayout {
+                    constraints: layout.constraints,
+                    provisional: layout.provisional,
+                    metrics: *metrics,
+                    metrics_stamp,
+                    measured: layout,
+                });
+                fiber.flags.remove(DirtyFlags::LAYOUT_DIRTY);
+                changed
+            };
+            if changed {
+                super::propagate_dirty(arena, node_id, DirtyFlags::PAINT_DIRTY);
+            }
+        }
+        Ok(())
+    });
+    scratch.layouts.clear();
+    scratch.commit_pending.clear();
+    scratch.commits.clear();
+
     let committed = result.is_ok();
     if let Err(failure) = result {
-        for node in nodes {
+        for &node in &scratch.nodes {
             let fiber = arena.get_mut(node).expect("reachable live fiber");
             fiber
                 .layout_rect
                 .get_or_insert(Rect::from_min_size(Point::ZERO, Size::ZERO));
+            fiber.cached_layout = None;
         }
         arena.get_mut(id).expect("live root").layout_error = Some(failure.error);
         if let Some(fiber) = arena.get_mut(failure.id) {
             fiber.layout_error = Some(failure.error);
         }
     }
-    LayoutOutcome { committed }
+    LayoutOutcome {
+        committed,
+        any_rect_changed,
+    }
 }
 
 #[cfg(test)]

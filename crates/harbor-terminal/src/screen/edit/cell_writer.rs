@@ -460,11 +460,11 @@ impl CellWriter {
     }
 
     #[inline]
-    fn pen_cell_extra(pen_state: &PenState) -> Option<Box<crate::snapshot::CellExtra>> {
+    fn pen_cell_extra(pen_state: &PenState) -> Option<std::sync::Arc<crate::snapshot::CellExtra>> {
         if pen_state.pen.underline_color != harbor_config::Color::Default
             || pen_state.active_hyperlink.is_some()
         {
-            Some(Box::new(crate::snapshot::CellExtra {
+            Some(std::sync::Arc::new(crate::snapshot::CellExtra {
                 underline_color: pen_state.pen.underline_color,
                 hyperlink: pen_state.active_hyperlink,
                 ..crate::snapshot::CellExtra::default()
