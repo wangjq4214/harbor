@@ -298,3 +298,111 @@ fn scrollback_eviction_and_csi_3j_invalidate_evicted_records_safely() {
     );
     assert_eq!(term.select_and_extract_command_output(), None);
 }
+
+#[test]
+fn capture_command_output_or_screen_is_read_only_and_falls_back_cleanly() {
+    // Empty/unwritten terminal yields None.
+    let empty = Terminal::new_headless(6, 40);
+    assert_eq!(empty.capture_command_output_or_screen(), None);
+
+    // Ordinary shell without OSC 133 falls back to visible screen text without trailing blank rows.
+    let mut plain = Terminal::new_headless(6, 40);
+    plain.put_str("plain line 1\r\nplain line 2\r\n");
+    let captured = plain
+        .capture_command_output_or_screen()
+        .expect("visible fallback");
+    assert_eq!(captured, "plain line 1\nplain line 2");
+
+    // Leading indentation and internal blank lines are preserved while trailing blank rows are trimmed.
+    let mut indented = Terminal::new_headless(6, 40);
+    indented.put_str("  a\r\n\r\n  b\r\n");
+    assert_eq!(
+        indented.capture_command_output_or_screen().as_deref(),
+        Some("  a\n\n  b")
+    );
+
+    // Primary shell with OSC 133 resolves latest, selection-overlapping, and navigated output
+    // without mutating selection or view_offset.
+    let mut term = Terminal::new_headless(10, 40);
+    let metrics = TextMetrics {
+        cell_width: 10.0,
+        line_height: 20.0,
+        ascent: 15.0,
+        underline_position: 17.0,
+        underline_thickness: 1.0,
+        strikethrough_position: 10.0,
+        strikethrough_thickness: 1.0,
+    };
+    term.set_input_geometry(
+        RenderTarget::new((0.0, 0.0), (400, 200), (400, 200)),
+        &metrics,
+    );
+    emit_command(&mut term, "$ ", "cmd0", "zero\r\n", Some(0));
+    emit_command(&mut term, "$ ", "cmd1", "one-a\r\none-b\r\n", Some(0));
+    emit_command(&mut term, "$ ", "cmd2", "two\r\n", Some(0));
+
+    // Latest executed command by default.
+    assert_eq!(
+        term.capture_command_output_or_screen().as_deref(),
+        Some("two")
+    );
+    assert_eq!(term.selection_text(), "");
+
+    // User selection inside cmd1 selects cmd1's output while keeping original selection intact.
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (5.0, 65.0),
+        TerminalPointerPhase::Down,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (35.0, 65.0),
+        TerminalPointerPhase::Move,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    term.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+        (35.0, 65.0),
+        TerminalPointerPhase::Up,
+        TerminalPointerButton::Left,
+        1,
+    )))
+    .unwrap();
+    let sel_before = term.selection_text();
+    let offset_before = term.snapshot().view_offset;
+    assert_eq!(
+        term.capture_command_output_or_screen().as_deref(),
+        Some("one-a\none-b")
+    );
+    assert_eq!(term.selection_text(), sel_before);
+    assert_eq!(term.snapshot().view_offset, offset_before);
+
+    // Navigated prompt takes precedence without mutating selection.
+    assert!(term.previous_prompt());
+    assert!(term.previous_prompt());
+    assert!(term.previous_prompt());
+    assert_eq!(
+        term.capture_command_output_or_screen().as_deref(),
+        Some("zero")
+    );
+    assert_eq!(term.selection_text(), sel_before);
+
+    // Alternate screen falls back to alt visible screen rather than saved primary OSC 133 output.
+    term.put_str("\x1b[?1049hALT-EDITOR-VIEW");
+    let alt = term
+        .capture_command_output_or_screen()
+        .expect("alt visible fallback");
+    assert!(alt.contains("ALT-EDITOR-VIEW"));
+    assert!(!alt.contains("zero"));
+    term.put_str("\x1b[?1049l");
+
+    // Empty OSC 133 command output falls back to visible screen text.
+    let mut empty_cmd = Terminal::new_headless(6, 40);
+    emit_command(&mut empty_cmd, "$ ", "noop", "", Some(0));
+    let fallback = empty_cmd
+        .capture_command_output_or_screen()
+        .expect("fallback on empty command output");
+    assert!(fallback.contains("noop"));
+}

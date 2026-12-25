@@ -266,6 +266,24 @@ impl RemoteSessionCoordinator {
                 from_palette,
                 |session_id| ClientMessage::CopyCommandOutput { session_id },
             ),
+            AppCommand::OpenOutputInEditor => {
+                if let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) {
+                    self.ipc
+                        .send(&ClientMessage::OpenOutputInEditor { session_id: sid });
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    if from_palette {
+                        return CommandEffect {
+                            focus: Some(self.workspace_ui.terminal_focus()),
+                            ..CommandEffect::default()
+                        };
+                    }
+                }
+                CommandEffect::default()
+            }
             AppCommand::ZoomIn => {
                 self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::In)
             }

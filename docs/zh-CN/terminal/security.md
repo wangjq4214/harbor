@@ -19,6 +19,7 @@
 | OSC `7577` | 经令牌认证（`SHA-256(body_before_mac + ":" + token)`）的程序恢复候选；不受 `RIS`/`DECSTR` 影响 | 通过会话 Job Object（`IsProcessInJob`）与进程启动时间（`GetProcessTimes`）校验 `pid`，执行 `[resume]` 信任策略（默认 `confirm`、`allowlist`、`deny`、`allow_elevated = false`、`suspected_credentials` 阻断自动恢复），以仅当前用户 Windows DACL + SID 校验持久化，展示前转义易混淆 Unicode，拒绝 `.cmd`/`.bat` 批处理封装，在交互式 `pwsh` 7.3+ 内原样传参且不采信 `OSC 7`/`9;9` 作为恢复目录，失败记录不自动重试，且绝不记录或经 IPC 传输 `OSC7577_TOKEN`。 |
 | 读取模型 `ActionTarget` | 中立的导航/URI/文件定位数据 | 校验内容凭证以及会话/查询生命周期，随后独立授权任何实际操作。 |
 | 粘贴/输入 | 按当前模式执行输入编码 | 在宿主边界获取剪贴板文本/图片或拖放路径与用户同意，在送达前应用粘贴策略、按 Shell 转义与控制字符（`\0`/`\r`/`\n`）拒绝规则，并拒绝远程 SSH 注入或自动上传。括号粘贴只是帧边界，不是 Shell 执行沙箱。 |
+| 外部编辑器启动 | 只读提取纯 UTF-8 文本（OSC 133 命令输出或可见视口回退） | 将快照写入受限的仅当前用户 DACL 且按实例隔离的 `editor-snapshots` 目录（单文件 `16 MiB`、`50` 文件 / `128 MiB` FIFO、`24h` TTL），使用结构化参数直接启动进程（禁止 Shell 字符串插值），拒绝 `.cmd`/`.bat` 批处理封装，并避免在日志与诊断包中记录快照正文或路径。 |
 
 终端的安全超链接激活路径接受 `http`、`https`、`mailto`、`file` 协议方案；Harbor 的 Windows 宿主在调用 `ShellExecuteW` 之前还会进一步执行仅限本地的 `file:` 策略，拒绝远程主机名（如 `file://remotehost/...`）、UNC 路径（`\\server\share`）、`file:////server/share`、`file:///\\server\share`、百分号编码的前导反斜杠（`%5c`）以及控制字符。仅凭白名单并不足以保证 URI 安全，且屏幕上显示的链接文本未必等于其真实目标。请使用结构化的操作系统打开 API，切勿将 URI 拼接到 Shell 命令字符串中。自定义宿主可以选择更严格的策略或完全禁用链接激活。
 

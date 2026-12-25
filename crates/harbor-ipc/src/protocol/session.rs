@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use harbor_config::{
-    AppearanceSettings, Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile,
-    ShellSettings,
+    AppearanceSettings, EditorSettings, Palette, ProfileId, ProjectRecipe, RawKeybindings,
+    SessionProfile, ShellSettings,
 };
 use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::input::TerminalEvent;
@@ -306,6 +306,9 @@ pub enum ClientMessage {
     CopyCommandOutput {
         session_id: SessionIdDto,
     },
+    OpenOutputInEditor {
+        session_id: SessionIdDto,
+    },
     CaptureQuickSave {
         session_id: SessionIdDto,
     },
@@ -364,6 +367,7 @@ pub enum HostEffectDto {
     SetWindowTitle(String),
     Notice { is_error: bool, message: String },
     TerminalNotification { title: Option<String>, body: String },
+    OpenInExternalEditor { text: String },
 }
 
 /// Serializable subset of `harbor_config::Settings` needed by the frontend UI.
@@ -380,6 +384,7 @@ pub struct ConfigUpdateDto {
     pub raw_keybindings: RawKeybindings,
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub paste_image_path: bool,
+    pub editor: Option<EditorSettings>,
     pub diagnostics: Vec<(bool, String)>,
 }
 

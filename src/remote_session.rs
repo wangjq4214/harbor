@@ -105,6 +105,7 @@ pub(crate) struct RemoteSessionCoordinator {
     pub(crate) workspace_ui: WorkspaceUiController,
     ui_fonts: UiFontSettings,
     paste: PasteState,
+    editor: EditorState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
     file_drop: FileDropState,
@@ -127,6 +128,11 @@ struct PasteState {
     confirmation: PasteConfirmationState,
     image_path: bool,
     clipboard_images_dir: PathBuf,
+}
+
+struct EditorState {
+    settings: Option<harbor_config::EditorSettings>,
+    snapshots_dir: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -402,11 +408,16 @@ impl RemoteSessionCoordinator {
             IpcSessionSlot::from_initial_connection(pending, endpoint, event_proxy)?;
         let clipboard_images_dir =
             harbor_config::default_clipboard_images_dir(ipc.endpoint().instance_key.as_deref());
+        let editor_snapshots_dir =
+            harbor_config::default_editor_snapshots_dir(ipc.endpoint().instance_key.as_deref());
         let cleanup_dir = clipboard_images_dir.clone();
+        let cleanup_editor_dir = editor_snapshots_dir.clone();
         let _ = std::thread::Builder::new()
             .name("harbor-clipboard-cleanup".into())
             .spawn(move || {
-                crate::clipboard_image::cleanup_expired_images(&cleanup_dir, SystemTime::now());
+                let now = SystemTime::now();
+                crate::clipboard_image::cleanup_expired_images(&cleanup_dir, now);
+                crate::external_editor::cleanup_expired_snapshots(&cleanup_editor_dir, now);
             });
         let font_settings = font_settings_from_dto(&initial.config);
         let ui_fonts = font_settings.ui.clone();
@@ -429,6 +440,10 @@ impl RemoteSessionCoordinator {
                 confirmation: paste_confirmation,
                 image_path: initial.config.paste_image_path,
                 clipboard_images_dir,
+            },
+            editor: EditorState {
+                settings: initial.config.editor.clone(),
+                snapshots_dir: editor_snapshots_dir,
             },
             config_diagnostics: Vec::new(),
             search: RemoteSearchState::default(),
@@ -506,6 +521,7 @@ impl RemoteSessionCoordinator {
         notify: bool,
     ) -> harbor_app::command::ResolvedKeybindings {
         self.paste.image_path = config.paste_image_path;
+        self.editor.settings = config.editor.clone();
         let next_fonts = font_settings_from_dto(config);
         self.ui_fonts = next_fonts.ui.clone();
         self.panes.apply_config(next_fonts);
@@ -790,6 +806,20 @@ impl RemoteSessionCoordinator {
                 HostEffectDto::TerminalNotification { title, body } => {
                     self.workspace_ui.publish_terminal_notification(title, body);
                     effects = HostEffects::frame();
+                }
+                HostEffectDto::OpenInExternalEditor { text } => {
+                    if let Err(err) = crate::external_editor::open_text_in_external_editor(
+                        &self.editor.snapshots_dir,
+                        self.editor.settings.as_ref(),
+                        &text,
+                    ) {
+                        tracing::warn!(%err, "failed to open terminal output in external editor");
+                        self.workspace_ui.publish_configuration_notice(
+                            harbor_app::notifications::ConfigurationNoticeSource::Operation,
+                            Some(err.to_string()),
+                        );
+                        effects = HostEffects::frame();
+                    }
                 }
             },
             ServerMessage::FocusWindow => {

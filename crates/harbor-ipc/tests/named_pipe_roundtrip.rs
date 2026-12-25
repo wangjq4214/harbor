@@ -161,6 +161,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                     raw_keybindings: RawKeybindings::default(),
                     profiles: std::collections::BTreeMap::new(),
                     paste_image_path: true,
+                    editor: None,
                     diagnostics: Vec::new(),
                 },
             },

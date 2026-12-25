@@ -40,6 +40,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
 | `clipboard.paste_image_path` | **即时热生效**，作用于后续 `terminal.paste` 操作 |
+| `editor.program`、`editor.args` | **即时热生效**，作用于后续 `shell.open-output-in-editor` 操作 |
 | `workspace.restore_session` | 冷启动恢复；运行中热切换为开启时会标记当前布局待持久化，切换为关闭会取消待写入任务 |
 | 便携标记 `harbor.portable` 变更 | **需要重启**（非 TOML 配置项） |
 
@@ -192,6 +193,15 @@ HARBOR_EXAMPLE = "literal value"
 `clipboard.osc52_write` 仅控制终端子程序通过 OSC 52 请求**写入或清空系统剪贴板**，不影响 `Ctrl+V` 粘贴或搜索框编辑。OSC 52 写入要求当前存在活动且处于前台的会话；`"confirm"` 每次仅授权单次请求。剪贴板读取请求始终被拒绝；解码后 UTF-8 载荷上限为 4 MiB。修改 `clipboard.osc52_write` 后需重启 Harbor 生效。
 
 `clipboard.paste_image_path` 控制 `terminal.paste`（`Ctrl+V`）的文本优先图片回退：当剪贴板无文本但包含图片时，Harbor 会将无损 PNG 写入受限的仅当前用户 DACL 临时目录（标准模式 `%TEMP%\harbor\clipboard-images`、Portable 模式 `<exe-dir>\tmp\clipboard-images`、开发/命名实例位于 `instances/<instance-key>/` 下）并注入经 Shell 转义后的文件路径。远程 SSH 会话会在写入临时文件前拒绝注入并弹出非阻塞提示。目录配额（最多 `50` 个文件 / `128 MiB` FIFO 淘汰）、单图上限（`128 MiB` 原始 RGBA / `32 MiB` PNG）与 `24h` TTL 自动清理（启动时及每次写入前执行，正常退出不清空）均为固定内部上限。
+
+## 外部编辑器
+
+| 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `editor.program` | 不含 NUL 或换行符的非空字符串（声明 `[editor]` 时必填） | 省略：按 `$VISUAL` → `$EDITOR` → `notepad.exe` 回退 | 回退到 `$VISUAL` → `$EDITOR` → `notepad.exe` |
+| `editor.args` | 不含 NUL 的字符串数组 | `[]` | 回退到 `$VISUAL` → `$EDITOR` → `notepad.exe` |
+
+`shell.open-output-in-editor` 会将已追踪的 OSC 133 命令输出（或回退为当前可见视口）导出为未折行的纯 UTF-8 文本（不含 ANSI 转义序列或元信息头），写入临时 `.txt` 快照，并以结构化参数直接启动外部编辑器（不经 Shell 字符串插值）。解析优先级为 `[editor]` → `$VISUAL` → `$EDITOR` → Windows `notepad.exe`。若 `editor.args` 中包含字面量 `{path}`，将替换为快照路径；否则快照路径追加在参数末尾。Windows `.cmd`/`.bat` 批处理包装（如 `code.cmd`）会被拒绝并弹出非阻塞提示，请直接配置对应的 `.exe` 可执行路径。快照目录与剪贴板图片一样使用仅当前用户 DACL 并按模式/实例隔离（标准模式 `%TEMP%\harbor\editor-snapshots`、Portable 模式 `<exe-dir>\tmp\editor-snapshots`、开发/命名实例位于 `instances/<instance-key>/` 下），具备固定内部上限（单快照 `16 MiB`、最多 `50` 个文件 / `128 MiB` FIFO 淘汰、`24h` TTL 启动与写入前清理，正常退出不立即清空以便分离式编辑器继续读取）。
 
 ## 程序恢复策略（`OSC 7577`）
 

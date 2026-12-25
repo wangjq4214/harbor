@@ -347,6 +347,7 @@ impl ServerWorkspace {
             raw_keybindings: self.settings.keybindings.clone(),
             profiles: self.settings.profiles.clone(),
             paste_image_path: self.settings.clipboard.paste_image_path,
+            editor: self.settings.editor.clone(),
             diagnostics: self.config_diagnostics.clone(),
         }
     }

@@ -17,6 +17,8 @@ pub const WORKSPACE_STATE_FILENAME: &str = "workspace-state.json";
 pub const RESUME_RECORDS_FILENAME: &str = "resume-records.json";
 /// Dedicated temporary directory name for PNG files injected from clipboard images.
 pub const CLIPBOARD_IMAGES_DIRNAME: &str = "clipboard-images";
+/// Dedicated temporary directory name for plain-text snapshots opened in external editors.
+pub const EDITOR_SNAPSHOTS_DIRNAME: &str = "editor-snapshots";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -131,12 +133,41 @@ pub fn clipboard_images_dir_with(
     temp_dir: &Path,
     instance_key: Option<&str>,
 ) -> PathBuf {
+    temp_subdir_with(executable, temp_dir, instance_key, CLIPBOARD_IMAGES_DIRNAME)
+}
+
+/// Resolves Harbor's bounded external-editor snapshot temporary directory:
+/// `<portable_dir>/tmp/editor-snapshots` in Portable Mode, otherwise
+/// `<temp_dir>/harbor/editor-snapshots`, isolated under `instances/<instance_key>/`
+/// for dev/named instances.
+pub fn default_editor_snapshots_dir(instance_key: Option<&str>) -> PathBuf {
+    let executable = std::env::current_exe().ok();
+    let temp_dir = std::env::temp_dir();
+    editor_snapshots_dir_with(executable.as_deref(), &temp_dir, instance_key)
+}
+
+/// Resolves Harbor's external-editor snapshot directory from explicit executable, temp dir,
+/// and optional instance key.
+pub fn editor_snapshots_dir_with(
+    executable: Option<&Path>,
+    temp_dir: &Path,
+    instance_key: Option<&str>,
+) -> PathBuf {
+    temp_subdir_with(executable, temp_dir, instance_key, EDITOR_SNAPSHOTS_DIRNAME)
+}
+
+fn temp_subdir_with(
+    executable: Option<&Path>,
+    temp_dir: &Path,
+    instance_key: Option<&str>,
+    dirname: &str,
+) -> PathBuf {
     let base = if let Some(directory) = portable_dir_for(executable) {
         directory.join("tmp")
     } else {
         temp_dir.join("harbor")
     };
-    state_file_path_in_dir(&base, instance_key, CLIPBOARD_IMAGES_DIRNAME)
+    state_file_path_in_dir(&base, instance_key, dirname)
 }
 
 /// Returns whether Harbor is running in portable configuration mode

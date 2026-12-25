@@ -308,6 +308,19 @@ impl ServerWorkspace {
         (Some(update), vec![HostEffectDto::SetClipboard(text)])
     }
 
+    pub fn open_output_in_editor(&self, session_id: SessionIdDto) -> Vec<HostEffectDto> {
+        let Some(session) = self.sessions.get(&session_id) else {
+            return Vec::new();
+        };
+        match session.terminal.capture_command_output_or_screen() {
+            Some(text) => vec![HostEffectDto::OpenInExternalEditor { text }],
+            None => vec![HostEffectDto::Notice {
+                is_error: false,
+                message: "No command output or screen text available to open in editor.".to_owned(),
+            }],
+        }
+    }
+
     pub fn set_backdrop_available(&mut self, available: bool, now: Instant) -> Vec<ServerMessage> {
         if self.backdrop_available == available {
             return Vec::new();

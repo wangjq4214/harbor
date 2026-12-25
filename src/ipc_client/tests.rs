@@ -74,6 +74,7 @@ fn sample_snapshot() -> ServerMessage {
             raw_keybindings: RawKeybindings::default(),
             profiles: std::collections::BTreeMap::new(),
             paste_image_path: true,
+            editor: None,
             diagnostics: Vec::new(),
         },
     }
