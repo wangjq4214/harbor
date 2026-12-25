@@ -995,3 +995,293 @@ fn conpty_rejoined_boundary_line_stays_aligned_on_subsequent_narrow() {
     screen.write_char('x');
     assert_eq!(screen.row_text(14).trim_end(), "READY:x");
 }
+
+#[test]
+fn height_only_primary_resize_matches_full_reflow_and_bypasses_repack() {
+    use super::super::resize::FULL_PRIMARY_REFLOW_CALLS;
+    use crate::content_anchor::ContentProjection;
+    use crate::events::ShellIntegrationMarker;
+
+    fn assert_matches_reference(
+        screen: &Screen,
+        target_rows: usize,
+        viewport: ReflowViewport,
+        limits: harbor_config::HistoryLimits,
+        expect_bypass: bool,
+    ) {
+        let cols = screen.cols();
+        let before_normal: NormalBuf = (*screen.active.normal).clone();
+        FULL_PRIMARY_REFLOW_CALLS.set(0);
+        let fast = screen
+            .prepare_resize_with_history(target_rows, cols, viewport, limits)
+            .unwrap();
+        let calls = FULL_PRIMARY_REFLOW_CALLS.get();
+        if expect_bypass {
+            assert_eq!(
+                calls,
+                0,
+                "expected height-only fast path to bypass full reflow (rows={} -> {target_rows}, viewport={viewport:?}, limits={limits:?})",
+                screen.rows()
+            );
+        }
+
+        // Build reference directly through full primary reflow.
+        let ref_prepared = screen
+            .active
+            .prepare_primary_resize_with_viewport(
+                target_rows,
+                cols,
+                viewport,
+                limits,
+                &screen.active.normal,
+            )
+            .unwrap();
+        let (mut ref_normal, ref_live, ref_saved, ref_review) = ref_prepared.into_screen_parts();
+        ref_normal.mark_all_dirty();
+        let ref_live_top = ref_normal.history_start() + ref_normal.scroll_count() as u64;
+        let ref_proj = ContentProjection::build(&ref_normal).unwrap();
+        let crate::primary_reflow::PreparedProjection::Projected(live) = ref_live else {
+            panic!("reference live cursor unresolved");
+        };
+        let mut ref_cursor = (*screen.active.cursor).clone();
+        ref_cursor.clamp_to_grid(target_rows, cols);
+        ref_cursor.cursor.y = (live.position.generation - ref_live_top) as usize;
+        ref_cursor.cursor.x = live.position.col;
+        ref_cursor.modes.pending_wrap = live.pending_wrap;
+        match ref_saved {
+            crate::primary_reflow::PreparedProjection::Projected(projected) => {
+                let saved = ref_cursor.cursor.saved.as_mut().unwrap();
+                saved.cursor_y = (projected.position.generation - ref_live_top) as usize;
+                saved.cursor_x = projected.position.col;
+                saved.pending_wrap = projected.pending_wrap;
+                saved.anchor = ref_proj.cursor_anchor(projected.position, projected.pending_wrap);
+            }
+            _ => ref_cursor.cursor.saved = None,
+        }
+        let ref_review_anchor = match ref_review {
+            crate::primary_reflow::PreparedProjection::Projected(pos) => {
+                ref_proj.to_anchor(pos, crate::content_anchor::Affinity::Before)
+            }
+            _ => None,
+        };
+        let ref_command_tracker = (!screen.active.is_alternate()
+            && !screen.active.command_tracker.is_empty())
+        .then(|| {
+            screen
+                .active
+                .command_tracker
+                .reprojected(&screen.active.anchor_mutations, &ref_proj)
+        });
+
+        // Inspect the prepared active buffer directly via snapshot + buffer fields.
+        let fast_snap = fast.snapshot(screen);
+        assert_eq!(&*screen.active.normal, &before_normal);
+        assert_eq!(fast_snap.rows, ref_normal.rows());
+        assert_eq!(fast_snap.cols, ref_normal.cols());
+        assert_eq!(fast_snap.scroll_count, ref_normal.scroll_count());
+        assert_eq!(fast_snap.view_offset, ref_normal.view_offset());
+        assert_eq!(fast_snap.history_start, ref_normal.history_start());
+        assert_eq!(fast_snap.cursor_x, ref_cursor.cursor.x);
+        assert_eq!(fast_snap.cursor_y, ref_cursor.cursor_y(&ref_normal));
+        assert_eq!(fast_snap.cells, ref_normal.snapshot_cells());
+        // Also commit onto a fresh Screen built from the same state via prepare_resize result.
+        let mut probe_screen = Screen::with_palette_and_history(
+            screen.rows(),
+            screen.cols(),
+            harbor_config::Palette::default(),
+            screen.history_limits(),
+        );
+        *probe_screen.active.normal = (*screen.active.normal).clone();
+        *probe_screen.active.cursor = (*screen.active.cursor).clone();
+        probe_screen.active.review_anchor = screen.active.review_anchor;
+        probe_screen.active.command_tracker = screen.active.command_tracker.clone();
+        probe_screen.active.anchor_mutations = screen.active.anchor_mutations.clone();
+        probe_screen.commit_resize(fast);
+
+        for (i, (a, b)) in probe_screen
+            .active
+            .normal
+            .retained_rows()
+            .zip(ref_normal.retained_rows())
+            .enumerate()
+        {
+            assert_eq!(
+                a.metadata.meaningful_extent,
+                b.metadata.meaningful_extent,
+                "row {i} extent mismatch (fast={:?}, ref={:?}, rows={} -> {target_rows}, viewport={viewport:?})",
+                a.metadata,
+                b.metadata,
+                screen.rows()
+            );
+            assert_eq!(a.generation, b.generation, "row {i} generation");
+            assert_eq!(a.metadata, b.metadata, "row {i} metadata");
+            assert_eq!(a.cell_state, b.cell_state, "row {i} cell_state");
+            assert_eq!(a.cells, b.cells, "row {i} cells");
+        }
+        assert_eq!(
+            probe_screen.active.normal.history_content_bytes(),
+            ref_normal.history_content_bytes()
+        );
+        assert_eq!(
+            probe_screen.active.normal.view_offset(),
+            ref_normal.view_offset()
+        );
+        assert_eq!(
+            probe_screen.active.normal.producer_live_boundary(),
+            ref_normal.producer_live_boundary()
+        );
+        assert_eq!(
+            probe_screen.active.normal.next_logical_line_id(),
+            ref_normal.next_logical_line_id()
+        );
+        assert_eq!(&*probe_screen.active.normal, &ref_normal);
+        assert_eq!(
+            (
+                probe_screen.cursor_y(),
+                probe_screen.cursor_x(),
+                probe_screen.pending_wrap()
+            ),
+            (
+                ref_cursor.cursor_y(&ref_normal),
+                ref_cursor.cursor.x,
+                ref_cursor.modes.pending_wrap
+            )
+        );
+        assert_eq!(
+            format!("{:?}", probe_screen.active.cursor.cursor.saved),
+            format!("{:?}", ref_cursor.cursor.saved)
+        );
+        assert_eq!(probe_screen.active.review_anchor, ref_review_anchor);
+        assert_eq!(
+            format!("{:?}", probe_screen.active.command_tracker),
+            format!(
+                "{:?}",
+                ref_command_tracker.unwrap_or_else(|| screen.active.command_tracker.clone())
+            )
+        );
+    }
+
+    let mut screen = Screen::with_palette_and_history(
+        6,
+        12,
+        harbor_config::Palette::default(),
+        harbor_config::HistoryLimits {
+            max_rows: 20,
+            max_bytes: 1024,
+        },
+    );
+    // Emit OSC 133 prompt markers so command_tracker has live anchors.
+    screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+    for i in 0..10 {
+        let text = match i % 3 {
+            0 => format!("r-{i:02} end   "),
+            1 => format!("宽字符{i:02}e\u{301}abc"),
+            _ => format!("wrap-{i:02}-0123456789"),
+        };
+        for ch in text.chars() {
+            screen.write_char(ch);
+        }
+        if i == 5 {
+            screen.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+        }
+        screen.carriage_return();
+        screen.line_feed();
+    }
+    screen.write_char('>');
+    screen.write_char(' ');
+    screen.save_cursor();
+    screen.write_char('X');
+    screen.write_char(' ');
+    screen.finish_anchor_mutations(None).unwrap();
+    // Scroll into review mode.
+    screen.scroll_up(3);
+
+    for viewport in [ReflowViewport::PullHistory, ReflowViewport::PreserveLiveTop] {
+        for target_rows in [12, 8, 4, 2] {
+            for limits in [
+                harbor_config::HistoryLimits {
+                    max_rows: 20,
+                    max_bytes: 1024,
+                },
+                // Trigger row eviction splitting a soft-wrapped line (`head_truncated`).
+                harbor_config::HistoryLimits {
+                    max_rows: 3,
+                    max_bytes: 1024,
+                },
+                // Trigger byte eviction.
+                harbor_config::HistoryLimits {
+                    max_rows: 20,
+                    max_bytes: 40,
+                },
+            ] {
+                assert_matches_reference(&screen, target_rows, viewport, limits, true);
+            }
+        }
+    }
+
+    // Fallback case: partial erase leaves a gap before a soft-wrapped continuation row.
+    let mut gapped = Screen::new(4, 6);
+    for ch in "abcdefghij".chars() {
+        gapped.write_char(ch);
+    }
+    gapped.active.cursor.cursor.y = 0;
+    gapped.active.cursor.cursor.x = 3;
+    gapped.erase_line(0);
+    assert_matches_reference(
+        &gapped,
+        8,
+        ReflowViewport::PullHistory,
+        gapped.active.normal.history_limits(),
+        false,
+    );
+    assert_matches_reference(
+        &gapped,
+        2,
+        ReflowViewport::PreserveLiveTop,
+        gapped.active.normal.history_limits(),
+        false,
+    );
+
+    // Fallback case: trailing blank soft-wrapped continuation row.
+    let mut blank_cont = Screen::new(4, 12);
+    for ch in "row-00 end   ".chars() {
+        blank_cont.write_char(ch);
+    }
+    assert_matches_reference(
+        &blank_cont,
+        8,
+        ReflowViewport::PullHistory,
+        blank_cont.active.normal.history_limits(),
+        false,
+    );
+
+    // Fallback case: unanchored saved cursor & empty live cursor fallback on shrink.
+    let mut empty_cursor = Screen::new(6, 10);
+    for ch in "top".chars() {
+        empty_cursor.write_char(ch);
+    }
+    empty_cursor.active.cursor.cursor.y = 1;
+    empty_cursor.active.cursor.cursor.x = 2;
+    empty_cursor.active.cursor.cursor.saved = Some(crate::screen::cursor::SavedCursor {
+        cursor_x: 4,
+        cursor_y: 0,
+        origin_mode: false,
+        autowrap: true,
+        pending_wrap: false,
+        anchor: None,
+    });
+    assert_matches_reference(
+        &empty_cursor,
+        3,
+        ReflowViewport::PreserveLiveTop,
+        empty_cursor.active.normal.history_limits(),
+        true,
+    );
+    assert_matches_reference(
+        &empty_cursor,
+        10,
+        ReflowViewport::PullHistory,
+        empty_cursor.active.normal.history_limits(),
+        true,
+    );
+}

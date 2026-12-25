@@ -156,6 +156,27 @@ fn resize() {
         }
     }
     emit("resize_alternate", &samples);
+    let ascii_4k = format!("{}\r\n", "abcdefghij".repeat(14)).repeat(4024);
+    for (case, start_rows, target_rows) in [
+        ("resize_height_only_40_160", 24usize, 40usize),
+        ("resize_height_only_16_160", 40usize, 16usize),
+    ] {
+        let mut samples = Vec::new();
+        for iteration in 0..14 {
+            let mut engine = terminal(start_rows, 160, 4000);
+            engine.put_str(&ascii_4k);
+            let start = Instant::now();
+            engine.resize(target_rows, 160);
+            let elapsed = start.elapsed().as_nanos() as f64;
+            assert_eq!(engine.screen().rows(), target_rows);
+            assert_eq!(engine.screen().cols(), 160);
+            black_box(engine.screen());
+            if iteration >= 3 {
+                samples.push(elapsed);
+            }
+        }
+        emit(case, &samples);
+    }
     let ascii_16k = format!("{}\r\n", "abcdefghij".repeat(14)).repeat(16024);
     let mut samples_16k = Vec::new();
     for iteration in 0..14 {
