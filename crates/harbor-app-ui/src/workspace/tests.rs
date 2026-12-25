@@ -764,12 +764,14 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
     assert!(has_keyed(&rt, "pane-close-button-2"));
 
     let pill_rect = keyed_rect(&rt, "pane-indicator-bar-2");
+    let first_layout_rect = keyed_rect(&rt, "pane-layout-equalize-2");
     let max_rect = keyed_rect(&rt, "pane-maximize-button-2");
     let close_rect = keyed_rect(&rt, "pane-close-button-2");
     let pill_center_x = (pill_rect.min.x + pill_rect.max.x) * 0.5;
     let pill_center_y = (pill_rect.min.y + pill_rect.max.y) * 0.5;
-    let buttons_center_x =
-        (max_rect.min.x.min(close_rect.min.x) + max_rect.max.x.max(close_rect.max.x)) * 0.5;
+    let buttons_center_x = (first_layout_rect.min.x.min(close_rect.min.x)
+        + close_rect.max.x.max(max_rect.max.x))
+        * 0.5;
     let max_center_y = (max_rect.min.y + max_rect.max.y) * 0.5;
     let close_center_y = (close_rect.min.y + close_rect.max.y) * 0.5;
     assert!(
@@ -1828,4 +1830,229 @@ mod gpu {
             );
         }
     }
+}
+
+#[test]
+fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessibility() {
+    use harbor_app::command::PaneLayoutPreset;
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let has_keyed = |rt: &Runtime, name: &str| {
+        fiber_ids(rt).into_iter().any(|id| {
+            rt.arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == name)
+        })
+    };
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{name} rect"))
+    };
+    let build_tree = |count: usize| -> (PaneLayout, Vec<SessionId>, TerminalWidgetBridge) {
+        let mut sessions = Vec::new();
+        let mut first_bridge = None;
+        let mut make_leaf = |idx: usize| {
+            let b = bridge(idx as u64);
+            if first_bridge.is_none() {
+                first_bridge = Some(b.clone());
+            }
+            sessions.push(SessionId(idx as u64));
+            PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: TabId(1),
+                    pane: PaneId(idx as u64),
+                    session: SessionId(idx as u64),
+                },
+                bridge: b,
+            }
+        };
+        let mut node = make_leaf(count);
+        for idx in (1..count).rev() {
+            node = PaneLayout::Split {
+                path: Vec::new(),
+                axis: SplitAxis::Horizontal,
+                ratio: SplitController::new(1.0 / (count - idx + 1) as f32),
+                first: Box::new(make_leaf(idx)),
+                second: Box::new(node),
+            };
+        }
+        (node, sessions, first_bridge.unwrap())
+    };
+    let hover_pane_1 = |rt: &mut Runtime| {
+        let hover_rect = keyed_rect(rt, "pane-hover-region-1");
+        let center = Point::new(
+            (hover_rect.min.x + hover_rect.max.x) * 0.5,
+            (hover_rect.min.y + hover_rect.max.y) * 0.5,
+        );
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            center,
+            PointerPhase::Move,
+            PointerButton::Left,
+            0,
+        )));
+        rt.update(Instant::now());
+    };
+
+    for (count, expected, omitted) in [
+        (
+            2,
+            &["equalize", "columns", "rows"][..],
+            &["grid", "main-stack"][..],
+        ),
+        (
+            3,
+            &["equalize", "columns", "rows", "main-stack"][..],
+            &["grid"][..],
+        ),
+        (
+            4,
+            &["equalize", "columns", "rows", "grid", "main-stack"][..],
+            &[][..],
+        ),
+        (
+            7,
+            &[][..],
+            &["equalize", "columns", "rows", "grid", "main-stack"][..],
+        ),
+    ] {
+        let (layout, sessions, b1) = build_tree(count);
+        let mut tab1 = snapshot(1, true, false);
+        tab1.pane_count = count;
+        let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1800.0);
+        ui.publish_appearance_config(AppearanceSettings {
+            mode: AppearanceMode::HighContrast,
+            reduced_transparency: AccessibilityOverride::Enabled,
+            reduced_motion: AccessibilityOverride::Enabled,
+        });
+        ui.sync_remote_panes(
+            vec![tab1],
+            Vec::new(),
+            vec![RailItem::Tab(TabId(1))],
+            Some(b1),
+            Some(layout),
+            &sessions,
+            1800.0,
+        );
+        let mut rt = mount(ui.clone(), 1800, 700);
+        hover_pane_1(&mut rt);
+        assert!(has_keyed(&rt, "pane-maximize-button-1"));
+        assert!(has_keyed(&rt, "pane-close-button-1"));
+        for slug in expected {
+            assert!(
+                has_keyed(&rt, &format!("pane-layout-{slug}-1")),
+                "count={count} expected pane-layout-{slug}-1"
+            );
+        }
+        for slug in omitted {
+            assert!(
+                !has_keyed(&rt, &format!("pane-layout-{slug}-1")),
+                "count={count} did not expect pane-layout-{slug}-1"
+            );
+        }
+        assert_eq!(
+            has_keyed(&rt, "pane-pill-divider-1"),
+            !expected.is_empty(),
+            "count={count} divider presence"
+        );
+    }
+
+    // Clicking Main + Stack inside pane 2's pill dispatches anchor: Some(PaneId(2)).
+    let (layout4, sessions4, b1) = build_tree(4);
+    let mut tab4 = snapshot(1, true, false);
+    tab4.pane_count = 4;
+    let ui = WorkspaceUiController::new(vec![tab4.clone()], Some(b1.clone()), 1600.0);
+    ui.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::System,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ui.sync_remote_panes(
+        vec![tab4],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1),
+        Some(layout4),
+        &sessions4,
+        1600.0,
+    );
+    let mut rt = mount(ui.clone(), 1600, 700);
+    let hover2 = keyed_rect(&rt, "pane-hover-region-2");
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        Point::new(
+            (hover2.min.x + hover2.max.x) * 0.5,
+            (hover2.min.y + hover2.max.y) * 0.5,
+        ),
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.update(Instant::now());
+    let ms_rect = keyed_rect(&rt, "pane-layout-main-stack-2");
+    let ms_center = Point::new(
+        (ms_rect.min.x + ms_rect.max.x) * 0.5,
+        (ms_rect.min.y + ms_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        ms_center,
+        PointerPhase::Down,
+        PointerButton::Left,
+        1,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        ms_center,
+        PointerPhase::Up,
+        PointerButton::Left,
+        1,
+    )));
+    rt.update(Instant::now());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+            preset: PaneLayoutPreset::MainStack,
+            anchor: Some(PaneId(2)),
+        })
+    );
+
+    // Narrow pane hides layout buttons and divider while keeping Maximize & Close clickable.
+    let (layout_narrow, sessions_narrow, b1_narrow) = build_tree(4);
+    let mut tab_narrow = snapshot(1, true, false);
+    tab_narrow.pane_count = 4;
+    let ui_narrow =
+        WorkspaceUiController::new(vec![tab_narrow.clone()], Some(b1_narrow.clone()), 500.0);
+    ui_narrow.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::HighContrast,
+        reduced_transparency: AccessibilityOverride::Enabled,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ui_narrow.sync_remote_panes(
+        vec![tab_narrow],
+        Vec::new(),
+        vec![RailItem::Tab(TabId(1))],
+        Some(b1_narrow),
+        Some(layout_narrow),
+        &sessions_narrow,
+        500.0,
+    );
+    let mut rt_narrow = mount(ui_narrow.clone(), 500, 700);
+    rt_narrow.update(Instant::now());
+    hover_pane_1(&mut rt_narrow);
+    assert!(has_keyed(&rt_narrow, "pane-maximize-button-1"));
+    assert!(has_keyed(&rt_narrow, "pane-close-button-1"));
+    assert!(!has_keyed(&rt_narrow, "pane-pill-divider-1"));
+    assert!(!has_keyed(&rt_narrow, "pane-layout-equalize-1"));
 }

@@ -215,6 +215,7 @@ fn build_pane_layout(
     appearance: ResolvedAppearance,
     broadcast_active: bool,
     show_pane_pill: bool,
+    pane_count: usize,
     maximize_shortcut: Option<&str>,
 ) -> View {
     match layout {
@@ -255,6 +256,7 @@ fn build_pane_layout(
                 binding: *binding,
                 ui: ui.clone(),
                 appearance,
+                pane_count,
                 maximize_shortcut: maximize_shortcut.map(str::to_owned),
             });
             let drop_preview = show_pane_pill.then(|| PaneDropPreviewOverlay {
@@ -294,6 +296,7 @@ fn build_pane_layout(
                 appearance,
                 broadcast_active,
                 show_pane_pill,
+                pane_count,
                 maximize_shortcut,
             );
             let second = build_pane_layout(
@@ -303,6 +306,7 @@ fn build_pane_layout(
                 appearance,
                 broadcast_active,
                 show_pane_pill,
+                pane_count,
                 maximize_shortcut,
             );
             let ui_for_commit = ui.clone();
@@ -522,6 +526,7 @@ fn terminal_panel(
                         appearance,
                         active_broadcast,
                         show_pane_pill,
+                        active_pane_count,
                         maximize_shortcut.as_deref(),
                     );
                 } else if let Some(active_bridge) = active_bridge {

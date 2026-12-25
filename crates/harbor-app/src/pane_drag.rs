@@ -129,6 +129,16 @@ impl PaneDragController {
         }
     }
 
+    /// Returns the most recently observed logical-dp width for `pane_id`, if known.
+    pub fn pane_width(&self, pane_id: PaneId) -> Option<f32> {
+        let inner = self.inner.lock().ok()?;
+        inner
+            .pane_rects
+            .get(&pane_id)
+            .map(|rect| rect.size().width)
+            .filter(|w| w.is_finite())
+    }
+
     pub fn set_rail_rect(&self, rect: Rect) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.rail_rect = Some(rect);

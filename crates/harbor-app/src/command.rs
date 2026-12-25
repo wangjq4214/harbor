@@ -117,6 +117,27 @@ impl AppCommand {
     }
 }
 
+/// Quick pane layout presets supported for `2..=6` pane tabs.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PaneLayoutPreset {
+    Equalize,
+    Columns,
+    Rows,
+    Grid,
+    MainStack,
+}
+
+impl PaneLayoutPreset {
+    /// Inclusive `(min, max)` pane-count bounds supported by this preset.
+    pub const fn pane_count_range(self) -> (usize, usize) {
+        match self {
+            Self::Equalize | Self::Columns | Self::Rows => (2, 6),
+            Self::MainStack => (3, 6),
+            Self::Grid => (4, 6),
+        }
+    }
+}
+
 /// Workspace operations; explicit focus carries the complete original binding.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PaneCommand {
@@ -155,6 +176,10 @@ pub enum PaneCommand {
     MergeIntoTab {
         pane: crate::tab_manager::PaneId,
         target_tab: crate::tab_manager::TabId,
+    },
+    ApplyLayoutPreset {
+        preset: PaneLayoutPreset,
+        anchor: Option<crate::tab_manager::PaneId>,
     },
 }
 
@@ -313,6 +338,16 @@ pub fn command_availability(
                 Ok(())
             }
         }
+        AvailabilityPolicy::PaneCountRange { min, max } => {
+            let tab = active.ok_or("No active terminal")?;
+            if tab.pane_count < min {
+                Err("Not enough panes for this layout")
+            } else if tab.pane_count > max {
+                Err("Quick layouts support up to 6 panes")
+            } else {
+                Ok(())
+            }
+        }
         AvailabilityPolicy::TabExists(id) => snapshots
             .iter()
             .any(|tab| tab.id == id)
@@ -448,7 +483,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 74);
+        assert_eq!(registry.len(), 79);
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")
@@ -1090,6 +1125,97 @@ mod tests {
                 command_availability(app_cmd, &[make_snap(2, false)], ctx),
                 Ok(())
             );
+        }
+    }
+
+    #[test]
+    fn quick_layout_preset_commands_are_registered_unbound_and_pane_count_scoped() {
+        let defaults = validate_keybindings(&RawKeybindings::default()).unwrap();
+        let make_snap = |pane_count, maximized| crate::tab_manager::TabSnapshot {
+            id: crate::tab_manager::TabId(1),
+            group_id: None,
+            binding: crate::tab_manager::PaneBinding {
+                workspace: crate::tab_manager::TabId(1),
+                pane: crate::tab_manager::PaneId(1),
+                session: crate::tab_manager::SessionId(1),
+            },
+            title: "pwsh".to_owned(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            progress: crate::tab_manager::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            draw_id: harbor_widget::ext::ExternalDrawId::new(1),
+            active: true,
+            pane_count,
+            maximized,
+            broadcast_input: false,
+        };
+        let ctx = CommandContext::default();
+        for (id, label, preset, valid_counts) in [
+            (
+                "app.equalize-panes",
+                "Equalize pane splits",
+                PaneLayoutPreset::Equalize,
+                &[2usize, 3, 4, 6][..],
+            ),
+            (
+                "app.layout-panes-columns",
+                "Layout panes: Columns",
+                PaneLayoutPreset::Columns,
+                &[2usize, 3, 4, 6][..],
+            ),
+            (
+                "app.layout-panes-rows",
+                "Layout panes: Rows",
+                PaneLayoutPreset::Rows,
+                &[2usize, 3, 4, 6][..],
+            ),
+            (
+                "app.layout-panes-grid",
+                "Layout panes: Grid",
+                PaneLayoutPreset::Grid,
+                &[4usize, 6][..],
+            ),
+            (
+                "app.layout-panes-main-stack",
+                "Layout panes: Main and stack",
+                PaneLayoutPreset::MainStack,
+                &[3usize, 4, 6][..],
+            ),
+        ] {
+            let app_cmd = AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset,
+                anchor: None,
+            });
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == app_cmd)
+                .expect("layout preset command must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(palette_command_supported(app_cmd));
+            assert!(!defaults.bindings().any(|(_, c)| c == app_cmd));
+
+            let overridden =
+                validate_keybindings(&raw(vec![(id, vec![binding(&["ctrl", "alt"], "l")])]))
+                    .unwrap();
+            assert!(overridden.bindings().any(|(_, c)| c == app_cmd));
+
+            assert!(command_availability(app_cmd, &[], ctx).is_err());
+            for count in [1usize, 2, 3, 4, 6, 7] {
+                for maximized in [false, true] {
+                    let expected_ok = valid_counts.contains(&count);
+                    assert_eq!(
+                        command_availability(app_cmd, &[make_snap(count, maximized)], ctx).is_ok(),
+                        expected_ok,
+                        "{id} count={count} maximized={maximized}"
+                    );
+                }
+            }
         }
     }
 

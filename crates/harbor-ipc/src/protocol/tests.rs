@@ -6,8 +6,12 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 21);
+    assert_eq!(crate::PROTOCOL_VERSION, 22);
     let targeted = [
+        ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
+            preset: PaneLayoutPresetDto::MainStack,
+            anchor_pane: Some(PaneIdDto(2)),
+        }),
         ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
         ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
         ClientMessage::PaneAction(PaneActionDto::SwapPanes {
@@ -79,7 +83,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 21);
+    assert_eq!(crate::PROTOCOL_VERSION, 22);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -118,7 +122,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 21);
+    assert_eq!(crate::PROTOCOL_VERSION, 22);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,

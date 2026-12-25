@@ -292,6 +292,33 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
         );
         return min(d_top, min(d_mid, d_bot));
     }
+    if mode == 20u {
+        // Rows2: stacked horizontal rows
+        let d_box = abs(rounded_box_distance(p - vec2<f32>(3.0, 3.0), vec2<f32>(18.0, 18.0), vec4<f32>(2.0))) - 1.0;
+        let d_mid = segment_distance(p, vec2<f32>(3.0, 12.0), vec2<f32>(21.0, 12.0));
+        return min(d_box, d_mid);
+    }
+    if mode == 21u {
+        // Grid2x2: tiled grid
+        let d_box = abs(rounded_box_distance(p - vec2<f32>(3.0, 3.0), vec2<f32>(18.0, 18.0), vec4<f32>(2.0))) - 1.0;
+        let d_v = segment_distance(p, vec2<f32>(12.0, 3.0), vec2<f32>(12.0, 21.0));
+        let d_h = segment_distance(p, vec2<f32>(3.0, 12.0), vec2<f32>(21.0, 12.0));
+        return min(d_box, min(d_v, d_h));
+    }
+    if mode == 22u {
+        // LayoutPanelLeft: main pane on left, stacked panes on right
+        let d_box = abs(rounded_box_distance(p - vec2<f32>(3.0, 3.0), vec2<f32>(18.0, 18.0), vec4<f32>(2.0))) - 1.0;
+        let d_v = segment_distance(p, vec2<f32>(12.0, 3.0), vec2<f32>(12.0, 21.0));
+        let d_h = segment_distance(p, vec2<f32>(12.0, 12.0), vec2<f32>(21.0, 12.0));
+        return min(d_box, min(d_v, d_h));
+    }
+    if mode == 23u {
+        // Equal: equalize pane splits
+        return min(
+            segment_distance(p, vec2<f32>(5.0, 9.0), vec2<f32>(19.0, 9.0)),
+            segment_distance(p, vec2<f32>(5.0, 15.0), vec2<f32>(19.0, 15.0)),
+        );
+    }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
 }

@@ -26,6 +26,10 @@ pub enum LucideIcon {
     Square,
     Columns2,
     Layers,
+    Rows2,
+    Grid2x2,
+    LayoutPanelLeft,
+    Equal,
 }
 
 impl LucideIcon {
@@ -49,6 +53,10 @@ impl LucideIcon {
             Self::Square => include_str!("../assets/lucide/square.svg"),
             Self::Columns2 => include_str!("../assets/lucide/columns-2.svg"),
             Self::Layers => include_str!("../assets/lucide/layers.svg"),
+            Self::Rows2 => include_str!("../assets/lucide/rows-2.svg"),
+            Self::Grid2x2 => include_str!("../assets/lucide/grid-2x2.svg"),
+            Self::LayoutPanelLeft => include_str!("../assets/lucide/layout-panel-left.svg"),
+            Self::Equal => include_str!("../assets/lucide/equal.svg"),
         }
     }
 
@@ -72,6 +80,10 @@ impl LucideIcon {
             Self::Square => 17,
             Self::Columns2 => 18,
             Self::Layers => 19,
+            Self::Rows2 => 20,
+            Self::Grid2x2 => 21,
+            Self::LayoutPanelLeft => 22,
+            Self::Equal => 23,
         }
     }
 }

@@ -5100,3 +5100,406 @@ fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
     drop(barrier);
     ws.retire_all();
 }
+
+fn leaf_dto(pane: u64, session: u64, is_remote_ssh: bool) -> PaneNodeDto {
+    PaneNodeDto::Leaf {
+        pane_id: PaneIdDto(pane),
+        session_id: SessionIdDto(session),
+        is_remote_ssh,
+    }
+}
+
+fn collect_norm_rects(node: &PaneNodeDto) -> Vec<(PaneIdDto, (f32, f32, f32, f32))> {
+    fn visit(
+        node: &PaneNodeDto,
+        rect: (f32, f32, f32, f32),
+        out: &mut Vec<(PaneIdDto, (f32, f32, f32, f32))>,
+    ) {
+        match node {
+            PaneNodeDto::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
+            PaneNodeDto::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (x0, y0, x1, y1) = rect;
+                match axis {
+                    SplitAxisDto::Horizontal => {
+                        let sx = x0 + (x1 - x0) * ratio;
+                        visit(first, (x0, y0, sx, y1), out);
+                        visit(second, (sx, y0, x1, y1), out);
+                    }
+                    SplitAxisDto::Vertical => {
+                        let sy = y0 + (y1 - y0) * ratio;
+                        visit(first, (x0, y0, x1, sy), out);
+                        visit(second, (x0, sy, x1, y1), out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(node, (0.0, 0.0, 1.0, 1.0), &mut out);
+    out
+}
+
+fn build_skewed_chain(count: usize, axis: SplitAxisDto) -> PaneNodeDto {
+    let mut node = leaf_dto(count as u64, count as u64, count == 2);
+    for idx in (1..count).rev() {
+        node = PaneNodeDto::Split {
+            axis,
+            ratio: 0.5,
+            first: Box::new(leaf_dto(idx as u64, idx as u64, idx == 2)),
+            second: Box::new(node),
+        };
+    }
+    node
+}
+
+fn assert_approx(actual: f32, expected: f32, label: &str) {
+    assert!(
+        (actual - expected).abs() < 1e-3,
+        "{label}: expected {expected:.4}, got {actual:.4}"
+    );
+}
+
+#[test]
+fn quick_layout_presets_cover_2_to_6_panes_and_preserve_order_and_identity() {
+    use super::pane_tree::apply_layout_preset;
+    use harbor_ipc::protocol::PaneLayoutPresetDto;
+
+    // Equalize turns chained 0.5/0.25/0.25 splits into equal 1/3 shares without changing structure.
+    let chain3 = build_skewed_chain(3, SplitAxisDto::Horizontal);
+    let eq3 =
+        apply_layout_preset(&chain3, PaneLayoutPresetDto::Equalize, PaneIdDto(1), None).unwrap();
+    let eq3_rects = collect_norm_rects(&eq3);
+    assert_eq!(
+        eq3_rects.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![PaneIdDto(1), PaneIdDto(2), PaneIdDto(3)]
+    );
+    for (_, (x0, y0, x1, y1)) in &eq3_rects {
+        assert_approx(x1 - x0, 1.0 / 3.0, "equalize 3-col width");
+        assert_approx(y1 - y0, 1.0, "equalize 3-col height");
+    }
+
+    // Equalize on nested mixed-axis tree preserves structure and weights by same-axis span.
+    let nested = PaneNodeDto::Split {
+        axis: SplitAxisDto::Horizontal,
+        ratio: 0.2,
+        first: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Vertical,
+            ratio: 0.8,
+            first: Box::new(leaf_dto(1, 1, false)),
+            second: Box::new(leaf_dto(2, 2, true)),
+        }),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.75,
+            first: Box::new(leaf_dto(3, 3, false)),
+            second: Box::new(leaf_dto(4, 4, false)),
+        }),
+    };
+    let eq_nested =
+        apply_layout_preset(&nested, PaneLayoutPresetDto::Equalize, PaneIdDto(1), None).unwrap();
+    let r = collect_norm_rects(&eq_nested);
+    assert_eq!(r[0].0, PaneIdDto(1));
+    assert_approx(r[0].1.2 - r[0].1.0, 1.0 / 3.0, "nested left col width");
+    assert_approx(r[0].1.3 - r[0].1.1, 0.5, "nested left top height");
+    assert_approx(r[1].1.3 - r[1].1.1, 0.5, "nested left bottom height");
+    assert_approx(r[2].1.2 - r[2].1.0, 1.0 / 3.0, "nested mid col width");
+    assert_approx(r[3].1.2 - r[3].1.0, 1.0 / 3.0, "nested right col width");
+
+    // Columns & Rows across 2..=6 panes.
+    for count in 2..=6 {
+        let base = build_skewed_chain(count, SplitAxisDto::Vertical);
+        let cols =
+            apply_layout_preset(&base, PaneLayoutPresetDto::Columns, PaneIdDto(1), None).unwrap();
+        let col_rects = collect_norm_rects(&cols);
+        assert_eq!(col_rects.len(), count);
+        for (i, (id, (x0, y0, x1, y1))) in col_rects.iter().enumerate() {
+            assert_eq!(*id, PaneIdDto((i + 1) as u64));
+            assert_approx(x1 - x0, 1.0 / count as f32, "column width");
+            assert_approx(y1 - y0, 1.0, "column height");
+        }
+
+        let rows =
+            apply_layout_preset(&base, PaneLayoutPresetDto::Rows, PaneIdDto(1), None).unwrap();
+        let row_rects = collect_norm_rects(&rows);
+        assert_eq!(row_rects.len(), count);
+        for (i, (id, (x0, y0, x1, y1))) in row_rects.iter().enumerate() {
+            assert_eq!(*id, PaneIdDto((i + 1) as u64));
+            assert_approx(x1 - x0, 1.0, "row width");
+            assert_approx(y1 - y0, 1.0 / count as f32, "row height");
+        }
+    }
+
+    // Grid: 4 => 2x2, 5 => 3+2, 6 => 3x2.
+    for (count, top, bot) in [(4, 2, 2), (5, 3, 2), (6, 3, 3)] {
+        let base = build_skewed_chain(count, SplitAxisDto::Horizontal);
+        let grid =
+            apply_layout_preset(&base, PaneLayoutPresetDto::Grid, PaneIdDto(1), None).unwrap();
+        let rects = collect_norm_rects(&grid);
+        assert_eq!(rects.len(), count);
+        for (i, (id, (x0, y0, x1, y1))) in rects.iter().enumerate() {
+            assert_eq!(*id, PaneIdDto((i + 1) as u64));
+            if i < top {
+                assert_approx(x1 - x0, 1.0 / top as f32, "grid top width");
+                assert_approx(y0.to_owned(), 0.0, "grid top y0");
+                assert_approx(y1.to_owned(), 0.5, "grid top y1");
+            } else {
+                assert_approx(x1 - x0, 1.0 / bot as f32, "grid bot width");
+                assert_approx(y0.to_owned(), 0.5, "grid bot y0");
+                assert_approx(y1.to_owned(), 1.0, "grid bot y1");
+            }
+        }
+    }
+
+    // Main + Stack across 3..=6: explicit anchor beats focused_pane; None uses focused_pane.
+    for count in 3..=6 {
+        let base = build_skewed_chain(count, SplitAxisDto::Horizontal);
+        let focused = PaneIdDto(2);
+        let anchor = PaneIdDto(3);
+        let with_anchor =
+            apply_layout_preset(&base, PaneLayoutPresetDto::MainStack, focused, Some(anchor))
+                .unwrap();
+        let r_anchor = collect_norm_rects(&with_anchor);
+        assert_eq!(r_anchor[0].0, anchor);
+        assert_approx(r_anchor[0].1.2 - r_anchor[0].1.0, 0.60, "main width");
+        let expected_stack: Vec<PaneIdDto> = (1..=count as u64)
+            .map(PaneIdDto)
+            .filter(|id| *id != anchor)
+            .collect();
+        assert_eq!(
+            r_anchor[1..].iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            expected_stack
+        );
+        for (_, (x0, y0, x1, y1)) in &r_anchor[1..] {
+            assert_approx(x1 - x0, 0.40, "stack width");
+            assert_approx(y1 - y0, 1.0 / (count - 1) as f32, "stack height");
+        }
+
+        let with_focus =
+            apply_layout_preset(&base, PaneLayoutPresetDto::MainStack, focused, None).unwrap();
+        let r_focus = collect_norm_rects(&with_focus);
+        assert_eq!(r_focus[0].0, focused);
+    }
+
+    // Preserve is_remote_ssh flag on reconstructed leaves.
+    let remote_check = apply_layout_preset(
+        &build_skewed_chain(4, SplitAxisDto::Horizontal),
+        PaneLayoutPresetDto::Grid,
+        PaneIdDto(1),
+        None,
+    )
+    .unwrap();
+    let mut leaves = Vec::new();
+    fn gather(n: &PaneNodeDto, out: &mut Vec<(PaneIdDto, bool)>) {
+        match n {
+            PaneNodeDto::Leaf {
+                pane_id,
+                is_remote_ssh,
+                ..
+            } => out.push((*pane_id, *is_remote_ssh)),
+            PaneNodeDto::Split { first, second, .. } => {
+                gather(first, out);
+                gather(second, out);
+            }
+        }
+    }
+    gather(&remote_check, &mut leaves);
+    assert!(
+        leaves
+            .iter()
+            .any(|(id, remote)| *id == PaneIdDto(2) && *remote)
+    );
+
+    // Gating: 1 and 7 panes rejected; Grid rejected for 2..=3; MainStack rejected for 2.
+    let one = leaf_dto(1, 1, false);
+    let two = build_skewed_chain(2, SplitAxisDto::Horizontal);
+    let three = build_skewed_chain(3, SplitAxisDto::Horizontal);
+    let seven = build_skewed_chain(7, SplitAxisDto::Horizontal);
+    for preset in [
+        PaneLayoutPresetDto::Equalize,
+        PaneLayoutPresetDto::Columns,
+        PaneLayoutPresetDto::Rows,
+        PaneLayoutPresetDto::Grid,
+        PaneLayoutPresetDto::MainStack,
+    ] {
+        assert!(apply_layout_preset(&one, preset, PaneIdDto(1), None).is_none());
+        assert!(apply_layout_preset(&seven, preset, PaneIdDto(1), None).is_none());
+    }
+    assert!(apply_layout_preset(&two, PaneLayoutPresetDto::Grid, PaneIdDto(1), None).is_none());
+    assert!(apply_layout_preset(&three, PaneLayoutPresetDto::Grid, PaneIdDto(1), None).is_none());
+    assert!(
+        apply_layout_preset(&two, PaneLayoutPresetDto::MainStack, PaneIdDto(1), None).is_none()
+    );
+}
+
+#[test]
+fn apply_layout_preset_topology_invariants_and_gating() {
+    use harbor_ipc::protocol::{PaneActionDto, PaneLayoutPresetDto};
+    use std::sync::mpsc;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let mut ws = workspace_with_tree(leaf(1), PaneIdDto(1));
+    ws.settings.workspace.restore_session = true;
+    ws.persistence
+        .set_workspace_state_path(Some(tmp_dir.path().join("workspace.json")));
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let add_pane = |ws: &mut ServerWorkspace, tab_id: TabIdDto, pane: u64, sid: u64| {
+        let pane_id = PaneIdDto(pane);
+        let session_id = SessionIdDto(sid);
+        ws.sessions.insert(
+            session_id,
+            ServerSession {
+                id: session_id,
+                profile_id: None,
+                is_resumed_session: false,
+                terminal: Terminal::new_headless(8, 20),
+                title: "pwsh".to_owned(),
+                shell_fallback: "pwsh".to_owned(),
+                working_directory: None,
+                command_status: None,
+                progress: harbor_terminal::events::ProgressState::Hidden,
+                program_status: None,
+                needs_attention: false,
+                unread: false,
+                size: TerminalSize { rows: 8, cols: 20 },
+                next_update_id: 1,
+                pending_updates: BTreeMap::new(),
+                synced_images: HashMap::new(),
+                project_recognition: Default::default(),
+            },
+        );
+        let tab = ws
+            .topology
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == tab_id)
+            .unwrap();
+        assert!(tab.split_focused(pane_id, session_id, SplitAxisDto::Horizontal));
+    };
+
+    // Single-pane tab: preset is a pure no-op and does not mark dirty.
+    ws.persistence.set_deadline(None);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ApplyLayoutPreset {
+                preset: PaneLayoutPresetDto::Columns,
+                anchor_pane: None,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert!(ws.persistence.deadline().is_none());
+
+    // Build a 4-pane tab; set focus to P2 and maximize P1.
+    add_pane(&mut ws, TabIdDto(1), 2, 2);
+    add_pane(&mut ws, TabIdDto(1), 3, 3);
+    add_pane(&mut ws, TabIdDto(1), 4, 4);
+    {
+        let tab = ws
+            .topology
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == TabIdDto(1))
+            .unwrap();
+        tab.focused_pane = PaneIdDto(2);
+        tab.maximized_pane = Some(PaneIdDto(1));
+    }
+
+    // Applying MainStack anchored on P3 auto-restores maximize, preserves focus P2 and all sessions, marks dirty.
+    ws.persistence.set_deadline(None);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ApplyLayoutPreset {
+                preset: PaneLayoutPresetDto::MainStack,
+                anchor_pane: Some(PaneIdDto(3)),
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (true, false)
+    );
+    assert!(ws.persistence.deadline().is_some());
+    let tab = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(1))
+        .unwrap();
+    assert_eq!(tab.maximized_pane, None);
+    assert_eq!(tab.focused_pane, PaneIdDto(2));
+    assert_eq!(tab.panes.len(), 4);
+    for sid in [1, 2, 3, 4] {
+        assert!(ws.sessions.contains_key(&SessionIdDto(sid)));
+    }
+    let rects = collect_norm_rects(&tab.tree);
+    assert_eq!(rects[0].0, PaneIdDto(3));
+
+    // Broadcast input is preserved across valid preset rearrangement.
+    ws.topology
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == TabIdDto(1))
+        .unwrap()
+        .broadcast_input = true;
+    ws.persistence.set_deadline(None);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ApplyLayoutPreset {
+                preset: PaneLayoutPresetDto::Grid,
+                anchor_pane: None,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (true, false)
+    );
+    let tab = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(1))
+        .unwrap();
+    assert!(tab.broadcast_input);
+    assert_eq!(tab.focused_pane, PaneIdDto(2));
+
+    // Grow to 7 panes and maximize P1: invalid preset must be a pure no-op and leave maximize intact.
+    add_pane(&mut ws, TabIdDto(1), 5, 5);
+    add_pane(&mut ws, TabIdDto(1), 6, 6);
+    add_pane(&mut ws, TabIdDto(1), 7, 7);
+    {
+        let tab = ws
+            .topology
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == TabIdDto(1))
+            .unwrap();
+        tab.maximized_pane = Some(PaneIdDto(1));
+    }
+    ws.persistence.set_deadline(None);
+    assert_eq!(
+        ws.execute_pane_action(
+            PaneActionDto::ApplyLayoutPreset {
+                preset: PaneLayoutPresetDto::Columns,
+                anchor_pane: None,
+            },
+            &wake_tx,
+        )
+        .unwrap(),
+        (false, false)
+    );
+    assert!(ws.persistence.deadline().is_none());
+    let tab = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(1))
+        .unwrap();
+    assert_eq!(tab.maximized_pane, Some(PaneIdDto(1)));
+    ws.retire_all();
+}
