@@ -6,6 +6,7 @@
            Scope="perUserOrMachine" InstallerVersion="500" Compressed="yes">
     <MediaTemplate EmbedCab="yes" />
     <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
+                  AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Harbor is already installed." />
     <Property Id="HARBOR_USER_INSTALL" Secure="yes">
       <RegistrySearch Id="HarborUserSearch" Root="HKCU" Key="Software\Harbor\Installations"

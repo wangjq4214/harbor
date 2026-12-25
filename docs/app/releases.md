@@ -13,11 +13,32 @@ Windows packages use these names:
 
 Check the project's release listing for available downloads; these names alone do not mean a release has been published. Packages contain an x64 application, not native ARM64 or x86 application builds. Packages are unsigned and may trigger unknown-publisher or SmartScreen warnings; verify their origin before running them.
 
+### Rolling nightly pre-release
+
+Every non-documentation merge to `main` (and manual `workflow_dispatch` runs) updates a single rolling GitHub Pre-release tagged `nightly`. It is always marked as a pre-release (never `latest`) and exposes fixed, version-independent asset names for local auto-update tooling:
+
+- `harbor-nightly-windows-x64.msi`
+- `harbor-nightly-windows-x64-portable.zip`
+- `manifest.json` (`schema_version: 1` metadata with `channel`, `tag`, `version`, `display_version`, `build_number`, `commit`, `published_at`, `run_url`, and per-asset `name`, `sha256`, `size`, and `download_url`)
+- `SHA256SUMS.txt` (SHA-256 digests for `harbor-nightly-windows-x64.msi` and `harbor-nightly-windows-x64-portable.zip`)
+
+Nightly builds embed `channel`, `build_number`, and `commit` at compile time without changing the MSI `MAJOR.MINOR.PATCH` `ProductVersion`, so local auto-update scripts can compare the installed binary directly against `manifest.json`:
+
+```powershell
+$local = (harbor.exe --version --json | ConvertFrom-Json)
+$remote = Invoke-RestMethod 'https://github.com/wangjq4214/harbor/releases/download/nightly/manifest.json'
+if ($local.commit -cne $remote.commit) {
+    Write-Output "Update available: $($local.display_version) -> $($remote.display_version)"
+}
+```
+
+Check the `nightly` pre-release listing on GitHub Releases for the latest commit SHA and checksums. Manual `workflow_dispatch` runs on non-`main` branches still execute `quick` and `package` and upload Actions artifacts, but skip publishing so the rolling `nightly` pre-release is never overwritten by another branch.
+
 ### MSI installation and upgrades
 
 The installer offers current-user installation (default, in a user-owned directory) or all-users installation (Program Files, requiring administrator authorization). It adds Start Menu and uninstall entries but does not change PATH by default. Settings use the launching user's `~/.harbor/config.toml`.
 
-For an upgrade, use a newer stable MSI in the **same scope**. To switch scope, uninstall first, then install in the desired scope; an opposite-scope installation can block installation. Uninstall preserves user configuration. Back up your configuration before changing versions.
+For an upgrade, use a newer stable MSI or a consecutive same-version MSI (such as rolling `nightly` pre-releases built from the same `MAJOR.MINOR.PATCH` version) in the **same scope**. Downgrades to a strictly lower `MAJOR.MINOR.PATCH` version remain blocked. To switch scope, uninstall first, then install in the desired scope; an opposite-scope installation can block installation. Uninstall preserves user configuration. Back up your configuration before changing versions.
 
 ### Portable ZIP
 

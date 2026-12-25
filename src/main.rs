@@ -52,6 +52,15 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        Ok(cli::CliAction::PrintVersion { json }) => {
+            ctl::attach_parent_console_if_needed();
+            let text = cli::current_version_output(json);
+            if let Err(err) = ctl::write_stdout(&text) {
+                eprintln!("harbor: {}", err.message());
+                std::process::exit(err.exit_code());
+            }
+            return Ok(());
+        }
         Ok(cli::CliAction::Ctl {
             endpoint,
             json,

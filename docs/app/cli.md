@@ -14,7 +14,8 @@ Global flags are accepted before or after the subcommand:
 | --- | --- |
 | `--instance <name>` | Target a named Harbor server instance (overrides `HARBOR_INSTANCE`) |
 | `--pipe <name>` | Override the Windows Named Pipe path (overrides `HARBOR_IPC_PIPE`) |
-| `--json` | Emit one valid RFC 8259 JSON object to stdout on success |
+| `--json` | Emit one valid RFC 8259 JSON object to stdout on success (with `--version` or `ctl`) |
+| `-V`, `--version` | Print version and embedded build metadata (`version`, `display_version`, `channel`, `build_number`, `commit` with `--json`) and exit `0` |
 | `-h`, `--help` | Print usage text and exit `0` |
 
 Endpoint resolution follows Harbor's standard precedence: `--pipe` / `HARBOR_IPC_PIPE` > `--instance` / `HARBOR_INSTANCE` > `harbor.portable` directory isolation > debug-build directory isolation > release per-user installed instance.
@@ -26,7 +27,7 @@ Endpoint resolution follows Harbor's standard precedence: `--pipe` / `HARBOR_IPC
 Release builds of `harbor.exe` remain a single GUI-subsystem executable (`windows_subsystem = "windows"`).
 
 - **Redirected / piped callers (scripts, editors, AI agents):** stdout, stderr, and exit codes are captured synchronously.
-- **Unredirected interactive shells:** Harbor performs a best-effort `AttachConsole(ATTACH_PARENT_PROCESS)` for headless CLI modes (`ctl`, `--diagnostics`, `--quit-server`, `--help`), but Windows GUI-subsystem launch semantics still return immediately unless stdout/stderr are redirected (for example, `harbor.exe ctl ls --json | cat` or capturing output in PowerShell).
+- **Unredirected interactive shells:** Harbor performs a best-effort `AttachConsole(ATTACH_PARENT_PROCESS)` for headless CLI modes (`ctl`, `--diagnostics`, `--quit-server`, `--version`, `--help`), but Windows GUI-subsystem launch semantics still return immediately unless stdout/stderr are redirected (for example, `harbor.exe ctl ls --json | cat` or capturing output in PowerShell).
 
 ## Target addressing and `HARBOR_PANE_ID`
 

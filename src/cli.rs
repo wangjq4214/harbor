@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use harbor_config::state_json::push_json_string;
 use harbor_ipc::endpoint::{PipeEndpoint, resolve_pipe_name_with_overrides};
 use harbor_ipc::protocol::{ControlKey, SplitAxisDto};
 
@@ -20,6 +21,8 @@ Options:
   --diagnostics        Export a redacted diagnostic bundle and exit
   --output <dir>       Output directory for --diagnostics
   --quit-server        Stop the matching harbor-server instance and exit
+  --json               Emit JSON output (with --version or ctl)
+  -V, --version        Print version and build metadata and exit
   -h, --help           Show this help message and exit
 
 Control subcommands:
@@ -140,9 +143,99 @@ pub(crate) enum CliAction {
         json: bool,
         command: CtlCommand,
     },
+    PrintVersion {
+        json: bool,
+    },
     PrintHelp {
         text: &'static str,
     },
+}
+
+/// Formats a SemVer-compatible display version string matching `prepare_nightly_release.py`.
+pub(crate) fn format_display_version(
+    version: &str,
+    channel: Option<&str>,
+    commit: Option<&str>,
+    build_number: Option<u64>,
+) -> String {
+    let mut display = version.to_owned();
+    if let Some(ch) = channel
+        && ch != "stable"
+    {
+        display.push('-');
+        display.push_str(ch);
+        if let Some(num) = build_number {
+            display.push('.');
+            display.push_str(&num.to_string());
+        }
+    } else if let Some(num) = build_number {
+        display.push_str("-build.");
+        display.push_str(&num.to_string());
+    }
+    if let Some(sha) = commit {
+        let short = &sha[..sha.len().min(7)];
+        display.push('+');
+        display.push_str(short);
+    }
+    display
+}
+
+/// Formats version output as plain text or a single compact RFC 8259 JSON object.
+pub(crate) fn format_version_output(
+    version: &str,
+    channel: Option<&str>,
+    commit: Option<&str>,
+    build_number: Option<u64>,
+    json: bool,
+) -> String {
+    let display = format_display_version(version, channel, commit, build_number);
+    if !json {
+        return format!("harbor {display}\n");
+    }
+    let mut out = String::from("{\"version\":");
+    push_json_string(&mut out, version);
+    out.push_str(",\"display_version\":");
+    push_json_string(&mut out, &display);
+    out.push_str(",\"channel\":");
+    match channel {
+        Some(ch) => push_json_string(&mut out, ch),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"build_number\":");
+    match build_number {
+        Some(num) => out.push_str(&num.to_string()),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"commit\":");
+    match commit {
+        Some(sha) => push_json_string(&mut out, sha),
+        None => out.push_str("null"),
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Returns formatted version metadata compiled into the current `harbor` binary.
+pub(crate) fn current_version_output(json: bool) -> String {
+    let channel = match env!("HARBOR_BUILD_CHANNEL") {
+        "" => None,
+        value => Some(value),
+    };
+    let commit = match env!("HARBOR_BUILD_COMMIT") {
+        "" => None,
+        value => Some(value),
+    };
+    let build_number = match env!("HARBOR_BUILD_NUMBER") {
+        "" => None,
+        value => value.parse::<u64>().ok(),
+    };
+    format_version_output(
+        env!("CARGO_PKG_VERSION"),
+        channel,
+        commit,
+        build_number,
+        json,
+    )
 }
 
 fn parse_non_empty_cli_value(flag: &str, value: Option<OsString>) -> Result<String, String> {
@@ -546,6 +639,7 @@ where
 {
     let mut diagnostics = false;
     let mut quit_server = false;
+    let mut print_version = false;
     let mut output: Option<PathBuf> = None;
     let mut endpoint = CliEndpointArgs::default();
     let mut json = false;
@@ -555,9 +649,9 @@ where
         let text = arg.to_string_lossy();
         match text.as_ref() {
             "ctl" => {
-                if diagnostics || quit_server || output.is_some() {
+                if diagnostics || quit_server || print_version || output.is_some() {
                     return Err(
-                        "ctl cannot be combined with --diagnostics, --output, or --quit-server"
+                        "ctl cannot be combined with --diagnostics, --output, --quit-server, or --version"
                             .to_owned(),
                     );
                 }
@@ -570,6 +664,7 @@ where
             }
             "--diagnostics" => diagnostics = true,
             "--quit-server" => quit_server = true,
+            "-V" | "--version" => print_version = true,
             "--json" => json = true,
             "-h" | "--help" => help = true,
             "--output" => {
@@ -618,8 +713,22 @@ where
             text: TOP_HELP_TEXT,
         });
     }
+    if print_version {
+        if diagnostics
+            || quit_server
+            || output.is_some()
+            || endpoint.instance.is_some()
+            || endpoint.pipe.is_some()
+        {
+            return Err(
+                "--version cannot be combined with --diagnostics, --output, --quit-server, --instance, or --pipe"
+                    .to_owned(),
+            );
+        }
+        return Ok(CliAction::PrintVersion { json });
+    }
     if json {
-        return Err("--json can only be used together with 'ctl'".to_owned());
+        return Err("--json can only be used together with 'ctl' or '--version'".to_owned());
     }
     if output.is_some() && !diagnostics {
         return Err("--output can only be used together with --diagnostics".to_owned());
@@ -864,5 +973,91 @@ mod tests {
         assert!(parse_cli_args(args(&["ctl", "send", "--key", "enter", "hi"])).is_err());
         assert!(parse_cli_args(args(&["ctl", "send", "--key", "ctrl+1"])).is_err());
         assert!(parse_cli_args(args(&["ctl", "split", "--direction", "diag"])).is_err());
+    }
+
+    #[test]
+    fn cli_parser_and_formatter_support_version_metadata() {
+        let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+        assert_eq!(
+            parse_cli_args(args(&["-V"])),
+            Ok(CliAction::PrintVersion { json: false })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["--version"])),
+            Ok(CliAction::PrintVersion { json: false })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["--version", "--json"])),
+            Ok(CliAction::PrintVersion { json: true })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["--json", "-V"])),
+            Ok(CliAction::PrintVersion { json: true })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["--version", "--help"])),
+            Ok(CliAction::PrintHelp {
+                text: TOP_HELP_TEXT
+            })
+        );
+
+        assert!(parse_cli_args(args(&["--version", "--instance", "a"])).is_err());
+        assert!(parse_cli_args(args(&["--version", "--pipe", "p"])).is_err());
+        assert!(parse_cli_args(args(&["--version", "--diagnostics"])).is_err());
+        assert!(parse_cli_args(args(&["--version", "--quit-server"])).is_err());
+        assert!(parse_cli_args(args(&["--version", "ctl", "ls"])).is_err());
+
+        assert_eq!(format_display_version("0.2.0", None, None, None), "0.2.0");
+        assert_eq!(
+            format_display_version(
+                "0.2.0",
+                Some("nightly"),
+                Some("43629dd0123456789abcdef0123456789abcdef0"),
+                Some(42),
+            ),
+            "0.2.0-nightly.42+43629dd"
+        );
+        assert_eq!(
+            format_display_version(
+                "0.2.0",
+                Some("nightly"),
+                Some("43629dd0123456789abcdef0123456789abcdef0"),
+                None,
+            ),
+            "0.2.0-nightly+43629dd"
+        );
+        assert_eq!(
+            format_display_version(
+                "0.2.0",
+                Some("stable"),
+                Some("43629dd0123456789abcdef0123456789abcdef0"),
+                None,
+            ),
+            "0.2.0+43629dd"
+        );
+        assert_eq!(
+            format_display_version("0.2.0", Some("stable"), None, Some(7)),
+            "0.2.0-build.7"
+        );
+
+        assert_eq!(
+            format_version_output("0.2.0", None, None, None, false),
+            "harbor 0.2.0\n"
+        );
+        assert_eq!(
+            format_version_output("0.2.0", None, None, None, true),
+            "{\"version\":\"0.2.0\",\"display_version\":\"0.2.0\",\"channel\":null,\"build_number\":null,\"commit\":null}\n"
+        );
+        assert_eq!(
+            format_version_output(
+                "0.2.0",
+                Some("nightly"),
+                Some("43629dd0123456789abcdef0123456789abcdef0"),
+                Some(42),
+                true,
+            ),
+            "{\"version\":\"0.2.0\",\"display_version\":\"0.2.0-nightly.42+43629dd\",\"channel\":\"nightly\",\"build_number\":42,\"commit\":\"43629dd0123456789abcdef0123456789abcdef0\"}\n"
+        );
     }
 }
