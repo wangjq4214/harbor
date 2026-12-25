@@ -1092,7 +1092,8 @@ fn run_server_loop(
 
     let mut last_resume_reap = Instant::now();
     loop {
-        let timeout = if state.workspace.has_pending_search() {
+        let timeout = if state.workspace.has_pending_search() || state.workspace.has_ready_resize()
+        {
             Duration::from_millis(1)
         } else {
             state

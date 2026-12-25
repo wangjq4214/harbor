@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0001
 **Source:** [0084-multi-pane-drag-resize-scheduling.md](../../spec/0084-multi-pane-drag-resize-scheduling.md) (Issue `#381`, [ADR 0059](../../adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md), [ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md))
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -36,12 +36,12 @@ Move `harbor-server` onto `harbor-terminal`'s existing host-driven resize schedu
 
 ## Acceptance
 
-- [ ] All server sessions enable `Terminal::use_host_resize_scheduling()`.
-- [ ] `ServerWorkspace::resize_panes` publishes latest targets via `request_resize` and does not synchronously run geometry/reflow/PTY transactions for all panes inside one turn.
-- [ ] `poll_pending_resizes` advances at most `1` `ReadyToCommit` session per turn in priority order: focused pane (including active scratchpad) → other visible panes in the active tab → background tab panes via fair round-robin.
-- [ ] Remaining `ReadyToCommit` sessions cause a short server-loop timeout so secondary and background panes converge promptly without starving client input or PTY output.
-- [ ] Pre-ACK/post-ACK barrier ordering ([ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md)), intent-vs-committed separation including returning to an earlier size ([ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md)), and configuration-owned barrier precedence ([ADR 0059](../../adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)) are preserved.
-- [ ] Unit tests in `crates/harbor-server/src/workspace/tests.rs` verify priority order, per-turn commit bound, background round-robin fairness, intent preservation, and prompt deadline wakeup.
+- [x] All server sessions enable `Terminal::use_host_resize_scheduling()`.
+- [x] `ServerWorkspace::resize_panes` publishes latest targets via `request_resize` and does not synchronously run geometry/reflow/PTY transactions for all panes inside one turn.
+- [x] `poll_pending_resizes` advances at most `1` `ReadyToCommit` session per turn in priority order: focused pane (including active scratchpad) → other visible panes in the active tab → background tab panes via fair round-robin.
+- [x] Remaining `ReadyToCommit` sessions cause a short server-loop timeout so secondary and background panes converge promptly without starving client input or PTY output.
+- [x] Pre-ACK/post-ACK barrier ordering ([ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md)), intent-vs-committed separation including returning to an earlier size ([ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md)), and configuration-owned barrier precedence ([ADR 0059](../../adr/0059-atomic-manual-reload-and-terminal-only-fonts.md)) are preserved.
+- [x] Unit tests in `crates/harbor-server/src/workspace/tests.rs` verify priority order, per-turn commit bound, background round-robin fairness, intent preservation, and prompt deadline wakeup.
 
 ## Out of Scope
 

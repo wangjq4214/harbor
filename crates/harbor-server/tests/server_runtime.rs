@@ -946,20 +946,59 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
         }]),
     )
     .expect("resize to 10x24");
+    let resize_deadline = Instant::now() + Duration::from_secs(5);
+    while proj.snapshot.cols != 24 {
+        let remaining = resize_deadline
+            .checked_duration_since(Instant::now())
+            .expect("timed out waiting for resize to 10x24");
+        match rx
+            .recv_timeout(remaining)
+            .expect("receive update while waiting for 10x24 resize")
+        {
+            ServerMessage::TerminalUpdate {
+                session_id: sid,
+                update_id,
+                projection,
+            } if sid == session_id => {
+                let (next, _) = TerminalProjectionDto::into_projection(
+                    projection,
+                    Some(&proj.snapshot),
+                    Instant::now(),
+                )
+                .expect("apply update");
+                proj = next;
+                let _ = write_message(
+                    &mut writer,
+                    &ClientMessage::AcknowledgeUpdate {
+                        session_id,
+                        update_id,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
 
     // Verify PreviousPrompt scrolls viewport back up toward the earlier prompt/wrapped command,
-    // and NextPrompt advances back toward the second prompt.
-    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev 1");
-    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev 2");
-    assert!(
-        wait_for_text(
+    // and NextPrompt advances back toward the second prompt. Step up to 4 times because shell
+    // prompts (e.g. Starship) may emit an extra OSC 133;A marker after SECOND_OUT.
+    let mut revealed_wrap = false;
+    for _ in 0..4 {
+        write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev");
+        if wait_for_text(
             &rx,
             &mut writer,
             session_id,
             &mut proj,
             "WRAP_START_",
-            Duration::from_secs(5),
-        ),
+            Duration::from_secs(2),
+        ) {
+            revealed_wrap = true;
+            break;
+        }
+    }
+    assert!(
+        revealed_wrap,
         "PreviousPrompt across ConPTY scrollback + width resize must reveal earlier command, got:\n{}",
         snapshot_text(&proj)
     );

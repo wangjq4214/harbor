@@ -208,9 +208,10 @@ impl ServerWorkspace {
         .build();
 
         let output_tx = wake_tx.clone();
-        let terminal = terminal.start_session_from_endpoints(endpoints, move || {
+        let mut terminal = terminal.start_session_from_endpoints(endpoints, move || {
             output_tx.send(ServerControl::PtyOutput(session_id)).is_ok()
         })?;
+        terminal.use_host_resize_scheduling();
 
         self.sessions.insert(
             session_id,
