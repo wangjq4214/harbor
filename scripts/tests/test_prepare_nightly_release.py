@@ -63,6 +63,8 @@ class PrepareNightlyReleaseTests(unittest.TestCase):
                 "channel": "nightly",
                 "tag": "nightly",
                 "version": "0.2.0",
+                "display_version": f"0.2.0-nightly+{SAMPLE_COMMIT.lower()[:7]}",
+                "build_number": None,
                 "commit": SAMPLE_COMMIT.lower(),
                 "published_at": SAMPLE_TIME,
                 "run_url": SAMPLE_RUN_URL,
@@ -95,11 +97,83 @@ class PrepareNightlyReleaseTests(unittest.TestCase):
 
             notes = notes_path.read_text(encoding="utf-8")
             self.assertIn("0.2.0", notes)
+            self.assertIn(f"0.2.0-nightly+{SAMPLE_COMMIT.lower()[:7]}", notes)
             self.assertIn(SAMPLE_COMMIT.lower(), notes)
             self.assertIn(SAMPLE_COMMIT.lower()[:7], notes)
             self.assertIn(msi_sha, notes)
             self.assertIn(zip_sha, notes)
             self.assertIn(SAMPLE_RUN_URL, notes)
+
+    def test_build_number_populates_display_version_and_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            in_dir = root / "in"
+            out_dir = root / "out"
+            notes_path = root / "notes.md"
+            write_pair(in_dir, "0.2.0")
+
+            manifest = mod.prepare_nightly_release(
+                input_dir=in_dir,
+                output_dir=out_dir,
+                repo=SAMPLE_REPO,
+                commit=SAMPLE_COMMIT,
+                run_url=SAMPLE_RUN_URL,
+                published_at=SAMPLE_TIME,
+                build_number=42,
+                notes_out=notes_path,
+            )
+            self.assertEqual(manifest["build_number"], 42)
+            self.assertEqual(
+                manifest["display_version"],
+                f"0.2.0-nightly.42+{SAMPLE_COMMIT.lower()[:7]}",
+            )
+            notes = notes_path.read_text(encoding="utf-8")
+            self.assertIn("**Build number:** `42`", notes)
+            self.assertIn(manifest["display_version"], notes)
+
+            with self.assertRaisesRegex(ValueError, "build_number"):
+                mod.prepare_nightly_release(
+                    input_dir=in_dir,
+                    output_dir=root / "out2",
+                    repo=SAMPLE_REPO,
+                    commit=SAMPLE_COMMIT,
+                    run_url=SAMPLE_RUN_URL,
+                    build_number=0,
+                )
+            with self.assertRaisesRegex(ValueError, "build_number"):
+                mod.prepare_nightly_release(
+                    input_dir=in_dir,
+                    output_dir=root / "out3",
+                    repo=SAMPLE_REPO,
+                    commit=SAMPLE_COMMIT,
+                    run_url=SAMPLE_RUN_URL,
+                    build_number=True,
+                )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "--input-dir",
+                    str(in_dir),
+                    "--output-dir",
+                    str(root / "out4"),
+                    "--repo",
+                    SAMPLE_REPO,
+                    "--commit",
+                    SAMPLE_COMMIT,
+                    "--run-url",
+                    SAMPLE_RUN_URL,
+                    "--build-number",
+                    "-3",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("build_number", result.stderr)
 
     def test_version_bump_keeps_fixed_filenames(self):
         with tempfile.TemporaryDirectory() as tmp:

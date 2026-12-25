@@ -14,7 +14,8 @@
 | --- | --- |
 | `--instance <name>` | 指定具名 Harbor 服务端实例（覆盖 `HARBOR_INSTANCE`） |
 | `--pipe <name>` | 覆盖本地 Windows 命名管道路径（覆盖 `HARBOR_IPC_PIPE`） |
-| `--json` | 成功时向 stdout 输出单个合法的 RFC 8259 JSON 对象 |
+| `--json` | 成功时向 stdout 输出单个合法的 RFC 8259 JSON 对象（配合 `--version` 或 `ctl` 使用） |
+| `-V`, `--version` | 打印版本与编译期构建元数据（配合 `--json` 输出 `version`、`display_version`、`channel`、`build_number`、`commit`）并以退出码 `0` 退出 |
 | `-h`, `--help` | 打印帮助信息并以退出码 `0` 退出 |
 
 端点解析遵循 Harbor 标准优先级：`--pipe` / `HARBOR_IPC_PIPE` > `--instance` / `HARBOR_INSTANCE` > `harbor.portable` 目录隔离 > Debug 构建目录隔离 > Release 按用户安装实例。
@@ -26,7 +27,7 @@
 Release 构建下的 `harbor.exe` 保持单一 GUI 子系统可执行文件（`windows_subsystem = "windows"`）。
 
 - **重定向 / 管道调用（脚本、编辑器、AI Agent）：** stdout、stderr 与退出码均可同步捕获。
-- **未重定向的交互式终端：** Harbor 对无头 CLI 模式（`ctl`、`--diagnostics`、`--quit-server`、`--help`）执行尽力而为的 `AttachConsole(ATTACH_PARENT_PROCESS)`，但受 Windows GUI 子系统启动语义限制，不重定向输出时 Shell 会立即返回（在 PowerShell 中可通过管道或变量捕获获得同步输出）。
+- **未重定向的交互式终端：** Harbor 对无头 CLI 模式（`ctl`、`--diagnostics`、`--quit-server`、`--version`、`--help`）执行尽力而为的 `AttachConsole(ATTACH_PARENT_PROCESS)`，但受 Windows GUI 子系统启动语义限制，不重定向输出时 Shell 会立即返回（在 PowerShell 中可通过管道或变量捕获获得同步输出）。
 
 ## 目标寻址与 `HARBOR_PANE_ID`
 

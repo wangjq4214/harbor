@@ -125,14 +125,40 @@ def _validate_published_at(published_at: str | None) -> str:
     return published_at
 
 
+def format_display_version(
+    version: str,
+    channel: str | None,
+    commit: str | None,
+    build_number: int | None = None,
+) -> str:
+    """Format a SemVer-compatible display version string matching `harbor --version`."""
+    display = version
+    if channel and channel != "stable":
+        display += f"-{channel}"
+        if build_number is not None:
+            display += f".{build_number}"
+    elif build_number is not None:
+        display += f"-build.{build_number}"
+    if commit:
+        display += f"+{commit[:7]}"
+    return display
+
+
 def _build_release_notes(manifest: dict) -> str:
     short_sha = manifest["commit"][:7]
     msi = manifest["assets"]["msi"]
     zip_asset = manifest["assets"]["portable_zip"]
+    build_line = (
+        f"- **Build number:** `{manifest['build_number']}`\n"
+        if manifest.get("build_number") is not None
+        else ""
+    )
     return (
         f"Rolling pre-release built from `main` for the `{manifest['channel']}` channel.\n"
         "\n"
+        f"- **Display version:** `{manifest['display_version']}`\n"
         f"- **Cargo version:** `{manifest['version']}`\n"
+        f"{build_line}"
         f"- **Commit:** `{manifest['commit']}` (`{short_sha}`)\n"
         f"- **Published (UTC):** `{manifest['published_at']}`\n"
         f"- **Workflow run:** {manifest['run_url']}\n"
@@ -162,6 +188,7 @@ def prepare_nightly_release(
     server_url: str = "https://github.com",
     channel: str = "nightly",
     tag: str = "nightly",
+    build_number: int | None = None,
     expected_version: str | None = None,
     notes_out: Path | None = None,
 ) -> dict:
@@ -171,6 +198,8 @@ def prepare_nightly_release(
     if not _COMMIT_RE.match(commit):
         raise ValueError(f"Commit must be a 40-character hexadecimal SHA: {commit}")
     commit_lower = commit.lower()
+    if build_number is not None and (isinstance(build_number, bool) or build_number < 1):
+        raise ValueError(f"build_number must be a positive integer: {build_number}")
     clean_run_url = _validate_https_url(run_url, "run_url")
     clean_server_url = _validate_https_url(server_url.rstrip("/"), "server_url")
     if not channel or any(ch.isspace() for ch in channel):
@@ -200,11 +229,14 @@ def prepare_nightly_release(
     zip_sha, zip_size = sha256_file(staged_zip)
     base_download_url = f"{clean_server_url}/{repo}/releases/download/{tag}"
 
+    display_version = format_display_version(version, channel, commit_lower, build_number)
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "channel": channel,
         "tag": tag,
         "version": version,
+        "display_version": display_version,
+        "build_number": build_number,
         "commit": commit_lower,
         "published_at": clean_published_at,
         "run_url": clean_run_url,
@@ -256,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server-url", default="https://github.com")
     parser.add_argument("--channel", default="nightly")
     parser.add_argument("--tag", default="nightly")
+    parser.add_argument("--build-number", type=int)
     parser.add_argument("--expected-version")
     parser.add_argument("--notes-out", type=Path)
     args = parser.parse_args(argv)
@@ -287,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
             server_url=args.server_url,
             channel=args.channel,
             tag=args.tag,
+            build_number=args.build_number,
             expected_version=args.expected_version,
             notes_out=args.notes_out,
         )

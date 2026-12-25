@@ -19,8 +19,18 @@ Windows 发布包采用以下命名约定：
 
 - `harbor-nightly-windows-x64.msi`
 - `harbor-nightly-windows-x64-portable.zip`
-- `manifest.json`（`schema_version: 1` 元数据，包含 `channel`、`tag`、`version`、`commit`、`published_at`、`run_url`，以及各项资产的 `name`、`sha256`、`size` 和 `download_url`）
+- `manifest.json`（`schema_version: 1` 元数据，包含 `channel`、`tag`、`version`、`display_version`、`build_number`、`commit`、`published_at`、`run_url`，以及各项资产的 `name`、`sha256`、`size` 和 `download_url`）
 - `SHA256SUMS.txt`（`harbor-nightly-windows-x64.msi` 与 `harbor-nightly-windows-x64-portable.zip` 的 SHA-256 校验值）
+
+Nightly 构建会在编译期注入 `channel`、`build_number` 与 `commit`（不改动 MSI 的 `MAJOR.MINOR.PATCH` `ProductVersion`），本地自动更新脚本可直接将已安装程序与 `manifest.json` 对比：
+
+```powershell
+$local = (harbor.exe --version --json | ConvertFrom-Json)
+$remote = Invoke-RestMethod 'https://github.com/wangjq4214/harbor/releases/download/nightly/manifest.json'
+if ($local.commit -cne $remote.commit) {
+    Write-Output "Update available: $($local.display_version) -> $($remote.display_version)"
+}
+```
 
 请前往 GitHub Releases 的 `nightly` 预发布条目查看最新构建的提交 SHA 与校验和。在非 `main` 分支手动触发 `workflow_dispatch` 时，仍会执行 `quick` 和 `package` 并上传 Actions Artifact，但会跳过发布步骤，避免覆盖滚动的 `nightly` 预发布。
 

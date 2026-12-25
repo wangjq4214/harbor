@@ -24,10 +24,11 @@
      - `manifest.json`
      - `SHA256SUMS.txt`
    - Generate `manifest.json` as a machine-readable contract for local auto-update consumers containing:
-     - Release identity and provenance: `schema_version` (integer, starting at `1`), `channel` (`"nightly"`), `tag` (`"nightly"`), `version` (Cargo `MAJOR.MINOR.PATCH`), `commit` (full 40-character SHA), `published_at` (UTC RFC 3339 / ISO-8601 timestamp), and `run_url` (GitHub Actions run URL).
+     - Release identity and provenance: `schema_version` (integer, starting at `1`), `channel` (`"nightly"`), `tag` (`"nightly"`), `version` (Cargo `MAJOR.MINOR.PATCH`), `display_version` (SemVer build identity such as `0.2.0-nightly.42+43629dd`), `build_number` (positive integer CI run number, or `null` when omitted), `commit` (full 40-character SHA), `published_at` (UTC RFC 3339 / ISO-8601 timestamp), and `run_url` (GitHub Actions run URL).
      - `assets` entries for `msi` and `portable_zip`, each with `name`, `sha256` (lowercase 64-character hex), `size` (byte count), and `download_url`.
+   - Embed optional build metadata (`HARBOR_BUILD_CHANNEL`, `HARBOR_BUILD_COMMIT`, `HARBOR_BUILD_NUMBER`) at compile time via `build.rs` without altering `Cargo.toml` or Windows PE/MSI `ProductVersion`, and expose `harbor.exe -V` / `--version` (with optional `--json` outputting `version`, `display_version`, `channel`, `build_number`, and `commit`) so local auto-updaters can compare the installed binary directly against `manifest.json`.
    - Generate `SHA256SUMS.txt` with standard `<64-char lowercase hex>  <filename>` checksum lines for `harbor-nightly-windows-x64.msi` and `harbor-nightly-windows-x64-portable.zip`, consistent with `manifest.json`.
-   - Release title and notes clearly surface the `nightly` channel, Cargo version, and commit SHA.
+   - Release title and notes clearly surface the `nightly` channel, `display_version`, Cargo version, build number, and commit SHA.
 
 3. **Same-version MSI in-place upgrades (`Harbor.wxs`):**
    - Enable `AllowSameVersionUpgrades="yes"` on `<MajorUpgrade>` in [Harbor.wxs](../../installer/windows/Harbor.wxs) so consecutive `nightly` MSIs built from the same Cargo `MAJOR.MINOR.PATCH` version upgrade in-place rather than being rejected or entering maintenance mode.
@@ -102,7 +103,7 @@ The publish job downloads the checked package artifact, stages/renames the MSI a
   - **Reason/source:** Confirmed by user (2026-12-25); local updater scripts and in-app auto-updating are separate follow-up work.
 - **Choice (explicit assumption):** Use `paths-ignore` covering `docs/**`, `.grimoire/**`, `draft/**`, and `**/*.md` for `push` to `main`.
   - **Reason/source:** Low-risk reversible default matching the user's choice to skip doc-only builds while still building code, workflow, packaging, and installer changes.
-- **Choice (explicit assumption):** Use `schema_version: 1` and the `manifest.json` field set specified in Requirement 2 (`channel`, `tag`, `version`, `commit`, `published_at`, `run_url`, and `assets.{msi,portable_zip}.{name,sha256,size,download_url}`).
+- **Choice (explicit assumption):** Use `schema_version: 1` and the `manifest.json` field set specified in Requirement 2 (`channel`, `tag`, `version`, `display_version`, `build_number`, `commit`, `published_at`, `run_url`, and `assets.{msi,portable_zip}.{name,sha256,size,download_url}`).
   - **Reason/source:** Low-risk reversible schema providing commit/hash/size/URL provenance needed by future local or in-app updaters.
 - **Choice (explicit assumption):** Implement nightly publishing in a separate workflow file (`.github/workflows/windows-prerelease.yml`) rather than adding branches to [windows-release.yml](../../.github/workflows/windows-release.yml).
   - **Reason/source:** Keeps the immutable `v*` release workflow isolated with `cancel-in-progress: false` and leaves the PR-required `quality` check name untouched.

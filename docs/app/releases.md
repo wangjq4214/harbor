@@ -19,8 +19,18 @@ Every non-documentation merge to `main` (and manual `workflow_dispatch` runs) up
 
 - `harbor-nightly-windows-x64.msi`
 - `harbor-nightly-windows-x64-portable.zip`
-- `manifest.json` (`schema_version: 1` metadata with `channel`, `tag`, `version`, `commit`, `published_at`, `run_url`, and per-asset `name`, `sha256`, `size`, and `download_url`)
+- `manifest.json` (`schema_version: 1` metadata with `channel`, `tag`, `version`, `display_version`, `build_number`, `commit`, `published_at`, `run_url`, and per-asset `name`, `sha256`, `size`, and `download_url`)
 - `SHA256SUMS.txt` (SHA-256 digests for `harbor-nightly-windows-x64.msi` and `harbor-nightly-windows-x64-portable.zip`)
+
+Nightly builds embed `channel`, `build_number`, and `commit` at compile time without changing the MSI `MAJOR.MINOR.PATCH` `ProductVersion`, so local auto-update scripts can compare the installed binary directly against `manifest.json`:
+
+```powershell
+$local = (harbor.exe --version --json | ConvertFrom-Json)
+$remote = Invoke-RestMethod 'https://github.com/wangjq4214/harbor/releases/download/nightly/manifest.json'
+if ($local.commit -cne $remote.commit) {
+    Write-Output "Update available: $($local.display_version) -> $($remote.display_version)"
+}
+```
 
 Check the `nightly` pre-release listing on GitHub Releases for the latest commit SHA and checksums. Manual `workflow_dispatch` runs on non-`main` branches still execute `quick` and `package` and upload Actions artifacts, but skip publishing so the rolling `nightly` pre-release is never overwritten by another branch.
 

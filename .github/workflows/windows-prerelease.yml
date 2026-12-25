@@ -103,7 +103,28 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Build and validate both release formats
+        env:
+          HARBOR_BUILD_CHANNEL: nightly
+          HARBOR_BUILD_COMMIT: ${{ github.sha }}
+          HARBOR_BUILD_NUMBER: ${{ github.run_number }}
         run: ./scripts/packaging/package_windows.ps1 -OutputDirectory ./target/dist
+
+      - name: Verify embedded nightly build metadata
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          $raw = ./target/x86_64-pc-windows-msvc/release/harbor.exe --version --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "harbor.exe --version --json failed (exit code $LASTEXITCODE)." }
+          $v = $raw | ConvertFrom-Json
+          $expectedCommit = $env:COMMIT_SHA.ToLowerInvariant()
+          $expectedBuild = [int64]$env:RUN_NUMBER
+          $expectedDisplay = "$($v.version)-nightly.$expectedBuild+$($expectedCommit.Substring(0, 7))"
+          if ($v.channel -cne 'nightly') { throw "Unexpected channel: $($v.channel)" }
+          if ($v.commit -cne $expectedCommit) { throw "Unexpected commit: $($v.commit); expected $expectedCommit" }
+          if ([int64]$v.build_number -ne $expectedBuild) { throw "Unexpected build_number: $($v.build_number); expected $expectedBuild" }
+          if ($v.display_version -cne $expectedDisplay) { throw "Unexpected display_version: $($v.display_version); expected $expectedDisplay" }
+          Write-Output "PASS: embedded version metadata verified ($($v.display_version))"
 
       - name: Exercise packaging rejection boundaries
         run: |
@@ -155,6 +176,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           SERVER_URL: ${{ github.server_url }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -168,6 +190,7 @@ jobs:
             --server-url "$SERVER_URL" \
             --channel nightly \
             --tag nightly \
+            --build-number "$RUN_NUMBER" \
             --notes-out nightly-notes.md
 
       - name: Update nightly tag and publish rolling pre-release
@@ -189,9 +212,8 @@ jobs:
               -f sha="$COMMIT_SHA" >/dev/null
           fi
 
-          version="$(python -c 'import json; print(json.load(open("nightly-dist/manifest.json", encoding="utf-8"))["version"])')"
-          short_sha="${COMMIT_SHA:0:7}"
-          title="Harbor Nightly (v${version} @ ${short_sha})"
+          display_version="$(python -c 'import json; print(json.load(open("nightly-dist/manifest.json", encoding="utf-8"))["display_version"])')"
+          title="Harbor Nightly (v${display_version})"
 
           msi="nightly-dist/harbor-nightly-windows-x64.msi"
           zip="nightly-dist/harbor-nightly-windows-x64-portable.zip"
