@@ -10,12 +10,49 @@ use crate::snapshot::CursorShape;
 
 // ── Cursor ──────────────────────────────────────────────────────
 
-/// Snapshot of cursor state used to detect position/shape changes.
+/// Snapshot of cursor state used to detect position/width/shape changes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct LastCursorState {
     x: usize,
     y: usize,
+    width_cells: u8,
     shape: CursorShape,
+}
+
+/// Resolves the rendered `(start_col, width_cells)` for the cursor quad.
+fn cursor_cell_span(snap: &TerminalSnapshot, shape: CursorShape) -> (usize, u8) {
+    if matches!(shape, CursorShape::Bar) || snap.cursor_y >= snap.rows || snap.cursor_x >= snap.cols
+    {
+        return (snap.cursor_x, 1);
+    }
+
+    let cell_at = |col: usize| {
+        snap.cursor_y
+            .checked_mul(snap.cols)?
+            .checked_add(col)
+            .and_then(|idx| snap.cells.get(idx))
+    };
+
+    let Some(cell) = cell_at(snap.cursor_x) else {
+        return (snap.cursor_x, 1);
+    };
+
+    if cell.wide_continuation {
+        if snap.cursor_x > 0
+            && cell_at(snap.cursor_x - 1).is_some_and(|lead| lead.grid_width() >= 2)
+        {
+            let start_col = snap.cursor_x - 1;
+            let span = 2usize.min(snap.cols - start_col) as u8;
+            (start_col, span)
+        } else {
+            (snap.cursor_x, 1)
+        }
+    } else if cell.grid_width() >= 2 {
+        let span = 2usize.min(snap.cols - snap.cursor_x) as u8;
+        (snap.cursor_x, span)
+    } else {
+        (snap.cursor_x, 1)
+    }
 }
 
 fn should_render_cursor(
@@ -107,9 +144,11 @@ impl Cursor {
         };
 
         let visible = should_render_cursor(snap, blink_visible, preedit_active, focused);
+        let (render_col, width_cells) = cursor_cell_span(snap, snap.cursor_shape);
         let state = LastCursorState {
-            x: snap.cursor_x,
+            x: render_col,
             y: snap.cursor_y,
+            width_cells,
             shape: snap.cursor_shape,
         };
 
@@ -121,13 +160,14 @@ impl Cursor {
 
         if visible && snap.cursor_x < snap.cols && snap.cursor_y < snap.rows {
             let (surf_w, surf_h) = viewport.surface_dimensions();
-            let (cell_x, cell_y) = viewport.cell_pos(snap.cursor_y, snap.cursor_x);
+            let (cell_x, cell_y) = viewport.cell_pos(state.y, state.x);
+            let cursor_width = viewport.cell_width * f32::from(state.width_cells);
 
             let (left, top, right, bottom) = match state.shape {
                 CursorShape::Block => (
                     cell_x,
                     cell_y,
-                    cell_x + viewport.cell_width,
+                    cell_x + cursor_width,
                     cell_y + viewport.line_height,
                 ),
                 CursorShape::Underline => {
@@ -135,7 +175,7 @@ impl Cursor {
                     (
                         cell_x,
                         cell_y + viewport.line_height - thickness,
-                        cell_x + viewport.cell_width,
+                        cell_x + cursor_width,
                         cell_y + viewport.line_height,
                     )
                 }
@@ -189,7 +229,7 @@ mod cursor_gpu_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::should_render_cursor;
+    use super::{CursorShape, cursor_cell_span, should_render_cursor};
     use crate::render::CursorBlinkState;
     use crate::{FrameDemand, Terminal};
     use harbor_config::BLINK_INTERVAL_MS;
@@ -414,5 +454,72 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn cursor_cell_span_handles_narrow_wide_continuation_and_bounds() {
+        let mut terminal = Terminal::new_headless(2, 6);
+        terminal.put_str("a中b");
+        let mut snap = terminal.snapshot();
+
+        // Narrow ASCII cell at col 0.
+        snap.cursor_y = 0;
+        snap.cursor_x = 0;
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Block), (0, 1));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Underline), (0, 1));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Bar), (0, 1));
+
+        // Wide leading cell ('中') at col 1.
+        snap.cursor_x = 1;
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Block), (1, 2));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Underline), (1, 2));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Bar), (1, 1));
+
+        // Wide continuation cell at col 2 snaps left for Block/Underline, stays for Bar.
+        snap.cursor_x = 2;
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Block), (1, 2));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Underline), (1, 2));
+        assert_eq!(cursor_cell_span(&snap, CursorShape::Bar), (2, 1));
+
+        // Isolated continuation at col 0 falls back safely to (0, 1).
+        let mut orphan_col0 = snap.clone();
+        orphan_col0.cells.row_mut(0, 6)[0].wide_continuation = true;
+        orphan_col0.cursor_x = 0;
+        assert_eq!(cursor_cell_span(&orphan_col0, CursorShape::Block), (0, 1));
+        assert_eq!(
+            cursor_cell_span(&orphan_col0, CursorShape::Underline),
+            (0, 1)
+        );
+        assert_eq!(cursor_cell_span(&orphan_col0, CursorShape::Bar), (0, 1));
+
+        // Isolated continuation without a wide left neighbor falls back safely to (cursor_x, 1).
+        let mut orphan_mid = snap.clone();
+        orphan_mid.cells.row_mut(0, 6)[4].wide_continuation = true;
+        orphan_mid.cursor_x = 4;
+        assert_eq!(cursor_cell_span(&orphan_mid, CursorShape::Block), (4, 1));
+        assert_eq!(
+            cursor_cell_span(&orphan_mid, CursorShape::Underline),
+            (4, 1)
+        );
+
+        // Wide cell at the last column clamps to 1 cell.
+        let mut right_edge = snap.clone();
+        right_edge.cells.row_mut(0, 6)[5].ch = '界';
+        right_edge.cells.row_mut(0, 6)[5].width = 2;
+        right_edge.cursor_x = 5;
+        assert_eq!(cursor_cell_span(&right_edge, CursorShape::Block), (5, 1));
+        assert_eq!(
+            cursor_cell_span(&right_edge, CursorShape::Underline),
+            (5, 1)
+        );
+        assert_eq!(cursor_cell_span(&right_edge, CursorShape::Bar), (5, 1));
+
+        // Out-of-bounds cursor returns (cursor_x, 1) without panicking.
+        let mut oob_col = snap.clone();
+        oob_col.cursor_x = oob_col.cols;
+        assert_eq!(cursor_cell_span(&oob_col, CursorShape::Block), (6, 1));
+        let mut oob_row = snap.clone();
+        oob_row.cursor_y = oob_row.rows;
+        assert_eq!(cursor_cell_span(&oob_row, CursorShape::Block), (2, 1));
     }
 }

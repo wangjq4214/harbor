@@ -463,4 +463,109 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
         assert_eq!(cursor_pixels(&device, &queue, &cursor), recolored);
         assert!(!cursor.is_dirty());
     }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn cursor_wide_cells_span_two_cells_handle_continuation_and_invalidate_cache() {
+        let (device, queue) = crate::test_gpu::device();
+        let gpu = TerminalGpuAccess::new(&device, &queue, FORMAT);
+        let view = viewport(8.0, 10.0, (3.0, 2.0));
+        let mut cursor = Cursor::new(gpu, metrics(), Rgba::new(1.0, 0.25, 0.0, 0.5));
+
+        let mut wide_terminal = Terminal::new_headless(3, 4);
+        wide_terminal.put_str("a中");
+        let mut wide_snap = wide_terminal.snapshot();
+        wide_snap.cursor_y = 0;
+        wide_snap.cursor_x = 1;
+        wide_snap.cursor_visible = true;
+        wide_snap.cursor_blink = false;
+
+        let assert_rect = |pixels: &[u8], rect: (usize, usize, usize, usize), label: &str| {
+            for y in 0..HEIGHT as usize {
+                for x in 0..WIDTH as usize {
+                    let actual = pixel(pixels, x, y);
+                    if x >= rect.0 && x < rect.2 && y >= rect.1 && y < rect.3 {
+                        assert_pixel_near(actual, [128, 32, 0, 128]);
+                    } else {
+                        assert_eq!(actual, [0; 4], "{label} at ({x}, {y})");
+                    }
+                }
+            }
+        };
+
+        // col 1 starts at x = 3 + 1 + 1*8 = 12, col 2 starts at 20, row 0 starts at y = 2 + 1 = 3.
+        for (shape, rect, label) in [
+            (CursorShape::Block, (12, 3, 28, 13), "wide lead block"),
+            (
+                CursorShape::Underline,
+                (12, 11, 28, 13),
+                "wide lead underline",
+            ),
+            (CursorShape::Bar, (12, 3, 14, 13), "wide lead bar"),
+        ] {
+            wide_snap.cursor_shape = shape;
+            cursor.prepare(gpu, Some(&wide_snap), &view, false, true);
+            assert_rect(&cursor_pixels(&device, &queue, &cursor), rect, label);
+        }
+
+        // Cursor on continuation cell (col 2): Block/Underline align left over cols 1..3; Bar stays at col 2.
+        wide_snap.cursor_x = 2;
+        for (shape, rect, label) in [
+            (
+                CursorShape::Block,
+                (12, 3, 28, 13),
+                "wide continuation block",
+            ),
+            (
+                CursorShape::Underline,
+                (12, 11, 28, 13),
+                "wide continuation underline",
+            ),
+            (CursorShape::Bar, (20, 3, 22, 13), "wide continuation bar"),
+        ] {
+            wide_snap.cursor_shape = shape;
+            cursor.prepare(gpu, Some(&wide_snap), &view, false, true);
+            assert_rect(&cursor_pixels(&device, &queue, &cursor), rect, label);
+        }
+
+        // Cache invalidation: same (x, y) and shape transitioning narrow -> wide -> narrow
+        // without calling invalidate_projection().
+        let mut narrow_terminal = Terminal::new_headless(3, 4);
+        narrow_terminal.put_str("abc");
+        let mut narrow_snap = narrow_terminal.snapshot();
+        narrow_snap.cursor_y = 0;
+        narrow_snap.cursor_x = 1;
+        narrow_snap.cursor_visible = true;
+        narrow_snap.cursor_blink = false;
+        wide_snap.cursor_x = 1;
+
+        for (shape, narrow_rect, wide_rect) in [
+            (CursorShape::Block, (12, 3, 20, 13), (12, 3, 28, 13)),
+            (CursorShape::Underline, (12, 11, 20, 13), (12, 11, 28, 13)),
+        ] {
+            narrow_snap.cursor_shape = shape;
+            wide_snap.cursor_shape = shape;
+
+            cursor.prepare(gpu, Some(&narrow_snap), &view, false, true);
+            assert_rect(
+                &cursor_pixels(&device, &queue, &cursor),
+                narrow_rect,
+                "cache transition initial narrow",
+            );
+
+            cursor.prepare(gpu, Some(&wide_snap), &view, false, true);
+            assert_rect(
+                &cursor_pixels(&device, &queue, &cursor),
+                wide_rect,
+                "cache transition narrow to wide",
+            );
+
+            cursor.prepare(gpu, Some(&narrow_snap), &view, false, true);
+            assert_rect(
+                &cursor_pixels(&device, &queue, &cursor),
+                narrow_rect,
+                "cache transition wide to narrow",
+            );
+        }
+    }
 }
