@@ -13,11 +13,22 @@ Windows 发布包采用以下命名约定：
 
 请以 GitHub Releases 页面实际列出的可下载资产为准。当前发布包均为 **x64** 架构应用，暂不提供原生 ARM64 或 x86 应用安装包。当前预览安装包**未进行代码签名**，首次启动时可能触发 Windows SmartScreen 或未知发布者警告；运行前请确认包来源可靠。
 
+### 滚动 Nightly 预览版（Pre-release）
+
+每次向 `main` 分支合入非纯文档改动（或手动触发 `workflow_dispatch`）都会更新单一滚动 GitHub Pre-release（固定标签 `nightly`）。该发布始终标记为 Pre-release（绝不标记为 `latest`），并提供跨 Cargo 版本号保持稳定的固定文件名，便于本地自动更新工具消费：
+
+- `harbor-nightly-windows-x64.msi`
+- `harbor-nightly-windows-x64-portable.zip`
+- `manifest.json`（`schema_version: 1` 元数据，包含 `channel`、`tag`、`version`、`commit`、`published_at`、`run_url`，以及各项资产的 `name`、`sha256`、`size` 和 `download_url`）
+- `SHA256SUMS.txt`（`harbor-nightly-windows-x64.msi` 与 `harbor-nightly-windows-x64-portable.zip` 的 SHA-256 校验值）
+
+请前往 GitHub Releases 的 `nightly` 预发布条目查看最新构建的提交 SHA 与校验和。在非 `main` 分支手动触发 `workflow_dispatch` 时，仍会执行 `quick` 和 `package` 并上传 Actions Artifact，但会跳过发布步骤，避免覆盖滚动的 `nightly` 预发布。
+
 ### MSI 安装与升级
 
 MSI 安装程序支持当前用户安装（默认，安装至用户自有目录）或所有用户安装（安装至 Program Files，需要管理员权限）。它会创建开始菜单快捷方式和系统卸载项，但默认不会修改 `PATH` 环境变量。配置读取启动用户的 `~/.harbor/config.toml`。
 
-升级时请使用**相同安装作用域**（同为当前用户或同为所有用户）的更高版本 MSI。如需切换安装作用域，请先卸载旧版本再按新作用域安装；不同作用域的安装包会相互阻止。卸载会保留用户的配置文件，但仍建议在跨版本升级前备份配置。
+升级时请使用**相同安装作用域**（同为当前用户或同为所有用户）的更高版本 MSI，或连续的同版本 MSI（例如来自同一 `MAJOR.MINOR.PATCH` 版本号的滚动 `nightly` 预览版）。向更低 `MAJOR.MINOR.PATCH` 版本的严格降级仍会被阻止。如需切换安装作用域，请先卸载旧版本再按新作用域安装；不同作用域的安装包会相互阻止。卸载会保留用户的配置文件，但仍建议在跨版本升级前备份配置。
 
 ### 便携 ZIP（Portable）
 

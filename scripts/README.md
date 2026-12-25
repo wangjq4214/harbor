@@ -8,7 +8,7 @@ from the repository root unless noted otherwise. Automated script tests live in
 | --- | --- | --- |
 | [`setup/`](setup/) | Restore pinned Windows dependencies | `fetch_conpty.ps1`, `fetch_wasdk.ps1` |
 | [`dev/`](dev/) | Build, run and test locally with upstream or shared-cache Cargo | `run_harbor.ps1`, `test_cargo.ps1`, `test_pty.ps1`, and `check_quick.ps1` |
-| [`packaging/`](packaging/) | Build Windows release assets | `package_windows.ps1`; `build_windows_msi.ps1` consumes an existing payload; `windows_package_version.ps1` is a shared helper |
+| [`packaging/`](packaging/) | Build Windows release assets | `package_windows.ps1`; `build_windows_msi.ps1` consumes an existing payload; `windows_package_version.ps1` is a shared helper; `prepare_nightly_release.py` stages rolling `nightly` pre-release assets, checksums, and `manifest.json` |
 | [`docs/`](docs/) | Check Markdown language/links/fragments and compile/run public-guide Rust examples | `check_docs.py`, `check_examples.py` |
 | [`ci/`](ci/) | Required quality aggregation, layout enforcement, and advisory performance reporting | `check_layout.py` enforces repository layout; `check_quality_gate.py` aggregates required jobs; `performance_report.py` / `performance_probe.rs` measure A/B changes; `publish_performance_comment.py` maintains one PR comment |
 | [`profiling/`](profiling/) | Analyze DHAT allocation reports | `dhat_analyze.py`, `dhat_drill.py` |

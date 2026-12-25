@@ -240,6 +240,37 @@ try {
                 $embedded++
             }
             if ($embedded -eq 0) { throw 'MSI has no embedded application payload cabinet.' }
+
+            # Verify MajorUpgrade enables same-version upgrades while keeping strict downgrades blocked.
+            $upgradeRows = @{}
+            $upgradeView = $database.OpenView('SELECT `VersionMin`, `VersionMax`, `Attributes`, `ActionProperty` FROM `Upgrade`')
+            $upgradeView.Execute() | Out-Null
+            try {
+                while ($row = $upgradeView.Fetch()) {
+                    $actionProperty = $row.StringData(4)
+                    $upgradeRows[$actionProperty] = [PSCustomObject]@{
+                        VersionMin = $row.StringData(1)
+                        VersionMax = $row.StringData(2)
+                        Attributes = [int]$row.IntegerData(3)
+                    }
+                }
+            } finally {
+                $upgradeView.Close() | Out-Null
+                [Runtime.InteropServices.Marshal]::FinalReleaseComObject($upgradeView) | Out-Null
+            }
+            if (-not $upgradeRows.ContainsKey('WIX_UPGRADE_DETECTED')) {
+                throw 'MSI Upgrade table is missing WIX_UPGRADE_DETECTED.'
+            }
+            if (($upgradeRows['WIX_UPGRADE_DETECTED'].Attributes -band 512) -eq 0) {
+                throw "MSI Upgrade table does not allow same-version upgrades (WIX_UPGRADE_DETECTED Attributes=$($upgradeRows['WIX_UPGRADE_DETECTED'].Attributes))."
+            }
+            if (-not $upgradeRows.ContainsKey('WIX_DOWNGRADE_DETECTED')) {
+                throw 'MSI Upgrade table is missing WIX_DOWNGRADE_DETECTED.'
+            }
+            $downgradeAttrs = $upgradeRows['WIX_DOWNGRADE_DETECTED'].Attributes
+            if (($downgradeAttrs -band 2) -eq 0 -or ($downgradeAttrs -band 256) -ne 0) {
+                throw "MSI Upgrade table does not strictly detect downgrades (WIX_DOWNGRADE_DETECTED Attributes=$downgradeAttrs)."
+            }
         } finally {
             $media.Close() | Out-Null
             foreach ($item in @($media, $database, $installer)) {
@@ -247,6 +278,7 @@ try {
             }
         }
         Write-Output 'PASS: MSI payload cabinets are embedded and present; no sibling cabinet download is needed.'
+        Write-Output 'PASS: MSI Upgrade table allows same-version upgrades and keeps strict downgrades blocked.'
 
         # Reproduce an interactive switch after MSI cached per-user standard
         # folders. Costing only: no InstallInitialize/InstallFiles actions run.

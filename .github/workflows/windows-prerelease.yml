@@ -1,0 +1,236 @@
+name: Windows nightly pre-release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '.grimoire/**'
+      - 'draft/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    name: Quick checks
+    runs-on: windows-latest
+    timeout-minutes: 10
+    concurrency:
+      group: windows-nightly-build-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python for documentation tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check documentation
+        run: python scripts/docs/check_docs.py
+
+      - name: Check repository layout
+        run: python scripts/ci/check_layout.py
+
+      - name: Test documentation and helper scripts
+        run: python -B -m unittest discover -s scripts/tests -v
+
+      - name: Test Windows process sampler
+        run: pwsh -NoProfile -File scripts/tests/test_sample_process.ps1
+
+      - name: Test Windows development launcher
+        run: pwsh -NoProfile -File scripts/tests/test_run_harbor.ps1
+
+      - name: Test Windows Cargo staging wrapper
+        run: pwsh -NoProfile -File scripts/tests/test_cargo_wrapper.ps1
+
+      - name: Test Windows PTY test wrapper
+        run: pwsh -NoProfile -File scripts/tests/test_pty_wrapper.ps1
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Validate package version
+        run: ./scripts/packaging/package_windows.ps1 -ValidateVersionOnly
+
+  package:
+    name: Nightly release packages
+    needs: quick
+    runs-on: windows-latest
+    timeout-minutes: 45
+    concurrency:
+      group: windows-nightly-build-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      # The packaging script applies static CRT flags only to its release build.
+      # Do not share this cache with debug validation or cache packaged outputs.
+      - name: Cache static-CRT release dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release-static-crt-v1
+          cache-bin: false
+          cache-on-failure: false
+
+      - name: Install .NET for pinned WiX
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and validate both release formats
+        run: ./scripts/packaging/package_windows.ps1 -OutputDirectory ./target/dist
+
+      - name: Exercise packaging rejection boundaries
+        run: |
+          $version = (Get-Item ./target/x86_64-pc-windows-msvc/release/harbor.exe).VersionInfo.ProductVersion
+          ./scripts/tests/test_package_windows.ps1 -ReleaseDirectory ./target/x86_64-pc-windows-msvc/release -MsiPath "./target/dist/harbor-$version-windows-x64.msi"
+
+      - name: Preserve checked nightly package outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-nightly
+          path: |
+            target/dist/harbor-*-windows-x64.msi
+            target/dist/harbor-*-windows-x64-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish rolling nightly pre-release
+    needs: package
+    # Only main may update the rolling nightly tag/release; other branches keep artifact-only builds.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-nightly-publish
+      cancel-in-progress: false
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download checked nightly packages
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-nightly
+          path: release-assets
+
+      - name: Stage fixed nightly assets, checksums, and manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_url="${SERVER_URL}/${GH_REPO}/actions/runs/${RUN_ID}"
+          python scripts/packaging/prepare_nightly_release.py \
+            --input-dir release-assets \
+            --output-dir nightly-dist \
+            --repo "$GH_REPO" \
+            --commit "$COMMIT_SHA" \
+            --run-url "$run_url" \
+            --server-url "$SERVER_URL" \
+            --channel nightly \
+            --tag nightly \
+            --notes-out nightly-notes.md
+
+      - name: Update nightly tag and publish rolling pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          RELEASE_TAG: nightly
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh api "repos/${GH_REPO}/git/refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${RELEASE_TAG}" \
+              -f sha="$COMMIT_SHA" \
+              -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/tags/${RELEASE_TAG}" \
+              -f sha="$COMMIT_SHA" >/dev/null
+          fi
+
+          version="$(python -c 'import json; print(json.load(open("nightly-dist/manifest.json", encoding="utf-8"))["version"])')"
+          short_sha="${COMMIT_SHA:0:7}"
+          title="Harbor Nightly (v${version} @ ${short_sha})"
+
+          msi="nightly-dist/harbor-nightly-windows-x64.msi"
+          zip="nightly-dist/harbor-nightly-windows-x64-portable.zip"
+          checksums="nightly-dist/SHA256SUMS.txt"
+          manifest="nightly-dist/manifest.json"
+          test -f "$msi"
+          test -f "$zip"
+          test -f "$checksums"
+          test -f "$manifest"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # Upload binaries before metadata so consumers observe matching digests as soon as manifest updates.
+            gh release upload "$RELEASE_TAG" "$msi" "$zip" --clobber
+            gh release upload "$RELEASE_TAG" "$checksums" "$manifest" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --draft=false \
+              --prerelease \
+              --latest=false \
+              --target "$COMMIT_SHA" \
+              --title "$title" \
+              --notes-file nightly-notes.md
+            mapfile -t stale_assets < <(
+              gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' \
+                | python scripts/packaging/prepare_nightly_release.py --print-stale-assets
+            )
+            for asset in "${stale_assets[@]}"; do
+              if [[ -n "$asset" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+              fi
+            done
+          else
+            gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --draft \
+              --prerelease \
+              --latest=false \
+              --target "$COMMIT_SHA" \
+              --title "$title" \
+              --notes-file nightly-notes.md
+            gh release upload "$RELEASE_TAG" "$msi" "$zip" "$checksums" "$manifest" --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          fi
