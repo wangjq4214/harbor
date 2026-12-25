@@ -4,7 +4,7 @@ use harbor_widget::view;
 fn main() {
     let _ = view! {
         Column::new() => {
-            if true {};
+            if true {}; //~ ERROR view! control-flow child does not take a trailing `;`
         }
     };
 }

@@ -16,5 +16,5 @@ impl Component for Leaf {
 fn main() {
     let leaf = Leaf;
     let _ = view! {  Column::new() => { Ok::<_, &str>(leaf); } };
-    let _used_after_move = leaf;
+    let _used_after_move = leaf; //~ ERROR[E0382] use of moved value: `leaf`
 }

@@ -27,11 +27,11 @@ launch probe and run the ConPTY suite. The renderer-free terminal checks still
 run directly through Cargo.
 
 The Windows wrapper deliberately sets `CARGO_SHARE_WORKSPACE_UNITS=0` for both
-Cargo invocations and their children (including trybuild): the huacnlee/cargo
-fork's shared workspace units break nested trybuild builds. This also overrides
-an explicit caller value during the tests and restores it afterward. Upstream
-Cargo ignores the fork-specific variable; builds and direct Cargo commands are
-not changed.
+Cargo invocations and their children (including nested UI and fixture checks):
+the huacnlee/cargo fork's shared workspace units break nested Cargo builds.
+This also overrides an explicit caller value during the tests and restores it
+afterward. Upstream Cargo ignores the fork-specific variable; builds and direct
+Cargo commands are not changed.
 
 Run commands from the repository root. Windows and installed system fonts are still required for Windows-specific font tests; “headless” means no native window, not a simulated font backend.
 
