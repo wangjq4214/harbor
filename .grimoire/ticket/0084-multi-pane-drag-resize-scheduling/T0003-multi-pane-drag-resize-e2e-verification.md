@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0003
 **Source:** [0084-multi-pane-drag-resize-scheduling.md](../../spec/0084-multi-pane-drag-resize-scheduling.md) (Issue `#381`, [ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md), [ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md))
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -32,11 +32,11 @@ Verify the combined client and server multi-pane drag-resize behavior end to end
 
 ## Acceptance
 
-- [ ] Automated runtime/E2E tests verify multi-pane resize coalescing, focused/visible-pane priority over background panes, final-size convergence, and zero dropped updates.
-- [ ] Automated tests verify ordered PTY byte/barrier semantics and intent-vs-committed separation during concurrent output and overlapping resize targets ([ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md), [ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md)).
-- [ ] `cargo test --workspace` passes.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
-- [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes.
+- [x] Automated runtime/E2E tests verify multi-pane resize coalescing, focused/visible-pane priority over background panes, final-size convergence, and zero dropped updates.
+- [x] Automated tests verify ordered PTY byte/barrier semantics and intent-vs-committed separation during concurrent output and overlapping resize targets ([ADR 0095](../../adr/0095-event-driven-resize-barrier-and-shared-reader-dispatch.md), [ADR 0096](../../adr/0096-bounded-multi-tab-resize-scheduling.md)).
+- [x] `cargo test --workspace` passes.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes.
+- [x] `cargo clippy --all-targets --all-features -- -D warnings` passes.
 
 ## Out of Scope
 

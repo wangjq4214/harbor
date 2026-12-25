@@ -2068,3 +2068,396 @@ fn scratchpad_survives_hot_reattach_and_promotes_or_closes_cleanly() {
     drop(rx2);
     server.join().unwrap();
 }
+
+#[test]
+fn multi_pane_resize_burst_converges_all_panes_without_dropped_updates() {
+    use std::collections::HashMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let pipe = unique_pipe("multi-pane-resize-burst");
+
+    let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+
+    let (rx, mut writer, topo1) = attach_with_snapshot(&pipe);
+    let tab1_id = topo1.tabs[0].id;
+    let focused_sid = find_focused_session(&topo1).expect("tab 1 focused session");
+
+    // Create a background tab (tab 2), then switch back to tab 1 and split vertically.
+    write_message(&mut writer, &ClientMessage::TabAction(TabActionDto::New)).unwrap();
+    let topo2 = wait_for_topology_match(&rx, Duration::from_secs(5), |t| t.tabs.len() == 2)
+        .expect("tab 2 created");
+    let bg_sid = find_focused_session(&topo2).expect("tab 2 session");
+
+    write_message(
+        &mut writer,
+        &ClientMessage::TabAction(TabActionDto::Activate(tab1_id)),
+    )
+    .unwrap();
+    wait_for_topology_match(&rx, Duration::from_secs(5), |t| {
+        t.active_tab == Some(tab1_id)
+    })
+    .expect("tab 1 reactivated");
+
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::SplitVertical),
+    )
+    .unwrap();
+    let topo3 = wait_for_topology_match(&rx, Duration::from_secs(5), |t| {
+        t.tabs
+            .iter()
+            .find(|tab| tab.id == tab1_id)
+            .is_some_and(|tab| tab.panes_len_or_walk() == 2)
+    })
+    .expect("tab 1 split into 2 panes");
+    let secondary_sid = find_focused_session(&topo3).expect("split pane focused");
+    assert_ne!(secondary_sid, focused_sid);
+    // Focus original first pane so focused_sid is Tier 1 and secondary_sid is Tier 2.
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::Previous),
+    )
+    .unwrap();
+    wait_for_topology_match(&rx, Duration::from_secs(5), |t| {
+        find_focused_session(t) == Some(focused_sid)
+    })
+    .expect("focus returned to first pane");
+
+    let mut projections: HashMap<SessionIdDto, harbor_terminal::TerminalProjection> =
+        HashMap::new();
+    for sid in [focused_sid, secondary_sid, bg_sid] {
+        write_message(
+            &mut writer,
+            &ClientMessage::RequestFullSync { session_id: sid },
+        )
+        .unwrap();
+    }
+    let sync_deadline = Instant::now() + Duration::from_secs(5);
+    while projections.len() < 3 {
+        let remaining = sync_deadline
+            .checked_duration_since(Instant::now())
+            .expect("timed out syncing initial projections");
+        if let ServerMessage::TerminalUpdate {
+            session_id,
+            update_id,
+            projection,
+        } = rx.recv_timeout(remaining).expect("read sync update")
+        {
+            if !projections.contains_key(&session_id)
+                && !matches!(
+                    projection.cells,
+                    harbor_ipc::protocol::ProjectionCellsDto::Full(_)
+                )
+            {
+                continue;
+            }
+            let prev = projections.get(&session_id).map(|p| p.snapshot.as_ref());
+            let (proj, _) =
+                TerminalProjectionDto::into_projection(projection, prev, Instant::now())
+                    .expect("decode initial projection");
+            projections.insert(session_id, proj);
+            let _ = write_message(
+                &mut writer,
+                &ClientMessage::AcknowledgeUpdate {
+                    session_id,
+                    update_id,
+                },
+            );
+        }
+    }
+
+    // Burst overlapping targets in reverse priority order; final targets must all converge.
+    let burst_steps = [
+        ((16, 48), (16, 44), (16, 50)),
+        ((28, 110), (28, 96), (28, 84)),
+        ((20, 62), (20, 58), (20, 66)),
+        ((22, 92), (22, 64), (22, 70)),
+    ];
+    for ((fr, fc), (sr, sc), (br, bc)) in burst_steps {
+        write_message(
+            &mut writer,
+            &ClientMessage::ResizePanes(vec![
+                PaneResizeDto {
+                    session_id: bg_sid,
+                    rows: br,
+                    cols: bc,
+                },
+                PaneResizeDto {
+                    session_id: secondary_sid,
+                    rows: sr,
+                    cols: sc,
+                },
+                PaneResizeDto {
+                    session_id: focused_sid,
+                    rows: fr,
+                    cols: fc,
+                },
+            ]),
+        )
+        .unwrap();
+    }
+
+    let targets: HashMap<SessionIdDto, (usize, usize)> = HashMap::from([
+        (focused_sid, (22, 92)),
+        (secondary_sid, (22, 64)),
+        (bg_sid, (22, 70)),
+    ]);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut converged: HashMap<SessionIdDto, (usize, usize)> = HashMap::new();
+    while converged.len() < targets.len() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("timed out waiting for multi-pane resize convergence");
+        if let ServerMessage::TerminalUpdate {
+            session_id,
+            update_id,
+            projection,
+        } = rx.recv_timeout(remaining).expect("read update")
+        {
+            let prev = projections.get(&session_id).map(|p| p.snapshot.as_ref());
+            let (next, _) =
+                TerminalProjectionDto::into_projection(projection, prev, Instant::now())
+                    .expect("projection must reconstruct cleanly during resize burst");
+            let size = (next.snapshot.rows, next.snapshot.cols);
+            projections.insert(session_id, next);
+            let _ = write_message(
+                &mut writer,
+                &ClientMessage::AcknowledgeUpdate {
+                    session_id,
+                    update_id,
+                },
+            );
+            if targets.get(&session_id) == Some(&size) {
+                converged.insert(session_id, size);
+            }
+        }
+    }
+
+    // Confirm no superseded intermediate size overwrites final dimensions.
+    let settle_deadline = Instant::now() + Duration::from_millis(250);
+    while let Some(remaining) = settle_deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(remaining) {
+            Ok(ServerMessage::TerminalUpdate {
+                session_id,
+                update_id,
+                projection,
+            }) => {
+                let prev = projections.get(&session_id).map(|p| p.snapshot.as_ref());
+                let (next, _) =
+                    TerminalProjectionDto::into_projection(projection, prev, Instant::now())
+                        .expect("settle projection must decode cleanly");
+                let size = (next.snapshot.rows, next.snapshot.cols);
+                projections.insert(session_id, next);
+                let _ = write_message(
+                    &mut writer,
+                    &ClientMessage::AcknowledgeUpdate {
+                        session_id,
+                        update_id,
+                    },
+                );
+                if let Some(&expected) = targets.get(&session_id) {
+                    assert_eq!(
+                        size, expected,
+                        "superseded resize target must not overwrite final geometry for {session_id:?}"
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    write_message(&mut writer, &ClientMessage::QuitServer).unwrap();
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().unwrap();
+}
+
+#[test]
+fn multi_pane_resize_storm_with_concurrent_pty_output_preserves_order_and_intent() {
+    use std::collections::HashMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let pipe = unique_pipe("multi-pane-resize-storm");
+
+    let server = spawn_server_in_process(ServerOptions {
+        instance_override: None,
+        pipe_override: Some(pipe.clone()),
+        enable_tray: false,
+        config_path_override: Some(config_path),
+    })
+    .unwrap();
+
+    let (rx, mut writer, topo1) = attach_with_snapshot(&pipe);
+    let p1 = find_focused_session(&topo1).expect("pane 1");
+    write_message(
+        &mut writer,
+        &ClientMessage::PaneAction(PaneActionDto::SplitVertical),
+    )
+    .unwrap();
+    let topo2 = wait_for_topology_match(&rx, Duration::from_secs(5), |t| {
+        t.tabs
+            .first()
+            .is_some_and(|tab| tab.panes_len_or_walk() == 2)
+    })
+    .expect("split into 2 panes");
+    let p2 = find_focused_session(&topo2).expect("pane 2");
+    assert_ne!(p1, p2);
+
+    let mut projections: HashMap<SessionIdDto, harbor_terminal::TerminalProjection> =
+        HashMap::new();
+    for sid in [p1, p2] {
+        write_message(
+            &mut writer,
+            &ClientMessage::RequestFullSync { session_id: sid },
+        )
+        .unwrap();
+    }
+    let sync_deadline = Instant::now() + Duration::from_secs(5);
+    while projections.len() < 2 {
+        let remaining = sync_deadline
+            .checked_duration_since(Instant::now())
+            .expect("sync initial projections");
+        if let ServerMessage::TerminalUpdate {
+            session_id,
+            update_id,
+            projection,
+        } = rx.recv_timeout(remaining).expect("read sync update")
+        {
+            if !projections.contains_key(&session_id)
+                && !matches!(
+                    projection.cells,
+                    harbor_ipc::protocol::ProjectionCellsDto::Full(_)
+                )
+            {
+                continue;
+            }
+            let prev = projections.get(&session_id).map(|p| p.snapshot.as_ref());
+            let (proj, _) =
+                TerminalProjectionDto::into_projection(projection, prev, Instant::now())
+                    .expect("decode initial projection");
+            projections.insert(session_id, proj);
+            let _ = write_message(
+                &mut writer,
+                &ClientMessage::AcknowledgeUpdate {
+                    session_id,
+                    update_id,
+                },
+            );
+        }
+    }
+
+    let initial_p1 = (
+        projections[&p1].snapshot.rows,
+        projections[&p1].snapshot.cols,
+    );
+    // Start continuous PTY output on p1 while driving overlapping resize targets (including returning to initial).
+    send_line(
+        &mut writer,
+        p1,
+        "1..20 | ForEach-Object { Write-Output ('BURST_' + $_.ToString('00')) }; Write-Output 'STORM_DONE'",
+    );
+    for (r1, c1, r2, c2) in [
+        (14, 42, 14, 40),
+        (26, 98, 26, 80),
+        (initial_p1.0, initial_p1.1, 20, 60),
+        (16, 54, 16, 46),
+        (18, 74, 18, 52),
+    ] {
+        write_message(
+            &mut writer,
+            &ClientMessage::ResizePanes(vec![
+                PaneResizeDto {
+                    session_id: p1,
+                    rows: r1,
+                    cols: c1,
+                },
+                PaneResizeDto {
+                    session_id: p2,
+                    rows: r2,
+                    cols: c2,
+                },
+            ]),
+        )
+        .unwrap();
+    }
+
+    let mut saw_done = false;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let p1_ok = projections
+            .get(&p1)
+            .is_some_and(|p| (p.snapshot.rows, p.snapshot.cols) == (18, 74));
+        let p2_ok = projections
+            .get(&p2)
+            .is_some_and(|p| (p.snapshot.rows, p.snapshot.cols) == (18, 52));
+        if saw_done && p1_ok && p2_ok {
+            break;
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| {
+                panic!(
+                    "timed out waiting for storm convergence: saw_done={saw_done}, p1={:?}, p2={:?}",
+                    projections.get(&p1).map(|p| (p.snapshot.rows, p.snapshot.cols)),
+                    projections.get(&p2).map(|p| (p.snapshot.rows, p.snapshot.cols)),
+                )
+            });
+        if let ServerMessage::TerminalUpdate {
+            session_id,
+            update_id,
+            projection,
+        } = rx.recv_timeout(remaining).expect("read storm update")
+        {
+            let prev = projections.get(&session_id).map(|p| p.snapshot.as_ref());
+            let (next, _) =
+                TerminalProjectionDto::into_projection(projection, prev, Instant::now())
+                    .expect("barrier/geometry ordering must prevent projection delta mismatch");
+            if session_id == p1 && snapshot_text(&next).contains("STORM_DONE") {
+                saw_done = true;
+            }
+            projections.insert(session_id, next);
+            let _ = write_message(
+                &mut writer,
+                &ClientMessage::AcknowledgeUpdate {
+                    session_id,
+                    update_id,
+                },
+            );
+        }
+    }
+
+    write_message(&mut writer, &ClientMessage::QuitServer).unwrap();
+    writer.close();
+    drop(writer);
+    drop(rx);
+    server.join().unwrap();
+}
+
+trait TabSummaryTestExt {
+    fn panes_len_or_walk(&self) -> usize;
+}
+
+impl TabSummaryTestExt for harbor_ipc::protocol::TabSummaryDto {
+    fn panes_len_or_walk(&self) -> usize {
+        fn count(node: &PaneNodeDto) -> usize {
+            match node {
+                PaneNodeDto::Leaf { .. } => 1,
+                PaneNodeDto::Split { first, second, .. } => count(first) + count(second),
+            }
+        }
+        count(&self.tree)
+    }
+}
