@@ -451,12 +451,6 @@ impl<T: bytemuck::Pod> VertexBuffer<T> {
         self.count
     }
 
-    /// Backing buffer, for callers that must issue their own draw call.
-    #[cfg(test)]
-    pub(crate) fn buffer(&self) -> &wgpu::Buffer {
-        &self.buffer
-    }
-
     pub(crate) fn draw(
         &self,
         pass: &mut wgpu::RenderPass,

@@ -340,6 +340,7 @@ impl SequenceLayer {
             palette,
             scale,
             &[],
+            &[],
             true,
             true,
         );
@@ -377,6 +378,7 @@ impl SequenceLayer {
         palette: &Palette,
         scale: f32,
         dirty: &[crate::model::DirtyRange],
+        preedit_spans: &[crate::layout::PreeditSpan],
         force_full: bool,
         scalar_changed: bool,
     ) -> Vec<crate::model::DirtyRange> {
@@ -426,7 +428,14 @@ impl SequenceLayer {
                     super::observations::record_sequence(|work| work.classified_cells += 1);
                 }
                 let cell = snap.cell(row, col);
-                if emoji_candidate(cell) {
+                if emoji_candidate(cell)
+                    && !crate::layout::preedit_spans_cover_cell(
+                        preedit_spans,
+                        row,
+                        col,
+                        cell.grid_width(),
+                    )
+                {
                     let selected = self
                         .selection
                         .is_some_and(|selection| selection.contains(row, col));
