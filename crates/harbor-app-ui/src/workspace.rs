@@ -95,7 +95,11 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     } else {
         shortcuts(bindings)
     };
-    let search_open = matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)));
+    let search_open = if props.controller.scratchpad().is_expanded() {
+        props.controller.scratchpad().is_search_open()
+    } else {
+        matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)))
+    };
     let command_bridge = if props.controller.scratchpad().is_expanded() {
         props
             .controller

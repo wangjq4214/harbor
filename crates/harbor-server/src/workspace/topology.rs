@@ -1058,6 +1058,7 @@ impl ServerWorkspace {
                 let Some(sid) = self.topology.scratchpad_session.take() else {
                     return Ok((false, None));
                 };
+                self.cancel_scratchpad_search();
                 let tab_id = self.topology.alloc_tab_id();
                 let pane_id = self.topology.alloc_pane_id();
                 let tab = ServerTab::single(tab_id, None, pane_id, sid);

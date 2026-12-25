@@ -1,11 +1,12 @@
 //! Application controller, geometry, and idle-ghost state for the floating scratchpad terminal.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use harbor_widget::{
-    FocusHandle, LayoutObserver, layout::Rect, scene::primitive::ExternalDrawId, signal::Signal,
+    FocusHandle, LayoutObserver, TextEditingController, layout::Rect,
+    scene::primitive::ExternalDrawId, signal::Signal,
 };
 
 use crate::rail_hover::HIDDEN_BUTTON_IDLE_DELAY;
@@ -193,6 +194,16 @@ pub struct ScratchpadMetadata {
     pub needs_attention: bool,
 }
 
+/// Reactive UI state for the in-scratchpad floating search bar.
+#[derive(Clone)]
+pub struct ScratchpadSearchState {
+    pub input: TextEditingController,
+    pub status: String,
+    pub case_sensitive: bool,
+    pub regex: bool,
+    pub generation: u64,
+}
+
 /// Reactive UI snapshot for the floating scratchpad overlay and minimized corner pill.
 #[derive(Clone, Default)]
 pub struct ScratchpadUiState {
@@ -200,6 +211,7 @@ pub struct ScratchpadUiState {
     pub session: Option<ScratchpadMetadata>,
     pub bridge: Option<TerminalWidgetBridge>,
     pub rect: Option<ScratchpadRect>,
+    pub search: Option<ScratchpadSearchState>,
 }
 
 /// Result of reconciling server scratchpad metadata into the client controller.
@@ -222,6 +234,8 @@ pub struct ScratchpadController {
     state: Signal<ScratchpadUiState>,
     idle: Signal<bool>,
     focus: FocusHandle,
+    search_focus: FocusHandle,
+    next_search_generation: Arc<AtomicU64>,
     idle_inner: Arc<Mutex<ScratchpadIdleInner>>,
     pending_open: Arc<AtomicBool>,
     terminal_alloc: Arc<Mutex<Option<(ExternalDrawId, Rect)>>>,
@@ -239,6 +253,8 @@ impl ScratchpadController {
             state: Signal::new(ScratchpadUiState::default()),
             idle: Signal::new(false),
             focus: FocusHandle::new(),
+            search_focus: FocusHandle::new(),
+            next_search_generation: Arc::new(AtomicU64::new(1)),
             idle_inner: Arc::new(Mutex::new(ScratchpadIdleInner::default())),
             pending_open: Arc::new(AtomicBool::new(false)),
             terminal_alloc: Arc::new(Mutex::new(None)),
@@ -259,6 +275,103 @@ impl ScratchpadController {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus
+    }
+
+    pub fn search_focus(&self) -> FocusHandle {
+        self.search_focus
+    }
+
+    pub fn is_search_open(&self) -> bool {
+        self.is_expanded() && self.state.read().search.is_some()
+    }
+
+    pub fn is_search_generation_current(&self, generation: u64) -> bool {
+        self.state
+            .read()
+            .search
+            .as_ref()
+            .is_some_and(|search| search.generation == generation)
+    }
+
+    pub fn open_search(&self) -> Option<FocusHandle> {
+        let mut current = self.state.read().clone();
+        if current.visibility != ScratchpadVisibility::Expanded || current.session.is_none() {
+            return None;
+        }
+        if current.search.is_none() {
+            let generation = self.next_search_generation.fetch_add(1, Ordering::Relaxed);
+            current.search = Some(ScratchpadSearchState {
+                input: TextEditingController::with_acceptance("", |text| {
+                    text.len() <= harbor_terminal::search::MAX_QUERY_BYTES
+                }),
+                status: "No Result".into(),
+                case_sensitive: true,
+                regex: false,
+                generation,
+            });
+            self.state.set(current);
+        }
+        Some(self.search_focus)
+    }
+
+    pub fn close_search(&self) -> bool {
+        let mut current = self.state.read().clone();
+        let Some(search) = current.search.take() else {
+            return false;
+        };
+        search.input.set_text("");
+        self.state.set(current);
+        true
+    }
+
+    pub fn search_query(&self) -> Option<(SessionId, String)> {
+        let state = self.state.read();
+        let session = state.session.as_ref()?;
+        let search = state.search.as_ref()?;
+        Some((session.session_id, search.input.text()))
+    }
+
+    pub fn search_options(&self) -> Option<harbor_terminal::search::SearchOptions> {
+        let state = self.state.read();
+        let search = state.search.as_ref()?;
+        Some(harbor_terminal::search::SearchOptions {
+            case_sensitive: search.case_sensitive,
+            regex: search.regex,
+        })
+    }
+
+    fn update_search<R>(&self, f: impl FnOnce(&mut ScratchpadSearchState) -> R) -> Option<R> {
+        let mut current = self.state.read().clone();
+        let search = current.search.as_mut()?;
+        let out = f(search);
+        self.state.set(current);
+        Some(out)
+    }
+
+    pub fn toggle_search_case_sensitive(&self) -> Option<bool> {
+        self.update_search(|search| {
+            search.case_sensitive = !search.case_sensitive;
+            search.case_sensitive
+        })
+    }
+
+    pub fn toggle_search_regex(&self) -> Option<bool> {
+        self.update_search(|search| {
+            search.regex = !search.regex;
+            search.regex
+        })
+    }
+
+    pub fn publish_search_status(&self, status: &str) {
+        let mut current = self.state.read().clone();
+        let Some(search) = current.search.as_mut() else {
+            return;
+        };
+        if search.status == status {
+            return;
+        }
+        search.status = status.into();
+        self.state.set(current);
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -318,6 +431,9 @@ impl ScratchpadController {
             .session
             .as_ref()
             .is_some_and(|s| s.unread || s.needs_attention);
+        if let Some(search) = current.search.take() {
+            search.input.set_text("");
+        }
         current.visibility = ScratchpadVisibility::Minimized;
         self.state.set(current);
         self.clear_terminal_allocation();
@@ -425,7 +541,14 @@ impl ScratchpadController {
             self.pending_open.store(false, Ordering::Release);
             let was_live =
                 current.session.is_some() || current.visibility != ScratchpadVisibility::Closed;
-            if was_live || current.bridge.is_some() || current.rect.is_some() {
+            if let Some(search) = current.search.as_ref() {
+                search.input.set_text("");
+            }
+            if was_live
+                || current.bridge.is_some()
+                || current.rect.is_some()
+                || current.search.is_some()
+            {
                 self.state.set(ScratchpadUiState::default());
             }
             self.clear_terminal_allocation();
@@ -457,10 +580,21 @@ impl ScratchpadController {
         let became_expanded = current.visibility != ScratchpadVisibility::Expanded
             && next_visibility == ScratchpadVisibility::Expanded;
 
+        let next_search = if next_visibility == ScratchpadVisibility::Expanded {
+            current.search.clone()
+        } else {
+            if let Some(search) = current.search.as_ref() {
+                search.input.set_text("");
+            }
+            None
+        };
+        let search_cleared = current.search.is_some() && next_search.is_none();
+
         let changed = current.visibility != next_visibility
             || current.session.as_ref() != Some(&next_meta)
             || current.bridge.as_ref().map(TerminalWidgetBridge::draw_id)
-                != bridge.as_ref().map(TerminalWidgetBridge::draw_id);
+                != bridge.as_ref().map(TerminalWidgetBridge::draw_id)
+            || search_cleared;
 
         if changed {
             self.state.set(ScratchpadUiState {
@@ -468,6 +602,7 @@ impl ScratchpadController {
                 session: Some(next_meta.clone()),
                 bridge,
                 rect: current.rect,
+                search: next_search,
             });
         }
 
@@ -677,5 +812,97 @@ mod tests {
         assert!(!controller.has_live_session());
         assert!(!controller.is_expanded());
         assert!(!controller.is_minimized());
+    }
+
+    #[test]
+    fn scratchpad_search_lifecycle_and_auto_clear_on_minimize_and_session_loss() {
+        let controller = ScratchpadController::new();
+        let t0 = Instant::now();
+
+        // Cannot open search while closed or minimized.
+        assert!(controller.open_search().is_none());
+        assert!(!controller.is_search_open());
+
+        controller.request_open_on_attach();
+        controller.sync_session(Some(meta(42, false, false)), None, t0);
+        assert!(controller.is_expanded());
+
+        let focus = controller.open_search().expect("open search when expanded");
+        assert_eq!(focus, controller.search_focus());
+        assert!(controller.is_search_open());
+        let generation = controller
+            .state()
+            .read()
+            .search
+            .as_ref()
+            .unwrap()
+            .generation;
+        assert!(controller.is_search_generation_current(generation));
+
+        // Idempotent reopen keeps the same generation.
+        assert_eq!(controller.open_search(), Some(focus));
+        assert_eq!(
+            controller
+                .state()
+                .read()
+                .search
+                .as_ref()
+                .unwrap()
+                .generation,
+            generation
+        );
+
+        // Input controller accepts query text, toggles options, and publishes status.
+        controller
+            .state()
+            .read()
+            .search
+            .as_ref()
+            .unwrap()
+            .input
+            .set_text("hello");
+        assert_eq!(
+            controller.search_query(),
+            Some((SessionId(42), "hello".into()))
+        );
+        assert_eq!(controller.toggle_search_case_sensitive(), Some(false));
+        assert_eq!(controller.toggle_search_regex(), Some(true));
+        let opts = controller.search_options().expect("search options");
+        assert!(!opts.case_sensitive);
+        assert!(opts.regex);
+        controller.publish_search_status("1 / 3");
+        assert_eq!(
+            controller.state().read().search.as_ref().unwrap().status,
+            "1 / 3"
+        );
+
+        // Close clears search state cleanly.
+        assert!(controller.close_search());
+        assert!(!controller.is_search_open());
+        assert!(!controller.is_search_generation_current(generation));
+        assert!(controller.search_query().is_none());
+        assert!(!controller.close_search());
+
+        // Reopen and minimize -> auto-clears search so re-expand starts clean.
+        controller.open_search().expect("reopen search");
+        controller
+            .state()
+            .read()
+            .search
+            .as_ref()
+            .unwrap()
+            .input
+            .set_text("stale");
+        assert!(controller.minimize(t0));
+        assert!(!controller.is_search_open());
+        assert!(controller.search_query().is_none());
+        assert!(controller.expand());
+        assert!(!controller.is_search_open());
+
+        // Reopen and lose session -> clears search state cleanly.
+        controller.open_search().expect("reopen search before loss");
+        controller.sync_session(None, None, t0);
+        assert!(!controller.is_search_open());
+        assert!(controller.state().read().search.is_none());
     }
 }
