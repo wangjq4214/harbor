@@ -285,6 +285,7 @@ pub struct ServerWorkspace {
     pending_quick_save: Option<crate::profile_save::SaveTransaction>,
     resume: resume::ResumeCoordinator,
     notification_limiter: NotificationRateLimiter,
+    background_resize_cursor: usize,
 }
 
 impl ServerWorkspace {
@@ -317,6 +318,7 @@ impl ServerWorkspace {
             pending_quick_save: None,
             resume,
             notification_limiter: NotificationRateLimiter::default(),
+            background_resize_cursor: 0,
         }
     }
 

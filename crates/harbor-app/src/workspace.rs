@@ -197,6 +197,8 @@ pub struct WorkspaceUiController {
     pub pane_allocations: crate::pane_layout::PaneAllocations,
     pane_drag: crate::pane_drag::PaneDragController,
     pending_split_ratios: SplitRatioQueue,
+    split_drag_depth: std::rc::Rc<std::cell::Cell<usize>>,
+    split_drag_flush_pending: std::rc::Rc<std::cell::Cell<bool>>,
     scratchpad: crate::scratchpad::ScratchpadController,
 }
 
@@ -217,6 +219,8 @@ impl WorkspaceUiController {
             pane_allocations: Default::default(),
             pane_drag: crate::pane_drag::PaneDragController::new(),
             pending_split_ratios: Default::default(),
+            split_drag_depth: Default::default(),
+            split_drag_flush_pending: Default::default(),
             scratchpad: crate::scratchpad::ScratchpadController::new(),
         }
     }
@@ -257,6 +261,30 @@ impl WorkspaceUiController {
 
     pub fn drain_split_ratios(&self) -> Vec<(Vec<bool>, f32)> {
         std::mem::take(&mut *self.pending_split_ratios.borrow_mut())
+    }
+
+    pub fn begin_split_drag(&self) {
+        self.split_drag_depth
+            .set(self.split_drag_depth.get().saturating_add(1));
+    }
+
+    pub fn end_split_drag(&self) {
+        let depth = self.split_drag_depth.get();
+        if depth > 0 {
+            let next = depth - 1;
+            self.split_drag_depth.set(next);
+            if next == 0 {
+                self.split_drag_flush_pending.set(true);
+            }
+        }
+    }
+
+    pub fn is_split_dragging(&self) -> bool {
+        self.split_drag_depth.get() > 0
+    }
+
+    pub fn take_split_drag_flush(&self) -> bool {
+        self.split_drag_flush_pending.replace(false)
     }
 
     /// Scoped editor/button intents may only act on the still-live popup lifetime.

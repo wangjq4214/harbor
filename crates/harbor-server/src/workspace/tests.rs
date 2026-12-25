@@ -137,6 +137,11 @@ fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
     use harbor_ipc::protocol::ProjectionCellsDto;
 
     let (mut ws, sid) = test_workspace_with_headless_session();
+    ws.sessions
+        .get_mut(&sid)
+        .unwrap()
+        .terminal
+        .use_host_resize_scheduling();
     let now = Instant::now();
     ws.sessions
         .get_mut(&sid)
@@ -153,7 +158,7 @@ fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
     let (mut current_proj, _) = initial.projection.into_projection(None, now).unwrap();
 
     for cols in [12, 30, 20] {
-        let msgs = ws.resize_panes(
+        let immediate = ws.resize_panes(
             vec![PaneResizeDto {
                 session_id: sid,
                 rows: 8,
@@ -161,6 +166,16 @@ fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
             }],
             now,
         );
+        assert!(
+            immediate.is_empty(),
+            "resize_panes must only queue intent without synchronously committing"
+        );
+        assert_eq!(
+            ws.sessions.get(&sid).unwrap().size.cols,
+            current_proj.snapshot.cols
+        );
+
+        let msgs = ws.poll_pending_resizes(true, now);
         assert_eq!(msgs.len(), 1);
         let ServerMessage::TerminalUpdate {
             session_id,
@@ -4773,4 +4788,315 @@ fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_sema
             .agent
             .is_none()
     );
+}
+
+fn insert_host_driven_headless_session(
+    ws: &mut ServerWorkspace,
+    sid: SessionIdDto,
+    rows: usize,
+    cols: usize,
+) {
+    let mut term = Terminal::new_headless(rows, cols);
+    term.use_host_resize_scheduling();
+    ws.sessions.insert(
+        sid,
+        ServerSession {
+            id: sid,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: term,
+            title: "pwsh".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::events::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows, cols },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+            project_recognition: Default::default(),
+        },
+    );
+}
+
+fn update_session_ids(msgs: Vec<ServerMessage>) -> Vec<SessionIdDto> {
+    msgs.into_iter()
+        .filter_map(|msg| match msg {
+            ServerMessage::TerminalUpdate { session_id, .. } => Some(session_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn resize_panes_queues_intent_and_poll_commits_at_most_one_in_priority_order() {
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let focused_sid = SessionIdDto(1);
+    let secondary_sid = SessionIdDto(2);
+    let scratchpad_sid = SessionIdDto(3);
+    let bg1_sid = SessionIdDto(4);
+    let bg2_sid = SessionIdDto(5);
+
+    for sid in [focused_sid, secondary_sid, scratchpad_sid, bg1_sid, bg2_sid] {
+        insert_host_driven_headless_session(&mut ws, sid, 24, 80);
+    }
+
+    let mut active_tab = ServerTab::single(TabIdDto(1), None, PaneIdDto(1), focused_sid);
+    active_tab.split_focused(PaneIdDto(2), secondary_sid, SplitAxisDto::Vertical);
+    active_tab.focused_pane = PaneIdDto(1);
+    let bg1_tab = ServerTab::single(TabIdDto(2), None, PaneIdDto(3), bg1_sid);
+    let bg2_tab = ServerTab::single(TabIdDto(3), None, PaneIdDto(4), bg2_sid);
+
+    ws.topology.tabs = vec![active_tab, bg1_tab, bg2_tab];
+    ws.topology.active_tab = Some(TabIdDto(1));
+    ws.topology.scratchpad_session = Some(scratchpad_sid);
+
+    let now = Instant::now();
+    // Request in reverse priority order to prove scheduling does not follow request or HashMap order.
+    let immediate = ws.resize_panes(
+        vec![
+            PaneResizeDto {
+                session_id: bg2_sid,
+                rows: 30,
+                cols: 100,
+            },
+            PaneResizeDto {
+                session_id: bg1_sid,
+                rows: 30,
+                cols: 100,
+            },
+            PaneResizeDto {
+                session_id: secondary_sid,
+                rows: 30,
+                cols: 100,
+            },
+            PaneResizeDto {
+                session_id: focused_sid,
+                rows: 30,
+                cols: 100,
+            },
+            PaneResizeDto {
+                session_id: scratchpad_sid,
+                rows: 30,
+                cols: 100,
+            },
+        ],
+        now,
+    );
+    assert!(immediate.is_empty());
+    assert!(ws.has_ready_resize());
+    let deadline = ws
+        .earliest_deadline()
+        .expect("ready resizes must schedule prompt wake deadline");
+    assert!(deadline.saturating_duration_since(now) <= Duration::from_millis(10));
+
+    for sid in [focused_sid, secondary_sid, scratchpad_sid, bg1_sid, bg2_sid] {
+        assert_eq!(ws.sessions[&sid].committed_size().cols, 80);
+    }
+
+    let expected_order = [scratchpad_sid, focused_sid, secondary_sid, bg1_sid, bg2_sid];
+    for expected in expected_order {
+        let emitted = update_session_ids(ws.poll_pending_resizes(true, now));
+        assert_eq!(emitted, vec![expected]);
+        assert_eq!(ws.sessions[&expected].committed_size().cols, 100);
+        assert_eq!(ws.sessions[&expected].committed_size().rows, 30);
+    }
+
+    assert!(!ws.has_ready_resize());
+    assert!(ws.earliest_deadline().is_none());
+    assert!(ws.poll_pending_resizes(true, now).is_empty());
+}
+
+#[test]
+fn background_resize_scheduling_rotates_fairly_round_robin() {
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let active_sid = SessionIdDto(10);
+    let bg1_sid = SessionIdDto(11);
+    let bg2_sid = SessionIdDto(12);
+    let bg3_sid = SessionIdDto(13);
+
+    for sid in [active_sid, bg1_sid, bg2_sid, bg3_sid] {
+        insert_host_driven_headless_session(&mut ws, sid, 24, 80);
+    }
+
+    ws.topology.tabs = vec![
+        ServerTab::single(TabIdDto(1), None, PaneIdDto(1), active_sid),
+        ServerTab::single(TabIdDto(2), None, PaneIdDto(2), bg1_sid),
+        ServerTab::single(TabIdDto(3), None, PaneIdDto(3), bg2_sid),
+        ServerTab::single(TabIdDto(4), None, PaneIdDto(4), bg3_sid),
+    ];
+    ws.topology.active_tab = Some(TabIdDto(1));
+
+    let now = Instant::now();
+    // Repeated bursts on all background tabs must not starve bg2 or bg3.
+    let _ = ws.resize_panes(
+        vec![
+            PaneResizeDto {
+                session_id: bg1_sid,
+                rows: 24,
+                cols: 90,
+            },
+            PaneResizeDto {
+                session_id: bg2_sid,
+                rows: 24,
+                cols: 90,
+            },
+            PaneResizeDto {
+                session_id: bg3_sid,
+                rows: 24,
+                cols: 90,
+            },
+        ],
+        now,
+    );
+    assert_eq!(
+        update_session_ids(ws.poll_pending_resizes(true, now)),
+        vec![bg1_sid]
+    );
+
+    // Re-request bg1 before next poll; cursor should still move to bg2.
+    let _ = ws.resize_panes(
+        vec![PaneResizeDto {
+            session_id: bg1_sid,
+            rows: 24,
+            cols: 95,
+        }],
+        now,
+    );
+    assert_eq!(
+        update_session_ids(ws.poll_pending_resizes(true, now)),
+        vec![bg2_sid]
+    );
+    assert_eq!(
+        update_session_ids(ws.poll_pending_resizes(true, now)),
+        vec![bg3_sid]
+    );
+    assert_eq!(
+        update_session_ids(ws.poll_pending_resizes(true, now)),
+        vec![bg1_sid]
+    );
+    assert_eq!(ws.sessions[&bg1_sid].committed_size().cols, 95);
+    assert_eq!(ws.sessions[&bg2_sid].committed_size().cols, 90);
+    assert_eq!(ws.sessions[&bg3_sid].committed_size().cols, 90);
+    assert!(!ws.has_ready_resize());
+}
+
+#[test]
+fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let sid_a = SessionIdDto(21);
+    let sid_b = SessionIdDto(22);
+    insert_host_driven_headless_session(&mut ws, sid_a, 24, 80);
+    insert_host_driven_headless_session(&mut ws, sid_b, 24, 80);
+
+    let mut tab = ServerTab::single(TabIdDto(1), None, PaneIdDto(1), sid_a);
+    tab.split_focused(PaneIdDto(2), sid_b, SplitAxisDto::Vertical);
+    tab.focused_pane = PaneIdDto(1);
+    ws.topology.tabs = vec![tab];
+    ws.topology.active_tab = Some(TabIdDto(1));
+
+    let now = Instant::now();
+    // Overlapping shrink -> grow -> return to original cancels pending resize cleanly.
+    for cols in [50, 110, 80] {
+        assert!(
+            ws.resize_panes(
+                vec![PaneResizeDto {
+                    session_id: sid_a,
+                    rows: 24,
+                    cols,
+                }],
+                now,
+            )
+            .is_empty()
+        );
+    }
+    assert!(!ws.has_ready_resize());
+    assert!(ws.poll_pending_resizes(true, now).is_empty());
+    assert_eq!(ws.sessions[&sid_a].committed_size().cols, 80);
+
+    // Configuration-owned barrier on a live server session must not be disturbed or block sid_b,
+    // and spawned sessions must enable host-driven resize scheduling.
+    let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
+    let (_live_tab_id, live_sid) = ws
+        .create_tab(None, &wake_tx)
+        .expect("spawn live server session");
+    let live_initial_size = ws.sessions[&live_sid].committed_size();
+    let live_target = TerminalSize {
+        rows: live_initial_size.rows + 4,
+        cols: live_initial_size.cols + 12,
+    };
+    assert!(
+        ws.resize_panes(
+            vec![PaneResizeDto {
+                session_id: live_sid,
+                rows: live_target.rows,
+                cols: live_target.cols,
+            }],
+            now,
+        )
+        .is_empty()
+    );
+    assert_eq!(ws.sessions[&live_sid].committed_size(), live_initial_size);
+    assert!(ws.sessions[&live_sid].terminal.resize_pending());
+    ws.sessions
+        .get_mut(&live_sid)
+        .unwrap()
+        .terminal
+        .cancel_resize();
+
+    let barrier = ws
+        .sessions
+        .get_mut(&live_sid)
+        .unwrap()
+        .terminal
+        .begin_configuration_resize()
+        .expect("begin configuration barrier");
+    let _ = ws.resize_panes(
+        vec![
+            PaneResizeDto {
+                session_id: live_sid,
+                rows: live_target.rows,
+                cols: live_target.cols,
+            },
+            PaneResizeDto {
+                session_id: sid_b,
+                rows: 30,
+                cols: 120,
+            },
+        ],
+        now,
+    );
+    assert_eq!(
+        ws.sessions[&live_sid].terminal.resize_status(),
+        harbor_terminal::host::ResizeStatus::ConfigurationOwned
+    );
+    assert_eq!(
+        update_session_ids(ws.poll_pending_resizes(true, now)),
+        vec![sid_b]
+    );
+    assert_eq!(ws.sessions[&live_sid].committed_size(), live_initial_size);
+    assert_eq!(ws.sessions[&sid_b].committed_size().cols, 120);
+    drop(barrier);
+    ws.retire_all();
 }

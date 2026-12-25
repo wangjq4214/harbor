@@ -306,10 +306,22 @@ fn build_pane_layout(
                 maximize_shortcut,
             );
             let ui_for_commit = ui.clone();
+            let ui_for_drag_start = ui.clone();
+            let ui_for_drag_end = ui.clone();
+            let ui_for_drag_cancel = ui.clone();
             let path_for_commit = path.clone();
             SplitPane::new(*axis, ratio.clone(), first, second)
                 .on_ratio_commit(move |committed| {
                     ui_for_commit.record_split_ratio(path_for_commit.clone(), committed);
+                })
+                .on_drag_start(move || {
+                    ui_for_drag_start.begin_split_drag();
+                })
+                .on_drag_end(move || {
+                    ui_for_drag_end.end_split_drag();
+                })
+                .on_drag_cancel(move || {
+                    ui_for_drag_cancel.end_split_drag();
                 })
                 .build(cx)
         }

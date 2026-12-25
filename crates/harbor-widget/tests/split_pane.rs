@@ -237,3 +237,83 @@ fn ratio_commit_fires_once_on_pointer_release_and_never_on_programmatic_set() {
     pointer(&mut rt, idle_x, 100.0, PointerPhase::Up);
     assert_eq!(commits.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn drag_lifecycle_callbacks_fire_on_start_end_cancel_and_active_unmount() {
+    use std::sync::Mutex;
+
+    let ratio = SplitController::new(0.5);
+    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let make_split = |ratio: SplitController, events: Arc<Mutex<Vec<&'static str>>>| {
+        let s = Arc::clone(&events);
+        let e = Arc::clone(&events);
+        let c = Arc::clone(&events);
+        let commit = Arc::clone(&events);
+        SplitPane::new(
+            SplitAxis::Horizontal,
+            ratio,
+            ExternalSurface::new(1),
+            ExternalSurface::new(2),
+        )
+        .on_ratio_commit(move |_| commit.lock().unwrap().push("commit"))
+        .on_drag_start(move || s.lock().unwrap().push("start"))
+        .on_drag_end(move || e.lock().unwrap().push("end"))
+        .on_drag_cancel(move || c.lock().unwrap().push("cancel"))
+    };
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(400, 200, 1.0));
+    rt.set_root(make_split(ratio.clone(), Arc::clone(&events)));
+    rt.update(Instant::now());
+
+    // Normal drag with ratio change: start -> commit -> end.
+    pointer(&mut rt, 200.0, 100.0, PointerPhase::Down);
+    pointer(&mut rt, 280.0, 100.0, PointerPhase::Move);
+    pointer(&mut rt, 280.0, 100.0, PointerPhase::Up);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["start", "commit", "end"],
+        "drag with delta must emit start, commit, end in order"
+    );
+    events.lock().unwrap().clear();
+
+    // Zero-delta release: start -> end (no commit).
+    let x = ratio.ratio() * (400.0 - 6.0) + 2.0;
+    pointer(&mut rt, x, 100.0, PointerPhase::Down);
+    pointer(&mut rt, x, 100.0, PointerPhase::Up);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["start", "end"],
+        "zero-delta click must emit start and end without commit"
+    );
+    events.lock().unwrap().clear();
+
+    // Pointer cancel: start -> cancel (no commit).
+    pointer(&mut rt, x, 100.0, PointerPhase::Down);
+    pointer(&mut rt, 120.0, 100.0, PointerPhase::Move);
+    pointer(&mut rt, 120.0, 100.0, PointerPhase::Cancel);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["start", "cancel"],
+        "pointer cancel must emit start and cancel without commit"
+    );
+    events.lock().unwrap().clear();
+
+    // Unmount while idle must NOT fire cancel.
+    rt.set_root(ExternalSurface::new(9));
+    rt.update(Instant::now());
+    assert!(events.lock().unwrap().is_empty());
+
+    // Unmount during active drag MUST fire cancel.
+    rt.set_root(make_split(ratio.clone(), Arc::clone(&events)));
+    rt.update(Instant::now());
+    let x = ratio.ratio() * (400.0 - 6.0) + 2.0;
+    pointer(&mut rt, x, 100.0, PointerPhase::Down);
+    rt.set_root(ExternalSurface::new(10));
+    rt.update(Instant::now());
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["start", "cancel"],
+        "unmount during active drag must emit cancel"
+    );
+}

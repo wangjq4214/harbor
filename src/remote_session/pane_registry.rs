@@ -33,7 +33,7 @@ use super::ipc_slot::{IpcSessionSlot, send_via_slot};
 use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
-const RESIZE_DEBOUNCE: Duration = Duration::from_millis(65);
+const RESIZE_THROTTLE: Duration = Duration::from_millis(60);
 const FONT_ZOOM_STEP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,18 +61,22 @@ pub(super) struct RemotePaneEntry {
     pub(super) bridge: TerminalWidgetBridge,
     pub(super) remote: RemoteTerminalHandle,
     last_sent_size: Option<TerminalSize>,
+    last_sent_at: Option<Instant>,
     pending_resize: Option<(TerminalSize, Instant)>,
     last_sent_geom: Option<(f32, (u32, u32), harbor_widget::layout::Rect)>,
 }
 
 fn plan_pane_resize(
     last_sent: &mut Option<TerminalSize>,
+    last_sent_at: &mut Option<Instant>,
     pending: &mut Option<(TerminalSize, Instant)>,
     target: TerminalSize,
     now: Instant,
+    flush_now: bool,
 ) -> (bool, Option<Instant>) {
     if last_sent.is_none() {
         *last_sent = Some(target);
+        *last_sent_at = Some(now);
         *pending = None;
         return (true, None);
     }
@@ -80,17 +84,13 @@ fn plan_pane_resize(
         *pending = None;
         return (false, None);
     }
-    if let Some((pending_size, deadline)) = *pending
-        && pending_size == target
-    {
-        if now >= deadline {
-            *last_sent = Some(target);
-            *pending = None;
-            return (true, None);
-        }
-        return (false, Some(deadline));
+    if flush_now || last_sent_at.is_none_or(|sent_at| now >= sent_at + RESIZE_THROTTLE) {
+        *last_sent = Some(target);
+        *last_sent_at = Some(now);
+        *pending = None;
+        return (true, None);
     }
-    let deadline = now + RESIZE_DEBOUNCE;
+    let deadline = last_sent_at.expect("checked above") + RESIZE_THROTTLE;
     *pending = Some((target, deadline));
     (false, Some(deadline))
 }
@@ -287,6 +287,7 @@ impl RemotePaneRegistry {
     fn invalidate_panes_for_font_change(&mut self) {
         for entry in self.panes.values_mut() {
             entry.last_sent_size = None;
+            entry.last_sent_at = None;
             entry.pending_resize = None;
             entry.last_sent_geom = None;
             if entry.bridge.has_renderer() {
@@ -495,6 +496,7 @@ impl RemotePaneRegistry {
                 bridge,
                 remote,
                 last_sent_size: None,
+                last_sent_at: None,
                 pending_resize: None,
                 last_sent_geom: None,
             },
@@ -614,6 +616,7 @@ impl RemotePaneRegistry {
         workspace_ui.publish_pane_input_metrics(scale, surface, metrics);
 
         let allocations = workspace_ui.pane_allocations();
+        let flush_now = workspace_ui.take_split_drag_flush();
         let mut visible_sids = HashSet::with_capacity(allocations.len());
         let mut resizes = Vec::new();
         let mut geometries = Vec::new();
@@ -645,9 +648,11 @@ impl RemotePaneRegistry {
             };
             let (should_send, deadline) = plan_pane_resize(
                 &mut entry.last_sent_size,
+                &mut entry.last_sent_at,
                 &mut entry.pending_resize,
                 size,
                 now,
+                flush_now,
             );
             if should_send {
                 resizes.push(PaneResizeDto {
@@ -935,84 +940,153 @@ mod tests {
     }
 
     #[test]
-    fn plan_pane_resize_sends_initial_immediately_and_debounces_rapid_drag() {
+    fn plan_pane_resize_throttles_drag_flushes_on_release_and_dispatches_discrete_immediately() {
         let t0 = Instant::now();
         let mut last_sent = None;
+        let mut last_sent_at = None;
         let mut pending = None;
 
-        // Initial size dispatches immediately without waiting for debounce.
-        assert_eq!(
-            plan_pane_resize(&mut last_sent, &mut pending, sz(80), t0),
-            (true, None)
-        );
-        assert_eq!(last_sent, Some(sz(80)));
-        assert!(pending.is_none());
-
-        // Continuous width drag extends deadline without emitting intermediate resizes.
-        let (send, d1) = plan_pane_resize(
-            &mut last_sent,
-            &mut pending,
-            sz(75),
-            t0 + Duration::from_millis(10),
-        );
-        assert!(!send);
-        let d1 = d1.expect("expected debounce deadline");
-
-        let (send, d2) = plan_pane_resize(
-            &mut last_sent,
-            &mut pending,
-            sz(70),
-            t0 + Duration::from_millis(30),
-        );
-        assert!(!send);
-        let d2 = d2.expect("expected extended deadline");
-        assert!(d2 > d1);
-
-        let (send, d3) = plan_pane_resize(
-            &mut last_sent,
-            &mut pending,
-            sz(60),
-            t0 + Duration::from_millis(50),
-        );
-        assert!(!send);
-        let d3 = d3.expect("expected extended deadline");
-        assert!(d3 > d2);
-
-        // Before deadline expires, still held.
+        // Initial size dispatches immediately without waiting.
         assert_eq!(
             plan_pane_resize(
                 &mut last_sent,
+                &mut last_sent_at,
+                &mut pending,
+                sz(80),
+                t0,
+                false,
+            ),
+            (true, None)
+        );
+        assert_eq!(last_sent, Some(sz(80)));
+        assert_eq!(last_sent_at, Some(t0));
+        assert!(pending.is_none());
+
+        // Continuous drag coalesces with latest-target-wins against a fixed throttle deadline.
+        let (send, d1) = plan_pane_resize(
+            &mut last_sent,
+            &mut last_sent_at,
+            &mut pending,
+            sz(75),
+            t0 + Duration::from_millis(10),
+            false,
+        );
+        assert!(!send);
+        let d1 = d1.expect("expected throttle deadline");
+        assert_eq!(d1, t0 + RESIZE_THROTTLE);
+
+        let (send, d2) = plan_pane_resize(
+            &mut last_sent,
+            &mut last_sent_at,
+            &mut pending,
+            sz(70),
+            t0 + Duration::from_millis(30),
+            false,
+        );
+        assert!(!send);
+        assert_eq!(d2, Some(d1));
+
+        let (send, d3) = plan_pane_resize(
+            &mut last_sent,
+            &mut last_sent_at,
+            &mut pending,
+            sz(60),
+            t0 + Duration::from_millis(50),
+            false,
+        );
+        assert!(!send);
+        assert_eq!(d3, Some(d1));
+
+        // Before deadline expires, still held at last sent size.
+        assert_eq!(
+            plan_pane_resize(
+                &mut last_sent,
+                &mut last_sent_at,
                 &mut pending,
                 sz(60),
-                d3 - Duration::from_millis(1),
+                d1 - Duration::from_millis(1),
+                false,
             ),
-            (false, Some(d3))
+            (false, Some(d1))
         );
         assert_eq!(last_sent, Some(sz(80)));
 
-        // Once deadline elapses, emits only the final target size.
+        // Once throttle deadline elapses, emits only the latest target size.
         assert_eq!(
-            plan_pane_resize(&mut last_sent, &mut pending, sz(60), d3),
+            plan_pane_resize(
+                &mut last_sent,
+                &mut last_sent_at,
+                &mut pending,
+                sz(60),
+                d1,
+                false,
+            ),
             (true, None)
         );
         assert_eq!(last_sent, Some(sz(60)));
+        assert_eq!(last_sent_at, Some(d1));
         assert!(pending.is_none());
 
-        // Dragging away and returning to last_sent before debounce elapses cancels pending.
-        let (send, d4) = plan_pane_resize(
+        // Release flush emits immediately without waiting for the throttle window.
+        let (send, deadline) = plan_pane_resize(
             &mut last_sent,
+            &mut last_sent_at,
             &mut pending,
             sz(55),
-            d3 + Duration::from_millis(10),
+            d1 + Duration::from_millis(10),
+            false,
+        );
+        assert!(!send);
+        assert_eq!(deadline, Some(d1 + RESIZE_THROTTLE));
+        assert_eq!(
+            plan_pane_resize(
+                &mut last_sent,
+                &mut last_sent_at,
+                &mut pending,
+                sz(52),
+                d1 + Duration::from_millis(15),
+                true,
+            ),
+            (true, None)
+        );
+        assert_eq!(last_sent, Some(sz(52)));
+        assert!(pending.is_none());
+
+        // Discrete non-drag resize after idle dispatches immediately with zero debounce.
+        let t_idle = d1 + Duration::from_millis(200);
+        assert_eq!(
+            plan_pane_resize(
+                &mut last_sent,
+                &mut last_sent_at,
+                &mut pending,
+                sz(120),
+                t_idle,
+                false,
+            ),
+            (true, None)
+        );
+        assert_eq!(last_sent, Some(sz(120)));
+        assert_eq!(last_sent_at, Some(t_idle));
+
+        // Dragging away and returning to last_sent before deadline elapses cancels pending.
+        let (send, d4) = plan_pane_resize(
+            &mut last_sent,
+            &mut last_sent_at,
+            &mut pending,
+            sz(100),
+            t_idle + Duration::from_millis(10),
+            false,
         );
         assert!(!send);
         assert!(d4.is_some());
         assert_eq!(
             plan_pane_resize(
                 &mut last_sent,
+                &mut last_sent_at,
                 &mut pending,
-                sz(60),
-                d3 + Duration::from_millis(20),
+                sz(120),
+                t_idle + Duration::from_millis(20),
+                false,
             ),
             (false, None)
         );
