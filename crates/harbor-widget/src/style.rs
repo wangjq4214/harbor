@@ -14,7 +14,7 @@ pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};
 pub use crate::scene::primitive::Color;
 pub use crate::theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
-    ControlVisualState, Theme,
+    ControlVisualState, Theme, TooltipStyle,
 };
 pub use crate::widgets::backdrop_filter::{
     BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,

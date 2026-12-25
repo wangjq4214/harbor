@@ -109,6 +109,20 @@ impl ControlBackdrop {
             .edge_refraction(self.refraction)
             .material(Some(self.material))
     }
+
+    pub(crate) fn primitive(
+        self,
+        rect: crate::layout::Rect,
+        corner_radii: [f32; 4],
+    ) -> crate::scene::primitive::Primitive {
+        crate::scene::primitive::Primitive::backdrop_material(
+            rect,
+            self.sigma,
+            corner_radii,
+            self.refraction,
+            self.material,
+        )
+    }
 }
 
 /// Control dimensions, state colors and optional visual treatments.
@@ -315,12 +329,74 @@ impl SplitDividerStyle {
     }
 }
 
+/// Visual style tokens for hover [`Tooltip`](crate::widgets::Tooltip) overlays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TooltipStyle {
+    pub foreground: Color,
+    pub background: crate::Paint,
+    pub border: crate::Border,
+    pub radius: f32,
+    pub padding: crate::Insets,
+    pub shadow: Option<crate::BoxShadow>,
+    pub backdrop: Option<ControlBackdrop>,
+}
+
+impl Default for TooltipStyle {
+    fn default() -> Self {
+        Self {
+            foreground: Color::WHITE,
+            background: crate::Paint::Solid(Color {
+                r: 0.25,
+                g: 0.25,
+                b: 0.25,
+                a: 1.0,
+            }),
+            border: crate::Border::all(Color::TRANSPARENT, 0.0)
+                .expect("valid default tooltip border"),
+            radius: 4.0,
+            padding: crate::Insets::all(8.0),
+            shadow: None,
+            backdrop: None,
+        }
+    }
+}
+
+impl TooltipStyle {
+    /// Validates finite/non-negative scalars and finite colors at consumption boundaries.
+    pub fn validate(&self) -> Result<(), AppearanceError> {
+        for (field, value) in [
+            ("radius", self.radius),
+            ("padding.left", self.padding.left),
+            ("padding.right", self.padding.right),
+            ("padding.top", self.padding.top),
+            ("padding.bottom", self.padding.bottom),
+        ] {
+            validate_scalar(field, value).map_err(|error| AppearanceError::Scalar {
+                scope: "TooltipStyle",
+                error,
+            })?;
+        }
+        validate_color("foreground", self.foreground).map_err(|error| AppearanceError::Color {
+            scope: "TooltipStyle",
+            error,
+        })?;
+        if let crate::Paint::Solid(color) = self.background {
+            validate_color("background", color).map_err(|error| AppearanceError::Color {
+                scope: "TooltipStyle",
+                error,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Theme values used by generic desktop controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub button: ControlStyle,
     pub icon_button: ControlStyle,
     pub divider: SplitDividerStyle,
+    pub tooltip: TooltipStyle,
     pub spacing: f32,
     pub reduced_motion: bool,
 }
@@ -335,6 +411,7 @@ impl Theme {
             .validate()
             .map_err(|error| error.in_scope("Theme.icon_button"))?;
         self.divider.validate()?;
+        self.tooltip.validate()?;
         validate_scalar("spacing", self.spacing).map_err(|error| AppearanceError::Scalar {
             scope: "Theme",
             error,
@@ -447,6 +524,7 @@ impl Default for Theme {
                 active: Color::TRANSPARENT,
                 thickness: 1.0,
             },
+            tooltip: TooltipStyle::default(),
             spacing: 8.0,
             reduced_motion: false,
         }

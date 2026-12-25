@@ -1074,3 +1074,138 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
         }
     }
 }
+
+#[test]
+#[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
+fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
+    use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
+    let (device, queue) = crate::test_gpu::device();
+    let presets = [
+        ("dark", ResolvedAppearance::default(), true),
+        (
+            "light",
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Light,
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            "high-contrast",
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::HighContrast,
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "dark-reduced-transparency",
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Dark,
+                reduced_transparency: true,
+                ..Default::default()
+            },
+            false,
+        ),
+    ];
+    for (label, appearance, expect_glass) in presets {
+        let mut runtime = Runtime::new();
+        let viewport = Viewport::new(400, 160, 1.0);
+        runtime.set_viewport(viewport.clone());
+        runtime.init_renderer(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+        runtime
+            .init_text_renderer(&device, &queue, wgpu::TextureFormat::Bgra8UnormSrgb)
+            .unwrap();
+        let themed = crate::appearance::design_system::theme_for(
+            &harbor_widget::Theme::default(),
+            appearance,
+        );
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            harbor_widget::view! {
+                ThemeProvider::new(themed.clone()).unwrap() => {
+                    Stack::new() => {
+                        View::leaf(TestBackdrop);
+                        harbor_widget::Tooltip::new("Glass tooltip check") => {
+                            harbor_widget::SizedBox::new(Size::new(30.0, 24.0)).unwrap().background(Color::RED).unwrap();
+                        }
+                    }
+                }
+            }
+        });
+        runtime.update(Instant::now());
+        let baseline = render(
+            &device,
+            &queue,
+            &mut runtime,
+            viewport.clone(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        );
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(15.0, 12.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.update(Instant::now());
+        let delta = runtime.pending_delta().unwrap();
+        let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+        let has_backdrop = items.iter().any(|item| {
+            matches!(
+                item.primitive,
+                Primitive::Backdrop {
+                    material: Some(_),
+                    ..
+                }
+            )
+        });
+        let has_shadow = items
+            .iter()
+            .any(|item| matches!(item.primitive, Primitive::OuterShadow { .. }));
+        let has_border = items
+            .iter()
+            .any(|item| matches!(item.primitive, Primitive::Border { .. }));
+        let has_text = items.iter().any(|item| {
+            matches!(
+                &item.primitive,
+                Primitive::Text { text, .. } if text.as_ref() == "Glass tooltip check"
+            )
+        });
+        assert!(has_text, "{label}: tooltip text should be emitted");
+        assert_eq!(
+            has_border, !expect_glass,
+            "{label}: glass tooltips rely on the shader rim without a duplicate border"
+        );
+        assert_eq!(
+            has_backdrop, expect_glass,
+            "{label}: unexpected backdrop emission"
+        );
+        if expect_glass {
+            assert!(
+                has_shadow,
+                "{label}: glass tooltip should emit outer shadow"
+            );
+        } else if appearance.preset == ResolvedAppearancePreset::HighContrast {
+            assert!(
+                !has_shadow,
+                "{label}: HighContrast tooltip must not emit soft shadow"
+            );
+        }
+        let hovered = render(
+            &device,
+            &queue,
+            &mut runtime,
+            viewport.clone(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        );
+        assert_ne!(
+            baseline, hovered,
+            "{label}: hovered tooltip must visibly render pixels"
+        );
+        let distant = ((150 * 400 + 390) * 4) as usize;
+        assert_eq!(
+            &baseline[distant..distant + 4],
+            &hovered[distant..distant + 4],
+            "{label}: tooltip must not affect distant backdrop pixels"
+        );
+    }
+}

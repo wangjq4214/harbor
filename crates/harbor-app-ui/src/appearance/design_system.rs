@@ -18,6 +18,7 @@ pub(crate) const BUTTON_PILL_RADIUS: f32 = BUTTON_HEIGHT / 2.0;
 pub(crate) const BUTTON_HORIZONTAL_PADDING: f32 = 16.0;
 pub(crate) const PANEL_RADIUS: f32 = 12.0;
 pub(crate) const INPUT_RADIUS: f32 = 7.0;
+pub(crate) const TOOLTIP_RADIUS: f32 = 6.0;
 pub(crate) const RAIL_ROW_RADIUS: f32 = 6.0;
 pub(crate) const TERMINAL_RADIUS: f32 = 8.0;
 #[cfg(test)]
@@ -525,6 +526,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             1.0
         },
     };
+    theme.tooltip = super::GlassAppearance::tooltip_for(appearance);
     theme.reduced_motion = appearance.reduced_motion;
     theme
 }
@@ -985,5 +987,60 @@ mod tests {
         assert!(rm_theme.reduced_motion);
         assert!(!rm_theme.button.pressed_feedback);
         assert!(!rm_theme.icon_button.pressed_feedback);
+    }
+
+    #[test]
+    fn tooltip_theme_recipes_cover_glass_and_opaque_fallbacks() {
+        let inherited = Theme::default();
+        for preset in [
+            ResolvedAppearancePreset::Dark,
+            ResolvedAppearancePreset::Light,
+        ] {
+            let themed = theme_for(
+                &inherited,
+                ResolvedAppearance {
+                    preset,
+                    ..Default::default()
+                },
+            );
+            themed.validate().unwrap();
+            assert_eq!(themed.tooltip.radius, TOOLTIP_RADIUS);
+            assert!(themed.tooltip.backdrop.is_some());
+            assert!(themed.tooltip.shadow.is_some());
+            assert!(matches!(
+                themed.tooltip.background,
+                harbor_widget::Paint::LinearGradient(_)
+            ));
+        }
+
+        for appearance in [
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Dark,
+                reduced_transparency: true,
+                ..Default::default()
+            },
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::Light,
+                reduced_transparency: true,
+                ..Default::default()
+            },
+            ResolvedAppearance {
+                preset: ResolvedAppearancePreset::HighContrast,
+                ..Default::default()
+            },
+        ] {
+            let themed = theme_for(&inherited, appearance);
+            themed.validate().unwrap();
+            assert_eq!(themed.tooltip.radius, TOOLTIP_RADIUS);
+            assert!(themed.tooltip.backdrop.is_none());
+            assert!(matches!(
+                themed.tooltip.background,
+                harbor_widget::Paint::Solid(color) if color.a == 1.0
+            ));
+            if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                assert!(themed.tooltip.border.width() >= 2.0);
+                assert!(themed.tooltip.shadow.is_none());
+            }
+        }
     }
 }

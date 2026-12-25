@@ -13,28 +13,105 @@ pub struct DecoratedBox {
     child: Option<View>,
 }
 
+/// Caps blur input so its three-sigma raster extent remains finite.
+const MAX_BLUR_RADIUS: f32 = f32::MAX / 6.0;
+
+/// Bounds the visual contribution of a Gaussian-like blur in logical pixels.
+const fn blur_extent(blur_radius: f32) -> f32 {
+    blur_radius.min(MAX_BLUR_RADIUS) * 3.0
+}
+
+/// Keeps every shadow rasterizable around its hard or soft SDF edge.
+///
+/// The one-pixel floor gives zero and very small blur radii the same
+/// finite derivative-aware raster boundary; the shader still limits soft
+/// coverage to the requested blur extent.
+const fn shadow_raster_extent(blur_radius: f32) -> f32 {
+    blur_extent(blur_radius).max(1.0)
+}
+
+fn finite_f32(value: f64) -> Option<f32> {
+    (value.is_finite() && value.abs() <= f64::from(f32::MAX)).then_some(value as f32)
+}
+
+pub(crate) fn outer_shadow_primitive(
+    rect: Rect,
+    radius: BorderRadius,
+    shadow: &crate::decoration::BoxShadow,
+) -> Option<Primitive> {
+    let color = shadow.color();
+    if color.a <= 0.0 {
+        return None;
+    }
+    let spread = f64::from(shadow.spread_radius());
+    let offset = shadow.offset();
+    if shadow.blur_radius() == 0.0 && spread == 0.0 && offset.x == 0.0 && offset.y == 0.0 {
+        return None;
+    }
+    let min_x = f64::from(rect.min.x) - spread + f64::from(offset.x);
+    let min_y = f64::from(rect.min.y) - spread + f64::from(offset.y);
+    let max_x = f64::from(rect.max.x) + spread + f64::from(offset.x);
+    let max_y = f64::from(rect.max.y) + spread + f64::from(offset.y);
+    let shape_width = max_x - min_x;
+    let shape_height = max_y - min_y;
+    if !shape_width.is_finite()
+        || !shape_height.is_finite()
+        || shape_width <= 0.0
+        || shape_height <= 0.0
+        || shape_width > f64::from(f32::MAX)
+        || shape_height > f64::from(f32::MAX)
+    {
+        return None;
+    }
+    let extent = f64::from(shadow_raster_extent(shadow.blur_radius()));
+    let blur_min_x = min_x - extent;
+    let blur_min_y = min_y - extent;
+    let blur_max_x = max_x + extent;
+    let blur_max_y = max_y + extent;
+    let blur_width = blur_max_x - blur_min_x;
+    let blur_height = blur_max_y - blur_min_y;
+    if !blur_width.is_finite()
+        || !blur_height.is_finite()
+        || blur_width <= 0.0
+        || blur_height <= 0.0
+        || blur_width > f64::from(f32::MAX)
+        || blur_height > f64::from(f32::MAX)
+    {
+        return None;
+    }
+    let shape_rect = Rect {
+        min: Point::new(finite_f32(min_x)?, finite_f32(min_y)?),
+        max: Point::new(finite_f32(max_x)?, finite_f32(max_y)?),
+    };
+    let blur_bounds = Rect {
+        min: Point::new(finite_f32(blur_min_x)?, finite_f32(blur_min_y)?),
+        max: Point::new(finite_f32(blur_max_x)?, finite_f32(blur_max_y)?),
+    };
+    let shape_size = shape_rect.size();
+    let blur_size = blur_bounds.size();
+    if !shape_size.width.is_finite()
+        || !shape_size.height.is_finite()
+        || shape_size.width <= 0.0
+        || shape_size.height <= 0.0
+        || !blur_size.width.is_finite()
+        || !blur_size.height.is_finite()
+        || blur_size.width <= 0.0
+        || blur_size.height <= 0.0
+    {
+        return None;
+    }
+    Some(Primitive::OuterShadow {
+        rect: blur_bounds,
+        shape_rect,
+        occluder_rect: rect,
+        color,
+        corner_radii: radius.normalize(shape_size).ok()?.as_array(),
+        occluder_radii: radius.normalize(rect.size()).ok()?.as_array(),
+        blur_radius: shadow.blur_radius().min(MAX_BLUR_RADIUS),
+    })
+}
+
 impl DecoratedBox {
-    /// Caps blur input so its three-sigma raster extent remains finite.
-    const MAX_BLUR_RADIUS: f32 = f32::MAX / 6.0;
-
-    /// Bounds the visual contribution of a Gaussian-like blur in logical pixels.
-    const fn blur_extent(blur_radius: f32) -> f32 {
-        blur_radius.min(Self::MAX_BLUR_RADIUS) * 3.0
-    }
-
-    /// Keeps every shadow rasterizable around its hard or soft SDF edge.
-    ///
-    /// The one-pixel floor gives zero and very small blur radii the same
-    /// finite derivative-aware raster boundary; the shader still limits soft
-    /// coverage to the requested blur extent.
-    const fn shadow_raster_extent(blur_radius: f32) -> f32 {
-        Self::blur_extent(blur_radius).max(1.0)
-    }
-
-    fn finite_f32(value: f64) -> Option<f32> {
-        (value.is_finite() && value.abs() <= f64::from(f32::MAX)).then_some(value as f32)
-    }
-
     fn fill_primitive(&self, rect: Rect, radii: [f32; 4]) -> Option<Primitive> {
         let paint = self.decoration.paint().filter(crate::Paint::is_visible)?;
         Some(Primitive::painted_quad(rect, paint, radii))
@@ -46,76 +123,7 @@ impl DecoratedBox {
         radius: BorderRadius,
         shadow: &crate::decoration::BoxShadow,
     ) -> Option<Primitive> {
-        let color = shadow.color();
-        if color.a <= 0.0 {
-            return None;
-        }
-        let spread = f64::from(shadow.spread_radius());
-        let offset = shadow.offset();
-        if shadow.blur_radius() == 0.0 && spread == 0.0 && offset.x == 0.0 && offset.y == 0.0 {
-            return None;
-        }
-        let min_x = f64::from(rect.min.x) - spread + f64::from(offset.x);
-        let min_y = f64::from(rect.min.y) - spread + f64::from(offset.y);
-        let max_x = f64::from(rect.max.x) + spread + f64::from(offset.x);
-        let max_y = f64::from(rect.max.y) + spread + f64::from(offset.y);
-        let shape_width = max_x - min_x;
-        let shape_height = max_y - min_y;
-        if !shape_width.is_finite()
-            || !shape_height.is_finite()
-            || shape_width <= 0.0
-            || shape_height <= 0.0
-            || shape_width > f64::from(f32::MAX)
-            || shape_height > f64::from(f32::MAX)
-        {
-            return None;
-        }
-        let extent = f64::from(Self::shadow_raster_extent(shadow.blur_radius()));
-        let blur_min_x = min_x - extent;
-        let blur_min_y = min_y - extent;
-        let blur_max_x = max_x + extent;
-        let blur_max_y = max_y + extent;
-        let blur_width = blur_max_x - blur_min_x;
-        let blur_height = blur_max_y - blur_min_y;
-        if !blur_width.is_finite()
-            || !blur_height.is_finite()
-            || blur_width <= 0.0
-            || blur_height <= 0.0
-            || blur_width > f64::from(f32::MAX)
-            || blur_height > f64::from(f32::MAX)
-        {
-            return None;
-        }
-        let shape_rect = Rect {
-            min: Point::new(Self::finite_f32(min_x)?, Self::finite_f32(min_y)?),
-            max: Point::new(Self::finite_f32(max_x)?, Self::finite_f32(max_y)?),
-        };
-        let blur_bounds = Rect {
-            min: Point::new(Self::finite_f32(blur_min_x)?, Self::finite_f32(blur_min_y)?),
-            max: Point::new(Self::finite_f32(blur_max_x)?, Self::finite_f32(blur_max_y)?),
-        };
-        let shape_size = shape_rect.size();
-        let blur_size = blur_bounds.size();
-        if !shape_size.width.is_finite()
-            || !shape_size.height.is_finite()
-            || shape_size.width <= 0.0
-            || shape_size.height <= 0.0
-            || !blur_size.width.is_finite()
-            || !blur_size.height.is_finite()
-            || blur_size.width <= 0.0
-            || blur_size.height <= 0.0
-        {
-            return None;
-        }
-        Some(Primitive::OuterShadow {
-            rect: blur_bounds,
-            shape_rect,
-            occluder_rect: rect,
-            color,
-            corner_radii: radius.normalize(shape_size).ok()?.as_array(),
-            occluder_radii: radius.normalize(rect.size()).ok()?.as_array(),
-            blur_radius: shadow.blur_radius().min(Self::MAX_BLUR_RADIUS),
-        })
+        outer_shadow_primitive(rect, radius, shadow)
     }
 
     pub fn new(decoration: BoxDecoration) -> Self {

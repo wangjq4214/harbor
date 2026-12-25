@@ -24,6 +24,7 @@ pub use crate::style::{
     BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ControlBackdrop,
     ControlColors, ControlStyle, ControlVisualState, DecorationError, EdgeRefraction,
     GradientError, GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme,
+    TooltipStyle,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{

@@ -7,7 +7,7 @@ use harbor_widget::{
     BoxDecoration, BoxShadow, BuildCx, ChildConstructionError, Children, ClipBehavior, Color,
     Component, ComponentExt as _, ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction,
     GradientStop, Insets, InteractionState, LinearGradient, ModalOverlay, Padding, Paint, Point,
-    SingleChild, View, WithChildren,
+    SingleChild, TooltipStyle, View, WithChildren,
 };
 
 fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
@@ -680,6 +680,187 @@ impl GlassAppearance {
             }),
             ..Self::default()
         })
+    }
+
+    /// Shared Liquid Glass / opaque fallback recipe for hover tooltips.
+    pub fn tooltip_for(appearance: ResolvedAppearance) -> TooltipStyle {
+        let tokens = ProductTokens::resolve(appearance);
+        // Windows UI fonts carry slightly more internal leading above cap/x-height
+        // than below the baseline, so keep top padding 2dp tighter than bottom for
+        // optical vertical centering.
+        let padding = Insets {
+            top: 4.0,
+            right: 10.0,
+            bottom: 6.0,
+            left: 10.0,
+        };
+        let radius = design_system::TOOLTIP_RADIUS;
+
+        if appearance.opaque_surfaces() {
+            let is_hc = appearance.preset == ResolvedAppearancePreset::HighContrast;
+            let border = Border::all(
+                if is_hc {
+                    tokens.border_strong
+                } else {
+                    tokens.border_subtle
+                },
+                if is_hc { 2.0 } else { 1.0 },
+            )
+            .expect("valid opaque tooltip border");
+            let shadow = (!is_hc).then(|| {
+                BoxShadow::new()
+                    .try_color(Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    })
+                    .unwrap()
+                    .try_offset(Point::new(0.0, 4.0))
+                    .unwrap()
+                    .try_blur_radius(10.0)
+                    .unwrap()
+            });
+            return TooltipStyle {
+                foreground: tokens.foreground,
+                background: Paint::Solid(tokens.surface_elevated),
+                border,
+                radius,
+                padding,
+                shadow,
+                backdrop: None,
+            };
+        }
+
+        // Reuse the application's core Liquid Glass material (frost, tone curve,
+        // and geometric specular rim) so tooltips match SearchBar/Palette/PanePill.
+        let base = Self::for_appearance(appearance, false);
+        let backdrop = base.material.map(|material| {
+            ControlBackdrop::new(
+                base.blur_sigma,
+                EdgeRefraction::new(8.0, 6.0).unwrap(),
+                material,
+            )
+            .expect("valid glass tooltip backdrop")
+        });
+        let glass_border =
+            Border::all(Color::TRANSPARENT, 0.0).expect("valid glass tooltip border");
+
+        if appearance.preset == ResolvedAppearancePreset::Light {
+            let fill = LinearGradient::new(
+                Point::ZERO,
+                Point::new(0.0, 1.0),
+                &[
+                    GradientStop::new(
+                        0.0,
+                        Color {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.34,
+                        },
+                    ),
+                    GradientStop::new(
+                        0.5,
+                        Color {
+                            r: 0.96,
+                            g: 0.97,
+                            b: 0.99,
+                            a: 0.40,
+                        },
+                    ),
+                    GradientStop::new(
+                        1.0,
+                        Color {
+                            r: 0.92,
+                            g: 0.94,
+                            b: 0.97,
+                            a: 0.36,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+            return TooltipStyle {
+                foreground: tokens.foreground,
+                background: fill.into(),
+                border: glass_border,
+                radius,
+                padding,
+                shadow: Some(
+                    BoxShadow::new()
+                        .try_color(Color {
+                            r: 0.02,
+                            g: 0.03,
+                            b: 0.06,
+                            a: 0.12,
+                        })
+                        .unwrap()
+                        .try_offset(Point::new(0.0, 3.0))
+                        .unwrap()
+                        .try_blur_radius(10.0)
+                        .unwrap(),
+                ),
+                backdrop,
+            };
+        }
+
+        let fill = LinearGradient::new(
+            Point::ZERO,
+            Point::new(0.0, 1.0),
+            &[
+                GradientStop::new(
+                    0.0,
+                    Color {
+                        r: 0.04,
+                        g: 0.05,
+                        b: 0.08,
+                        a: 0.14,
+                    },
+                ),
+                GradientStop::new(
+                    0.5,
+                    Color {
+                        r: 0.02,
+                        g: 0.03,
+                        b: 0.05,
+                        a: 0.20,
+                    },
+                ),
+                GradientStop::new(
+                    1.0,
+                    Color {
+                        r: 0.02,
+                        g: 0.025,
+                        b: 0.04,
+                        a: 0.17,
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+        TooltipStyle {
+            foreground: tokens.foreground,
+            background: fill.into(),
+            border: glass_border,
+            radius,
+            padding,
+            shadow: Some(
+                BoxShadow::new()
+                    .try_color(Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    })
+                    .unwrap()
+                    .try_offset(Point::new(0.0, 3.0))
+                    .unwrap()
+                    .try_blur_radius(10.0)
+                    .unwrap(),
+            ),
+            backdrop,
+        }
     }
 
     pub fn input(&self) -> BoxDecoration {

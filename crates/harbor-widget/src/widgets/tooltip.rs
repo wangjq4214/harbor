@@ -2,7 +2,7 @@ use super::{MouseRegion, Portal, text_label::LabelGeometry};
 use crate::input::event::{PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{BoxConstraints, ChildMeasurer, LayoutError, ParentLayout, Point, Rect, Size};
-use crate::scene::primitive::{Color, Primitive};
+use crate::scene::primitive::Primitive;
 use crate::text::TextMetrics;
 use crate::view::{AnyView, BuildCx, Component, View};
 use std::cell::{Cell, RefCell};
@@ -20,6 +20,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct Tooltip {
     text: String,
+    style: Option<crate::TooltipStyle>,
     child: Option<View>,
 }
 
@@ -27,8 +28,14 @@ impl Tooltip {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            style: None,
             child: None,
         }
+    }
+
+    pub fn style(mut self, style: crate::TooltipStyle) -> Self {
+        self.style = Some(style);
+        self
     }
 
     pub fn child(mut self, child: impl crate::IntoChildView) -> Self {
@@ -74,19 +81,13 @@ impl Component for Tooltip {
         if let Some(child) = &self.child {
             region = region.child(child.clone());
         }
-        // Control themes may intentionally use transparent surfaces; hover help
-        // needs an opaque backing rather than inheriting that interaction recipe.
-        let mut colors = cx.theme().button.normal;
-        if colors.background.a < 1.0 || colors.foreground.a < 1.0 {
-            colors = crate::Theme::default().button.normal;
-        }
+        let style = self.style.unwrap_or(cx.theme().tooltip);
         let hint = View::new(
             Hint {
                 text: self.text.clone(),
                 hover: hover.clone(),
                 geometry: RefCell::new(None),
-                foreground: colors.foreground,
-                background: colors.background,
+                style,
             },
             vec![],
             None,
@@ -153,9 +154,8 @@ impl AnyView for Target {
 struct Hint {
     text: String,
     hover: Rc<Hover>,
-    geometry: RefCell<Option<(LabelGeometry, f32)>>,
-    foreground: Color,
-    background: Color,
+    geometry: RefCell<Option<LabelGeometry>>,
+    style: crate::TooltipStyle,
 }
 
 impl AnyView for Hint {
@@ -171,7 +171,7 @@ impl AnyView for Hint {
     }
 
     fn prepare_text_geometry(&self, _: &TextMetrics, advance: &mut dyn FnMut(char) -> f32) {
-        *self.geometry.borrow_mut() = Some(measure_hint(&self.text, advance));
+        *self.geometry.borrow_mut() = Some(LabelGeometry::measure(&self.text, advance));
     }
 
     fn paint_primitives(&self, viewport: Rect, metrics: &TextMetrics) -> Vec<Primitive> {
@@ -183,12 +183,16 @@ impl AnyView for Hint {
         }
         let margin = 6.0_f32.min(viewport.size().width / 4.0);
         let max_width = 320.0_f32.min((viewport.size().width - margin * 2.0).max(0.0));
-        let padding = 8.0_f32.min(max_width / 4.0);
+        let max_horiz_pad = max_width / 4.0;
+        let pad_left = self.style.padding.left.min(max_horiz_pad);
+        let pad_right = self.style.padding.right.min(max_horiz_pad);
         let spare_height = (viewport.size().height - metrics.line_height).max(0.0);
         let vertical_margin = 6.0_f32.min(spare_height / 4.0);
-        let vertical_padding = 8.0_f32.min((spare_height - vertical_margin * 2.0) / 2.0);
-        let text_width = (max_width - padding * 2.0).max(0.0);
-        let max_lines = ((viewport.size().height - vertical_margin * 2.0 - vertical_padding * 2.0)
+        let max_vert_pad = ((spare_height - vertical_margin * 2.0) / 2.0).max(0.0);
+        let pad_top = self.style.padding.top.min(max_vert_pad);
+        let pad_bottom = self.style.padding.bottom.min(max_vert_pad);
+        let text_width = (max_width - pad_left - pad_right).max(0.0);
+        let max_lines = ((viewport.size().height - vertical_margin * 2.0 - pad_top - pad_bottom)
             / metrics.line_height)
             .max(0.0)
             .floor() as usize;
@@ -200,16 +204,17 @@ impl AnyView for Hint {
         let geometry = match geometry.as_ref() {
             Some(geometry) => geometry,
             None => {
-                fallback = measure_hint(&self.text, &mut |_| metrics.cell_width);
+                fallback = LabelGeometry::measure(&self.text, &mut |_| metrics.cell_width);
                 &fallback
             }
         };
-        let lines = geometry.0.wrapped(&self.text, text_width, Some(max_lines));
+        let (lines, wrapped_width) =
+            geometry.wrapped_with_width(&self.text, text_width, Some(max_lines));
         if lines.is_empty() {
             return vec![];
         }
-        let width = (geometry.1 + padding * 2.0).min(max_width);
-        let height = lines.len() as f32 * metrics.line_height + vertical_padding * 2.0;
+        let width = (wrapped_width + pad_left + pad_right).min(max_width);
+        let height = lines.len() as f32 * metrics.line_height + pad_top + pad_bottom;
         let preferred_x = target.max.x + 6.0;
         let x = if preferred_x + width <= viewport.max.x - margin {
             preferred_x
@@ -222,28 +227,46 @@ impl AnyView for Hint {
             viewport.max.y - vertical_margin - height,
         );
         let rect = Rect::from_min_size(Point::new(x, y), Size::new(width, height));
-        let mut primitives = vec![Primitive::quad(rect, self.background, 4.0)];
+        let border_radius =
+            crate::BorderRadius::all(self.style.radius.max(0.0)).unwrap_or_default();
+        let corner_radii = border_radius
+            .normalize(rect.size())
+            .map(|r| r.as_array())
+            .unwrap_or([0.0; 4]);
+        let mut primitives = Vec::with_capacity(4 + lines.len());
+        if let Some(shadow) = self.style.shadow
+            && let Some(shadow_prim) =
+                super::decorated_box::outer_shadow_primitive(rect, border_radius, &shadow)
+        {
+            primitives.push(shadow_prim);
+        }
+        if let Some(backdrop) = self.style.backdrop {
+            primitives.push(backdrop.primitive(rect, corner_radii));
+        }
+        if self.style.background.is_visible() {
+            primitives.push(Primitive::painted_quad(
+                rect,
+                self.style.background,
+                corner_radii,
+            ));
+        }
+        if self.style.border.width() > 0.0 && self.style.border.paint().is_visible() {
+            primitives.push(Primitive::painted_border(
+                rect,
+                self.style.border.width(),
+                self.style.border.paint(),
+                corner_radii,
+            ));
+        }
         primitives.extend(lines.into_iter().enumerate().map(|(i, text)| {
             Primitive::text(
                 text,
-                Point::new(
-                    x + padding,
-                    y + vertical_padding + i as f32 * metrics.line_height,
-                ),
-                self.foreground,
+                Point::new(x + pad_left, y + pad_top + i as f32 * metrics.line_height),
+                self.style.foreground,
             )
         }));
         primitives
     }
-}
-
-fn measure_hint(text: &str, advance: &mut dyn FnMut(char) -> f32) -> (LabelGeometry, f32) {
-    let geometry = LabelGeometry::measure(text, advance);
-    let width = text
-        .lines()
-        .map(|line| line.chars().map(&mut *advance).sum::<f32>())
-        .fold(0.0, f32::max);
-    (geometry, width)
 }
 
 #[cfg(test)]
@@ -262,8 +285,7 @@ mod tests {
             text: "Wiii".into(),
             hover,
             geometry: RefCell::new(None),
-            foreground: Color::WHITE,
-            background: Color::BLACK,
+            style: crate::TooltipStyle::default(),
         };
         let metrics = crate::runtime::DEFAULT_TEXT_METRICS;
         hint.prepare_text_geometry(&metrics, &mut |ch| if ch == 'W' { 12.0 } else { 2.0 });
