@@ -218,6 +218,7 @@ fn local_tile_and_missing_churn_retains_other_row_and_clears_removals() {
                 &Palette::default(),
                 1.0,
                 &dirty(0, 16),
+                &[],
                 false,
                 false,
             );
@@ -245,6 +246,7 @@ fn local_tile_and_missing_churn_retains_other_row_and_clears_removals() {
                 &Palette::default(),
                 1.0,
                 &dirty(0, 16),
+                &[],
                 false,
                 false,
             );
@@ -261,6 +263,7 @@ fn local_tile_and_missing_churn_retains_other_row_and_clears_removals() {
                 &viewport(),
                 &Palette::default(),
                 1.0,
+                &[],
                 &[],
                 false,
                 false,
@@ -332,6 +335,7 @@ fn placement_repack_updates_untouched_sequence_without_scalar_damage() {
         &palette,
         1.0,
         &dirty(0, 16),
+        &[],
         false,
         false,
     );
@@ -392,6 +396,7 @@ fn capacity_release_retries_fallback_on_an_untouched_row() {
             &palette,
             1.0,
             &dirty(0, 16),
+            &[],
             false,
             false,
         );
@@ -489,6 +494,7 @@ fn duplicates_and_oversize_do_not_block_row_major_promotion() {
         &palette,
         1.0,
         &dirty(0, 160),
+        &[],
         false,
         false,
     );
@@ -550,6 +556,7 @@ fn admission_overflow_promotes_untouched_rows_and_churn_stays_bounded() {
         &palette,
         1.0,
         &dirty(0, 160),
+        &[],
         false,
         false,
     );
@@ -571,6 +578,7 @@ fn admission_overflow_promotes_untouched_rows_and_churn_stays_bounded() {
             &palette,
             1.0,
             &dirty(0, 160),
+            &[],
             false,
             false,
         );

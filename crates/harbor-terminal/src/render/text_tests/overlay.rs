@@ -286,6 +286,7 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
             },
             &suppressed,
             &[],
+            &[],
             false,
         );
         ime.prepare(
@@ -325,17 +326,22 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
     // Fresh retained projections with the current atlas are the full oracle.
     let group_layout = crate::render::gpu::create_texture_bind_group_layout(&device);
     let gpu_atlas = GpuGlyphAtlas::new(&device, &queue, &group_layout, &atlas);
+    let colored_pipeline = crate::render::gpu::create_colored_quad_pipeline(
+        gpu.device(),
+        gpu.format(),
+        "test colored quad pipeline",
+    );
     let pipeline = Text::create_pipeline(gpu.device(), gpu.format(), &group_layout);
     let actual = read_draw(&device, &queue, |p| {
         cells.draw(p, &pipeline, gpu_atlas.bind_group());
-        ime.draw(p, &pipeline, gpu_atlas.bind_group());
+        ime.draw(p, &colored_pipeline, &pipeline, gpu_atlas.bind_group());
     });
     let mut fresh_cells = CellOverlays::default();
     let mut fresh_ime = ImeOverlay::default();
     update(&mut fresh_cells, &mut fresh_ime, &atlas);
     let expected = read_draw(&device, &queue, |p| {
         fresh_cells.draw(p, &pipeline, gpu_atlas.bind_group());
-        fresh_ime.draw(p, &pipeline, gpu_atlas.bind_group());
+        fresh_ime.draw(p, &colored_pipeline, &pipeline, gpu_atlas.bind_group());
     });
     assert_pixels_equal(&actual, &expected, 1.0);
 }
@@ -422,6 +428,7 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
             },
             layer.sequences.suppressed_cells(),
             &[],
+            &[],
             true,
         );
     });
@@ -481,5 +488,82 @@ fn structural_and_rejected_updates_preserve_overlay_damage_until_resume() {
         assert!(pipeline.prepare(gpu, &clean, false));
         // Even review's conservative full damage can reuse shared source rows.
         idle();
+    }
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn preedit_masks_underlying_cells_with_opaque_backdrop_without_rescanning_overlays() {
+    let (device, queue) = test_gpu();
+    let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut filled = blank(4, 16);
+    for (col, ch) in "ABCDEFGH".chars().enumerate() {
+        filled.cells[col].ch = ch;
+    }
+    filled.cursor_x = 1;
+    filled.cursor_y = 0;
+    // Reference has blanks in the preedit span [1, 5) ("中 a" => width 2 + 1 + 1 = 4 -> [1, 5)).
+    let mut masked_ref = filled.clone();
+    for col in 1..5 {
+        masked_ref.cells[col].ch = ' ';
+    }
+
+    let (mut layer, viewport) = text(gpu, &filled);
+    let (mut ref_layer, _) = text(gpu, &masked_ref);
+    let preedit = Preedit::new("中 a", None);
+
+    prepare(&mut layer, gpu, &filled, &[], &viewport, None);
+    let without_ime = read_draw(&device, &queue, |p| layer.draw(p));
+
+    prepare(&mut layer, gpu, &filled, &[], &viewport, Some(&preedit));
+    assert_eq!(cell_overlay_work().inspected_cells, 0);
+    assert!(cell_overlay_work().writes.is_empty());
+    assert!(layer.ime_overlay.count() > 0);
+    assert!(layer.ime_overlay.underline_count() >= 6);
+
+    prepare(
+        &mut ref_layer,
+        gpu,
+        &masked_ref,
+        &[],
+        &viewport,
+        Some(&preedit),
+    );
+    let actual = read_draw(&device, &queue, |p| layer.draw(p));
+    let expected = read_draw(&device, &queue, |p| ref_layer.draw(p));
+
+    let (span_l, span_t, _, span_b) = viewport.cell_bounds(0, 1);
+    let (_, _, span_r, _) = viewport.cell_bounds(0, 4);
+    let x0 = span_l.ceil().max(0.0) as usize;
+    let x1 = span_r.floor().min(256.0) as usize;
+    let y0 = span_t.ceil().max(0.0) as usize;
+    let y1 = span_b.floor().min(128.0) as usize;
+    assert!(x0 < x1 && y0 < y1);
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * 256 + x) * 4;
+            assert_eq!(
+                &actual[i..i + 4],
+                &expected[i..i + 4],
+                "underlying glyph bled into preedit span at ({x}, {y})"
+            );
+        }
+    }
+
+    // Characters after the preedit span remain untouched.
+    let (after_l, _, _, _) = viewport.cell_bounds(0, 5);
+    let (_, _, after_r, _) = viewport.cell_bounds(0, 7);
+    let ax0 = after_l.ceil().max(0.0) as usize;
+    let ax1 = after_r.floor().min(256.0) as usize;
+    for y in y0..y1 {
+        for x in ax0..ax1 {
+            let i = (y * 256 + x) * 4;
+            assert_eq!(
+                &actual[i..i + 4],
+                &without_ime[i..i + 4],
+                "following text changed after preedit span at ({x}, {y})"
+            );
+        }
     }
 }

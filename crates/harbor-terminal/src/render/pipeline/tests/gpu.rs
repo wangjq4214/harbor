@@ -974,3 +974,108 @@ fn gpu_shared_kitty_image_cache_evicts_across_panes_and_clear_isolates_owner() {
     assert_eq!(shared_cache.borrow().vram_bytes(), 0);
     assert_eq!(shared_cache.borrow().cached_texture_count(), 0);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_pipeline_preedit_masks_decorated_cells_and_post_commit_cjk_aligns_cleanly() {
+    use crate::render::text::sequence_tests::read_draw;
+    let (device, queue) = crate::test_gpu::device();
+    let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let fonts = || {
+        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+            family: Some("Consolas".into()),
+            size: 16.0,
+            ..harbor_config::FontSettings::default()
+        })
+        .unwrap()
+    };
+    let metrics = TextMetrics::from_font_metrics(fonts().font_metrics());
+
+    // Row 0 has non-default blue background plus underlined, struck-through, and overlined text; cursor sits at col 2.
+    let mut terminal = Terminal::new_headless(4, 16);
+    terminal.put_str("\x1b[44;4;9;53mABCDEFGH\x1b[0m\x1b[1;3H");
+    let preedit = crate::input::Preedit::new("中文", None);
+    terminal
+        .handle_event(crate::input::TerminalEvent::Preedit(preedit.clone()))
+        .unwrap();
+    let update = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, (256, 128), fonts(), metrics, &update).unwrap();
+    assert!(pipeline.prepare(gpu, &update, false));
+    assert!(terminal.acknowledge_update(&update));
+
+    // Reference terminal keeps the exact same blue background with blank undecorated cells in [2, 6).
+    let mut masked_ref = Terminal::new_headless(4, 16);
+    masked_ref.put_str("\x1b[44;4;9;53mAB\x1b[0;44m    \x1b[44;4;9;53mGH\x1b[0m\x1b[1;3H");
+    masked_ref
+        .handle_event(crate::input::TerminalEvent::Preedit(preedit))
+        .unwrap();
+    let ref_update = masked_ref.read_update(Instant::now());
+    let mut ref_pipeline =
+        TerminalRenderPipeline::new(gpu, (256, 128), fonts(), metrics, &ref_update).unwrap();
+    assert!(ref_pipeline.prepare(gpu, &ref_update, false));
+
+    let actual = read_draw(&device, &queue, |pass| pipeline.draw(pass));
+    let expected = read_draw(&device, &queue, |pass| ref_pipeline.draw(pass));
+
+    let viewport = pipeline.viewport();
+    let (span_l, span_t, _, span_b) = viewport.cell_bounds(0, 2);
+    let (_, _, span_r, _) = viewport.cell_bounds(0, 5);
+    let x0 = span_l.ceil().max(0.0) as usize;
+    let x1 = span_r.floor().min(256.0) as usize;
+    let y0 = span_t.ceil().max(0.0) as usize;
+    let y1 = span_b.floor().min(128.0) as usize;
+    assert!(x0 < x1 && y0 < y1);
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * 256 + x) * 4;
+            assert_eq!(
+                &actual[i..i + 4],
+                &expected[i..i + 4],
+                "underlying glyph or decoration bled into preedit span at ({x}, {y})"
+            );
+        }
+    }
+
+    // Clear preedit and verify post-commit CJK overwrite and insert in the middle of a row.
+    terminal
+        .handle_event(crate::input::TerminalEvent::Preedit(
+            crate::input::Preedit::new("", None),
+        ))
+        .unwrap();
+
+    // Overwrite mode at col 2 with "中".
+    terminal.put_str("\x1b[1;3H中");
+    let overwrite_update = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &overwrite_update, false));
+    assert_eq!(terminal.row_text(0).trim_end(), "AB中 EFGH");
+    let mut overwrite_ref = Terminal::new_headless(4, 16);
+    overwrite_ref.put_str("\x1b[44;4;9;53mAB\x1b[0m中\x1b[44;4;9;53mEFGH\x1b[0m");
+    let overwrite_ref_update = overwrite_ref.read_update(Instant::now());
+    let mut overwrite_ref_pipeline =
+        TerminalRenderPipeline::new(gpu, (256, 128), fonts(), metrics, &overwrite_ref_update)
+            .unwrap();
+    assert!(overwrite_ref_pipeline.prepare(gpu, &overwrite_ref_update, false));
+    assert_eq!(
+        read_draw(&device, &queue, |pass| pipeline.draw(pass)),
+        read_draw(&device, &queue, |pass| overwrite_ref_pipeline.draw(pass))
+    );
+    assert!(terminal.acknowledge_update(&overwrite_update));
+
+    // Insert mode (IRM) at col 2 with "文" shifts "中EFGH" right by 2 cells.
+    terminal.put_str("\x1b[4h\x1b[1;3H文\x1b[4l");
+    let insert_update = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &insert_update, false));
+    assert_eq!(terminal.row_text(0).trim_end(), "AB文 中 EFGH");
+    let mut insert_ref = Terminal::new_headless(4, 16);
+    insert_ref.put_str("\x1b[44;4;9;53mAB\x1b[0m文中\x1b[44;4;9;53mEFGH\x1b[0m");
+    let insert_ref_update = insert_ref.read_update(Instant::now());
+    let mut insert_ref_pipeline =
+        TerminalRenderPipeline::new(gpu, (256, 128), fonts(), metrics, &insert_ref_update).unwrap();
+    assert!(insert_ref_pipeline.prepare(gpu, &insert_ref_update, false));
+    assert_eq!(
+        read_draw(&device, &queue, |pass| pipeline.draw(pass)),
+        read_draw(&device, &queue, |pass| insert_ref_pipeline.draw(pass))
+    );
+}

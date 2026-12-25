@@ -135,6 +135,7 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
             },
             layer.sequences.suppressed_cells(),
             &[],
+            &[],
             true,
         );
     }
@@ -168,14 +169,10 @@ fn preedit_paints_above_complete_tiles_at_an_overlapping_cursor() {
     layer.prepare_preedit(gpu, Some(&preedit), &snap, &viewport);
     assert!(layer.ime_overlay.count() > 0);
     let actual = read_draw(&device, &queue, |p| layer.draw(p));
-    // An explicit scalar overlay drawn after a sequence-only frame is the reference.
+    // Preedit paints its opaque backdrop, underline, and glyphs above the underlying sequence tile.
     let expected = read_draw(&device, &queue, |pass| {
         layer.sequences.draw(pass);
-        layer.draw_text_pipeline_with_buffer(
-            pass,
-            layer.ime_overlay.buffer(),
-            layer.ime_overlay.count(),
-        );
+        layer.draw_ime(pass);
     });
     assert_eq!(actual, expected);
     assert_ne!(actual, before);

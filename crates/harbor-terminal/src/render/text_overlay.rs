@@ -1,7 +1,9 @@
 //! Retained projections with distinct cell-content and IME lifecycles.
 use std::collections::{BTreeSet, HashSet};
 
+use super::gpu::ColoredVertex;
 use super::*;
+use crate::layout::{PreeditSpan, preedit_spans_cover_cell};
 use crate::render::selection::VisibleSelection;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,15 +75,15 @@ impl GlyphDependency {
 }
 
 #[derive(Default)]
-struct Batch {
-    vertices: Vec<TexturedVertex>,
-    buffer: Option<VertexBuffer<TexturedVertex>>,
+struct Batch<T: bytemuck::Pod + Default = TexturedVertex> {
+    vertices: Vec<T>,
+    buffer: Option<VertexBuffer<T>>,
 }
 
-impl Batch {
+impl<T: bytemuck::Pod + Default> Batch<T> {
     /// Keep CPU and GPU storage when unchanged. Scratch is reused between builds;
     /// no concatenation moves or uploads unrelated rows.
-    fn update(&mut self, gpu: TerminalGpuAccess<'_>, scratch: &mut Vec<TexturedVertex>) -> usize {
+    fn update(&mut self, gpu: TerminalGpuAccess<'_>, scratch: &mut Vec<T>) -> usize {
         super::gpu::update_row_buffer(gpu, &mut self.buffer, &mut self.vertices, scratch)
     }
 
@@ -89,10 +91,10 @@ impl Batch {
         &self,
         pass: &mut wgpu::RenderPass,
         pipeline: &wgpu::RenderPipeline,
-        group: &wgpu::BindGroup,
+        group: Option<&wgpu::BindGroup>,
     ) {
         if let Some(buffer) = &self.buffer {
-            buffer.draw(pass, pipeline, Some(group));
+            buffer.draw(pass, pipeline, group);
         }
     }
 }
@@ -113,6 +115,7 @@ pub(super) struct CellOverlays {
     // rows, and old allocations cannot be recycled into false identity matches.
     cells: Option<crate::snapshot::SnapshotCells>,
     suppressed: HashSet<usize>,
+    preedit_spans: Vec<PreeditSpan>,
     selection: Option<VisibleSelection>,
     applied_selection: Option<VisibleSelection>,
     scratch: Vec<TexturedVertex>,
@@ -123,12 +126,14 @@ impl CellOverlays {
         self.selection = selection;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
         snap: &TerminalSnapshot,
         view: OverlayView<'_>,
         suppressed: &HashSet<usize>,
+        preedit_spans: &[PreeditSpan],
         dirty: &[DirtyRange],
         force_full: bool,
     ) {
@@ -180,6 +185,23 @@ impl CellOverlays {
                 );
                 touched.extend(sel_delta.into_iter().map(|r| r.row));
             }
+            if self.preedit_spans.as_slice() != preedit_spans {
+                for span in self.preedit_spans.iter().chain(preedit_spans.iter()) {
+                    if span.row >= snap.rows {
+                        continue;
+                    }
+                    let start = span.start_col.saturating_sub(1).min(snap.cols);
+                    let end = span.end_col.min(snap.cols);
+                    if self.dependent_rows.contains(&span.row)
+                        || (start..end).any(|col| {
+                            let cell = snap.cell(span.row, col);
+                            cell.isolated_mark || !cell.suffix().is_empty()
+                        })
+                    {
+                        touched.insert(span.row);
+                    }
+                }
+            }
         }
         for row in touched {
             #[cfg(test)]
@@ -194,6 +216,7 @@ impl CellOverlays {
                 if cell.wide_continuation
                     || cell.attrs.contains(CellAttrs::CONCEAL)
                     || suppressed.contains(&(row * snap.cols + col))
+                    || preedit_spans_cover_cell(preedit_spans, row, col, cell.grid_width())
                 {
                     continue;
                 }
@@ -261,6 +284,10 @@ impl CellOverlays {
         if &self.suppressed != suppressed {
             self.suppressed.clone_from(suppressed);
         }
+        if self.preedit_spans.as_slice() != preedit_spans {
+            self.preedit_spans.clear();
+            self.preedit_spans.extend_from_slice(preedit_spans);
+        }
     }
 
     pub fn draw(
@@ -270,7 +297,7 @@ impl CellOverlays {
         group: &wgpu::BindGroup,
     ) {
         for &row in &self.dependent_rows {
-            self.rows[row].batch.draw(pass, pipeline, group);
+            self.rows[row].batch.draw(pass, pipeline, Some(group));
         }
     }
 
@@ -288,12 +315,19 @@ pub(super) struct ImeOverlay {
     key: Option<ProjectionKey>,
     cursor: (usize, usize),
     text: String,
+    spans: Vec<PreeditSpan>,
     glyphs: Vec<GlyphDependency>,
+    underline: Batch<ColoredVertex>,
+    underline_scratch: Vec<ColoredVertex>,
     batch: Batch,
     scratch: Vec<TexturedVertex>,
 }
 
 impl ImeOverlay {
+    pub fn spans(&self) -> &[PreeditSpan] {
+        &self.spans
+    }
+
     pub fn prepare(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
@@ -306,7 +340,10 @@ impl ImeOverlay {
         let Some(preedit) = preedit.filter(|p| !p.is_empty()) else {
             if self.key.take().is_some() {
                 self.text.clear();
+                self.spans.clear();
                 self.glyphs.clear();
+                self.underline_scratch.clear();
+                self.underline.update(gpu, &mut self.underline_scratch);
                 self.scratch.clear();
                 self.batch.update(gpu, &mut self.scratch);
                 #[cfg(test)]
@@ -326,6 +363,7 @@ impl ImeOverlay {
         }
         #[cfg(test)]
         super::super::observations::record_ime_overlay(|work| work.builds += 1);
+        self.underline_scratch.clear();
         self.scratch.clear();
         self.glyphs.clear();
         let (surf_w, surf_h) = view.viewport.surface_dimensions();
@@ -335,7 +373,25 @@ impl ImeOverlay {
             Color::Default,
             CellAttrs::default(),
         );
-        for positioned in layout_preedit(preedit, cursor, snap.rows, snap.cols).glyphs {
+        let layout = layout_preedit(preedit, cursor, snap.rows, snap.cols);
+        for &span in &layout.spans {
+            let (left, top, _, bottom) = view.viewport.cell_bounds(span.row, span.start_col);
+            let (_, _, right, _) = view.viewport.cell_bounds(span.row, span.end_col - 1);
+            let thickness = (view.metrics.line_height * 0.08)
+                .clamp(1.0, 2.0)
+                .min((bottom - top).max(0.0));
+            self.underline_scratch
+                .extend_from_slice(&ColoredVertex::from_pixel_rect(
+                    left,
+                    bottom - thickness,
+                    right,
+                    bottom,
+                    color,
+                    surf_w,
+                    surf_h,
+                ));
+        }
+        for positioned in layout.glyphs {
             self.glyphs
                 .push(GlyphDependency::new(view.atlas, positioned.ch));
             let Some(glyph) = view.atlas.glyph_by_char(positioned.ch) else {
@@ -363,7 +419,8 @@ impl ImeOverlay {
                     surf_h,
                 ));
         }
-        let bytes = self.batch.update(gpu, &mut self.scratch);
+        let bytes = self.underline.update(gpu, &mut self.underline_scratch)
+            + self.batch.update(gpu, &mut self.scratch);
         #[cfg(test)]
         if bytes > 0 {
             super::super::observations::record_ime_overlay(|work| work.writes.push(bytes));
@@ -373,15 +430,18 @@ impl ImeOverlay {
         self.key = Some(key);
         self.cursor = cursor;
         self.text.clone_from(&preedit.text);
+        self.spans = layout.spans;
     }
 
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass,
-        pipeline: &wgpu::RenderPipeline,
+        colored_pipeline: &wgpu::RenderPipeline,
+        text_pipeline: &wgpu::RenderPipeline,
         group: &wgpu::BindGroup,
     ) {
-        self.batch.draw(pass, pipeline, group);
+        self.underline.draw(pass, colored_pipeline, None);
+        self.batch.draw(pass, text_pipeline, Some(group));
     }
 
     #[cfg(test)]
@@ -390,7 +450,7 @@ impl ImeOverlay {
     }
 
     #[cfg(test)]
-    pub fn buffer(&self) -> &wgpu::Buffer {
-        self.batch.buffer.as_ref().unwrap().buffer()
+    pub fn underline_count(&self) -> u32 {
+        self.underline.vertices.len() as u32
     }
 }

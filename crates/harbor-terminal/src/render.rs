@@ -34,7 +34,7 @@ pub(crate) mod text;
 // Always-available GPU-independent geometry, blink, and text-metric types.
 pub use crate::cursor_blink::CursorBlinkState;
 pub use crate::layout::{
-    PreeditGlyph, PreeditLayout, RenderViewport, ime_anchor_position, layout_preedit,
+    PreeditGlyph, PreeditLayout, PreeditSpan, RenderViewport, ime_anchor_position, layout_preedit,
 };
 pub use crate::types::RenderTarget;
 pub use harbor_text::{FontBook, TextMetrics, load_system_fonts};

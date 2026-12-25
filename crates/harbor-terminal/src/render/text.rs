@@ -311,6 +311,7 @@ pub struct Text {
     vertex_buffer: wgpu::Buffer,
     cell_overlays: CellOverlays,
     ime_overlay: ImeOverlay,
+    preedit_spans: Vec<crate::layout::PreeditSpan>,
     combined_damage: Vec<DirtyRange>,
     dirty: bool,
     rows: usize,
@@ -428,6 +429,7 @@ impl Text {
             last_font_revision,
             cell_overlays: CellOverlays::default(),
             ime_overlay: ImeOverlay::default(),
+            preedit_spans: Vec::new(),
             vertex_buffer,
             combined_damage: Vec::new(),
             dirty: true,
@@ -461,6 +463,7 @@ impl Text {
             &layer.palette,
             layer.raster_scale,
             &[],
+            &[],
             true,
             true,
         );
@@ -471,6 +474,7 @@ impl Text {
             &layer.palette,
             layer.selection,
             &layer.sequences,
+            &[],
             &state.scalar_atlas,
             snap,
             viewport,
@@ -488,6 +492,7 @@ impl Text {
                 viewport,
             },
             layer.sequences.suppressed_cells(),
+            &[],
             &[],
             true,
         );
@@ -579,6 +584,7 @@ impl Text {
             &self.palette,
             self.selection,
             &self.sequences,
+            &self.preedit_spans,
             &state.scalar_atlas,
             range,
             snap,
@@ -594,6 +600,7 @@ impl Text {
         palette: &Palette,
         selection: Option<super::selection::VisibleSelection>,
         sequences: &super::sequence::SequenceLayer,
+        preedit_spans: &[crate::layout::PreeditSpan],
         atlas: &GlyphAtlas,
         range: &DirtyRange,
         snap: &TerminalSnapshot,
@@ -610,7 +617,14 @@ impl Text {
             let col = range.start_col + offset;
             let idx = row_base + col;
             let selected = selection.is_some_and(|selection| selection.contains(range.row, col));
-            if has_tiles && sequences.is_suppressed(idx) {
+            if (has_tiles && sequences.is_suppressed(idx))
+                || crate::layout::preedit_spans_cover_cell(
+                    preedit_spans,
+                    range.row,
+                    col,
+                    cell.grid_width(),
+                )
+            {
                 push_transparent_quad(verts);
                 continue;
             }
@@ -695,6 +709,7 @@ impl Text {
         palette: &Palette,
         selection: Option<super::selection::VisibleSelection>,
         sequences: &super::sequence::SequenceLayer,
+        preedit_spans: &[crate::layout::PreeditSpan],
         atlas: &GlyphAtlas,
         snap: &TerminalSnapshot,
         viewport: &RenderViewport,
@@ -707,6 +722,7 @@ impl Text {
                 palette,
                 selection,
                 sequences,
+                preedit_spans,
                 atlas,
                 &DirtyRange {
                     row,
@@ -733,6 +749,7 @@ impl Text {
             &self.palette,
             self.selection,
             &self.sequences,
+            &self.preedit_spans,
             &state.scalar_atlas,
             snap,
             viewport,
@@ -863,6 +880,42 @@ impl Text {
                 viewport,
             },
         );
+        let next_spans = self.ime_overlay.spans();
+        let mut preedit_delta = Vec::new();
+        if self.preedit_spans.as_slice() != next_spans {
+            crate::layout::push_preedit_delta_dirty_ranges(
+                &self.preedit_spans,
+                next_spans,
+                snap.rows,
+                snap.cols,
+                &mut preedit_delta,
+            );
+            // Skip GPU buffer uploads when preedit only enters/leaves blank cells.
+            preedit_delta.retain(|r| {
+                snap.row(r.row)[r.start_col..r.end_col].iter().any(|cell| {
+                    cell.ch != ' '
+                        || cell.isolated_mark
+                        || !cell.suffix().is_empty()
+                        || cell.wide_continuation
+                })
+            });
+            self.preedit_spans.clear();
+            self.preedit_spans.extend_from_slice(next_spans);
+        }
+        let has_preedit_delta = !preedit_delta.is_empty();
+        if has_preedit_delta {
+            let combined = &mut self.combined_damage;
+            combined.clear();
+            combined.extend_from_slice(dirty_ranges);
+            for range in preedit_delta {
+                if let Some(existing) = combined.iter_mut().find(|r| r.row == range.row) {
+                    existing.start_col = existing.start_col.min(range.start_col);
+                    existing.end_col = existing.end_col.max(range.end_col);
+                } else {
+                    combined.push(range);
+                }
+            }
+        }
         let extra = self.sequences.prepare_with_dirty(
             gpu,
             &state.fonts,
@@ -871,16 +924,21 @@ impl Text {
             viewport,
             &self.palette,
             self.raster_scale,
-            dirty_ranges,
+            if has_preedit_delta {
+                self.combined_damage.as_slice()
+            } else {
+                dirty_ranges
+            },
+            self.preedit_spans.as_slice(),
             projection_dirty,
             scalar_changed,
         );
-        let dirty_ranges = if extra.is_empty() {
-            dirty_ranges
-        } else {
+        let dirty_ranges = if has_preedit_delta || !extra.is_empty() {
+            if !has_preedit_delta {
+                self.combined_damage.clear();
+                self.combined_damage.extend_from_slice(dirty_ranges);
+            }
             let combined = &mut self.combined_damage;
-            combined.clear();
-            combined.extend_from_slice(dirty_ranges);
             for range in extra {
                 if let Some(existing) = combined.iter_mut().find(|r| r.row == range.row) {
                     existing.start_col = existing.start_col.min(range.start_col);
@@ -890,6 +948,8 @@ impl Text {
                 }
             }
             self.combined_damage.as_slice()
+        } else {
+            dirty_ranges
         };
         // Observe atlas/global invalidation before ordinary text clears its dirty
         // flag or returns early. Suppression damage belongs to cell overlays too.
@@ -903,6 +963,7 @@ impl Text {
                 viewport,
             },
             self.sequences.suppressed_cells(),
+            self.preedit_spans.as_slice(),
             dirty_ranges,
             resized || self.dirty,
         );
@@ -949,6 +1010,7 @@ impl Text {
                 &self.palette,
                 self.selection,
                 &self.sequences,
+                self.preedit_spans.as_slice(),
                 &state.scalar_atlas,
                 snap,
                 viewport,
@@ -975,6 +1037,7 @@ impl Text {
                     &self.palette,
                     self.selection,
                     &self.sequences,
+                    self.preedit_spans.as_slice(),
                     &state.scalar_atlas,
                     range,
                     snap,
@@ -1013,7 +1076,7 @@ impl Text {
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+    pub(super) fn draw_cells(&self, pass: &mut wgpu::RenderPass) {
         let state = self.shared.inner.borrow();
         pass.set_pipeline(&state.text_pipeline);
         pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
@@ -1025,9 +1088,22 @@ impl Text {
         self.sequences.draw(pass);
         self.cell_overlays
             .draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
-        // IME remains above scalar, sequence and cell-overlay paint.
-        self.ime_overlay
-            .draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
+    }
+
+    pub(super) fn draw_ime(&self, pass: &mut wgpu::RenderPass) {
+        let state = self.shared.inner.borrow();
+        // IME remains above scalar, sequence, cell-overlay, decoration, and above-text image paint.
+        self.ime_overlay.draw(
+            pass,
+            &state.colored_quad_pipeline,
+            &state.text_pipeline,
+            state.scalar_gpu.bind_group(),
+        );
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+        self.draw_cells(pass);
+        self.draw_ime(pass);
     }
 
     #[cfg(test)]

@@ -170,10 +170,65 @@ pub struct PreeditGlyph {
     pub col: usize,
 }
 
-/// Visible preedit glyphs and the clamped candidate-window caret cell.
+/// One contiguous horizontal span of terminal cells covered by preedit text on a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreeditSpan {
+    pub row: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
+pub(crate) fn preedit_spans_cover_cell(
+    spans: &[PreeditSpan],
+    row: usize,
+    col: usize,
+    width: u8,
+) -> bool {
+    let end = col.saturating_add(usize::from(width.max(1)));
+    spans
+        .iter()
+        .any(|span| span.row == row && span.start_col < end && col < span.end_col)
+}
+
+pub(crate) fn push_preedit_delta_dirty_ranges(
+    old: &[PreeditSpan],
+    new: &[PreeditSpan],
+    rows: usize,
+    cols: usize,
+    out: &mut Vec<crate::model::DirtyRange>,
+) {
+    if old == new {
+        return;
+    }
+    for span in old.iter().chain(new.iter()) {
+        if span.row >= rows {
+            continue;
+        }
+        // Include one cell to the left so a wide glyph whose continuation cell
+        // enters or leaves the preedit span is refreshed cleanly.
+        let start_col = span.start_col.saturating_sub(1).min(cols);
+        let end_col = span.end_col.min(cols);
+        if start_col >= end_col {
+            continue;
+        }
+        if let Some(existing) = out.iter_mut().find(|r| r.row == span.row) {
+            existing.start_col = existing.start_col.min(start_col);
+            existing.end_col = existing.end_col.max(end_col);
+        } else {
+            out.push(crate::model::DirtyRange {
+                row: span.row,
+                start_col,
+                end_col,
+            });
+        }
+    }
+}
+
+/// Visible preedit glyphs, covered cell spans, and the clamped candidate-window caret cell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreeditLayout {
     pub glyphs: Vec<PreeditGlyph>,
+    pub spans: Vec<PreeditSpan>,
     pub caret: (usize, usize),
 }
 
@@ -199,6 +254,7 @@ pub fn layout_preedit(
     let mut row = cursor.1.min(rows - 1);
     let mut col = cursor.0.min(cols);
     let mut glyphs = Vec::new();
+    let mut spans: Vec<PreeditSpan> = Vec::new();
     let mut previous_glyph_cell = None;
     let mut rejected_base = false;
     let mut caret = None;
@@ -252,6 +308,22 @@ pub fn layout_preedit(
         });
 
         if width > 0 {
+            let span_start = col;
+            let span_end = col.saturating_add(width).min(cols);
+            if span_start < span_end {
+                if let Some(last) = spans
+                    .last_mut()
+                    .filter(|last| last.row == row && last.end_col >= span_start)
+                {
+                    last.end_col = last.end_col.max(span_end);
+                } else {
+                    spans.push(PreeditSpan {
+                        row,
+                        start_col: span_start,
+                        end_col: span_end,
+                    });
+                }
+            }
             previous_glyph_cell = Some(glyph_cell);
             rejected_base = false;
         }
@@ -274,6 +346,7 @@ pub fn layout_preedit(
 
     PreeditLayout {
         glyphs,
+        spans,
         caret: caret.unwrap_or((rows - 1, cols)),
     }
 }
@@ -555,5 +628,123 @@ mod tests {
             }]
         );
         assert_eq!(layout.caret, (0, 4));
+    }
+
+    #[test]
+    fn preedit_spans_cover_wide_chars_spaces_and_ignore_combining_marks() {
+        let mixed = layout_preedit(&Preedit::new("中a", None), (2, 1), 3, 8);
+        assert_eq!(
+            mixed.spans,
+            vec![PreeditSpan {
+                row: 1,
+                start_col: 2,
+                end_col: 5,
+            }]
+        );
+
+        let spaced = layout_preedit(&Preedit::new("ni hao", None), (1, 0), 2, 10);
+        assert_eq!(
+            spaced.spans,
+            vec![PreeditSpan {
+                row: 0,
+                start_col: 1,
+                end_col: 7,
+            }]
+        );
+
+        let combining = layout_preedit(&Preedit::new("e\u{301}你\u{301}", None), (0, 0), 2, 8);
+        assert_eq!(
+            combining.spans,
+            vec![PreeditSpan {
+                row: 0,
+                start_col: 0,
+                end_col: 3,
+            }]
+        );
+    }
+
+    #[test]
+    fn preedit_spans_split_across_wraps_and_newlines() {
+        let wrapped_wide = layout_preedit(&Preedit::new("你a", None), (3, 0), 3, 4);
+        assert_eq!(
+            wrapped_wide.spans,
+            vec![PreeditSpan {
+                row: 1,
+                start_col: 0,
+                end_col: 3,
+            }]
+        );
+
+        let wrapped = layout_preedit(&Preedit::new("ab", None), (3, 0), 3, 4);
+        assert_eq!(
+            wrapped.spans,
+            vec![
+                PreeditSpan {
+                    row: 0,
+                    start_col: 3,
+                    end_col: 4,
+                },
+                PreeditSpan {
+                    row: 1,
+                    start_col: 0,
+                    end_col: 1,
+                },
+            ]
+        );
+
+        let newline = layout_preedit(&Preedit::new("ab\ncd", None), (2, 0), 3, 6);
+        assert_eq!(
+            newline.spans,
+            vec![
+                PreeditSpan {
+                    row: 0,
+                    start_col: 2,
+                    end_col: 4,
+                },
+                PreeditSpan {
+                    row: 1,
+                    start_col: 0,
+                    end_col: 2,
+                },
+            ]
+        );
+
+        let rejected = layout_preedit(&Preedit::new("你", None), (0, 0), 2, 1);
+        assert!(rejected.spans.is_empty());
+    }
+
+    #[test]
+    fn preedit_span_overlap_and_delta_dirty_ranges() {
+        let spans = [PreeditSpan {
+            row: 1,
+            start_col: 3,
+            end_col: 6,
+        }];
+        assert!(!preedit_spans_cover_cell(&spans, 0, 3, 1));
+        assert!(!preedit_spans_cover_cell(&spans, 1, 2, 1));
+        assert!(preedit_spans_cover_cell(&spans, 1, 2, 2));
+        assert!(preedit_spans_cover_cell(&spans, 1, 3, 1));
+        assert!(preedit_spans_cover_cell(&spans, 1, 5, 1));
+        assert!(!preedit_spans_cover_cell(&spans, 1, 6, 1));
+
+        let mut unchanged = Vec::new();
+        push_preedit_delta_dirty_ranges(&spans, &spans, 4, 10, &mut unchanged);
+        assert!(unchanged.is_empty());
+
+        let next = [PreeditSpan {
+            row: 1,
+            start_col: 4,
+            end_col: 8,
+        }];
+        let mut delta = Vec::new();
+        push_preedit_delta_dirty_ranges(&spans, &next, 4, 10, &mut delta);
+        assert_eq!(
+            delta,
+            vec![crate::model::DirtyRange {
+                row: 1,
+                start_col: 2,
+                end_col: 8,
+            }]
+        );
     }
 }

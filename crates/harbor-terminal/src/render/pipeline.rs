@@ -33,6 +33,7 @@ pub struct TerminalRenderPipeline {
     images: ImageLayer,
     selection: Selection,
     last_visible_selection: Option<VisibleSelection>,
+    last_preedit_spans: Vec<crate::layout::PreeditSpan>,
     cursor: Cursor,
     scrollbar: Scrollbar,
     palette: Palette,
@@ -162,6 +163,7 @@ impl TerminalRenderPipeline {
             images,
             selection,
             last_visible_selection: None,
+            last_preedit_spans: Vec::new(),
             cursor,
             scrollbar,
             palette,
@@ -399,17 +401,44 @@ impl TerminalRenderPipeline {
         let visible_selection = update
             .selection
             .and_then(|bounds| VisibleSelection::from_snapshot(snap, bounds));
-        let foreground_dirty_ranges = if visible_selection != self.last_visible_selection
+        let next_preedit_spans = update
+            .preedit
+            .as_ref()
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                crate::layout::layout_preedit(
+                    p,
+                    (snap.cursor_x, snap.cursor_y),
+                    snap.rows,
+                    snap.cols,
+                )
+                .spans
+            })
+            .unwrap_or_default();
+        let selection_changed = visible_selection != self.last_visible_selection;
+        let preedit_changed = next_preedit_spans != self.last_preedit_spans;
+        let foreground_dirty_ranges = if (selection_changed || preedit_changed)
             && matches!(update.damage, UpdateDamage::Ranges(_))
         {
             let mut merged = dirty_ranges.to_vec();
-            VisibleSelection::push_delta_dirty_ranges(
-                self.last_visible_selection,
-                visible_selection,
-                snap.rows,
-                snap.cols,
-                &mut merged,
-            );
+            if selection_changed {
+                VisibleSelection::push_delta_dirty_ranges(
+                    self.last_visible_selection,
+                    visible_selection,
+                    snap.rows,
+                    snap.cols,
+                    &mut merged,
+                );
+            }
+            if preedit_changed {
+                crate::layout::push_preedit_delta_dirty_ranges(
+                    &self.last_preedit_spans,
+                    &next_preedit_spans,
+                    snap.rows,
+                    snap.cols,
+                    &mut merged,
+                );
+            }
             std::borrow::Cow::Owned(merged)
         } else {
             std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
@@ -431,6 +460,7 @@ impl TerminalRenderPipeline {
         self.selection
             .prepare_with_visible(gpu, Some(snap), visible_selection, &viewport);
         self.boxes.set_selection(visible_selection);
+        self.boxes.set_preedit_spans(&next_preedit_spans);
         self.boxes
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
         self.text.set_selection(visible_selection);
@@ -442,9 +472,11 @@ impl TerminalRenderPipeline {
             update.preedit.as_ref(),
         );
         self.decoration.set_selection(visible_selection);
+        self.decoration.set_preedit_spans(&next_preedit_spans);
         self.decoration
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
         self.last_visible_selection = visible_selection;
+        self.last_preedit_spans = next_preedit_spans;
         self.cursor.prepare_with_focus(
             gpu,
             Some(snap),
@@ -463,9 +495,10 @@ impl TerminalRenderPipeline {
         self.highlights.draw(pass);
         self.selection.draw(pass);
         self.boxes.draw(pass);
-        self.text.draw(pass);
+        self.text.draw_cells(pass);
         self.decoration.draw(pass);
         self.images.draw_above_text(pass);
+        self.text.draw_ime(pass);
         self.cursor.draw(pass);
         self.scrollbar.draw(pass);
     }

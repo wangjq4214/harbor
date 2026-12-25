@@ -574,6 +574,7 @@ pub(super) struct BoxDrawing {
     viewport: Option<RenderViewport>,
     palette: Palette,
     selection: Option<VisibleSelection>,
+    preedit_spans: Vec<crate::layout::PreeditSpan>,
     dirty: bool,
 }
 
@@ -586,6 +587,7 @@ impl BoxDrawing {
             viewport: None,
             palette,
             selection: None,
+            preedit_spans: Vec::new(),
             dirty: true,
         }
     }
@@ -603,6 +605,13 @@ impl BoxDrawing {
 
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
+    }
+
+    pub(super) fn set_preedit_spans(&mut self, spans: &[crate::layout::PreeditSpan]) {
+        if self.preedit_spans.as_slice() != spans {
+            self.preedit_spans.clear();
+            self.preedit_spans.extend_from_slice(spans);
+        }
     }
 
     pub(super) fn prepare_with_dirty(
@@ -631,6 +640,12 @@ impl BoxDrawing {
                     if is_procedural(cell.ch)
                         && !cell.wide_continuation
                         && !cell.attrs.contains(CellAttrs::CONCEAL)
+                        && !crate::layout::preedit_spans_cover_cell(
+                            &self.preedit_spans,
+                            row,
+                            col,
+                            cell.grid_width(),
+                        )
                     {
                         let selected = self
                             .selection

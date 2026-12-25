@@ -452,6 +452,7 @@ pub struct Decoration {
     metrics: TextMetrics,
     palette: Palette,
     selection: Option<VisibleSelection>,
+    preedit_spans: Vec<crate::layout::PreeditSpan>,
     hover_underline: Vec<DirtyRange>,
     dirty: bool,
     // Retain a valid projection through invalidation, but not a rejected preparation.
@@ -498,6 +499,7 @@ impl Decoration {
             metrics,
             palette,
             selection: None,
+            preedit_spans: Vec::new(),
             hover_underline: Vec::new(),
             dirty: true,
             viewport: None,
@@ -522,6 +524,13 @@ impl Decoration {
 
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
+    }
+
+    pub(super) fn set_preedit_spans(&mut self, spans: &[crate::layout::PreeditSpan]) {
+        if self.preedit_spans.as_slice() != spans {
+            self.preedit_spans.clear();
+            self.preedit_spans.extend_from_slice(spans);
+        }
     }
 
     pub(super) fn set_hover_underline(&mut self, ranges: &[DirtyRange]) {
@@ -555,11 +564,15 @@ impl Decoration {
                 .any(|r| r.row >= snap.rows || r.start_col > r.end_col || r.end_col > snap.cols);
         let hover_underline = &self.hover_underline;
         let selection = self.selection;
+        let preedit_spans = &self.preedit_spans;
         let metrics = &self.metrics;
         let palette = &self.palette;
         self.underline
             .prepare(gpu, snap.rows, dirty_ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
+                    if crate::layout::preedit_spans_cover_cell(preedit_spans, row, col, 1) {
+                        continue;
+                    }
                     let hovered = hover_underline
                         .iter()
                         .any(|r| r.row == row && col >= r.start_col && col < r.end_col);
@@ -580,6 +593,9 @@ impl Decoration {
         self.strikethrough
             .prepare(gpu, snap.rows, dirty_ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
+                    if crate::layout::preedit_spans_cover_cell(preedit_spans, row, col, 1) {
+                        continue;
+                    }
                     if is_strikethrough_active(snap.cell(row, col)) {
                         let selected = self
                             .selection
@@ -602,6 +618,9 @@ impl Decoration {
         self.overline
             .prepare(gpu, snap.rows, dirty_ranges, full, |row, vertices| {
                 for col in 0..snap.cols {
+                    if crate::layout::preedit_spans_cover_cell(preedit_spans, row, col, 1) {
+                        continue;
+                    }
                     let cell = snap.cell(row, col);
                     if cell.attrs.contains(CellAttrs::OVERLINE)
                         && !cell.attrs.contains(CellAttrs::CONCEAL)

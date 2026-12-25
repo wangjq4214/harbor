@@ -48,13 +48,33 @@ fn hot_path_sequence_allocation_measurements() {
         for width in [1, 2, 1, 2] {
             snap.cells[0].width = width;
             layer.prepare_with_dirty(
-                gpu, &fonts, &scalar, &snap, &viewport, &palette, 1.0, &dirty, false, false,
+                gpu,
+                &fonts,
+                &scalar,
+                &snap,
+                &viewport,
+                &palette,
+                1.0,
+                &dirty,
+                &[],
+                false,
+                false,
             );
         }
         let (_, replay) = measure(|| {
             for _ in 0..64 {
                 std::hint::black_box(layer.prepare_with_dirty(
-                    gpu, &fonts, &scalar, &snap, &viewport, &palette, 1.0, &dirty, false, false,
+                    gpu,
+                    &fonts,
+                    &scalar,
+                    &snap,
+                    &viewport,
+                    &palette,
+                    1.0,
+                    &dirty,
+                    &[],
+                    false,
+                    false,
                 ));
             }
         });
@@ -62,7 +82,17 @@ fn hot_path_sequence_allocation_measurements() {
             for i in 0..64 {
                 snap.cells[0].width = if i % 2 == 0 { 1 } else { 2 };
                 std::hint::black_box(layer.prepare_with_dirty(
-                    gpu, &fonts, &scalar, &snap, &viewport, &palette, 1.0, &dirty, false, false,
+                    gpu,
+                    &fonts,
+                    &scalar,
+                    &snap,
+                    &viewport,
+                    &palette,
+                    1.0,
+                    &dirty,
+                    &[],
+                    false,
+                    false,
                 ));
             }
         });
@@ -86,6 +116,7 @@ fn hot_path_sequence_allocation_measurements() {
                     &viewport,
                     &palette,
                     1.0,
+                    &[],
                     &[],
                     false,
                     true,
