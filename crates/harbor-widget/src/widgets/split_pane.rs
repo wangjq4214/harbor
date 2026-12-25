@@ -65,6 +65,9 @@ pub struct SplitPane {
     children: [View; 2],
     divider_style: SplitDividerStyle,
     on_ratio_commit: Option<Rc<dyn Fn(f32)>>,
+    on_drag_start: Option<Rc<dyn Fn()>>,
+    on_drag_end: Option<Rc<dyn Fn()>>,
+    on_drag_cancel: Option<Rc<dyn Fn()>>,
 }
 impl SplitPane {
     pub fn new(
@@ -79,11 +82,29 @@ impl SplitPane {
             children: [first.into_child_view(), second.into_child_view()],
             divider_style: SplitDividerStyle::default(),
             on_ratio_commit: None,
+            on_drag_start: None,
+            on_drag_end: None,
+            on_drag_cancel: None,
         }
     }
     /// Invoked once when a pointer divider drag completes with a changed ratio.
     pub fn on_ratio_commit(mut self, callback: impl Fn(f32) + 'static) -> Self {
         self.on_ratio_commit = Some(Rc::new(callback));
+        self
+    }
+    /// Invoked when a left-button divider drag gesture starts.
+    pub fn on_drag_start(mut self, callback: impl Fn() + 'static) -> Self {
+        self.on_drag_start = Some(Rc::new(callback));
+        self
+    }
+    /// Invoked when an active divider drag gesture ends via pointer release.
+    pub fn on_drag_end(mut self, callback: impl Fn() + 'static) -> Self {
+        self.on_drag_end = Some(Rc::new(callback));
+        self
+    }
+    /// Invoked when an active divider drag gesture is cancelled or unmounted.
+    pub fn on_drag_cancel(mut self, callback: impl Fn() + 'static) -> Self {
+        self.on_drag_cancel = Some(Rc::new(callback));
         self
     }
     fn coordinate(&self, point: Point) -> f32 {
@@ -203,10 +224,16 @@ impl AnyView for SplitPane {
                     {
                         cb(final_ratio);
                     }
+                    if let Some(cb) = &self.on_drag_end {
+                        cb();
+                    }
                 }
                 PointerPhase::Cancel => {
                     self.controller.gesture.set(None);
                     ctx.release_pointer(id);
+                    if let Some(cb) = &self.on_drag_cancel {
+                        cb();
+                    }
                 }
                 _ => {}
             }
@@ -221,6 +248,9 @@ impl AnyView for SplitPane {
                 .gesture
                 .set(Some((pointer.pointer_id, grab, self.controller.ratio())));
             ctx.capture_pointer(pointer.pointer_id);
+            if let Some(cb) = &self.on_drag_start {
+                cb();
+            }
             return EventHandled::Handled;
         }
         EventHandled::Ignored
@@ -260,7 +290,10 @@ impl AnyView for SplitPane {
         vec![Primitive::quad(line, color, 0.0)]
     }
     fn unmount(&self) {
-        self.controller.gesture.set(None);
+        let was_dragging = self.controller.gesture.replace(None).is_some();
         self.controller.hovered.set(false);
+        if was_dragging && let Some(cb) = &self.on_drag_cancel {
+            cb();
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0002
 **Source:** [0084-multi-pane-drag-resize-scheduling.md](../../spec/0084-multi-pane-drag-resize-scheduling.md) (Issue `#381`, [ADR 0115](../../adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](../../adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0140](../../adr/0140-harbor-widget-layered-external-api-design.md))
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -35,12 +35,12 @@ Expose explicit split-divider drag lifecycle signals from `SplitPane` and update
 
 ## Acceptance
 
-- [ ] `SplitPane` reports drag start, release, and cancel (including unmount cleanup) without breaking `on_ratio_commit` or existing constructors.
-- [ ] During active split-divider dragging, `RemotePaneRegistry` throttles intermediate resize dispatches (`~50–65 ms`, latest-target wins) and flushes final pane dimensions immediately upon release/cancel.
-- [ ] Discrete non-drag resizes (initial allocation, maximize, split/close pane, keyboard split resize, scratchpad toggle) dispatch `ClientMessage::ResizePanes` immediately without debounce lag.
-- [ ] Rapid OS window resize bursts coalesce/throttle and converge to the final target via a trailing deadline without Win32 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` subclass hooks; returning to the last-sent size before the deadline cancels the pending send.
-- [ ] No IPC protocol fields are added and `PROTOCOL_VERSION` is unchanged.
-- [ ] Widget tests in `crates/harbor-widget/tests/split_pane.rs` and planner unit tests in `src/remote_session/pane_registry.rs` pass.
+- [x] `SplitPane` reports drag start, release, and cancel (including unmount cleanup) without breaking `on_ratio_commit` or existing constructors.
+- [x] During active split-divider dragging, `RemotePaneRegistry` throttles intermediate resize dispatches (`~50–65 ms`, latest-target wins) and flushes final pane dimensions immediately upon release/cancel.
+- [x] Discrete non-drag resizes (initial allocation, maximize, split/close pane, keyboard split resize, scratchpad toggle) dispatch `ClientMessage::ResizePanes` immediately without debounce lag.
+- [x] Rapid OS window resize bursts coalesce/throttle and converge to the final target via a trailing deadline without Win32 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` subclass hooks; returning to the last-sent size before the deadline cancels the pending send.
+- [x] No IPC protocol fields are added and `PROTOCOL_VERSION` is unchanged.
+- [x] Widget tests in `crates/harbor-widget/tests/split_pane.rs` and planner unit tests in `src/remote_session/pane_registry.rs` pass.
 
 ## Out of Scope
 
