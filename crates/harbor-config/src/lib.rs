@@ -24,13 +24,15 @@ pub use parse::{
     load_with_path,
 };
 pub use paths::{
-    CLIPBOARD_IMAGES_DIRNAME, RESUME_RECORDS_FILENAME, TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME,
-    WORKSPACE_STATE_FILENAME, clipboard_images_dir_with, default_clipboard_images_dir,
-    default_config_path, default_launch_directory, default_resume_records_path,
-    default_tab_groups_path, default_window_state_path, expand_tilde_path, expand_tilde_path_with,
-    is_portable_mode, portable_dir_for, resume_records_path_in_dir, resume_records_path_with,
-    tab_groups_path_in_dir, tab_groups_path_with, validate_directory_string,
-    window_state_path_in_dir, window_state_path_with, workspace_state_path_in_dir,
+    CLIPBOARD_IMAGES_DIRNAME, EDITOR_SNAPSHOTS_DIRNAME, RESUME_RECORDS_FILENAME,
+    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
+    clipboard_images_dir_with, default_clipboard_images_dir, default_config_path,
+    default_editor_snapshots_dir, default_launch_directory, default_resume_records_path,
+    default_tab_groups_path, default_window_state_path, editor_snapshots_dir_with,
+    expand_tilde_path, expand_tilde_path_with, is_portable_mode, portable_dir_for,
+    resume_records_path_in_dir, resume_records_path_with, tab_groups_path_in_dir,
+    tab_groups_path_with, validate_directory_string, window_state_path_in_dir,
+    window_state_path_with, workspace_state_path_in_dir,
 };
 pub use profile_save::append_profile;
 pub use profiles::{ProfileId, SessionProfile};
@@ -66,8 +68,16 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub keybindings: RawKeybindings,
     pub clipboard: ClipboardSettings,
+    pub editor: Option<EditorSettings>,
     pub workspace: WorkspaceSettings,
     pub resume: ResumeSettings,
+}
+
+/// External editor launch settings (`[editor]`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EditorSettings {
+    pub program: String,
+    pub args: Vec<String>,
 }
 
 /// Opt-in workspace layout persistence and cold-start restoration settings (`[workspace]`).

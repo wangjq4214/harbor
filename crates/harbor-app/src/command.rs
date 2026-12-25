@@ -75,6 +75,7 @@ pub enum AppCommand {
     PreviousPrompt,
     NextPrompt,
     CopyCommandOutput,
+    OpenOutputInEditor,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -483,7 +484,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 79);
+        assert_eq!(registry.len(), 80);
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")
@@ -790,6 +791,74 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn open_output_in_editor_is_palette_visible_unbound_and_alt_screen_enabled() {
+        let entry = command_registry()
+            .into_iter()
+            .find(|e| e.command == AppCommand::OpenOutputInEditor)
+            .expect("shell.open-output-in-editor must be registered");
+        assert_eq!(entry.id, "shell.open-output-in-editor");
+        assert_eq!(entry.label, "Open command output in editor");
+        assert!(entry.palette_visible);
+        assert!(entry.default_chords.is_empty());
+        assert!(palette_command_supported(AppCommand::OpenOutputInEditor));
+
+        let overridden = validate_keybindings(&raw(vec![(
+            "shell.open-output-in-editor",
+            vec![binding(&["ctrl", "shift"], "g")],
+        )]))
+        .unwrap();
+        assert!(overridden.bindings().any(|b| b
+            == (
+                chord(Key::Character('g'), true, true),
+                AppCommand::OpenOutputInEditor
+            )));
+
+        let tabs = [crate::tab_manager::TabSnapshot {
+            id: TabId(1),
+            group_id: None,
+            binding: crate::tab_manager::PaneBinding {
+                workspace: TabId(1),
+                pane: crate::tab_manager::PaneId(1),
+                session: SessionId(1),
+            },
+            title: "pwsh".to_owned(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            progress: crate::tab_manager::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            draw_id: harbor_widget::ext::ExternalDrawId::new(1),
+            active: true,
+            pane_count: 1,
+            maximized: false,
+            broadcast_input: false,
+        }];
+        for alternate_screen in [false, true] {
+            assert!(
+                command_availability(
+                    AppCommand::OpenOutputInEditor,
+                    &tabs,
+                    CommandContext {
+                        alternate_screen,
+                        ..CommandContext::default()
+                    },
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            command_availability(
+                AppCommand::OpenOutputInEditor,
+                &[],
+                CommandContext::default(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

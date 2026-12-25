@@ -391,6 +391,67 @@ fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
     let (stale_update, stale_effects) = ws.copy_command_output(stale, now);
     assert!(stale_update.is_none());
     assert!(stale_effects.is_empty());
+    assert!(ws.open_output_in_editor(stale).is_empty());
+}
+
+#[test]
+fn open_output_in_editor_extracts_osc133_fallback_notice_and_config_dto() {
+    // Empty session emits a non-error Notice rather than launching an empty snapshot.
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    assert_eq!(
+        ws.open_output_in_editor(sid),
+        vec![HostEffectDto::Notice {
+            is_error: false,
+            message: "No command output or screen text available to open in editor.".to_owned(),
+        }]
+    );
+
+    // Non-OSC-133 visible text falls back to viewport capture.
+    ws.sessions
+        .get_mut(&sid)
+        .unwrap()
+        .terminal
+        .put_str("plain visible output\r\n");
+    let fallback_effects = ws.open_output_in_editor(sid);
+    assert!(matches!(
+        fallback_effects.as_slice(),
+        [HostEffectDto::OpenInExternalEditor { text }] if text.contains("plain visible output")
+    ));
+
+    // OSC 133 command output takes precedence when present.
+    ws.sessions.get_mut(&sid).unwrap().terminal.put_str(
+        "\x1b]133;A\x07$ \x1b]133;B\x07echo ok\x1b]133;C\x07\r\nosc-out\r\n\x1b]133;D;0\x07",
+    );
+    assert_eq!(
+        ws.open_output_in_editor(sid),
+        vec![HostEffectDto::OpenInExternalEditor {
+            text: "osc-out".to_owned(),
+        }]
+    );
+
+    // Stale SessionId produces no effect.
+    assert!(ws.open_output_in_editor(SessionIdDto(999)).is_empty());
+
+    // ConfigUpdateDto propagates [editor] across reload.
+    let mut next = ws.settings.clone();
+    next.editor = Some(harbor_config::EditorSettings {
+        program: r"C:\Tools\Code.exe".to_owned(),
+        args: vec!["--wait".to_owned()],
+    });
+    let (dto, _) = ws.apply_settings(
+        harbor_config::SettingsLoad {
+            settings: next,
+            diagnostics: Vec::new(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        dto.editor,
+        Some(harbor_config::EditorSettings {
+            program: r"C:\Tools\Code.exe".to_owned(),
+            args: vec!["--wait".to_owned()],
+        })
+    );
 }
 
 #[test]

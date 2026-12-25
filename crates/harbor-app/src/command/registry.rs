@@ -650,6 +650,14 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             shell_alt,
         ),
         spec(
+            "shell.open-output-in-editor",
+            "Open command output in editor",
+            AppCommand::OpenOutputInEditor,
+            None,
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
             "terminal.zoom-in",
             "Zoom in",
             AppCommand::ZoomIn,

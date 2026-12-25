@@ -258,6 +258,18 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Portable Distribution Mode
   - references Notification Presentation
 
+### External Editor Output Inspection
+- **Definition:** Single smart command (`shell.open-output-in-editor`, unbound by default, palette-visible and keybindable) exporting focused/selected/latest primary-buffer `OSC 133` command output as plain reflow-normalized UTF-8 text—or falling back to the current visible viewport when no tracked command output is available or in alternate screen—to a bounded, isolated, current-user-DACL `.txt` snapshot opened in an external editor. Resolves `[editor]` (`program` + `args`, atomic reload) → `$VISUAL` → `$EDITOR` (structured argv without shell interpolation) → Windows `notepad.exe`, with `Harbor Server` extracting authoritative text over `Local IPC Transport` (`harbor-ipc` v23) and `Harbor Client` writing the snapshot and spawning the editor ([ADR 0144](./adr/0144-external-editor-output-inspection-and-snapshot-policy.md)).
+- **Relationships:**
+  - references Shell Integration Workflows
+  - references TOML User Settings
+  - references Harbor Client
+  - references Harbor Server
+  - references Local IPC Transport
+  - references Confirmation Input Gate
+  - references Portable Distribution Mode
+  - references Notification Presentation
+
 ### Application Keybindings
 - **Definition:** Structured `[keybindings.*]` TOML tables validated atomically as a complete override set; matched available commands return `Consumed` or `PassThrough` before terminal input ([ADR 0040](./adr/0040-application-command-dispatch-and-keybinding-precedence.md)).
 

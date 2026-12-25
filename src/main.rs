@@ -15,6 +15,7 @@ mod ctl;
 mod diagnostics;
 mod effects;
 mod event;
+mod external_editor;
 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
 mod hot_reload;
 mod hyperlink;

@@ -1022,6 +1022,37 @@ impl Terminal {
         self.screen.capture_latest_command_output()
     }
 
+    /// Reads the target `OSC 133` command output (navigated/selected first, else latest)
+    /// without mutating selection, prompt navigation focus, or `view_offset`. Falls back
+    /// to the current visible viewport when no tracked command output is available, output
+    /// is empty/evicted, or the alternate screen is active. Returns `None` when empty.
+    pub fn capture_command_output_or_screen(&self) -> Option<String> {
+        if !self.screen.is_alt() {
+            let user_selection = (!self.pointer.is_command_output_selection())
+                .then(|| self.pointer.bounds())
+                .flatten();
+            if let Some((start, end)) = self.screen.resolve_command_output_range(user_selection) {
+                let (start_pos, end_pos) = if start <= end {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                let text = self.screen.selected_text(SelectionBounds {
+                    start_row: start_pos.generation,
+                    start_col: start_pos.col,
+                    end_row: end_pos.generation,
+                    end_col: end_pos.col,
+                });
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+        let visible = self.screen.capture_visible_text();
+        let trimmed = trim_trailing_blank_lines(&visible);
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
     // ── viewport scroll ───────────────────────────────────────────────
 
     #[cfg(test)]
@@ -1164,6 +1195,19 @@ pub(crate) fn with_anchor_reconciliation<R>(
         screen.discard_anchor_mutations();
     }
     result
+}
+
+fn trim_trailing_blank_lines(text: &str) -> &str {
+    let mut end = text.len();
+    while end > 0 {
+        let line_start = text[..end].rfind('\n').map_or(0, |idx| idx + 1);
+        if text[line_start..end].trim().is_empty() {
+            end = if line_start == 0 { 0 } else { line_start - 1 };
+        } else {
+            break;
+        }
+    }
+    &text[..end]
 }
 
 #[cfg(test)]

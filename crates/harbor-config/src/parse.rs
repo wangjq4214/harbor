@@ -10,11 +10,11 @@ use toml::{Table, Value};
 
 use crate::{
     AccessibilityOverride, AppearanceMode, AppearanceSettings, ClipboardSettings,
-    DEFAULT_UI_FONT_SIZE, Diagnostic, DiagnosticLevel, FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN,
-    FontSettings, HistoryLimits, Osc52WritePolicy, Palette, ProjectEnvironment, RawKeybinding,
-    RawKeybindings, ResumePolicy, ResumeSettings, Rgba, Settings, SettingsLoad, ShellDefinition,
-    ShellId, ShellSettings, TrustedProgramRule, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFontSettings,
-    WorkspaceSettings,
+    DEFAULT_UI_FONT_SIZE, Diagnostic, DiagnosticLevel, EditorSettings, FONT_SIZE, FONT_SIZE_MAX,
+    FONT_SIZE_MIN, FontSettings, HistoryLimits, Osc52WritePolicy, Palette, ProjectEnvironment,
+    RawKeybinding, RawKeybindings, ResumePolicy, ResumeSettings, Rgba, Settings, SettingsLoad,
+    ShellDefinition, ShellId, ShellSettings, TrustedProgramRule, UI_FONT_SIZE_MAX,
+    UI_FONT_SIZE_MIN, UiFontSettings, WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
     resume::is_path_like_program,
@@ -252,6 +252,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
             "appearance",
             "keybindings",
             "clipboard",
+            "editor",
             "resume",
             "history",
             "workspace",
@@ -276,6 +277,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
         &mut settings.clipboard,
         &mut diagnostics,
     );
+    settings.editor = parse_editor(root.get("editor"), &mut diagnostics);
     parse_workspace(
         root.get("workspace"),
         &mut settings.workspace,
@@ -393,6 +395,65 @@ fn parse_clipboard(
                 "clipboard.paste_image_path must be a boolean; using true",
             )),
         }
+    }
+}
+
+fn parse_editor(
+    value: Option<&Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<EditorSettings> {
+    let value = value?;
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("editor must be a table; using default editor"));
+        return None;
+    };
+    let start = diagnostics.len();
+    for field in table.keys() {
+        if !matches!(field.as_str(), "program" | "args") {
+            diagnostics.push(error(format!(
+                "editor.{field} is not a supported editor field; using default editor"
+            )));
+        }
+    }
+    let program = match table.get("program") {
+        None => {
+            diagnostics.push(error("editor.program is required; using default editor"));
+            None
+        }
+        Some(value) => match non_empty_string(value)
+            .filter(|p| !p.contains('\0') && !p.contains('\r') && !p.contains('\n'))
+        {
+            Some(program) => Some(program.to_owned()),
+            None => {
+                diagnostics.push(error(
+                    "editor.program must be a non-empty string without NUL or line breaks; using default editor",
+                ));
+                None
+            }
+        },
+    };
+    let args = match table.get("args") {
+        None => Vec::new(),
+        Some(value) => match parse_string_array_no_nul(value) {
+            Some(args) => args,
+            None => {
+                diagnostics.push(error(
+                    "editor.args must be an array of strings without NUL; using default editor",
+                ));
+                Vec::new()
+            }
+        },
+    };
+    if diagnostics[start..]
+        .iter()
+        .all(|d| d.level != DiagnosticLevel::Error)
+    {
+        Some(EditorSettings {
+            program: program.expect("validated editor.program"),
+            args,
+        })
+    } else {
+        None
     }
 }
 

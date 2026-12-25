@@ -178,6 +178,10 @@ fn client_and_server_messages_round_trip_all_variants() {
         },
         profiles,
         paste_image_path: true,
+        editor: Some(harbor_config::EditorSettings {
+            program: r"C:\Tools\Code.exe".to_owned(),
+            args: vec!["--reuse-window".to_owned(), "{path}".to_owned()],
+        }),
         diagnostics: vec![(false, "minor notice".to_owned())],
     };
     let topology = WorkspaceTopologyDto {
@@ -335,6 +339,9 @@ fn client_and_server_messages_round_trip_all_variants() {
             session_id: SessionIdDto(1),
         },
         ClientMessage::CopyCommandOutput {
+            session_id: SessionIdDto(1),
+        },
+        ClientMessage::OpenOutputInEditor {
             session_id: SessionIdDto(1),
         },
         ClientMessage::CaptureQuickSave {
@@ -537,7 +544,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 22);
+    assert_eq!(crate::PROTOCOL_VERSION, 23);
 
     for progress in [
         ProgressState::Hidden,

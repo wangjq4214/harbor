@@ -632,6 +632,10 @@ impl ServerState {
                 }
                 self.send_effects(effects);
             }
+            ClientMessage::OpenOutputInEditor { session_id } => {
+                let effects = self.workspace.open_output_in_editor(session_id);
+                self.send_effects(effects);
+            }
             ClientMessage::CaptureQuickSave { session_id } => {
                 let result = self.workspace.capture_quick_save(session_id);
                 self.send(&ServerMessage::QuickSaveCaptured { result });

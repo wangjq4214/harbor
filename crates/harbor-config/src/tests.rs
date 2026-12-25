@@ -292,6 +292,100 @@ fn clipboard_images_dir_isolates_portable_and_instances() {
 }
 
 #[test]
+fn editor_settings_parse_valid_and_reject_invalid_on_reload() {
+    let empty = parse("");
+    assert_eq!(empty.settings.editor, None);
+    assert!(empty.diagnostics.is_empty());
+
+    let program_only = parse("[editor]\nprogram = 'C:\\Tools\\ed.exe'");
+    assert_eq!(
+        program_only.settings.editor,
+        Some(EditorSettings {
+            program: r"C:\Tools\ed.exe".to_owned(),
+            args: Vec::new(),
+        })
+    );
+    assert!(program_only.diagnostics.is_empty());
+
+    let with_args = parse("[editor]\nprogram = 'Code.exe'\nargs = ['--reuse-window', '{path}']");
+    assert_eq!(
+        with_args.settings.editor,
+        Some(EditorSettings {
+            program: "Code.exe".to_owned(),
+            args: vec!["--reuse-window".to_owned(), "{path}".to_owned()],
+        })
+    );
+    assert!(with_args.diagnostics.is_empty());
+
+    for raw in [
+        "editor = 'notepad.exe'",
+        "[editor]",
+        "[editor]\nprogram = ''",
+        "[editor]\nprogram = '   '",
+        "[editor]\nprogram = \"bad\\u0000exe\"",
+        "[editor]\nprogram = \"bad\\nexe\"",
+        "[editor]\nprogram = \"bad\\rexe\"",
+        "[editor]\nprogram = 'ok.exe'\nargs = '--wait'",
+        "[editor]\nprogram = 'ok.exe'\nargs = [1]",
+        "[editor]\nprogram = 'ok.exe'\nargs = [\"a\\u0000b\"]",
+        "[editor]\nprogram = 'ok.exe'\nunknown = true",
+    ] {
+        let loaded = parse(raw);
+        assert_eq!(loaded.settings.editor, None, "{raw}");
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "{raw}"
+        );
+        let err = candidate_from_source(Path::new("config.toml"), raw).unwrap_err();
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn editor_snapshots_dir_isolates_portable_and_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let base_temp = temp.path().join("os-temp");
+    let portable_dir = temp.path().join("portable");
+    fs::create_dir_all(&portable_dir).unwrap();
+    fs::write(portable_dir.join(PORTABLE_MARKER), b"").unwrap();
+    let portable_exe = portable_dir.join("harbor.exe");
+    let installed_exe = temp.path().join("installed").join("harbor.exe");
+
+    assert_eq!(
+        editor_snapshots_dir_with(Some(&installed_exe), &base_temp, None),
+        base_temp.join("harbor").join(EDITOR_SNAPSHOTS_DIRNAME)
+    );
+    assert_eq!(
+        editor_snapshots_dir_with(Some(&installed_exe), &base_temp, Some("named-1234")),
+        base_temp
+            .join("harbor")
+            .join("instances")
+            .join("named-1234")
+            .join(EDITOR_SNAPSHOTS_DIRNAME)
+    );
+    assert_eq!(
+        editor_snapshots_dir_with(Some(&portable_exe), &base_temp, None),
+        portable_dir.join("tmp").join(EDITOR_SNAPSHOTS_DIRNAME)
+    );
+    assert_eq!(
+        editor_snapshots_dir_with(Some(&portable_exe), &base_temp, Some("dev-abcd")),
+        portable_dir
+            .join("tmp")
+            .join("instances")
+            .join("dev-abcd")
+            .join(EDITOR_SNAPSHOTS_DIRNAME)
+    );
+}
+
+#[test]
 fn invalid_clipboard_shapes_recover_locally_without_echoing_values() {
     for clipboard in [
         "clipboard = 1",

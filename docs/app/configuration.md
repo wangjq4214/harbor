@@ -40,6 +40,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
 | `clipboard.paste_image_path` | **Live** for future `terminal.paste` invocations |
+| `editor.program`, `editor.args` | **Live** for future `shell.open-output-in-editor` invocations |
 | `workspace.restore_session` | Cold-start restoration; enabling live marks the current workspace dirty for persistence, disabling cancels pending saves |
 | Portable marker/path choice | **Restart required**; not a TOML setting |
 
@@ -200,6 +201,15 @@ Reload updates the session palette's reset colors. Colors changed by a terminal 
 `clipboard.osc52_write` controls terminal-program-requested OSC 52 **system clipboard writes/clears**, not terminal paste or search-field editing. Requests require an active, live, foreground session. `confirm` authorizes one request, not future writes. Clipboard reads are denied; decoded UTF-8 payload is limited to 4 MiB. Restart Harbor after changing `clipboard.osc52_write`.
 
 `clipboard.paste_image_path` enables text-first fallback on `terminal.paste` (`Ctrl+V`): when the clipboard contains no text and holds an image, Harbor writes a lossless PNG into a bounded, current-user-DACL temporary directory (`%TEMP%\harbor\clipboard-images` in Installed mode, `<exe-dir>\tmp\clipboard-images` in Portable mode, isolated under `instances/<instance-key>/` for dev/named instances) and injects the shell-escaped path. Remote SSH sessions refuse image injection before writing a temporary file. Quota (`50` files / `128 MiB` FIFO), per-image limits (`128 MiB` raw RGBA / `32 MiB` PNG), and `24h` TTL cleanup (on startup and before each write; no wipe on clean exit) are fixed internal bounds.
+
+## External editor
+
+| Option | Type / values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `editor.program` | Nonempty string without NUL or line breaks (required when `[editor]` is present) | Omitted: falls back to `$VISUAL` → `$EDITOR` → `notepad.exe` | Falls back to `$VISUAL` → `$EDITOR` → `notepad.exe` |
+| `editor.args` | Array of strings without NUL | `[]` | Falls back to `$VISUAL` → `$EDITOR` → `notepad.exe` |
+
+`shell.open-output-in-editor` exports plain reflow-normalized UTF-8 text (no ANSI escapes or header) from the tracked OSC 133 command output or visible viewport fallback to a temporary `.txt` snapshot and spawns the resolved editor directly with structured arguments (no shell string interpolation). Resolution order is `[editor]` → `$VISUAL` → `$EDITOR` → Windows `notepad.exe`. In `editor.args`, literal `{path}` tokens are replaced with the snapshot path; otherwise the snapshot path is appended as the final argument. Windows `.cmd` / `.bat` batch shims (such as `code.cmd`) are rejected with a non-blocking notice—configure the underlying `.exe` path instead. Snapshots live in a bounded, current-user-DACL directory (`%TEMP%\harbor\editor-snapshots` in Installed mode, `<exe-dir>\tmp\editor-snapshots` in Portable mode, isolated under `instances/<instance-key>/` for dev/named instances) with fixed internal limits (`16 MiB` per snapshot, `50` files / `128 MiB` FIFO quota, `24h` TTL cleanup on startup and write, retained across clean exit so detached editors can keep reading).
 
 ## Program resume policy (`OSC 7577`)
 

@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 22);
+    assert_eq!(crate::PROTOCOL_VERSION, 23);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -79,11 +79,19 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
     write_message(&mut buf, &server_msg).expect("encode server");
     let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode server");
     assert_eq!(decoded, server_msg);
+
+    let editor_effect = ServerMessage::HostEffect(HostEffectDto::OpenInExternalEditor {
+        text: "line 1\nline 2".to_owned(),
+    });
+    let mut buf = Vec::new();
+    write_message(&mut buf, &editor_effect).expect("encode editor effect");
+    let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode editor effect");
+    assert_eq!(decoded, editor_effect);
 }
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 22);
+    assert_eq!(crate::PROTOCOL_VERSION, 23);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -122,7 +130,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 22);
+    assert_eq!(crate::PROTOCOL_VERSION, 23);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,

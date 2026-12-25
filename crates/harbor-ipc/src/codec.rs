@@ -5,9 +5,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use harbor_config::{
-    AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color, Palette,
-    ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba,
-    SessionProfile, ShellSettings,
+    AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
+    EditorSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
+    RawKeybindings, Rgba, SessionProfile, ShellSettings,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::graphics::{
@@ -798,6 +798,11 @@ impl Decode for ProfileId {
         ProfileId::new(raw).ok_or_else(|| IpcError::Codec("invalid ProfileId".to_owned()))
     }
 }
+
+impl_struct_codec!(EditorSettings {
+    program: String,
+    args: Vec<String>,
+});
 
 impl_struct_codec!(ShellSettings {
     program: Option<String>,
