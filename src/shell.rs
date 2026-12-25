@@ -283,10 +283,10 @@ impl ActiveSession {
     }
 
     fn sync_ui_fonts_if_changed(&mut self, notify: bool) -> bool {
-        let next = self.remote.ui_fonts().clone();
-        if self.last_reconciled_ui_fonts.as_ref() == Some(&next) {
+        if self.last_reconciled_ui_fonts.as_ref() == Some(self.remote.ui_fonts()) {
             return false;
         }
+        let next = self.remote.ui_fonts().clone();
         match self.main_host.reload_ui_fonts(&next) {
             Ok((warnings, _outcome)) => {
                 self.last_reconciled_ui_fonts = Some(next);

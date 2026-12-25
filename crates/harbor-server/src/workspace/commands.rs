@@ -542,6 +542,11 @@ impl ServerWorkspace {
         client_attached: bool,
         now: Instant,
     ) -> Vec<ServerMessage> {
+        if !self.sessions.values().any(|session| {
+            session.terminal.resize_pending() || session.terminal.resize_status().needs_advance()
+        }) {
+            return Vec::new();
+        }
         let (candidates, bg_tab_count) = self.prioritized_resize_candidates();
         let mut updated_sessions = HashSet::new();
 
