@@ -203,6 +203,8 @@ impl ServerWorkspace {
         })
         .appearance(TerminalAppearance::from_palette(self.settings.colors))
         .history(self.settings.history)
+        .cursor_shape(self.settings.cursor.shape)
+        .cursor_blink(self.settings.cursor.blink)
         .backdrop_available(self.backdrop_available)
         .clipboard_delivery(self.clipboard_delivery())
         .build();

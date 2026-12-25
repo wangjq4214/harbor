@@ -127,6 +127,8 @@ pub use update::{TerminalProjection, TerminalUpdate};
 pub struct TerminalOptions {
     appearance: TerminalAppearance,
     history: harbor_config::HistoryLimits,
+    cursor_shape: model::CursorShape,
+    cursor_blink: bool,
     clipboard_delivery: events::ClipboardDelivery,
     backdrop_available: bool,
     host_driven_resize: bool,
@@ -144,10 +146,22 @@ impl TerminalOptions {
         Self {
             appearance: TerminalAppearance::from_palette(harbor_config::Palette::default()),
             history: harbor_config::HistoryLimits::default(),
+            cursor_shape: model::CursorShape::Block,
+            cursor_blink: true,
             clipboard_delivery: events::ClipboardDelivery::Latest,
             backdrop_available: false,
             host_driven_resize: false,
         }
+    }
+
+    pub const fn cursor_shape(mut self, shape: model::CursorShape) -> Self {
+        self.cursor_shape = shape;
+        self
+    }
+
+    pub const fn cursor_blink(mut self, blink: bool) -> Self {
+        self.cursor_blink = blink;
+        self
     }
 
     pub const fn appearance(mut self, appearance: TerminalAppearance) -> Self {
@@ -199,6 +213,16 @@ impl TerminalBuilder {
 
     pub const fn history(mut self, history: harbor_config::HistoryLimits) -> Self {
         self.options = self.options.history(history);
+        self
+    }
+
+    pub const fn cursor_shape(mut self, shape: model::CursorShape) -> Self {
+        self.options = self.options.cursor_shape(shape);
+        self
+    }
+
+    pub const fn cursor_blink(mut self, blink: bool) -> Self {
+        self.options = self.options.cursor_blink(blink);
         self
     }
 
@@ -322,11 +346,13 @@ impl Terminal {
         let mut io = TerminalIo::new_headless();
         io.set_clipboard_delivery(options.clipboard_delivery);
         Self {
-            screen: Screen::with_palette_and_history(
+            screen: Screen::with_palette_history_and_cursor(
                 rows,
                 cols,
                 options.appearance.palette(),
                 options.history,
+                options.cursor_shape,
+                options.cursor_blink,
             ),
             read_session: read_model::SessionId(read_model::fresh_identity()),
             io,

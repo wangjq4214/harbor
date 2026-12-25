@@ -167,6 +167,11 @@ fn client_and_server_messages_round_trip_all_variants() {
         ui_font_size: 15.0,
         ui_font_fallback: vec!["Symbols Nerd Font".to_owned()],
         palette: Palette::default(),
+        cursor: harbor_config::CursorSettings {
+            shape: harbor_config::CursorShape::Bar,
+            blink: false,
+            unfocused: harbor_config::UnfocusedCursorStyle::Hollow,
+        },
         appearance: AppearanceSettings {
             mode: AppearanceMode::Light,
             reduced_transparency: AccessibilityOverride::Enabled,
@@ -544,7 +549,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 23);
+    assert_eq!(crate::PROTOCOL_VERSION, 24);
 
     for progress in [
         ProgressState::Hidden,

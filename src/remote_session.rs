@@ -525,6 +525,8 @@ impl RemoteSessionCoordinator {
         let next_fonts = font_settings_from_dto(config);
         self.ui_fonts = next_fonts.ui.clone();
         self.panes.apply_config(next_fonts);
+        self.panes
+            .set_unfocused_cursor_style(config.cursor.unfocused);
         let resolved = resolve_keybindings(&config.raw_keybindings);
         self.workspace_ui
             .publish_keybindings(resolved.keybindings.clone());

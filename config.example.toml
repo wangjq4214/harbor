@@ -1,5 +1,5 @@
 # Copy to ~/.harbor/config.toml. Watched by default; Ctrl+Shift+R reloads manually.
-# History, colors, bindings, [font], and [font.ui] apply live. Shell/env/directory affect new tabs only.
+# History, colors, bindings, [cursor], [font], and [font.ui] apply live. Shell/env/directory affect new tabs only.
 # A rejected reload retains the last accepted configuration. Saves/replacements are coalesced; widget HMR is unrelated.
 
 [font]
@@ -15,6 +15,16 @@ size = 24.0
 # family = "Segoe UI Variable Text"
 # size = 14.0
 # fallback = ["Symbols Nerd Font", "Microsoft YaHei"]
+
+# Default terminal cursor style (independent of [appearance]).
+# shape: "block" (default), "underline", or "bar".
+# blink: true (default) or false.
+# unfocused: "hidden" (default) or "hollow" (steady non-blinking outline).
+# DECSCUSR 0 / omitted CSI SP q / RIS restore these defaults; active DECSCUSR 1-6 overrides persist across reload.
+# [cursor]
+# shape = "block"
+# blink = true
+# unfocused = "hidden"
 
 # Per-session primary scrollback, including primary saved behind alternate.
 # Physical rows: 0..16000, default 4000. UTF-8 source bytes: 0..16777216, default 4 MiB.

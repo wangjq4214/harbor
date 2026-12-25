@@ -568,4 +568,56 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
             );
         }
     }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_unfocused_hollow_cursor_draws_steady_outline_and_hidden_draws_nothing() {
+        let (device, queue) = crate::test_gpu::device();
+        let gpu = TerminalGpuAccess::new(&device, &queue, FORMAT);
+        let color = Rgba::from_rgba8(255, 128, 0, 255);
+        let mut cursor = Cursor::new(gpu, metrics(), color);
+        let view = viewport(8.0, 10.0, (3.0, 2.0));
+        let snap = snapshot();
+
+        // Cell (1, 1) occupies x in [12, 20), y in [13, 23).
+        // Default unfocused style (Hidden) draws nothing.
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, true, false);
+        assert_blank(&cursor_pixels(&device, &queue, &cursor));
+
+        // Switching to Hollow draws a steady outline even when blink_visible is false.
+        cursor.set_unfocused_style(UnfocusedCursorStyle::Hollow);
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, false, false, false);
+        let pixels = cursor_pixels(&device, &queue, &cursor);
+        // Top, bottom, left, and right border pixels are painted.
+        assert_pixel_near(pixel(&pixels, 15, 13), [255, 128, 0, 255]);
+        assert_pixel_near(pixel(&pixels, 15, 22), [255, 128, 0, 255]);
+        assert_pixel_near(pixel(&pixels, 12, 17), [255, 128, 0, 255]);
+        assert_pixel_near(pixel(&pixels, 19, 17), [255, 128, 0, 255]);
+        // Interior pixels remain transparent (hollow).
+        assert_eq!(pixel(&pixels, 15, 17), [0, 0, 0, 0]);
+        assert_eq!(pixel(&pixels, 16, 18), [0, 0, 0, 0]);
+        // Outside cell bounds remains transparent.
+        assert_eq!(pixel(&pixels, 11, 17), [0, 0, 0, 0]);
+        assert_eq!(pixel(&pixels, 20, 17), [0, 0, 0, 0]);
+
+        // Preedit suppresses the hollow unfocused cursor.
+        cursor.prepare_with_focus(gpu, Some(&snap), &view, true, true, false);
+        assert_blank(&cursor_pixels(&device, &queue, &cursor));
+
+        // Wide cell hollow outline spans both columns [12, 28).
+        let mut wide_terminal = Terminal::new_headless(3, 4);
+        wide_terminal.put_str("a中");
+        let mut wide_snap = wide_terminal.snapshot();
+        wide_snap.cursor_y = 0;
+        wide_snap.cursor_x = 1;
+        wide_snap.cursor_visible = true;
+        wide_snap.cursor_blink = true;
+        wide_snap.cursor_shape = CursorShape::Block;
+        cursor.prepare_with_focus(gpu, Some(&wide_snap), &view, false, false, false);
+        let wide_pixels = cursor_pixels(&device, &queue, &cursor);
+        // Cell (1, 0) spans x in [12, 28), y in [3, 13).
+        assert_pixel_near(pixel(&wide_pixels, 12, 7), [255, 128, 0, 255]);
+        assert_pixel_near(pixel(&wide_pixels, 27, 7), [255, 128, 0, 255]);
+        assert_eq!(pixel(&wide_pixels, 20, 7), [0, 0, 0, 0]);
+    }
 }

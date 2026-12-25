@@ -35,10 +35,16 @@ pub(crate) struct CursorState {
     pub(crate) x: usize,
     /// 0-based row.
     pub(crate) y: usize,
-    /// Current cursor shape (DECSCUSR).
+    /// Effective cursor shape (DECSCUSR override or configured baseline).
     pub(crate) shape: CursorShape,
-    /// Whether the cursor blinks (DECSCUSR).
+    /// Effective cursor blink state (DECSCUSR override or configured baseline).
     pub(crate) blink: bool,
+    /// Configured default cursor shape restored by DECSCUSR 0 / omitted / RIS.
+    pub(crate) default_shape: CursorShape,
+    /// Configured default cursor blink restored by DECSCUSR 0 / omitted / RIS.
+    pub(crate) default_blink: bool,
+    /// Whether an application set an explicit DECSCUSR 1..=6 override.
+    pub(crate) explicit_style_override: bool,
     /// Whether the cursor is visible (DECTCEM).
     pub(crate) visible: bool,
     /// Saved cursor snapshot from DECSC, or `None` before any save.
@@ -46,12 +52,15 @@ pub(crate) struct CursorState {
 }
 
 impl CursorState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_default(shape: CursorShape, blink: bool) -> Self {
         Self {
             x: 0,
             y: 0,
-            shape: CursorShape::default(),
-            blink: true,
+            shape,
+            blink,
+            default_shape: shape,
+            default_blink: blink,
+            explicit_style_override: false,
             visible: true,
             saved: None,
         }
@@ -289,9 +298,14 @@ pub(crate) struct CursorEngine {
 }
 
 impl CursorEngine {
-    pub(crate) fn new(rows: usize, cols: usize) -> Self {
+    pub(crate) fn with_default_cursor(
+        rows: usize,
+        cols: usize,
+        default_shape: CursorShape,
+        default_blink: bool,
+    ) -> Self {
         Self {
-            cursor: CursorState::new(),
+            cursor: CursorState::with_default(default_shape, default_blink),
             scroll_region: ScrollRegion::full(rows),
             margins: Margins::full(cols),
             modes: TerminalModes::default(),
@@ -408,6 +422,27 @@ impl CursorEngine {
         };
         self.cursor.shape = shape;
         self.cursor.blink = blink;
+        self.cursor.explicit_style_override = true;
+    }
+
+    /// Restores the configured default cursor style and clears any DECSCUSR override.
+    pub(crate) fn reset_cursor_style(&mut self) {
+        self.cursor.shape = self.cursor.default_shape;
+        self.cursor.blink = self.cursor.default_blink;
+        self.cursor.explicit_style_override = false;
+    }
+
+    /// Updates the configured default cursor baseline; returns true when the effective style changed.
+    pub(crate) fn set_default_cursor_style(&mut self, shape: CursorShape, blink: bool) -> bool {
+        self.cursor.default_shape = shape;
+        self.cursor.default_blink = blink;
+        if self.cursor.explicit_style_override {
+            return false;
+        }
+        let changed = self.cursor.shape != shape || self.cursor.blink != blink;
+        self.cursor.shape = shape;
+        self.cursor.blink = blink;
+        changed
     }
 
     pub(crate) fn input_modes(&self, win32_input_mode: bool) -> InputModes {

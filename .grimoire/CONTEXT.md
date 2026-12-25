@@ -184,8 +184,18 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
 ### Terminal Font Policy
 - **Definition:** Top-level `[font]` governs terminal rendering and grid metrics only (`family`, `size` `6–144`, ordered `fallback`), while `[font.ui]` independently governs widget/chrome fonts (`family` defaulting to the OS system UI font, `size` `8–32` logical dp defaulting to `14.0`, ordered `fallback`). Both surfaces share isolated `FontBook` instances resolving `primary → fallback[] → DirectWrite system fallback` and support atomic live reload without restarting shells or clearing buffers ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0142](./adr/0142-independent-terminal-and-ui-font-fallback-chains.md)).
 
+### Terminal Cursor Policy
+- **Definition:** Independent top-level `[cursor]` table governing terminal cursor defaults (`shape`: `block` / `underline` / `bar`, `blink`: `bool`, `unfocused`: `hidden` / `hollow`, defaulting to `block`, `true`, `hidden`), kept separate from chrome-only `[appearance]`. Uses a baseline-plus-override model mirroring OSC 10/11/12: `DECSCUSR 1–6` sets an explicit override, `DECSCUSR 0` / omitted `CSI SP q` and `RIS` restore the configured default, and atomic live reload advances the baseline across active and saved/parked buffers while preserving active overrides. Clients sync `cursor` via `ConfigUpdateDto` over `harbor-ipc` v24 and render `hollow` unfocused cursors as steady non-blinking outlines without blink wakeups ([ADR 0145](./adr/0145-configurable-terminal-cursor-style-and-decscusr-baseline.md)).
+- **Relationships:**
+  - references TOML User Settings
+  - references Manual Configuration Reload
+  - references Terminal
+  - references Harbor Server
+  - references Harbor Client
+  - references Local IPC Transport
+
 ### Manual Configuration Reload
-- **Definition:** Complete-candidate validation and resource preparation committed atomically without restart (`harbor-server` commits history/colors/live `clipboard.osc52_write` while clients update terminal font metrics over IPC), advancing OSC 10/11/12 and OSC 4 reset baselines while preserving explicit OSC RGB overrides ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md)).
+- **Definition:** Complete-candidate validation and resource preparation committed atomically without restart (`harbor-server` commits history/colors/live `clipboard.osc52_write`/`[cursor]` baseline while clients update terminal font metrics and unfocused cursor rendering over IPC), advancing OSC 10/11/12, OSC 4, and `[cursor]` reset baselines while preserving explicit OSC RGB and `DECSCUSR 1–6` overrides ([ADR 0059](./adr/0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0145](./adr/0145-configurable-terminal-cursor-style-and-decscusr-baseline.md)).
 - **Relationships:**
   - references TOML User Settings
 

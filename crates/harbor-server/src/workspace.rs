@@ -343,6 +343,7 @@ impl ServerWorkspace {
             ui_font_size: self.settings.font.ui.size,
             ui_font_fallback: self.settings.font.ui.fallback.clone(),
             palette: self.settings.colors,
+            cursor: self.settings.cursor,
             appearance: self.settings.appearance,
             raw_keybindings: self.settings.keybindings.clone(),
             profiles: self.settings.profiles.clone(),

@@ -34,7 +34,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 
 | 配置项 | 生效方式 |
 | --- | --- |
-| `appearance.*`、`history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
+| `appearance.*`、`cursor.*`、`history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
 | `shells.<id>.*` | 供 `[shell]` 与 `[profiles.<id>]` 复用的目录；重载后仅作用于**新建会话**；不直接出现在配置选择器中 |
 | `shell.shell`、`shell.program`、`shell.args`、`shell.extra_args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
@@ -62,6 +62,27 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 两个区域的缺字解析顺序一致：配置的主字体族（省略时为系统默认）→ 按顺序查找配置的 `fallback` 列表（重复项按首次出现顺序去重）→ DirectWrite 系统默认回退。省略 `font.ui.family` 仅配置 `font.ui.fallback` 时，会在保留系统默认 UI 主字体的前提下补充回退字形（例如标签页标题中的 Nerd Font 图标）。
 
 语法、类型、结构或范围错误在启动阶段按字段独立恢复，在热重载阶段整份原子拒绝。`family` 或 `fallback` 中本机未安装的字体族名只会产生 warning 并被跳过，不会阻断启动或热重载，便于跨机器复用同一份回退列表。缺字回退字体独立于主网格度量。目前不支持直接指定字体文件路径或 profile 级字体覆盖。
+
+## 光标选项
+
+顶层 `[cursor]` 独立于应用界面 `[appearance]`，用于配置终端默认光标样式与非聚焦表现：
+
+| 选项 | 类型与允许范围 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `cursor.shape` | `"block"`、`"underline"` 或 `"bar"` | `"block"` | `"block"` |
+| `cursor.blink` | 布尔值（`true` 或 `false`） | `true` | `true` |
+| `cursor.unfocused` | `"hidden"` 或 `"hollow"` | `"hidden"` | `"hidden"` |
+
+`[cursor]` 下的未知字段视为错误。启动阶段按字段独立恢复默认并输出诊断信息；手动与监听热重载阶段会整份原子拒绝无效候选配置。
+
+与终端配色（`OSC 10/11/12`）一致，光标样式采用“默认基线 + 显式覆盖”模型：
+
+- 新会话以配置的 `cursor.shape` 和 `cursor.blink` 初始化，且无显式覆盖。
+- `DECSCUSR 1–6`（`CSI 1..=6 SP q`）设置应用或 Shell 的显式覆盖。
+- `DECSCUSR 0`（`CSI 0 SP q`）、省略参数的 `CSI SP q` 以及 `RIS`（`ESC c`）均会清除显式覆盖并恢复用户配置的 `cursor.shape` 与 `cursor.blink`。
+- 热重载会更新活动缓冲区及已暂存/停靠的主、备用缓冲区的重置基线：未处于 `DECSCUSR 1–6` 覆盖中的缓冲区立即采用新基线；存在显式覆盖的缓冲区保持当前样式，直到收到 `DECSCUSR 0`、`CSI SP q` 或 `RIS`。
+- `DECRQSS`（`DCS $ q SP q ST`）报告当前实际生效光标样式对应的规范 `1–6` 编号。
+- `cursor.unfocused = "hollow"` 在非聚焦窗格中绘制常亮（不闪烁）的空心轮廓框，且不调度空闲闪烁唤醒；`"hidden"` 保持非聚焦时隐藏光标。
 
 ## 历史记录上限
 

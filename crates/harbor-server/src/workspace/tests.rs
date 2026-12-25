@@ -5564,3 +5564,74 @@ fn apply_layout_preset_topology_invariants_and_gating() {
     assert_eq!(tab.maximized_pane, Some(PaneIdDto(1)));
     ws.retire_all();
 }
+
+#[test]
+fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override() {
+    let (mut ws, sid_baseline) = test_workspace_with_headless_session();
+    let sid_override = SessionIdDto(43);
+    let mut override_term = Terminal::new_headless(8, 20);
+    override_term.put_bytes(b"\x1b[2 q"); // explicit steady block override
+    ws.sessions.insert(
+        sid_override,
+        ServerSession {
+            id: sid_override,
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: override_term,
+            title: "vim".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::events::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+            project_recognition: Default::default(),
+        },
+    );
+
+    let mut next_settings = harbor_config::Settings::default();
+    next_settings.cursor = harbor_config::CursorSettings {
+        shape: harbor_config::CursorShape::Bar,
+        blink: false,
+        unfocused: harbor_config::UnfocusedCursorStyle::Hollow,
+    };
+    let (dto, _updates) = ws.apply_settings(
+        harbor_config::SettingsLoad {
+            settings: next_settings,
+            diagnostics: Vec::new(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        dto.cursor,
+        harbor_config::CursorSettings {
+            shape: harbor_config::CursorShape::Bar,
+            blink: false,
+            unfocused: harbor_config::UnfocusedCursorStyle::Hollow,
+        }
+    );
+
+    // Non-overridden session adopts steady bar immediately.
+    let base_snap = ws.sessions.get(&sid_baseline).unwrap().terminal.snapshot();
+    assert_eq!(base_snap.cursor_shape, harbor_config::CursorShape::Bar);
+    assert!(!base_snap.cursor_blink);
+
+    // Overridden session keeps steady block until DECSCUSR 0.
+    let ov_snap = ws.sessions.get(&sid_override).unwrap().terminal.snapshot();
+    assert_eq!(ov_snap.cursor_shape, harbor_config::CursorShape::Block);
+    assert!(!ov_snap.cursor_blink);
+    ws.sessions
+        .get_mut(&sid_override)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b[0 q");
+    let reset_snap = ws.sessions.get(&sid_override).unwrap().terminal.snapshot();
+    assert_eq!(reset_snap.cursor_shape, harbor_config::CursorShape::Bar);
+    assert!(!reset_snap.cursor_blink);
+    ws.retire_all();
+}

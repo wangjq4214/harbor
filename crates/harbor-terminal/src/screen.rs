@@ -129,6 +129,8 @@ pub struct Screen {
     pub(in crate::screen) graphics_placements: Revisioned<u64>,
     /// Monotonic sequence number for deterministic placement ordering.
     pub(in crate::screen) next_placement_order: u64,
+    /// Session-owned default cursor style restored by DECSCUSR 0 / omitted / RIS.
+    default_cursor_style: (CursorShape, bool),
     /// Session-owned `OSC 9;4` progress state.
     progress_state: crate::events::ProgressState,
     /// Session-owned `OSC 7501` program status.
@@ -150,11 +152,22 @@ impl Screen {
         palette: Palette,
         limits: harbor_config::HistoryLimits,
     ) -> Self {
+        Self::with_palette_history_and_cursor(rows, cols, palette, limits, CursorShape::Block, true)
+    }
+
+    pub(crate) fn with_palette_history_and_cursor(
+        rows: usize,
+        cols: usize,
+        palette: Palette,
+        limits: harbor_config::HistoryLimits,
+        cursor_shape: CursorShape,
+        cursor_blink: bool,
+    ) -> Self {
         let rows = rows.max(1);
         let cols = cols.max(1);
         Self {
             history_limits: limits,
-            active: BufferState::new(rows, cols, limits),
+            active: BufferState::new(rows, cols, limits, (cursor_shape, cursor_blink)),
             alt_request: None,
             saved_primary: None,
             deferred_primary_resize: Vec::new(),
@@ -167,6 +180,7 @@ impl Screen {
             image_store: ImageStore::default().into(),
             graphics_placements: 0u64.into(),
             next_placement_order: 0,
+            default_cursor_style: (cursor_shape, cursor_blink),
             progress_state: crate::events::ProgressState::Hidden,
             program_status: None,
         }
@@ -372,6 +386,25 @@ impl Screen {
 
     pub fn set_cursor_style(&mut self, arg: CursorStyleArg) {
         self.active.cursor.set_cursor_style(arg);
+    }
+
+    /// Restores the configured default cursor style and clears any DECSCUSR override.
+    pub fn reset_cursor_style(&mut self) {
+        self.active.cursor.reset_cursor_style();
+    }
+
+    /// Advances the configured default cursor baseline across active and saved/parked buffers.
+    /// Returns `true` if the active buffer's effective cursor style changed.
+    pub fn set_default_cursor_style(&mut self, shape: CursorShape, blink: bool) -> bool {
+        self.default_cursor_style = (shape, blink);
+        let active_changed = self.active.cursor.set_default_cursor_style(shape, blink);
+        if let Some(primary) = self.saved_primary.as_deref_mut() {
+            primary.cursor.set_default_cursor_style(shape, blink);
+        }
+        if let Some(alt) = self.parked_alt.as_deref_mut() {
+            alt.cursor.set_default_cursor_style(shape, blink);
+        }
+        active_changed
     }
 
     pub fn input_modes(&self) -> InputModes {
@@ -720,6 +753,7 @@ impl Screen {
                             max_rows: 0,
                             max_bytes: 0,
                         },
+                        self.default_cursor_style,
                     )
                 });
                 self.parked_alt = None;
@@ -1373,13 +1407,15 @@ impl Screen {
         let cols = self.active.normal.cols();
         if self.active.is_alternate() || self.active.normal.history_limits() != self.history_limits
         {
-            self.active = BufferState::new(rows, cols, self.history_limits);
+            self.active =
+                BufferState::new(rows, cols, self.history_limits, self.default_cursor_style);
             self.active
                 .anchor_mutations
                 .push(AnchorMutation::InvalidateAll);
         } else {
             self.active.normal.reset_all_retained();
             self.active.cursor.reset(rows, cols);
+            self.active.cursor.reset_cursor_style();
             self.active.pen_state.reset(cols);
             self.active.hyperlinks.clear();
             self.active.command_tracker.reset();
@@ -1450,22 +1486,25 @@ impl BufferState {
         rows: usize,
         cols: usize,
         limits: harbor_config::HistoryLimits,
+        default_cursor_style: (CursorShape, bool),
     ) -> Self {
-        Self::with_role(rows, cols, limits, false)
+        Self::with_role(rows, cols, limits, default_cursor_style, false)
     }
 
     pub(in crate::screen) fn new_alternate(
         rows: usize,
         cols: usize,
         limits: harbor_config::HistoryLimits,
+        default_cursor_style: (CursorShape, bool),
     ) -> Self {
-        Self::with_role(rows, cols, limits, true)
+        Self::with_role(rows, cols, limits, default_cursor_style, true)
     }
 
     fn with_role(
         rows: usize,
         cols: usize,
         limits: harbor_config::HistoryLimits,
+        default_cursor_style: (CursorShape, bool),
         is_alternate: bool,
     ) -> Self {
         Self {
@@ -1474,7 +1513,13 @@ impl BufferState {
             review_anchor: None,
             command_tracker: CommandTracker::default(),
             external_anchor_interest: false,
-            cursor: CursorEngine::new(rows, cols).into(),
+            cursor: CursorEngine::with_default_cursor(
+                rows,
+                cols,
+                default_cursor_style.0,
+                default_cursor_style.1,
+            )
+            .into(),
             pen_state: PenState::new(cols),
             hyperlinks: HyperlinkRegistry::default(),
             is_alternate,
