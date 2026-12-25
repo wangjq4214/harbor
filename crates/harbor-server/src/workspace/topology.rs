@@ -15,8 +15,8 @@ use harbor_terminal::TerminalSize;
 use harbor_terminal::events::{ProgramStatusKind, ProgressState};
 
 use super::pane_tree::{
-    collect_preorder, dock_pane, remove_from_tree, resize_split_direction, select_directional_pane,
-    set_split_ratio, split_tree, swap_leaves,
+    apply_layout_preset, collect_preorder, dock_pane, preset_supports_pane_count, remove_from_tree,
+    resize_split_direction, select_directional_pane, set_split_ratio, split_tree, swap_leaves,
 };
 use super::{
     DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerSession, ServerTab, ServerTabGroup,
@@ -908,6 +908,29 @@ impl ServerWorkspace {
                 tab.tree = next_tree;
                 tab.sync_panes_from_tree();
                 Ok((true, false))
+            }
+            PaneActionDto::ApplyLayoutPreset {
+                preset,
+                anchor_pane,
+            } => {
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if !preset_supports_pane_count(preset, tab.panes.len()) {
+                    return Ok((false, false));
+                }
+                let Some(next_tree) =
+                    apply_layout_preset(&tab.tree, preset, tab.focused_pane, anchor_pane)
+                else {
+                    return Ok((false, false));
+                };
+                let was_maximized = tab.maximized_pane.take().is_some();
+                let tree_changed = next_tree != tab.tree;
+                if tree_changed {
+                    tab.tree = next_tree;
+                    tab.sync_panes_from_tree();
+                }
+                Ok((tree_changed || was_maximized, false))
             }
             PaneActionDto::DetachPaneToNewTab {
                 pane,

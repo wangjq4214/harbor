@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand},
+    command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, PaneLayoutPreset},
     pane_drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
     tab_manager::{PaneBinding, PaneId},
     tab_view::TabFocusPolicy,
@@ -26,6 +26,122 @@ const PANE_INDICATOR_REST_WIDTH: f32 = 44.0;
 const PANE_INDICATOR_REST_HEIGHT: f32 = 7.0;
 const PANE_PILL_EXPANDED_WIDTH: f32 = 64.0;
 const PANE_PILL_EXPANDED_HEIGHT: f32 = 28.0;
+const PANE_PILL_LAYOUT_BUTTON_STEP: f32 = 24.0;
+const PANE_PILL_LAYOUT_DIVIDER_GAP: f32 = 7.0;
+const PANE_PILL_HORIZONTAL_MARGIN: f32 = 32.0;
+
+struct QuickLayoutButtonSpec {
+    preset: PaneLayoutPreset,
+    icon: LucideIcon,
+    slug: &'static str,
+    label: &'static str,
+}
+
+const LAYOUT_BUTTONS_2: &[QuickLayoutButtonSpec] = &[
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Equalize,
+        icon: LucideIcon::Equal,
+        slug: "equalize",
+        label: "Equalize pane splits",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Columns,
+        icon: LucideIcon::Columns2,
+        slug: "columns",
+        label: "Layout panes: Columns",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Rows,
+        icon: LucideIcon::Rows2,
+        slug: "rows",
+        label: "Layout panes: Rows",
+    },
+];
+
+const LAYOUT_BUTTONS_3: &[QuickLayoutButtonSpec] = &[
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Equalize,
+        icon: LucideIcon::Equal,
+        slug: "equalize",
+        label: "Equalize pane splits",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Columns,
+        icon: LucideIcon::Columns2,
+        slug: "columns",
+        label: "Layout panes: Columns",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Rows,
+        icon: LucideIcon::Rows2,
+        slug: "rows",
+        label: "Layout panes: Rows",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::MainStack,
+        icon: LucideIcon::LayoutPanelLeft,
+        slug: "main-stack",
+        label: "Layout panes: Main and stack",
+    },
+];
+
+const LAYOUT_BUTTONS_4_TO_6: &[QuickLayoutButtonSpec] = &[
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Equalize,
+        icon: LucideIcon::Equal,
+        slug: "equalize",
+        label: "Equalize pane splits",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Columns,
+        icon: LucideIcon::Columns2,
+        slug: "columns",
+        label: "Layout panes: Columns",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Rows,
+        icon: LucideIcon::Rows2,
+        slug: "rows",
+        label: "Layout panes: Rows",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::Grid,
+        icon: LucideIcon::Grid2x2,
+        slug: "grid",
+        label: "Layout panes: Grid",
+    },
+    QuickLayoutButtonSpec {
+        preset: PaneLayoutPreset::MainStack,
+        icon: LucideIcon::LayoutPanelLeft,
+        slug: "main-stack",
+        label: "Layout panes: Main and stack",
+    },
+];
+
+fn quick_layout_buttons(pane_count: usize) -> &'static [QuickLayoutButtonSpec] {
+    match pane_count {
+        2 => LAYOUT_BUTTONS_2,
+        3 => LAYOUT_BUTTONS_3,
+        4..=6 => LAYOUT_BUTTONS_4_TO_6,
+        _ => &[],
+    }
+}
+
+pub(super) fn pane_pill_expanded_width(pane_count: usize, pane_width: Option<f32>) -> (f32, bool) {
+    let presets = quick_layout_buttons(pane_count);
+    if presets.is_empty() {
+        return (PANE_PILL_EXPANDED_WIDTH, false);
+    }
+    let full_width = PANE_PILL_EXPANDED_WIDTH
+        + presets.len() as f32 * PANE_PILL_LAYOUT_BUTTON_STEP
+        + PANE_PILL_LAYOUT_DIVIDER_GAP;
+    let show_layouts = pane_width.is_none_or(|w| w >= full_width + PANE_PILL_HORIZONTAL_MARGIN);
+    if show_layouts {
+        (full_width, true)
+    } else {
+        (PANE_PILL_EXPANDED_WIDTH, false)
+    }
+}
 pub(super) const PANE_DRAG_GHOST_WIDTH: f32 = 236.0;
 pub(super) const PANE_DRAG_GHOST_HEIGHT: f32 = 128.0;
 pub(super) const PANE_DRAG_GHOST_OFFSET: f32 = 14.0;
@@ -69,6 +185,7 @@ pub(super) struct PaneHoverPill {
     pub(super) binding: PaneBinding,
     pub(super) ui: WorkspaceUiController,
     pub(super) appearance: ResolvedAppearance,
+    pub(super) pane_count: usize,
     pub(super) maximize_shortcut: Option<String>,
 }
 
@@ -77,19 +194,24 @@ impl Component for PaneHoverPill {
         let hovered = cx.use_state(|| Signal::new(false)).read().clone();
         cx.track(&hovered);
         let is_hovered = *hovered.read();
+        let binding = self.binding;
+        let presets = quick_layout_buttons(self.pane_count);
+        let pane_width = self.ui.pane_drag().pane_width(binding.pane);
+        let (target_expanded_width, show_layout_buttons) =
+            pane_pill_expanded_width(self.pane_count, pane_width);
         let progress = cx
             .use_animated_f32(if is_hovered { 1.0 } else { 0.0 }, PANE_PILL_TRANSITION)
             .value()
             .clamp(0.0, 1.0);
         let expanded = progress >= 0.15;
         let width = PANE_INDICATOR_REST_WIDTH
-            + (PANE_PILL_EXPANDED_WIDTH - PANE_INDICATOR_REST_WIDTH) * progress;
+            + (target_expanded_width - PANE_INDICATOR_REST_WIDTH) * progress;
         let height = PANE_INDICATOR_REST_HEIGHT
             + (PANE_PILL_EXPANDED_HEIGHT - PANE_INDICATOR_REST_HEIGHT) * progress;
         let enter_hovered = hovered.clone();
         let exit_hovered = hovered;
-        let binding = self.binding;
         let appearance = self.appearance;
+        let tokens = ProductTokens::resolve(appearance);
         let pane_id = binding.pane.0;
         let bar_glass = GlassAppearance::pane_indicator_bar_for(appearance);
         let glass = GlassAppearance::pane_pill_for(appearance);
@@ -103,7 +225,47 @@ impl Component for PaneHoverPill {
         button_style.radius = 11.0;
         let close_style = button_style.clone();
 
+        let divider_decoration = BoxDecoration::new()
+            .try_color(tokens.divider)
+            .expect("valid pane pill divider color");
         let content = if expanded {
+            let layout_buttons: Vec<View> = if show_layout_buttons {
+                presets
+                    .iter()
+                    .map(|spec| {
+                        let dispatcher = self.ui.dispatcher();
+                        let style = button_style.clone();
+                        let preset = spec.preset;
+                        let icon = spec.icon;
+                        let label = spec.label;
+                        let key = format!("pane-layout-{}-{pane_id}", spec.slug);
+                        harbor_widget::view! {
+                            Tooltip::new(label)
+                                => IconButton::new(icon, label)
+                                    .style(style)
+                                    .expect("valid pane layout button style")
+                                    .icon_size(12.0)
+                                    .expect("valid pane layout icon size")
+                                    .focusable(false)
+                                    .on_click(move |_| {
+                                        dispatcher.dispatch(AppCommandRequest {
+                                            command: AppCommand::Pane(
+                                                PaneCommand::ApplyLayoutPreset {
+                                                    preset,
+                                                    anchor: Some(binding.pane),
+                                                },
+                                            ),
+                                            focus: TabFocusPolicy::Terminal,
+                                            source: CommandSource::Direct,
+                                        });
+                                    })
+                                    .keyed(key);
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             harbor_widget::view! {
                 SizedBox::new(Size::new(width, height))
                     => glass.glass_panel().keyed(format!("pane-indicator-bar-{pane_id}"))
@@ -113,6 +275,17 @@ impl Component for PaneHoverPill {
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
+                        for button in layout_buttons {
+                            button;
+                        }
+                        if show_layout_buttons {
+                            Padding::trbl(0.0, 2.0, 0.0, 2.0)
+                                .expect("valid pane pill divider padding")
+                                => SizedBox::new(Size::new(1.0, 14.0))
+                                    .expect("valid pane pill divider size")
+                                => DecoratedBox::new(divider_decoration)
+                                    .keyed(format!("pane-pill-divider-{pane_id}"));
+                        }
                         Tooltip::new(maximize_label.clone())
                             => IconButton::new(LucideIcon::Square, &maximize_label)
                                 .style(button_style)

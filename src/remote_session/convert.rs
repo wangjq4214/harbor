@@ -1,6 +1,6 @@
 //! Pure conversions between `harbor-app` / `harbor-widget` types and `harbor-ipc` DTOs.
 
-use harbor_app::command::PaneCommand;
+use harbor_app::command::{PaneCommand, PaneLayoutPreset};
 use harbor_app::pane_drag::PaneDockSide;
 use harbor_app::resume_overlay::ResumeRecordView;
 use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
@@ -8,8 +8,8 @@ use harbor_app::tab_view::TabCommand;
 use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    PendingResumeRecordDto, RailItemDto, SearchScopeDto, SplitAxisDto, SplitBranchDto,
-    TabActionDto, TabGroupDto, TabIdDto,
+    PaneLayoutPresetDto, PendingResumeRecordDto, RailItemDto, SearchScopeDto, SplitAxisDto,
+    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto,
 };
 use harbor_widget::SplitAxis;
 
@@ -88,6 +88,16 @@ pub(super) fn pane_command_to_dto(
         PaneCommand::MergeIntoTab { pane, target_tab } => PaneActionDto::MergePaneIntoTab {
             pane: PaneIdDto(pane.0),
             target_tab: TabIdDto(target_tab.0),
+        },
+        PaneCommand::ApplyLayoutPreset { preset, anchor } => PaneActionDto::ApplyLayoutPreset {
+            preset: match preset {
+                PaneLayoutPreset::Equalize => PaneLayoutPresetDto::Equalize,
+                PaneLayoutPreset::Columns => PaneLayoutPresetDto::Columns,
+                PaneLayoutPreset::Rows => PaneLayoutPresetDto::Rows,
+                PaneLayoutPreset::Grid => PaneLayoutPresetDto::Grid,
+                PaneLayoutPreset::MainStack => PaneLayoutPresetDto::MainStack,
+            },
+            anchor_pane: anchor.map(|p| PaneIdDto(p.0)),
         },
     }
 }

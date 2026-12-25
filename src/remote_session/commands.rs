@@ -595,6 +595,7 @@ impl RemoteSessionCoordinator {
                 | PaneCommand::ResizeRight
                 | PaneCommand::ResizeUp
                 | PaneCommand::ResizeDown
+                | PaneCommand::ApplyLayoutPreset { .. }
         );
         let viewport_size = self
             .workspace_ui

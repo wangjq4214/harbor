@@ -83,6 +83,16 @@ pub struct LogicalSizeDto {
     pub height: f32,
 }
 
+/// Quick pane layout preset applied authoritatively by `harbor-server`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum PaneLayoutPresetDto {
+    Equalize,
+    Columns,
+    Rows,
+    Grid,
+    MainStack,
+}
+
 /// Pane control actions sent by the frontend.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum PaneActionDto {
@@ -122,6 +132,10 @@ pub enum PaneActionDto {
     MergePaneIntoTab {
         pane: PaneIdDto,
         target_tab: TabIdDto,
+    },
+    ApplyLayoutPreset {
+        preset: PaneLayoutPresetDto,
+        anchor_pane: Option<PaneIdDto>,
     },
 }
 

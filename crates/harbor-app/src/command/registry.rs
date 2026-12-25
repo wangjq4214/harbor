@@ -8,7 +8,8 @@ use harbor_widget::{
 };
 
 use super::{
-    AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, TabGroupCommand, chord,
+    AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, PaneLayoutPreset,
+    TabGroupCommand, chord,
 };
 use crate::tab_manager::{TabId, TabIndex};
 use crate::tab_view::TabCommand;
@@ -21,6 +22,7 @@ pub(super) enum AvailabilityPolicy {
     SearchOpen,
     MultiPane,
     MultiPaneUnmaximized,
+    PaneCountRange { min: usize, max: usize },
     TabExists(TabId),
     TabNumeric(TabIndex),
     TabMultiple,
@@ -89,6 +91,10 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | PaneCommand::ResizeUp
             | PaneCommand::ResizeDown => AvailabilityPolicy::MultiPane,
             PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
+            PaneCommand::ApplyLayoutPreset { preset, .. } => {
+                let (min, max) = preset.pane_count_range();
+                AvailabilityPolicy::PaneCountRange { min, max }
+            }
             PaneCommand::SplitHorizontal
             | PaneCommand::SplitVertical
             | PaneCommand::Next
@@ -371,6 +377,61 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             None,
             true,
             AvailabilityPolicy::MultiPaneUnmaximized,
+        ),
+        spec(
+            "app.equalize-panes",
+            "Equalize pane splits",
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset: PaneLayoutPreset::Equalize,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+        ),
+        spec(
+            "app.layout-panes-columns",
+            "Layout panes: Columns",
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset: PaneLayoutPreset::Columns,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+        ),
+        spec(
+            "app.layout-panes-rows",
+            "Layout panes: Rows",
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset: PaneLayoutPreset::Rows,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+        ),
+        spec(
+            "app.layout-panes-grid",
+            "Layout panes: Grid",
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset: PaneLayoutPreset::Grid,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min: 4, max: 6 },
+        ),
+        spec(
+            "app.layout-panes-main-stack",
+            "Layout panes: Main and stack",
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset: PaneLayoutPreset::MainStack,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min: 3, max: 6 },
         ),
         spec(
             "app.select-tab-1",

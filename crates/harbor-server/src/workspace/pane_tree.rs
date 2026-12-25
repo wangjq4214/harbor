@@ -1,14 +1,17 @@
 //! Pure binary pane split-tree geometry, traversal, and ratio adjustment helpers.
 
 use harbor_ipc::protocol::{
-    LogicalSizeDto, PaneDirectionDto, PaneIdDto, PaneNodeDto, SessionIdDto, SplitAxisDto,
-    SplitBranchDto,
+    LogicalSizeDto, PaneDirectionDto, PaneIdDto, PaneLayoutPresetDto, PaneNodeDto, SessionIdDto,
+    SplitAxisDto, SplitBranchDto,
 };
 
 const DEFAULT_RESIZE_RATIO_STEP: f32 = 0.05;
 const MIN_RESIZE_RATIO_STEP: f32 = 0.01;
 const MAX_RESIZE_RATIO_STEP: f32 = 0.05;
 const TARGET_RESIZE_STEP_DP: f32 = 40.0;
+const MAIN_STACK_RATIO: f32 = 0.60;
+const MIN_LAYOUT_PRESET_PANES: usize = 2;
+const MAX_LAYOUT_PRESET_PANES: usize = 6;
 
 #[derive(Clone, Copy, Debug)]
 struct NormRect {
@@ -570,4 +573,127 @@ pub(super) fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], r
         return true;
     }
     false
+}
+
+fn collect_leaves(node: &PaneNodeDto, out: &mut Vec<PaneNodeDto>) {
+    match node {
+        PaneNodeDto::Leaf { .. } => out.push(node.clone()),
+        PaneNodeDto::Split { first, second, .. } => {
+            collect_leaves(first, out);
+            collect_leaves(second, out);
+        }
+    }
+}
+
+fn axis_span(node: &PaneNodeDto, axis: SplitAxisDto) -> usize {
+    match node {
+        PaneNodeDto::Leaf { .. } => 1,
+        PaneNodeDto::Split {
+            axis: split_axis,
+            first,
+            second,
+            ..
+        } => {
+            if *split_axis == axis {
+                axis_span(first, axis) + axis_span(second, axis)
+            } else {
+                axis_span(first, axis).max(axis_span(second, axis))
+            }
+        }
+    }
+}
+
+fn equalize_tree(node: &PaneNodeDto) -> PaneNodeDto {
+    match node {
+        PaneNodeDto::Leaf { .. } => node.clone(),
+        PaneNodeDto::Split {
+            axis,
+            first,
+            second,
+            ..
+        } => {
+            let left_span = axis_span(first, *axis) as f32;
+            let right_span = axis_span(second, *axis) as f32;
+            let ratio = clamp_ratio(left_span / (left_span + right_span));
+            PaneNodeDto::Split {
+                axis: *axis,
+                ratio,
+                first: Box::new(equalize_tree(first)),
+                second: Box::new(equalize_tree(second)),
+            }
+        }
+    }
+}
+
+fn build_chain(leaves: &[PaneNodeDto], axis: SplitAxisDto) -> PaneNodeDto {
+    debug_assert!(!leaves.is_empty());
+    if leaves.len() == 1 {
+        return leaves[0].clone();
+    }
+    let ratio = clamp_ratio(1.0 / leaves.len() as f32);
+    PaneNodeDto::Split {
+        axis,
+        ratio,
+        first: Box::new(leaves[0].clone()),
+        second: Box::new(build_chain(&leaves[1..], axis)),
+    }
+}
+
+pub(super) fn preset_supports_pane_count(preset: PaneLayoutPresetDto, pane_count: usize) -> bool {
+    if !(MIN_LAYOUT_PRESET_PANES..=MAX_LAYOUT_PRESET_PANES).contains(&pane_count) {
+        return false;
+    }
+    match preset {
+        PaneLayoutPresetDto::Equalize
+        | PaneLayoutPresetDto::Columns
+        | PaneLayoutPresetDto::Rows => true,
+        PaneLayoutPresetDto::MainStack => pane_count >= 3,
+        PaneLayoutPresetDto::Grid => pane_count >= 4,
+    }
+}
+
+/// Applies a quick layout preset to a `2..=6` pane split tree, preserving live leaf identity.
+pub(super) fn apply_layout_preset(
+    tree: &PaneNodeDto,
+    preset: PaneLayoutPresetDto,
+    focused_pane: PaneIdDto,
+    anchor_pane: Option<PaneIdDto>,
+) -> Option<PaneNodeDto> {
+    let mut leaves = Vec::new();
+    collect_leaves(tree, &mut leaves);
+    if !preset_supports_pane_count(preset, leaves.len()) {
+        return None;
+    }
+    match preset {
+        PaneLayoutPresetDto::Equalize => Some(equalize_tree(tree)),
+        PaneLayoutPresetDto::Columns => Some(build_chain(&leaves, SplitAxisDto::Horizontal)),
+        PaneLayoutPresetDto::Rows => Some(build_chain(&leaves, SplitAxisDto::Vertical)),
+        PaneLayoutPresetDto::Grid => {
+            let top_count = leaves.len().div_ceil(2);
+            Some(PaneNodeDto::Split {
+                axis: SplitAxisDto::Vertical,
+                ratio: 0.5,
+                first: Box::new(build_chain(&leaves[..top_count], SplitAxisDto::Horizontal)),
+                second: Box::new(build_chain(&leaves[top_count..], SplitAxisDto::Horizontal)),
+            })
+        }
+        PaneLayoutPresetDto::MainStack => {
+            let find_leaf = |target: PaneIdDto| {
+                leaves.iter().position(
+                    |node| matches!(node, PaneNodeDto::Leaf { pane_id, .. } if *pane_id == target),
+                )
+            };
+            let main_idx = anchor_pane
+                .and_then(find_leaf)
+                .or_else(|| find_leaf(focused_pane))
+                .unwrap_or(0);
+            let main_leaf = leaves.remove(main_idx);
+            Some(PaneNodeDto::Split {
+                axis: SplitAxisDto::Horizontal,
+                ratio: clamp_ratio(MAIN_STACK_RATIO),
+                first: Box::new(main_leaf),
+                second: Box::new(build_chain(&leaves, SplitAxisDto::Vertical)),
+            })
+        }
+    }
 }

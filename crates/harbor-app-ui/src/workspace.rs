@@ -208,15 +208,28 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     }
 }
 
+#[derive(Clone, Copy)]
+struct PaneLayoutOptions<'a> {
+    appearance: ResolvedAppearance,
+    broadcast_active: bool,
+    show_pane_pill: bool,
+    pane_count: usize,
+    maximize_shortcut: Option<&'a str>,
+}
+
 fn build_pane_layout(
     cx: &mut BuildCx,
     layout: &PaneLayout,
     ui: &WorkspaceUiController,
-    appearance: ResolvedAppearance,
-    broadcast_active: bool,
-    show_pane_pill: bool,
-    maximize_shortcut: Option<&str>,
+    options: PaneLayoutOptions<'_>,
 ) -> View {
+    let PaneLayoutOptions {
+        appearance,
+        broadcast_active,
+        show_pane_pill,
+        pane_count,
+        maximize_shortcut,
+    } = options;
     match layout {
         PaneLayout::Leaf { binding, bridge } => {
             let observer = ui
@@ -255,6 +268,7 @@ fn build_pane_layout(
                 binding: *binding,
                 ui: ui.clone(),
                 appearance,
+                pane_count,
                 maximize_shortcut: maximize_shortcut.map(str::to_owned),
             });
             let drop_preview = show_pane_pill.then(|| PaneDropPreviewOverlay {
@@ -287,24 +301,8 @@ fn build_pane_layout(
             first,
             second,
         } => {
-            let first = build_pane_layout(
-                cx,
-                first,
-                ui,
-                appearance,
-                broadcast_active,
-                show_pane_pill,
-                maximize_shortcut,
-            );
-            let second = build_pane_layout(
-                cx,
-                second,
-                ui,
-                appearance,
-                broadcast_active,
-                show_pane_pill,
-                maximize_shortcut,
-            );
+            let first = build_pane_layout(cx, first, ui, options);
+            let second = build_pane_layout(cx, second, ui, options);
             let ui_for_commit = ui.clone();
             let ui_for_drag_start = ui.clone();
             let ui_for_drag_end = ui.clone();
@@ -519,10 +517,13 @@ fn terminal_panel(
                         cx,
                         layout,
                         controller,
-                        appearance,
-                        active_broadcast,
-                        show_pane_pill,
-                        maximize_shortcut.as_deref(),
+                        PaneLayoutOptions {
+                            appearance,
+                            broadcast_active: active_broadcast,
+                            show_pane_pill,
+                            pane_count: active_pane_count,
+                            maximize_shortcut: maximize_shortcut.as_deref(),
+                        },
                     );
                 } else if let Some(active_bridge) = active_bridge {
                     TerminalDecorationPreset::container_for(appearance)
