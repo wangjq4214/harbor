@@ -1291,6 +1291,11 @@ impl Runtime {
     }
 
     #[doc(hidden)]
+    pub fn bench_offscreen_vram_bytes(&self) -> u64 {
+        self.encoder.offscreen_vram_bytes()
+    }
+
+    #[doc(hidden)]
     pub fn bench_reconcile_only(&mut self) {
         let Some(root_id) = self.root_id else {
             return;

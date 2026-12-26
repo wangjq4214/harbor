@@ -13,7 +13,12 @@ struct Params {
     clip_radii0: vec4<f32>,
     clip_rect1: vec4<f32>,
     clip_radii1: vec4<f32>,
-    clip_meta: vec4<u32>, // count, modes, flags (1 material, 2 sRGB attachment)
+    clip_meta: vec4<u32>, // count, modes, flags (1 material, 2 sRGB attachment, 4 frost_downsampled, 8 blur_downsampled)
+    pool_bounds: vec4<f32>,  // active_w/pool_w, active_h/pool_h, 0.5/pool_w, 0.5/pool_h
+    blur_bounds: vec4<f32>,  // blur_w/blur_pool_w, blur_h/blur_pool_h, 0.5/blur_pool_w, 0.5/blur_pool_h
+    frost_bounds: vec4<f32>, // frost_w/frost_pool_w, frost_h/frost_pool_h, 0.5/frost_pool_w, 0.5/frost_pool_h
+    blur_params: vec4<f32>,  // blur_sigma_texels, frost_sigma_texels, blur_w, blur_h
+    frost_dims: vec4<f32>,   // frost_w, frost_h, 0.0, 0.0
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var original: texture_2d<f32>;
@@ -27,11 +32,23 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(positions[i], 0.0, 1.0);
 }
 
-fn gaussian(uv: vec2<f32>, axis: vec2<f32>, requested_sigma: f32) -> vec4<f32> {
+fn clamp_pool_uv(uv: vec2<f32>, bounds: vec4<f32>) -> vec2<f32> {
+    let half_texel = bounds.zw;
+    let max_uv = max(bounds.xy - half_texel, half_texel);
+    return clamp(uv * bounds.xy, half_texel, max_uv);
+}
+
+fn gaussian_bounded(
+    uv: vec2<f32>,
+    axis: vec2<f32>,
+    requested_sigma: f32,
+    active_size: vec2<f32>,
+    bounds: vec4<f32>,
+) -> vec4<f32> {
     // Pair adjacent taps, covering every texel of the three-sigma support.
     let sigma = max(requested_sigma, 0.001);
     let radius = i32(ceil(sigma * 3.0));
-    var sum = textureSampleLevel(source, linear_sampler, uv, 0.0);
+    var sum = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv, bounds), 0.0);
     var weight_sum = 1.0;
     for (var i = 1; i <= radius; i += 2) {
         let a = f32(i) / sigma;
@@ -41,9 +58,9 @@ fn gaussian(uv: vec2<f32>, axis: vec2<f32>, requested_sigma: f32) -> vec4<f32> {
         let weight = first + second;
         if weight > 0.0 {
             let distance = (f32(i) * first + f32(i + 1) * second) / weight;
-            let offset = axis * distance / params.crop.zw;
-            sum += (textureSampleLevel(source, linear_sampler, uv + offset, 0.0)
-                + textureSampleLevel(source, linear_sampler, uv - offset, 0.0)) * weight;
+            let offset = axis * distance / active_size;
+            sum += (textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + offset, bounds), 0.0)
+                + textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv - offset, bounds), 0.0)) * weight;
             weight_sum += 2.0 * weight;
         }
     }
@@ -63,15 +80,51 @@ fn coverage(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, mode: u32) -> f32 {
 
 @fragment
 fn fs_horizontal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return gaussian(p.xy / params.crop.zw, vec2<f32>(1.0, 0.0), params.settings.x);
+    let pass_size = params.blur_params.zw;
+    let src_bounds = select(params.pool_bounds, params.blur_bounds, (params.clip_meta.w & 8u) != 0u);
+    return gaussian_bounded(p.xy / pass_size, vec2<f32>(1.0, 0.0), params.blur_params.x, pass_size, src_bounds);
 }
+
+@fragment
+fn fs_vertical(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let pass_size = params.blur_params.zw;
+    return gaussian_bounded(p.xy / pass_size, vec2<f32>(0.0, 1.0), params.blur_params.x, pass_size, params.blur_bounds);
+}
+
+@fragment
+fn fs_downsample2_blur(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = p.xy / params.blur_params.zw;
+    return textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv, params.pool_bounds), 0.0);
+}
+
+@fragment
+fn fs_downsample2_frost(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = p.xy / params.frost_dims.xy;
+    return textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv, params.pool_bounds), 0.0);
+}
+
+@fragment
+fn fs_downsample4(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = p.xy / params.frost_dims.xy;
+    let step = vec2<f32>(1.0, 1.0) / params.crop.zw;
+    let s0 = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + vec2<f32>(-step.x, -step.y), params.pool_bounds), 0.0);
+    let s1 = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + vec2<f32>( step.x, -step.y), params.pool_bounds), 0.0);
+    let s2 = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + vec2<f32>(-step.x,  step.y), params.pool_bounds), 0.0);
+    let s3 = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + vec2<f32>( step.x,  step.y), params.pool_bounds), 0.0);
+    return (s0 + s1 + s2 + s3) * 0.25;
+}
+
 @fragment
 fn fs_fill_horizontal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return gaussian(p.xy / params.crop.zw, vec2<f32>(1.0, 0.0), params.material.x);
+    let pass_size = params.frost_dims.xy;
+    let src_bounds = select(params.pool_bounds, params.frost_bounds, (params.clip_meta.w & 4u) != 0u);
+    return gaussian_bounded(p.xy / pass_size, vec2<f32>(1.0, 0.0), params.blur_params.y, pass_size, src_bounds);
 }
+
 @fragment
 fn fs_fill_vertical(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return gaussian(p.xy / params.crop.zw, vec2<f32>(0.0, 1.0), params.material.x);
+    let pass_size = params.frost_dims.xy;
+    return gaussian_bounded(p.xy / pass_size, vec2<f32>(0.0, 1.0), params.blur_params.y, pass_size, params.frost_bounds);
 }
 
 // Signed rounded-rectangle distance + outward normal in logical coordinates.
@@ -167,11 +220,11 @@ fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if params.clip_meta.x > 1u {
         mask *= coverage(logical, params.clip_rect1, params.clip_radii1, params.clip_meta.z);
     }
-    let before = textureSampleLevel(original, linear_sampler, uv, 0.0);
+    let before = textureSampleLevel(original, linear_sampler, clamp_pool_uv(uv, params.pool_bounds), 0.0);
     let refracted_uv = uv + edge_offset(field) * params.settings.y / params.crop.zw;
-    var color = gaussian(refracted_uv, vec2<f32>(0.0, 1.0), params.settings.x);
+    var color = textureSampleLevel(source, linear_sampler, clamp_pool_uv(refracted_uv, params.blur_bounds), 0.0);
     if (params.clip_meta.w & 1u) != 0u {
-        let broad = textureSampleLevel(fill, linear_sampler, refracted_uv, 0.0);
+        let broad = textureSampleLevel(fill, linear_sampler, clamp_pool_uv(refracted_uv, params.frost_bounds), 0.0);
         color = material_color(color, broad);
         let rim = rim_color(field, aa);
         color = rim + color * (1.0 - rim.a);

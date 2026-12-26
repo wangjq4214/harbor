@@ -909,3 +909,112 @@ fn backdrop_material_broad_frost_blurs_both_axes_and_releases_when_disabled() {
         "turning frost off doesn't retain stale broad pixels"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn backdrop_pool_shares_textures_across_filters_and_releases_when_empty() {
+    use harbor_widget::{BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone};
+    let (device, queue) = gpu_device();
+    let viewport = Viewport::new(64, 64, 1.0);
+    let mut runtime = Runtime::new();
+    runtime.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    runtime.set_viewport(viewport.clone());
+
+    let material = BackdropMaterial::new(
+        16.0,
+        -0.2,
+        BackdropTone {
+            offset: 0.0,
+            slope: 1.0,
+            quadratic: 0.0,
+            saturation: 1.0,
+        },
+        BackdropRim {
+            highlight: 0.2,
+            shade: 0.2,
+        },
+    )
+    .unwrap();
+    let make_filter = || {
+        BackdropFilter::new(8.0)
+            .unwrap()
+            .border_radius(BorderRadius::all(4.0).unwrap())
+            .material(Some(material))
+            .child(SizedBox::new(Size::new(20.0, 20.0)).unwrap())
+    };
+
+    runtime.set_root(
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::BLUE)
+                    .expect("valid color"),
+            )
+            .push_child(make_filter()),
+    );
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport.clone());
+    let single_vram = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
+    assert!(single_vram > 0);
+
+    // Adding 3 identical-size filters must reuse the single shared pool.
+    runtime.set_root(
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::BLUE)
+                    .expect("valid color"),
+            )
+            .push_child(make_filter())
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 32.0,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .unwrap()
+                .child(make_filter()),
+            )
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 0.0,
+                    left: 32.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .unwrap()
+                .child(make_filter()),
+            )
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 32.0,
+                    left: 32.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .unwrap()
+                .child(make_filter()),
+            ),
+    );
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport.clone());
+    let quad_vram = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
+    assert_eq!(
+        quad_vram, single_vram,
+        "4 identical-size backdrop filters must share a single scratch pool"
+    );
+
+    // Removing all backdrop filters releases frame + pool VRAM completely.
+    runtime.set_root(
+        SizedBox::new(Size::new(64.0, 64.0))
+            .unwrap()
+            .background(Color::BLUE)
+            .expect("valid color"),
+    );
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport);
+    assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&runtime), 0);
+}

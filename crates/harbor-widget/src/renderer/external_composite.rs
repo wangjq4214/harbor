@@ -374,6 +374,16 @@ impl ExternalComposite {
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
     }
 
+    pub(crate) fn release_scratch(&mut self) {
+        self.scratch = None;
+    }
+
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        self.scratch
+            .as_ref()
+            .map_or(0, |s| u64::from(s.size.0) * u64::from(s.size.1) * 4)
+    }
+
     pub(crate) fn scratch_view(&self) -> Option<&wgpu::TextureView> {
         self.scratch.as_ref().map(|s| &s.view)
     }

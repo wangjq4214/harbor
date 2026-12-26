@@ -48,7 +48,9 @@ impl ExternalClipPlan {
             if clip.behavior() == ClipBehavior::None {
                 continue;
             }
-            apply_rounded_mask = true;
+            if clip.radii().as_array().iter().any(|&r| r > 0.0) {
+                apply_rounded_mask = true;
+            }
             let clip_scissor = ExternalDrawContext::compute_scissor(
                 clip.rect(),
                 viewport.scale_factor,
@@ -393,6 +395,16 @@ impl FrameEncoder {
     }
 
     /// Encodes ordinary scenes into a caller-owned render pass.
+    pub(crate) fn offscreen_vram_bytes(&self) -> u64 {
+        self.backdrop
+            .as_ref()
+            .map_or(0, BackdropRenderer::vram_bytes)
+            + self
+                .external_composite
+                .as_ref()
+                .map_or(0, ExternalComposite::vram_bytes)
+    }
+
     pub(crate) fn encode<'a>(
         &'a mut self,
         gpu: ExternalDrawGpu<'a>,
@@ -611,6 +623,8 @@ impl FrameEncoder {
                     ExternalComposite::new(gpu.device(), gpu.target_format())
                 });
                 external_composite.prepare(queue, viewport, &clip_masks);
+            } else if let Some(external_composite) = &mut self.external_composite {
+                external_composite.release_scratch();
             }
         } else {
             renderer.upload_clip_masks(queue, &clip_masks, viewport);

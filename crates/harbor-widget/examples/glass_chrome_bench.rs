@@ -584,7 +584,7 @@ fn main() {
     runtime.init_renderer(&device, FORMAT);
 
     println!(
-        "| Viewport | Background | Scenario | Passes | Est. Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta vs Opaque |"
+        "| Viewport | Background | Scenario | Passes | Actual Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta vs Opaque |"
     );
     println!("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
 
@@ -661,14 +661,15 @@ fn main() {
                     ),
                     None => "—".to_string(),
                 };
-                let (passes, est_bytes) = estimated_backdrop_bytes(vp, scenario);
+                let (passes, _est_bytes) = estimated_backdrop_bytes(vp, scenario);
+                let actual_bytes = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
                 println!(
                     "| {} | {} | {} | {} | {:.2} MiB | {:.3} | {:.3} | {:.3} | {} |",
                     vp.label,
                     if live { "live" } else { "static" },
                     scenario.as_str(),
                     passes,
-                    est_bytes as f64 / (1024.0 * 1024.0),
+                    actual_bytes as f64 / (1024.0 * 1024.0),
                     med,
                     p95,
                     max,

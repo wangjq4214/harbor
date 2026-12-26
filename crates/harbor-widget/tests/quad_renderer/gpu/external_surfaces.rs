@@ -1105,3 +1105,46 @@ fn should_composite_multiple_rounded_external_surfaces_independently_on_encode_f
     assert_eq!(bgra(&pixels, 12, 24), [0, 255, 0, 255]);
     assert_eq!(bgra(&pixels, 36, 24), [255, 0, 0, 255]);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn zero_radius_external_clip_skips_offscreen_scratch_and_rounded_releases_on_unmount() {
+    let (device, queue) = gpu_device();
+    let viewport = Viewport::new(64, 64, 1.0);
+    let mut runtime = Runtime::new();
+    runtime.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    runtime.set_viewport(viewport.clone());
+
+    // Zero-radius HardEdge clip must still clip via scissor without allocating ExternalComposite scratch.
+    runtime.set_root(
+        Padding::all(8.0).unwrap().child(
+            DecoratedBox::new(BoxDecoration::new().border_radius(BorderRadius::all(0.0).unwrap()))
+                .clip_behavior(ClipBehavior::HardEdge)
+                .child(solid_external(&device, 1)),
+        ),
+    );
+    runtime.update(Instant::now());
+    let rect_pixels = encode_filter_frame(&device, &queue, &mut runtime, viewport.clone());
+    assert_eq!(bgra(&rect_pixels, 2, 2), [0, 0, 0, 0]);
+    assert_eq!(bgra(&rect_pixels, 32, 32), [0, 255, 0, 255]);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+        0,
+        "rectangular clip must not allocate offscreen ExternalComposite scratch"
+    );
+
+    // Rounded clip allocates scratch while mounted, and releases it when unmounted.
+    runtime.set_root(clipped_external(&device, ClipBehavior::AntiAlias, 12.0));
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport.clone());
+    assert!(harbor_widget::__bench::offscreen_vram_bytes(&runtime) > 0);
+
+    runtime.set_root(SizedBox::new(Size::new(64.0, 64.0)).unwrap());
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+        0,
+        "ExternalComposite scratch must be released when no rounded external clips remain"
+    );
+}
