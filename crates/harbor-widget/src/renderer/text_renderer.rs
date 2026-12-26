@@ -1,7 +1,6 @@
 use crate::layout::{Point, Rect, Size};
-use crate::renderer::{Viewport, pack_active_clips};
+use crate::renderer::{ClipBuffer, GPU_CLIP_WGSL, GpuClip, Viewport};
 use crate::scene::SceneGraph;
-use crate::scene::clip::RoundedClip;
 use crate::scene::primitive::Color;
 use crate::text::{GlyphLayout, TextRunCache};
 use std::borrow::Cow;
@@ -18,12 +17,9 @@ struct InstanceInput {
     @location(1) rect: vec4<f32>,
     @location(2) uv_rect: vec4<f32>,
     @location(3) color: vec4<f32>,
-    @location(4) clip_rect0: vec4<f32>,
-    @location(5) clip_radii0: vec4<f32>,
-    @location(6) clip_rect1: vec4<f32>,
-    @location(7) clip_radii1: vec4<f32>,
-    @location(8) clip_meta: vec4<u32>,
-    @location(9) logical_size: vec2<f32>,
+    @location(4) logical_origin: vec2<f32>,
+    @location(5) logical_size: vec2<f32>,
+    @location(6) clip_index: u32,
 }
 
 struct VertexOutput {
@@ -31,15 +27,13 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) local: vec2<f32>,
-    @location(3) clip_rect0: vec4<f32>,
-    @location(4) clip_radii0: vec4<f32>,
-    @location(5) clip_rect1: vec4<f32>,
-    @location(6) clip_radii1: vec4<f32>,
-    @interpolate(flat) @location(7) clip_meta: vec4<u32>,
+    @interpolate(flat) @location(3) logical_origin: vec2<f32>,
+    @interpolate(flat) @location(4) clip_index: u32,
 }
 
 @group(0) @binding(0) var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(1) var glyph_sampler: sampler;
+@group(1) @binding(0) var<storage, read> clips: array<GpuClip>;
 
 @vertex
 fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
@@ -56,22 +50,24 @@ fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
         vec2<f32>(u, v),
         inst.color,
         unit * inst.logical_size,
-        inst.clip_rect0,
-        inst.clip_radii0,
-        inst.clip_rect1,
-        inst.clip_radii1,
-        inst.clip_meta,
+        inst.logical_origin,
+        inst.clip_index,
     );
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var clip_alpha = 1.0;
-    if in.clip_meta.x > 0u {
-        clip_alpha *= rounded_clip_coverage(in.local, in.clip_rect0, in.clip_radii0, in.clip_meta.y);
-    }
-    if in.clip_meta.x > 1u {
-        clip_alpha *= rounded_clip_coverage(in.local, in.clip_rect1, in.clip_radii1, in.clip_meta.z);
+    if in.clip_index != 0u {
+        let clip = clips[in.clip_index];
+        if clip.clip_meta.x > 0u {
+            let local_rect0 = vec4<f32>(clip.rect0.xy - in.logical_origin, clip.rect0.zw);
+            clip_alpha *= rounded_clip_coverage(in.local, local_rect0, clip.radii0, clip.clip_meta.y);
+        }
+        if clip.clip_meta.x > 1u {
+            let local_rect1 = vec4<f32>(clip.rect1.xy - in.logical_origin, clip.rect1.zw);
+            clip_alpha *= rounded_clip_coverage(in.local, local_rect1, clip.radii1, clip.clip_meta.z);
+        }
     }
     if clip_alpha <= 0.0 {
         discard;
@@ -83,44 +79,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
 // ── Instance Data (GPU layout) ──────────────────────────────────────────────
 
+/// Compact glyph instance (`80 B` vs `144 B` prior): keeps linear `f32` color
+/// and replaces inline 80-byte clip payload with a 4-byte `clip_index`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct GlyphInstance {
     rect: [f32; 4],
     uv: [f32; 4],
     color: [f32; 4],
-    clip_rect0: [f32; 4],
-    clip_radii0: [f32; 4],
-    clip_rect1: [f32; 4],
-    clip_radii1: [f32; 4],
-    clip_meta: [u32; 4],
+    logical_origin: [f32; 2],
     logical_size: [f32; 2],
-    _pad: [f32; 2],
-}
-
-#[derive(Copy, Clone, Debug)]
-struct TextInstanceBatch<'a> {
-    glyphs: &'a [GlyphLayout],
-    origin: Point,
-    color: Color,
-    clips: &'a [RoundedClip],
+    clip_index: u32,
+    _pad: [u32; 3],
 }
 
 // ── TextRenderer ────────────────────────────────────────────────────────────
 
 /// GPU renderer for textured glyph quads.
 ///
-/// Owns a textured-quad pipeline (sampling a glyph atlas), unit-quad
-/// vertex/index buffers, and a dynamic glyph instance buffer.
+/// Owns a textured-quad pipeline (sampling a glyph atlas), deduplicated clip
+/// storage buffer, unit-quad vertex/index buffers, reusable staging Vec, and a
+/// dynamic glyph instance buffer.
 pub struct TextRenderer {
     device: wgpu::Device,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    clip_layout: wgpu::BindGroupLayout,
+    clip_buffer: ClipBuffer,
+    clip_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
     instance_capacity: u32,
-    /// Maps SceneItem id → instance buffer offset (in GlyphInstance units).
+    staging: Vec<GlyphInstance>,
+    /// Maps SceneItem id → `(start_instance, count)`.
     id_to_offset: std::collections::BTreeMap<u64, (u32, u32)>,
 }
 
@@ -138,6 +130,21 @@ impl TextRenderer {
                 self.instance_buffer.clone(),
             ],
         )
+    }
+
+    fn create_clip_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("widget-text-clips"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
     }
 
     pub fn new(
@@ -169,7 +176,26 @@ impl TextRenderer {
             mapped_at_creation: false,
         });
 
-        let shader_source = format!("{}\n{TEXT_SHADER}", super::ROUNDED_CLIP_WGSL);
+        let clip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("widget-text-clip-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<GpuClip>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let clip_buffer = ClipBuffer::new(device, "widget-text-clips");
+        let clip_group = Self::create_clip_group(device, &clip_layout, clip_buffer.buffer());
+
+        let shader_source = format!(
+            "{}\n{GPU_CLIP_WGSL}\n{TEXT_SHADER}",
+            super::ROUNDED_CLIP_WGSL
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("widget-text-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Owned(shader_source)),
@@ -191,55 +217,40 @@ impl TextRenderer {
             attributes: &[
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 0,
+                    offset: std::mem::offset_of!(GlyphInstance, rect) as u64,
                     shader_location: 1,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 16,
+                    offset: std::mem::offset_of!(GlyphInstance, uv) as u64,
                     shader_location: 2,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 32,
+                    offset: std::mem::offset_of!(GlyphInstance, color) as u64,
                     shader_location: 3,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 48,
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: std::mem::offset_of!(GlyphInstance, logical_origin) as u64,
                     shader_location: 4,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 64,
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: std::mem::offset_of!(GlyphInstance, logical_size) as u64,
                     shader_location: 5,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 80,
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: std::mem::offset_of!(GlyphInstance, clip_index) as u64,
                     shader_location: 6,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 96,
-                    shader_location: 7,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Uint32x4,
-                    offset: 112,
-                    shader_location: 8,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 128,
-                    shader_location: 9,
                 },
             ],
         };
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("widget-text-layout"),
-            bind_group_layouts: &[Some(bind_group_layout)],
+            bind_group_layouts: &[Some(bind_group_layout), Some(&clip_layout)],
             immediate_size: 0,
         });
 
@@ -281,10 +292,14 @@ impl TextRenderer {
             device: device.clone(),
             pipeline,
             bind_group: bind_group.clone(),
+            clip_layout,
+            clip_buffer,
+            clip_group,
             vertex_buffer,
             index_buffer,
             instance_buffer,
             instance_capacity,
+            staging: Vec::new(),
             id_to_offset: std::collections::BTreeMap::new(),
         }
     }
@@ -293,10 +308,8 @@ impl TextRenderer {
         self.bind_group = bind_group.clone();
     }
 
-    /// Rebuilds text instance offsets from the retained scene.
-    ///
-    /// Repacking every changed frame makes modified runs safe even when their
-    /// glyph counts change, and drops offsets for removed scene items.
+    /// Rebuilds text instance offsets from the retained scene into a single staging
+    /// buffer and uploads all glyphs in **one** `queue.write_buffer` call.
     pub fn update(
         &mut self,
         queue: &wgpu::Queue,
@@ -316,7 +329,10 @@ impl TextRenderer {
         self.ensure_instance_capacity(required);
 
         self.id_to_offset.clear();
-        let mut next_offset = 0;
+        self.staging.clear();
+        self.staging.reserve(required as usize);
+        self.clip_buffer.reset();
+
         for item in scene_graph.items() {
             if let Some((_, origin, color, _)) = item.primitive.text_run()
                 && let Some(run_data) = run_cache.get(item.id)
@@ -326,35 +342,67 @@ impl TextRenderer {
                 if count == 0 {
                     continue;
                 }
-
-                self.write_instances(
-                    queue,
-                    next_offset,
-                    TextInstanceBatch {
-                        glyphs: run_data.glyphs.as_slice(),
-                        origin,
-                        color,
-                        clips: &item.clips,
-                    },
+                let start = self.staging.len() as u32;
+                let clip_index = self
+                    .clip_buffer
+                    .intern_deferred(GpuClip::from_clips(&item.clips));
+                self.push_run_instances(
+                    run_data.glyphs.as_slice(),
+                    origin,
+                    color,
+                    clip_index,
                     viewport,
                 );
-                self.id_to_offset.insert(item.id, (next_offset, count));
-                next_offset += count;
+                self.id_to_offset.insert(item.id, (start, count));
             }
+        }
+
+        if self
+            .clip_buffer
+            .flush_all(&self.device, queue, "widget-text-clips")
+        {
+            self.clip_group =
+                Self::create_clip_group(&self.device, &self.clip_layout, self.clip_buffer.buffer());
+        }
+        if !self.staging.is_empty() {
+            queue.write_buffer(
+                &self.instance_buffer,
+                0,
+                bytemuck::cast_slice(&self.staging),
+            );
         }
     }
 
-    /// Encodes a text run draw call into the RenderPass.
-    ///
-    /// Looks up the SceneItem by id and draws its glyph instances.
+    /// Returns `(start, end)` instance range for a prepared text item.
+    pub(crate) fn range_of(&self, item_id: u64) -> Option<(u32, u32)> {
+        self.id_to_offset
+            .get(&item_id)
+            .map(|&(start, count)| (start, start + count))
+    }
+
+    /// Draws a contiguous range of glyph instances `[start, end)` in one draw call.
+    pub(crate) fn encode_range<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        start: u32,
+        end: u32,
+    ) {
+        if start >= end {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, &self.clip_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(0..6, 0, start..end);
+    }
+
+    /// Encodes a single text run draw call into the RenderPass.
     pub fn encode_item<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, item_id: u64) {
-        if let Some(&(start, count)) = self.id_to_offset.get(&item_id) {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..6, 0, start..(start + count));
+        if let Some((start, end)) = self.range_of(item_id) {
+            self.encode_range(pass, start, end);
         }
     }
 
@@ -374,48 +422,32 @@ impl TextRenderer {
         self.instance_capacity = new_capacity;
     }
 
-    fn write_instances(
-        &self,
-        queue: &wgpu::Queue,
-        start: u32,
-        batch: TextInstanceBatch<'_>,
+    fn push_run_instances(
+        &mut self,
+        glyphs: &[GlyphLayout],
+        origin: Point,
+        color: Color,
+        clip_index: u32,
         viewport: &Viewport,
     ) {
-        let instances: Vec<GlyphInstance> = batch
-            .glyphs
-            .iter()
-            .map(|g| {
-                let glyph_origin = snap_origin_to_physical_pixel_grid(
-                    Point::new(batch.origin.x + g.origin.x, batch.origin.y + g.origin.y),
-                    viewport.scale_factor,
-                );
-                let dp_rect = Rect::from_min_size(glyph_origin, Size::new(g.width, g.height));
-                let ndc = viewport.dp_rect_to_ndc(&dp_rect);
-                let packed = pack_active_clips(batch.clips, glyph_origin);
-                GlyphInstance {
-                    rect: ndc,
-                    uv: [g.uv_left, g.uv_top, g.uv_right, g.uv_bottom],
-                    color: batch.color.to_array(),
-                    clip_rect0: packed.clip_rect0,
-                    clip_radii0: packed.clip_radii0,
-                    clip_rect1: packed.clip_rect1,
-                    clip_radii1: packed.clip_radii1,
-                    clip_meta: packed.clip_meta,
-                    logical_size: [g.width, g.height],
-                    _pad: [0.0; 2],
-                }
-            })
-            .collect();
-
-        let offset = start as u64 * std::mem::size_of::<GlyphInstance>() as u64;
-        let size = instances.len() as u64 * std::mem::size_of::<GlyphInstance>() as u64;
-        let capacity = self.instance_capacity as u64 * std::mem::size_of::<GlyphInstance>() as u64;
-        debug_assert!(offset + size <= capacity);
-        queue.write_buffer(
-            &self.instance_buffer,
-            offset,
-            bytemuck::cast_slice(&instances),
-        );
+        let color_arr = color.to_array();
+        for g in glyphs {
+            let glyph_origin = snap_origin_to_physical_pixel_grid(
+                Point::new(origin.x + g.origin.x, origin.y + g.origin.y),
+                viewport.scale_factor,
+            );
+            let dp_rect = Rect::from_min_size(glyph_origin, Size::new(g.width, g.height));
+            let ndc = viewport.dp_rect_to_ndc(&dp_rect);
+            self.staging.push(GlyphInstance {
+                rect: ndc,
+                uv: [g.uv_left, g.uv_top, g.uv_right, g.uv_bottom],
+                color: color_arr,
+                logical_origin: [glyph_origin.x, glyph_origin.y],
+                logical_size: [g.width, g.height],
+                clip_index,
+                _pad: [0; 3],
+            });
+        }
     }
 }
 
@@ -441,8 +473,14 @@ fn grown_instance_capacity(current: u32, required: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{grown_instance_capacity, snap_origin_to_physical_pixel_grid};
+    use super::{GlyphInstance, grown_instance_capacity, snap_origin_to_physical_pixel_grid};
     use crate::layout::Point;
+
+    #[test]
+    fn glyph_instance_is_compacted_to_80_bytes() {
+        assert_eq!(std::mem::size_of::<GlyphInstance>(), 80);
+    }
+
     #[test]
     fn instance_capacity_grows_to_cover_large_text_scenes() {
         assert_eq!(grown_instance_capacity(1024, 1024), 1024);
@@ -483,5 +521,208 @@ mod tests {
             }
             assert!(origins.windows(2).all(|pair| pair[0].x < pair[1].x));
         }
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn text_runs_batch_contiguously_and_match_individual_draws_under_shared_clip() {
+        use crate::decoration::{BorderRadius, ClipBehavior};
+        use crate::layout::{Rect, Size};
+        use crate::renderer::Viewport;
+        use crate::scene::clip::RoundedClip;
+        use crate::scene::primitive::{Color, Primitive};
+        use crate::scene::{SceneGraph, SceneItem};
+        use crate::text::{AtlasGlyph, AtlasUv, TextMetrics, TextRunCache};
+        use harbor_text::{FaceId, FontSize, FontStyle, GlyphId, GlyphKey};
+
+        let (device, queue) = crate::test_gpu::device();
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stage6-text-atlas"),
+            size: wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8; 32 * 32],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(32),
+                rows_per_image: Some(32),
+            },
+            wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("stage6-text-bind-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("stage6-text-bind-group"),
+            layout: &bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let mut renderer = super::TextRenderer::new(&device, format, &bind_layout, &bind_group);
+
+        let glyph = AtlasGlyph {
+            key: GlyphKey::new(
+                FaceId::PRIMARY,
+                GlyphId::new(0),
+                FontSize::new(1.0).unwrap(),
+                FontStyle::REGULAR,
+            ),
+            uv: AtlasUv {
+                left: 0.0,
+                top: 0.0,
+                right: 1.0,
+                bottom: 1.0,
+            },
+            width: 16,
+            height: 16,
+            bearing_x: 0,
+            bearing_y: 0,
+            advance_width: 16.0,
+            atlas_x: 0,
+            atlas_y: 0,
+            has_ink: true,
+        };
+        let metrics = TextMetrics {
+            cell_width: 16.0,
+            line_height: 16.0,
+            ascent: 16.0,
+            underline_position: 0.0,
+            underline_thickness: 1.0,
+            strikethrough_position: 0.0,
+            strikethrough_thickness: 1.0,
+        };
+        let shared_clip = RoundedClip::new(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            BorderRadius::all(6.0).unwrap(),
+            ClipBehavior::HardEdge,
+        )
+        .unwrap();
+        let items = vec![
+            SceneItem {
+                id: 1,
+                primitive: Primitive::text("AB", Point::new(0.0, 0.0), Color::RED),
+                clips: vec![shared_clip.clone()],
+                paint_order: 0,
+            },
+            SceneItem {
+                id: 2,
+                primitive: Primitive::text("C", Point::new(0.0, 16.0), Color::BLUE),
+                clips: vec![shared_clip],
+                paint_order: 1,
+            },
+        ];
+        let mut cache = TextRunCache::new();
+        cache.upsert(1, "AB", &metrics, &|_| Some(glyph));
+        cache.upsert(2, "C", &metrics, &|_| Some(glyph));
+        let mut graph = SceneGraph::new();
+        graph.diff(items);
+        let viewport = Viewport::new(32, 32, 1.0);
+        renderer.update(&queue, &graph, &cache, &viewport);
+
+        let r1 = renderer.range_of(1).unwrap();
+        let r2 = renderer.range_of(2).unwrap();
+        assert_eq!(r1, (0, 2));
+        assert_eq!(r2, (2, 3));
+        assert_eq!(renderer.clip_buffer.active_clip_count(), 1);
+
+        let render = |batched: bool| {
+            let target =
+                crate::test_gpu::readback::target(&device, "stage6-text-batch", 32, 32, format);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let tv = target.create_view(&wgpu::TextureViewDescriptor::default());
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("stage6-text-batch-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &tv,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                if batched {
+                    renderer.encode_range(&mut pass, r1.0, r2.1);
+                } else {
+                    renderer.encode_item(&mut pass, 1);
+                    renderer.encode_item(&mut pass, 2);
+                }
+            }
+            crate::test_gpu::readback::read(
+                &device,
+                &queue,
+                encoder,
+                &target,
+                crate::test_gpu::readback::Rows::Tight,
+            )
+        };
+
+        let individual = render(false);
+        let batched = render(true);
+        assert_eq!(individual, batched);
+        assert_eq!(&batched[0..4], &[0, 0, 0, 0]);
+        assert_eq!(
+            &batched[((8 * 32 + 8) * 4) as usize..((8 * 32 + 8) * 4 + 4) as usize],
+            &[0, 0, 255, 255]
+        );
+        assert_eq!(
+            &batched[((24 * 32 + 8) * 4) as usize..((24 * 32 + 8) * 4 + 4) as usize],
+            &[255, 0, 0, 255]
+        );
     }
 }

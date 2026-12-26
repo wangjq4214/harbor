@@ -299,3 +299,184 @@ fn ordered_drawing_retains_resources_slots_and_only_adjacent_batches() {
         "reuse must not rebuild resources"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn stage6_dedupes_clips_reuses_paint_slots_and_batches_fragmented_paint_order() {
+    use crate::decoration::{BorderRadius, ClipBehavior};
+    use crate::{GradientStop, LinearGradient, Paint};
+
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let mut renderer = QuadRenderer::new(&device, format);
+    let viewport = Viewport::new(32, 32, 1.0);
+    let shared_clip = RoundedClip::new(
+        Rect::from_min_size(Point::new(0.0, 0.0), Size::new(32.0, 32.0)),
+        BorderRadius::all(4.0).unwrap(),
+        ClipBehavior::HardEdge,
+    )
+    .unwrap();
+    let grad_paint: Paint = LinearGradient::new(
+        Point::ZERO,
+        Point::new(1.0, 0.0),
+        &[
+            GradientStop::new(0.0, Color::RED),
+            GradientStop::new(1.0, Color::BLUE),
+        ],
+    )
+    .unwrap()
+    .into();
+
+    // 1. Multiple items sharing the same RoundedClip deduplicate into 1 entry.
+    let make_clipped = |id, color, order| SceneItem {
+        id,
+        primitive: Primitive::quad(
+            Rect::from_min_size(Point::ZERO, Size::new(32.0, 32.0)),
+            color,
+            0.0,
+        ),
+        clips: vec![shared_clip.clone()],
+        paint_order: order,
+    };
+    let initial = vec![
+        make_clipped(1, Color::RED, 0),
+        make_clipped(2, Color::GREEN, 1),
+        make_clipped(3, Color::BLUE, 2),
+    ];
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: initial,
+            removed: vec![],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    assert_eq!(renderer.clip_buffer.active_clip_count(), 1);
+
+    // 2. Fragment free_slots (remove middle slot 1, allocate id 4 into slot 1)
+    // and reorder back-to-front so paint order [1, 4, 3] is non-adjacent in slots.
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: vec![],
+            removed: vec![2],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    let item4 = make_clipped(4, Color::GREEN, 1);
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: vec![item4.clone()],
+            removed: vec![],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    assert_eq!(renderer.slot_of(4), Some(1));
+    assert_eq!(renderer.clip_buffer.active_clip_count(), 1);
+
+    // Draw order: red (id 1) -> green (id 4) -> blue (id 3) on top.
+    let ordered = vec![
+        make_clipped(1, Color::RED, 0),
+        item4,
+        make_clipped(3, Color::BLUE, 2),
+    ];
+    renderer.sync_paint_order(&queue, &ordered);
+    assert_eq!(renderer.paint_order_of(1), Some(0));
+    assert_eq!(renderer.paint_order_of(4), Some(1));
+    assert_eq!(renderer.paint_order_of(3), Some(2));
+
+    let target = crate::test_gpu::readback::target(&device, "stage6-quad-batch", 32, 32, format);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("stage6-quad-batch-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        // Single draw call across all 3 fragmented/reordered quads.
+        renderer.encode_paint_order_range(&mut pass, 0, 3);
+    }
+    let pixels = crate::test_gpu::readback::read(
+        &device,
+        &queue,
+        encoder,
+        &target,
+        crate::test_gpu::readback::Rows::Tight,
+    );
+    let center = ((16 * 32 + 16) * 4) as usize;
+    assert_eq!(
+        &pixels[center..center + 4],
+        &[255, 0, 0, 255],
+        "blue (id 3) must win back-to-front in BGRA order"
+    );
+    assert_eq!(
+        &pixels[0..4],
+        &[0, 0, 0, 0],
+        "shared rounded clip corner must remain empty"
+    );
+
+    // 3. Reusing freed gradient paint slots must not grow paint_buffer past INITIAL_PAINT_CAPACITY.
+    let initial_paint_buf = renderer.resource_handles().1[3].clone();
+    for cycle in 0..(INITIAL_PAINT_CAPACITY as u64 * 2) {
+        let id = 100 + cycle;
+        let grad_item = make_rounded_item(
+            id,
+            Primitive::painted_quad(
+                Rect::from_min_size(Point::ZERO, Size::new(16.0, 16.0)),
+                grad_paint.clone(),
+                [0.0; 4],
+            ),
+        );
+        renderer.update(
+            &queue,
+            &SceneDelta {
+                added: vec![grad_item],
+                removed: vec![],
+                modified: vec![],
+            },
+            &viewport,
+        );
+        renderer.update(
+            &queue,
+            &SceneDelta {
+                added: vec![],
+                removed: vec![id],
+                modified: vec![],
+            },
+            &viewport,
+        );
+    }
+    assert_eq!(
+        renderer.resource_handles().1[3],
+        initial_paint_buf,
+        "freed gradient paint slots must be reused without reallocating paint_buffer"
+    );
+
+    // 4. Removing all clipped items releases the retained clip entry back to 0.
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: vec![],
+            removed: vec![1, 3, 4],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    assert_eq!(renderer.clip_buffer.active_clip_count(), 0);
+}

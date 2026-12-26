@@ -1,5 +1,5 @@
 use crate::layout::Rect;
-use crate::renderer::{Viewport, finite_difference, pack_active_clips};
+use crate::renderer::{ClipBuffer, GPU_CLIP_WGSL, GpuClip, Viewport, finite_difference};
 use crate::scene::clip::RoundedClip;
 use crate::scene::primitive::Primitive;
 use crate::scene::{SceneDelta, SceneItem};
@@ -14,7 +14,27 @@ struct GradientPaint {
     offsets: array<vec4<f32>, 2>,
     stop_info: vec4<u32>, // stop count; zero selects the legacy solid path
 }
+
+struct QuadInstance {
+    rect: vec4<f32>,
+    color: vec4<f32>,
+    radii: vec4<f32>, // top-left, top-right, bottom-right, bottom-left
+    shape_rect: vec4<f32>, // origin x/y and size w/h within the instance
+    occluder_rect: vec4<f32>,
+    occluder_radii: vec4<f32>,
+    logical_geom: vec4<f32>, // origin x/y, size w/h
+    params: vec2<f32>,       // border_width, blur_radius
+    mode: u32,               // 0 = ordinary quad/border, 1 = outer shadow, 2 = dest-in clip mask, 3.. = Lucide icons, 65536 = gradient
+    clip_index: u32,
+    paint_slot: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
 @group(0) @binding(0) var<storage, read> paints: array<GradientPaint>;
+@group(0) @binding(1) var<storage, read> instances: array<QuadInstance>;
+@group(0) @binding(2) var<storage, read> clips: array<GpuClip>;
 
 fn gradient_offset(paint: GradientPaint, index: u32) -> f32 {
     return paint.offsets[index / 4u][index % 4u];
@@ -46,24 +66,7 @@ fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) 
 
 struct VertexInput {
     @location(0) pos: vec2<f32>,
-}
-
-struct InstanceInput {
-    @location(1) rect: vec4<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) radii: vec4<f32>, // top-left, top-right, bottom-right, bottom-left
-    @location(4) border_width: f32,
-    @location(5) logical_size: vec2<f32>,
-    @location(6) shape_rect: vec4<f32>, // origin x/y and size w/h within the instance
-    @location(7) blur_radius: f32,
-    @location(8) mode: u32, // 0 = ordinary quad/border, 1 = outer shadow, 2 = dest-in clip mask, 3.. = Lucide icons, 65536 = gradient
-    @location(9) clip_rect0: vec4<f32>, // local origin x/y and size w/h
-    @location(10) clip_radii0: vec4<f32>,
-    @location(11) clip_rect1: vec4<f32>,
-    @location(12) clip_radii1: vec4<f32>,
-    @location(13) clip_meta: vec4<u32>, // count, behavior0, behavior1, paint slot
-    @location(14) occluder_rect: vec4<f32>,
-    @location(15) occluder_radii: vec4<f32>,
+    @location(1) slot: u32,
 }
 
 struct VertexOutput {
@@ -77,36 +80,33 @@ struct VertexOutput {
     @location(6) shape_size: vec2<f32>,
     @location(7) blur_radius: f32,
     @interpolate(flat) @location(8) mode: u32,
-    @location(9) clip_rect0: vec4<f32>,
-    @location(10) clip_radii0: vec4<f32>,
-    @location(11) clip_rect1: vec4<f32>,
-    @location(12) clip_radii1: vec4<f32>,
-    @interpolate(flat) @location(13) clip_meta: vec4<u32>,
-    @location(14) occluder_rect: vec4<f32>,
-    @location(15) occluder_radii: vec4<f32>,
+    @interpolate(flat) @location(9) logical_origin: vec2<f32>,
+    @interpolate(flat) @location(10) clip_index: u32,
+    @interpolate(flat) @location(11) paint_slot: u32,
+    @location(12) occluder_rect: vec4<f32>,
+    @location(13) occluder_radii: vec4<f32>,
 }
 
 @vertex
-fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
+fn vs_main(vert: VertexInput) -> VertexOutput {
+    let inst = instances[vert.slot];
     let unit = vert.pos + vec2<f32>(0.5, 0.5);
     let x = inst.rect.x + unit.x * inst.rect.z;
     let y = inst.rect.y + unit.y * inst.rect.w;
     return VertexOutput(
         vec4<f32>(x, y, 0.0, 1.0),
         inst.color,
-        unit * inst.logical_size,
-        inst.logical_size,
+        unit * inst.logical_geom.zw,
+        inst.logical_geom.zw,
         inst.radii,
-        inst.border_width,
+        inst.params.x,
         inst.shape_rect.xy,
         inst.shape_rect.zw,
-        inst.blur_radius,
+        inst.params.y,
         inst.mode,
-        inst.clip_rect0,
-        inst.clip_radii0,
-        inst.clip_rect1,
-        inst.clip_radii1,
-        inst.clip_meta,
+        inst.logical_geom.xy,
+        inst.clip_index,
+        inst.paint_slot,
         inst.occluder_rect,
         inst.occluder_radii,
     );
@@ -329,11 +329,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     var clip_alpha = 1.0;
-    if in.clip_meta.x > 0u {
-        clip_alpha *= rounded_clip_coverage(in.local, in.clip_rect0, in.clip_radii0, in.clip_meta.y);
-    }
-    if in.clip_meta.x > 1u {
-        clip_alpha *= rounded_clip_coverage(in.local, in.clip_rect1, in.clip_radii1, in.clip_meta.z);
+    if in.clip_index != 0u {
+        let clip = clips[in.clip_index];
+        if clip.clip_meta.x > 0u {
+            let local_rect0 = vec4<f32>(clip.rect0.xy - in.logical_origin, clip.rect0.zw);
+            clip_alpha *= rounded_clip_coverage(in.local, local_rect0, clip.radii0, clip.clip_meta.y);
+        }
+        if clip.clip_meta.x > 1u {
+            let local_rect1 = vec4<f32>(clip.rect1.xy - in.logical_origin, clip.rect1.zw);
+            clip_alpha *= rounded_clip_coverage(in.local, local_rect1, clip.radii1, clip.clip_meta.z);
+        }
     }
     if in.mode == 2u {
         return vec4<f32>(clip_alpha);
@@ -383,7 +388,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var color = in.color;
     if in.mode == 65536u {
-        color = paint_color(in.local, in.size, in.color, in.clip_meta.w);
+        color = paint_color(in.local, in.size, in.color, in.paint_slot);
     }
     let outer_distance = rounded_box_distance(in.local, in.size, in.radii);
     // Derivatives express the signed-distance transition in framebuffer
@@ -445,25 +450,23 @@ impl GradientPaint {
     }
 }
 
+/// Compact storage-backed quad instance (`144 B` vs `208 B` prior).
+/// Read from `@group(0) @binding(1)` via a 4-byte per-instance `slot: u32`.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct QuadInstance {
     rect: [f32; 4],
     color: [f32; 4],
     /// Corner order is top-left, top-right, bottom-right, bottom-left.
     radii: [f32; 4],
-    border_width: f32,
-    logical_size: [f32; 2],
     shape_rect: [f32; 4],
-    blur_radius: f32,
-    mode: u32,
-    clip_rect0: [f32; 4],
-    clip_radii0: [f32; 4],
-    clip_rect1: [f32; 4],
-    clip_radii1: [f32; 4],
-    clip_meta: [u32; 4],
     occluder_rect: [f32; 4],
     occluder_radii: [f32; 4],
+    logical_geom: [f32; 4],
+    params: [f32; 2],
+    mode: u32,
+    clip_index: u32,
+    paint_slot: u32,
     _pad: [u32; 3],
 }
 
@@ -471,8 +474,8 @@ const MODE_SOLID: u32 = 0;
 const MODE_SHADOW: u32 = 1;
 const MODE_CLIP_MASK: u32 = 2;
 const MODE_LINEAR_GRADIENT: u32 = 1 << 16;
-const CLIP_META_PAINT_SLOT_INDEX: usize = 3;
 const INITIAL_INSTANCE_CAPACITY: u32 = 256;
+const INITIAL_PAINT_CAPACITY: u32 = 8;
 const INITIAL_CLIP_MASK_CAPACITY: u32 = 8;
 
 struct QuadSpec {
@@ -550,23 +553,35 @@ const CLIP_MASK_BLEND: wgpu::BlendState = wgpu::BlendState {
 struct ClipMaskResources {
     pipeline: wgpu::RenderPipeline,
     instance_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    clip_buffer: ClipBuffer,
     capacity: u32,
 }
 
 pub struct QuadRenderer {
     pipeline: wgpu::RenderPipeline,
     target_format: wgpu::TextureFormat,
-    paint_layout: wgpu::BindGroupLayout,
+    bind_group_layout: wgpu::BindGroupLayout,
     paint_buffer: wgpu::Buffer,
-    paint_group: wgpu::BindGroup,
+    paint_capacity: u32,
+    next_paint_slot: u32,
+    free_paint_slots: Vec<u32>,
+    clip_buffer: ClipBuffer,
+    bind_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    identity_order_buffer: wgpu::Buffer,
+    paint_order_buffer: wgpu::Buffer,
+    paint_order_capacity: u32,
+    paint_order_staging: Vec<u32>,
+    paint_order_index: hashbrown::HashMap<u64, u32>,
     device: wgpu::Device,
     instance_buffer: wgpu::Buffer,
     clip_mask: Option<ClipMaskResources>,
     instance_count: u32,
     instance_capacity: u32,
     free_slots: Vec<u32>,
+    slot_meta: Vec<(u32, u32)>, // (clip_index, paint_slot)
     id_to_slot: std::collections::BTreeMap<u64, u32>,
 }
 
@@ -605,18 +620,53 @@ impl QuadRenderer {
         })
     }
 
-    fn create_paint_group(
+    fn create_order_buffer(
+        device: &wgpu::Device,
+        label: &'static str,
+        capacity: u32,
+    ) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: u64::from(capacity.max(1)) * std::mem::size_of::<u32>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn create_identity_order_buffer(device: &wgpu::Device, capacity: u32) -> wgpu::Buffer {
+        let slots: Vec<u32> = (0..capacity.max(1)).collect();
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("widget-quad-identity-order"),
+            contents: bytemuck::cast_slice(&slots),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        })
+    }
+
+    fn create_bind_group(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        buffer: &wgpu::Buffer,
+        label: &'static str,
+        paint_buffer: &wgpu::Buffer,
+        instance_buffer: &wgpu::Buffer,
+        clip_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("widget-gradient-paints"),
+            label: Some(label),
             layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: paint_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instance_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: clip_buffer.as_entire_binding(),
+                },
+            ],
         })
     }
 
@@ -629,7 +679,7 @@ impl QuadRenderer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: capacity as u64 * std::mem::size_of::<QuadInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | extra_usage,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | extra_usage,
             mapped_at_creation: false,
         })
     }
@@ -678,83 +728,11 @@ impl QuadRenderer {
         shader_location: 0,
     }];
 
-    const INSTANCE_ATTRS: [wgpu::VertexAttribute; 15] = [
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, rect) as wgpu::BufferAddress,
-            shader_location: 1,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, color) as wgpu::BufferAddress,
-            shader_location: 2,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, radii) as wgpu::BufferAddress,
-            shader_location: 3,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32,
-            offset: std::mem::offset_of!(QuadInstance, border_width) as wgpu::BufferAddress,
-            shader_location: 4,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x2,
-            offset: std::mem::offset_of!(QuadInstance, logical_size) as wgpu::BufferAddress,
-            shader_location: 5,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, shape_rect) as wgpu::BufferAddress,
-            shader_location: 6,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32,
-            offset: std::mem::offset_of!(QuadInstance, blur_radius) as wgpu::BufferAddress,
-            shader_location: 7,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32,
-            offset: std::mem::offset_of!(QuadInstance, mode) as wgpu::BufferAddress,
-            shader_location: 8,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, clip_rect0) as wgpu::BufferAddress,
-            shader_location: 9,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, clip_radii0) as wgpu::BufferAddress,
-            shader_location: 10,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, clip_rect1) as wgpu::BufferAddress,
-            shader_location: 11,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, clip_radii1) as wgpu::BufferAddress,
-            shader_location: 12,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x4,
-            offset: std::mem::offset_of!(QuadInstance, clip_meta) as wgpu::BufferAddress,
-            shader_location: 13,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, occluder_rect) as wgpu::BufferAddress,
-            shader_location: 14,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: std::mem::offset_of!(QuadInstance, occluder_radii) as wgpu::BufferAddress,
-            shader_location: 15,
-        },
-    ];
+    const SLOT_ATTRS: [wgpu::VertexAttribute; 1] = [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 0,
+        shader_location: 1,
+    }];
 
     fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -766,14 +744,17 @@ impl QuadRenderer {
 
     fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<QuadInstance>() as u64,
+            array_stride: std::mem::size_of::<u32>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::INSTANCE_ATTRS,
+            attributes: &Self::SLOT_ATTRS,
         }
     }
 
     fn create_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
-        let shader_source = format!("{}\n{QUAD_SHADER}", super::ROUNDED_CLIP_WGSL);
+        let shader_source = format!(
+            "{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
+            super::ROUNDED_CLIP_WGSL
+        );
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("widget-quad-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Owned(shader_source)),
@@ -782,11 +763,11 @@ impl QuadRenderer {
 
     fn create_pipeline_layout(
         device: &wgpu::Device,
-        paint_layout: &wgpu::BindGroupLayout,
+        bind_group_layout: &wgpu::BindGroupLayout,
     ) -> wgpu::PipelineLayout {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("widget-quad-layout"),
-            bind_group_layouts: &[Some(paint_layout)],
+            bind_group_layouts: &[Some(bind_group_layout)],
             immediate_size: 0,
         })
     }
@@ -811,25 +792,63 @@ impl QuadRenderer {
             instance_capacity,
             wgpu::BufferUsages::COPY_SRC,
         );
+        let identity_order_buffer = Self::create_identity_order_buffer(device, instance_capacity);
+        let paint_order_buffer =
+            Self::create_order_buffer(device, "widget-quad-paint-order", instance_capacity);
         let shader = Self::create_shader(device);
-        let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("widget-gradient-paint-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(
-                        std::mem::size_of::<GradientPaint>() as u64
-                    ),
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("widget-quad-bind-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GradientPaint>() as u64,
+                        ),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<QuadInstance>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GpuClip>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+            ],
         });
-        let paint_buffer = Self::create_paint_buffer(device, instance_capacity);
-        let paint_group = Self::create_paint_group(device, &paint_layout, &paint_buffer);
-        let pipeline_layout = Self::create_pipeline_layout(device, &paint_layout);
+        let paint_capacity = INITIAL_PAINT_CAPACITY;
+        let paint_buffer = Self::create_paint_buffer(device, paint_capacity);
+        let clip_buffer = ClipBuffer::new(device, "widget-quad-clips");
+        let bind_group = Self::create_bind_group(
+            device,
+            &bind_group_layout,
+            "widget-quad-bind-group",
+            &paint_buffer,
+            &instance_buffer,
+            clip_buffer.buffer(),
+        );
+        let pipeline_layout = Self::create_pipeline_layout(device, &bind_group_layout);
         let pipeline = Self::create_quad_pipeline(
             device,
             "widget-quad-pipeline",
@@ -843,18 +862,49 @@ impl QuadRenderer {
         Self {
             pipeline,
             target_format: format,
-            paint_layout,
+            bind_group_layout,
             paint_buffer,
-            paint_group,
+            paint_capacity,
+            next_paint_slot: 1, // Slot 0 is always zeroed solid default.
+            free_paint_slots: Vec::new(),
+            clip_buffer,
+            bind_group,
             vertex_buffer,
             index_buffer,
+            identity_order_buffer,
+            paint_order_buffer,
+            paint_order_capacity: instance_capacity,
+            paint_order_staging: Vec::new(),
+            paint_order_index: hashbrown::HashMap::new(),
             device: device.clone(),
             instance_buffer,
             clip_mask: None,
             instance_count: 0,
             instance_capacity,
             free_slots: Vec::new(),
+            slot_meta: Vec::new(),
             id_to_slot: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn rebuild_bind_group(&mut self) {
+        self.bind_group = Self::create_bind_group(
+            &self.device,
+            &self.bind_group_layout,
+            "widget-quad-bind-group",
+            &self.paint_buffer,
+            &self.instance_buffer,
+            self.clip_buffer.buffer(),
+        );
+        if let Some(cm) = &mut self.clip_mask {
+            cm.bind_group = Self::create_bind_group(
+                &self.device,
+                &self.bind_group_layout,
+                "widget-quad-clip-mask-bind-group",
+                &self.paint_buffer,
+                &cm.instance_buffer,
+                cm.clip_buffer.buffer(),
+            );
         }
     }
 
@@ -863,23 +913,78 @@ impl QuadRenderer {
             self.free_slot(queue, id);
         }
         for item in &delta.added {
-            let Some(instance) = self.item_to_instance(item, viewport) else {
+            let Some((mut instance, paint)) = self.item_to_instance(item, viewport) else {
                 continue;
             };
             let Some(slot) = self.allocate_slot(queue) else {
                 continue;
             };
+            let (clip_index, clip_recreated) = self.clip_buffer.intern_retained(
+                &self.device,
+                queue,
+                "widget-quad-clips",
+                GpuClip::from_clips(&item.clips),
+            );
+            let paint_slot = if instance.mode == MODE_LINEAR_GRADIENT {
+                let ps = self.allocate_paint_slot(queue);
+                self.write_paint(queue, ps, &paint);
+                ps
+            } else {
+                0
+            };
+            if clip_recreated {
+                self.rebuild_bind_group();
+            }
+            instance.clip_index = clip_index;
+            instance.paint_slot = paint_slot;
+            self.set_slot_meta(slot, (clip_index, paint_slot));
             self.id_to_slot.insert(item.id, slot);
             self.write_instance(queue, slot, instance);
         }
         for item in &delta.modified {
-            if let Some(instance) = self.item_to_instance(item, viewport) {
-                if let Some(slot) = self.id_to_slot.get(&item.id).copied() {
-                    self.write_instance(queue, slot, instance);
-                } else if let Some(slot) = self.allocate_slot(queue) {
-                    self.id_to_slot.insert(item.id, slot);
-                    self.write_instance(queue, slot, instance);
+            if let Some((mut instance, paint)) = self.item_to_instance(item, viewport) {
+                let existing = self.id_to_slot.get(&item.id).copied();
+                let slot = match existing {
+                    Some(slot) => slot,
+                    None => match self.allocate_slot(queue) {
+                        Some(slot) => {
+                            self.id_to_slot.insert(item.id, slot);
+                            slot
+                        }
+                        None => continue,
+                    },
+                };
+                let (old_clip, old_paint) = if existing.is_some() {
+                    self.slot_meta.get(slot as usize).copied().unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                self.clip_buffer.release_retained(old_clip);
+                let (clip_index, clip_recreated) = self.clip_buffer.intern_retained(
+                    &self.device,
+                    queue,
+                    "widget-quad-clips",
+                    GpuClip::from_clips(&item.clips),
+                );
+                let paint_slot = if instance.mode == MODE_LINEAR_GRADIENT {
+                    let ps = if old_paint != 0 {
+                        old_paint
+                    } else {
+                        self.allocate_paint_slot(queue)
+                    };
+                    self.write_paint(queue, ps, &paint);
+                    ps
+                } else {
+                    self.release_paint_slot(old_paint);
+                    0
+                };
+                if clip_recreated {
+                    self.rebuild_bind_group();
                 }
+                instance.clip_index = clip_index;
+                instance.paint_slot = paint_slot;
+                self.set_slot_meta(slot, (clip_index, paint_slot));
+                self.write_instance(queue, slot, instance);
             } else {
                 self.free_slot(queue, item.id);
             }
@@ -891,24 +996,70 @@ impl QuadRenderer {
     pub fn refresh_viewport(&self, queue: &wgpu::Queue, items: &[SceneItem], viewport: &Viewport) {
         for item in items {
             if let Some(slot) = self.id_to_slot.get(&item.id).copied()
-                && let Some(instance) = self.item_to_instance(item, viewport)
+                && let Some((mut instance, _)) = self.item_to_instance(item, viewport)
             {
+                let (clip_index, paint_slot) =
+                    self.slot_meta.get(slot as usize).copied().unwrap_or((0, 0));
+                instance.clip_index = clip_index;
+                instance.paint_slot = paint_slot;
                 self.write_instance(queue, slot, instance);
             }
         }
     }
 
+    /// Rebuilds the dense 4-byte-per-instance paint-order indirection buffer so
+    /// contiguous runs of quad primitives batch into 1 draw call regardless of
+    /// `free_slots` fragmentation.
+    pub(crate) fn sync_paint_order(&mut self, queue: &wgpu::Queue, items: &[SceneItem]) {
+        self.paint_order_staging.clear();
+        self.paint_order_index.clear();
+        for item in items {
+            if let Some(&slot) = self.id_to_slot.get(&item.id) {
+                let order_idx = self.paint_order_staging.len() as u32;
+                self.paint_order_staging.push(slot);
+                self.paint_order_index.insert(item.id, order_idx);
+            }
+        }
+        let needed = self.paint_order_staging.len() as u32;
+        if needed > self.paint_order_capacity {
+            let new_cap = self.paint_order_capacity.saturating_mul(2).max(needed);
+            self.paint_order_buffer =
+                Self::create_order_buffer(&self.device, "widget-quad-paint-order", new_cap);
+            self.paint_order_capacity = new_cap;
+        }
+        if !self.paint_order_staging.is_empty() {
+            queue.write_buffer(
+                &self.paint_order_buffer,
+                0,
+                bytemuck::cast_slice(&self.paint_order_staging),
+            );
+        }
+    }
+
+    pub(crate) fn paint_order_of(&self, id: u64) -> Option<u32> {
+        self.paint_order_index.get(&id).copied()
+    }
+
+    pub(crate) fn encode_paint_order_range<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        start: u32,
+        count: u32,
+    ) {
+        let len = self.paint_order_staging.len() as u32;
+        if count == 0 || start >= len {
+            return;
+        }
+        let end = start.saturating_add(count).min(len);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(1, self.paint_order_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(0..6, 0, start..end);
+    }
+
     /// Draws retained items in the supplied back-to-front scene paint order.
-    ///
-    /// Apply every scene delta with [Self::update] first. Supply each live ID
-    /// once, in paint order (for example, `scene.items().iter().map(|i| i.id)`).
-    /// The sequence, not numeric IDs or allocation history, defines drawing order;
-    /// it must be supplied again each frame, including order-only changes.
-    /// IDs without supported retained instances are skipped and break batches.
-    /// Text, external draws and backdrop filters require Runtime orchestration.
-    ///
-    /// Refresh the viewport with [Self::refresh_viewport] when it changes without
-    /// a scene edit. The caller owns the pass, submission and presentation.
     pub fn encode_ordered<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -938,22 +1089,19 @@ impl QuadRenderer {
     }
 
     fn encode_impl<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, start: u32, count: u32) {
-        pass.set_bind_group(0, &self.paint_group, &[]);
         let end = start.saturating_add(count).min(self.instance_capacity);
         if start >= end {
             return;
         }
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        pass.set_vertex_buffer(1, self.identity_order_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..6, 0, start..end);
     }
 
     /// Uploads one dest-in instance per masked external before the paint walk.
-    ///
-    /// Queue writes complete before the submitted pass runs, so in-pass reuse of
-    /// a single slot would apply the last instance to every mask draw.
     pub(crate) fn upload_clip_masks(
         &mut self,
         queue: &wgpu::Queue,
@@ -963,12 +1111,36 @@ impl QuadRenderer {
         if masks.is_empty() {
             return;
         }
-        let instance_buffer = self.ensure_clip_mask_capacity(masks.len() as u32);
+        self.ensure_clip_mask_capacity(masks.len() as u32);
+        let clip_mask = self.clip_mask.as_mut().expect("clip mask initialized");
+        clip_mask.clip_buffer.reset();
         let instances: Vec<QuadInstance> = masks
             .iter()
-            .map(|(clips, rect)| Self::clip_mask_instance(clips, *rect, viewport))
+            .map(|(clips, rect)| {
+                let clip_index = clip_mask
+                    .clip_buffer
+                    .intern_deferred(GpuClip::from_clips(clips));
+                Self::clip_mask_instance(*rect, clip_index, viewport)
+            })
             .collect();
-        queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&instances));
+        if clip_mask
+            .clip_buffer
+            .flush_all(&self.device, queue, "widget-quad-clip-mask-clips")
+        {
+            clip_mask.bind_group = Self::create_bind_group(
+                &self.device,
+                &self.bind_group_layout,
+                "widget-quad-clip-mask-bind-group",
+                &self.paint_buffer,
+                &clip_mask.instance_buffer,
+                clip_mask.clip_buffer.buffer(),
+            );
+        }
+        queue.write_buffer(
+            &clip_mask.instance_buffer,
+            0,
+            bytemuck::cast_slice(&instances),
+        );
     }
 
     pub(crate) fn encode_clip_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, slot: u32) {
@@ -976,9 +1148,9 @@ impl QuadRenderer {
             return;
         };
         pass.set_pipeline(&clip_mask.pipeline);
-        pass.set_bind_group(0, &self.paint_group, &[]);
+        pass.set_bind_group(0, &clip_mask.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, clip_mask.instance_buffer.slice(..));
+        pass.set_vertex_buffer(1, self.identity_order_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..6, 0, slot..slot + 1);
     }
@@ -987,7 +1159,6 @@ impl QuadRenderer {
     fn build_instance(
         rect: Rect,
         viewport: &Viewport,
-        clips: &[RoundedClip],
         color: [f32; 4],
         radii: [f32; 4],
         border_width: f32,
@@ -998,33 +1169,27 @@ impl QuadRenderer {
         occluder_radii: [f32; 4],
     ) -> QuadInstance {
         let size = rect.size();
-        let packed = pack_active_clips(clips, rect.min);
         QuadInstance {
             rect: viewport.dp_rect_to_ndc(&rect),
             color,
             radii,
-            border_width,
-            logical_size: [size.width, size.height],
             shape_rect,
-            blur_radius,
-            mode,
-            clip_rect0: packed.clip_rect0,
-            clip_radii0: packed.clip_radii0,
-            clip_rect1: packed.clip_rect1,
-            clip_radii1: packed.clip_radii1,
-            clip_meta: packed.clip_meta,
             occluder_rect,
             occluder_radii,
+            logical_geom: [rect.min.x, rect.min.y, size.width, size.height],
+            params: [border_width, blur_radius],
+            mode,
+            clip_index: 0,
+            paint_slot: 0,
             _pad: [0; 3],
         }
     }
 
-    fn clip_mask_instance(clips: &[RoundedClip], rect: Rect, viewport: &Viewport) -> QuadInstance {
+    fn clip_mask_instance(rect: Rect, clip_index: u32, viewport: &Viewport) -> QuadInstance {
         let size = rect.size();
-        Self::build_instance(
+        let mut inst = Self::build_instance(
             rect,
             viewport,
-            clips,
             [1.0, 1.0, 1.0, 1.0],
             [0.0; 4],
             0.0,
@@ -1033,15 +1198,20 @@ impl QuadRenderer {
             MODE_CLIP_MASK,
             [0.0; 4],
             [0.0; 4],
-        )
+        );
+        inst.clip_index = clip_index;
+        inst
     }
 
-    fn ensure_clip_mask_capacity(&mut self, required: u32) -> &wgpu::Buffer {
+    fn ensure_clip_mask_capacity(&mut self, required: u32) {
+        let device = &self.device;
+        let layout = &self.bind_group_layout;
+        let paint_buffer = &self.paint_buffer;
         let clip_mask = self.clip_mask.get_or_insert_with(|| {
-            let shader = Self::create_shader(&self.device);
-            let pipeline_layout = Self::create_pipeline_layout(&self.device, &self.paint_layout);
+            let shader = Self::create_shader(device);
+            let pipeline_layout = Self::create_pipeline_layout(device, layout);
             let pipeline = Self::create_quad_pipeline(
-                &self.device,
+                device,
                 "widget-quad-clip-mask-pipeline",
                 &pipeline_layout,
                 &shader,
@@ -1052,28 +1222,51 @@ impl QuadRenderer {
             );
             let capacity = INITIAL_CLIP_MASK_CAPACITY.max(required);
             let instance_buffer = Self::create_instance_buffer(
-                &self.device,
+                device,
                 "widget-quad-clip-mask-instance",
                 capacity,
                 wgpu::BufferUsages::empty(),
             );
+            let clip_buffer = ClipBuffer::new(device, "widget-quad-clip-mask-clips");
+            let bind_group = Self::create_bind_group(
+                device,
+                layout,
+                "widget-quad-clip-mask-bind-group",
+                paint_buffer,
+                &instance_buffer,
+                clip_buffer.buffer(),
+            );
             ClipMaskResources {
                 pipeline,
                 instance_buffer,
+                bind_group,
+                clip_buffer,
                 capacity,
             }
         });
         if required > clip_mask.capacity {
             let new_capacity = clip_mask.capacity.saturating_mul(2).max(required);
             clip_mask.instance_buffer = Self::create_instance_buffer(
-                &self.device,
+                device,
                 "widget-quad-clip-mask-instance",
                 new_capacity,
                 wgpu::BufferUsages::empty(),
             );
             clip_mask.capacity = new_capacity;
+            clip_mask.bind_group = Self::create_bind_group(
+                device,
+                layout,
+                "widget-quad-clip-mask-bind-group",
+                paint_buffer,
+                &clip_mask.instance_buffer,
+                clip_mask.clip_buffer.buffer(),
+            );
         }
-        &clip_mask.instance_buffer
+        // Identity order buffer must also cover clip mask slots.
+        if clip_mask.capacity > self.instance_capacity {
+            self.identity_order_buffer =
+                Self::create_identity_order_buffer(&self.device, clip_mask.capacity);
+        }
     }
 
     fn item_to_instance(
@@ -1141,7 +1334,6 @@ impl QuadRenderer {
             Self::build_instance(
                 spec.rect,
                 viewport,
-                &item.clips,
                 spec.color.to_array(),
                 spec.radii,
                 spec.border_width,
@@ -1165,20 +1357,61 @@ impl QuadRenderer {
         ))
     }
 
-    fn write_instance(
-        &self,
-        queue: &wgpu::Queue,
-        slot: u32,
-        (mut instance, paint): (QuadInstance, GradientPaint),
-    ) {
-        instance.clip_meta[CLIP_META_PAINT_SLOT_INDEX] = slot;
-        if instance.mode == MODE_LINEAR_GRADIENT {
-            queue.write_buffer(
-                &self.paint_buffer,
-                slot as u64 * std::mem::size_of::<GradientPaint>() as u64,
-                bytemuck::bytes_of(&paint),
-            );
+    fn set_slot_meta(&mut self, slot: u32, meta: (u32, u32)) {
+        let idx = slot as usize;
+        if idx >= self.slot_meta.len() {
+            self.slot_meta.resize(idx + 1, (0, 0));
         }
+        self.slot_meta[idx] = meta;
+    }
+
+    fn allocate_paint_slot(&mut self, queue: &wgpu::Queue) -> u32 {
+        if let Some(slot) = self.free_paint_slots.pop() {
+            return slot;
+        }
+        if self.next_paint_slot >= self.paint_capacity {
+            let new_capacity = self
+                .paint_capacity
+                .saturating_mul(2)
+                .max(self.next_paint_slot + 1);
+            let new_paints = Self::create_paint_buffer(&self.device, new_capacity);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("widget-quad-paint-grow"),
+                });
+            encoder.copy_buffer_to_buffer(
+                &self.paint_buffer,
+                0,
+                &new_paints,
+                0,
+                self.paint_capacity as u64 * std::mem::size_of::<GradientPaint>() as u64,
+            );
+            queue.submit(Some(encoder.finish()));
+            self.paint_buffer = new_paints;
+            self.paint_capacity = new_capacity;
+            self.rebuild_bind_group();
+        }
+        let slot = self.next_paint_slot;
+        self.next_paint_slot += 1;
+        slot
+    }
+
+    fn release_paint_slot(&mut self, slot: u32) {
+        if slot != 0 {
+            self.free_paint_slots.push(slot);
+        }
+    }
+
+    fn write_paint(&self, queue: &wgpu::Queue, paint_slot: u32, paint: &GradientPaint) {
+        queue.write_buffer(
+            &self.paint_buffer,
+            paint_slot as u64 * std::mem::size_of::<GradientPaint>() as u64,
+            bytemuck::bytes_of(paint),
+        );
+    }
+
+    fn write_instance(&self, queue: &wgpu::Queue, slot: u32, instance: QuadInstance) {
         queue.write_buffer(
             &self.instance_buffer,
             slot as u64 * std::mem::size_of::<QuadInstance>() as u64,
@@ -1192,6 +1425,11 @@ impl QuadRenderer {
 
     fn free_slot(&mut self, queue: &wgpu::Queue, id: u64) {
         if let Some(slot) = self.id_to_slot.remove(&id) {
+            if let Some(&(clip_idx, paint_slot)) = self.slot_meta.get(slot as usize) {
+                self.clip_buffer.release_retained(clip_idx);
+                self.release_paint_slot(paint_slot);
+                self.slot_meta[slot as usize] = (0, 0);
+            }
             self.free_slots.push(slot);
             queue.write_buffer(
                 &self.instance_buffer,
@@ -1227,7 +1465,6 @@ impl QuadRenderer {
             new_capacity,
             wgpu::BufferUsages::COPY_SRC,
         );
-        let new_paints = Self::create_paint_buffer(&self.device, new_capacity);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1240,19 +1477,16 @@ impl QuadRenderer {
             0,
             self.instance_capacity as u64 * std::mem::size_of::<QuadInstance>() as u64,
         );
-        encoder.copy_buffer_to_buffer(
-            &self.paint_buffer,
-            0,
-            &new_paints,
-            0,
-            self.instance_capacity as u64 * std::mem::size_of::<GradientPaint>() as u64,
-        );
         queue.submit(Some(encoder.finish()));
         self.instance_buffer = new_buffer;
-        self.paint_buffer = new_paints;
-        self.paint_group =
-            Self::create_paint_group(&self.device, &self.paint_layout, &self.paint_buffer);
+        let identity_capacity = self
+            .clip_mask
+            .as_ref()
+            .map_or(new_capacity, |cm| new_capacity.max(cm.capacity));
+        self.identity_order_buffer =
+            Self::create_identity_order_buffer(&self.device, identity_capacity);
         self.instance_capacity = new_capacity;
+        self.rebuild_bind_group();
     }
 }
 

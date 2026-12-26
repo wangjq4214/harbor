@@ -6,7 +6,7 @@ use crate::renderer::FrameTarget;
 use crate::renderer::Viewport;
 use crate::renderer::backdrop::{BackdropRenderer, begin_pass};
 use crate::renderer::external_composite::ExternalComposite;
-use crate::renderer::quad::{QuadRenderer, QuadRun};
+use crate::renderer::quad::QuadRenderer;
 use crate::renderer::text_renderer::TextRenderer;
 use crate::renderer::widget_text_atlas::WidgetTextAtlas;
 use crate::scene::clip::RoundedClip;
@@ -724,6 +724,7 @@ impl FrameEncoder {
                                 && !dirty_backdrop_dests.iter().any(|d| d.intersects(&crop))
                                 && !batch_dests.iter().any(|d| d.intersects(&crop));
                             if cand_cached {
+                                deferred_items_bounds.push(dest);
                                 scan += 1;
                                 continue;
                             }
@@ -868,6 +869,9 @@ impl FrameEncoder {
             renderer.update(queue, delta, viewport);
         }
         let raw_items = scene.scene_graph.items();
+        if delta.is_some() {
+            renderer.sync_paint_order(queue, raw_items);
+        }
         if viewport_changed {
             renderer.refresh_viewport(queue, raw_items, viewport);
         }
@@ -933,11 +937,15 @@ impl FrameEncoder {
         let Some(renderer) = &self.renderer else {
             return;
         };
-        let mut quad_run = QuadRun::new();
+        let mut quad_run = PaintOrderQuadRun::default();
+        let mut text_run = TextRunBatch::default();
         for item in items {
             match &item.primitive {
                 Primitive::External { draw, .. } => {
                     quad_run.flush(renderer, pass);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
                     if let (Some(invocation), Some(cb)) =
                         (plan.get(&item.id), scene.external_draws.get(draw))
                     {
@@ -974,11 +982,18 @@ impl FrameEncoder {
                 Primitive::Text { .. } => {
                     quad_run.flush(renderer, pass);
                     if let Some(ref tr) = self.text_renderer {
-                        tr.encode_item(pass, item.id);
+                        if let Some((start, end)) = tr.range_of(item.id) {
+                            text_run.extend(tr, pass, start, end);
+                        } else {
+                            text_run.flush(tr, pass);
+                        }
                     }
                 }
                 primitive if primitive.is_backdrop() => {
                     quad_run.flush(renderer, pass);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
                     if let Some(backdrop) = &self.backdrop
                         && backdrop.has_cached_output(item.id)
                     {
@@ -986,8 +1001,11 @@ impl FrameEncoder {
                     }
                 }
                 _ => {
-                    if let Some(slot) = renderer.slot_of(item.id) {
-                        quad_run.extend(renderer, pass, slot);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
+                    if let Some(order_idx) = renderer.paint_order_of(item.id) {
+                        quad_run.extend(renderer, pass, order_idx);
                     } else {
                         quad_run.flush(renderer, pass);
                     }
@@ -995,6 +1013,74 @@ impl FrameEncoder {
             }
         }
         quad_run.flush(renderer, pass);
+        if let Some(ref tr) = self.text_renderer {
+            text_run.flush(tr, pass);
+        }
+    }
+}
+
+#[derive(Default)]
+struct PaintOrderQuadRun {
+    start: Option<u32>,
+    count: u32,
+}
+
+impl PaintOrderQuadRun {
+    fn flush<'a>(&mut self, renderer: &'a QuadRenderer, pass: &mut wgpu::RenderPass<'a>) {
+        if let Some(start) = self.start.take() {
+            renderer.encode_paint_order_range(pass, start, self.count);
+        }
+        self.count = 0;
+    }
+
+    fn extend<'a>(
+        &mut self,
+        renderer: &'a QuadRenderer,
+        pass: &mut wgpu::RenderPass<'a>,
+        order_idx: u32,
+    ) {
+        if let Some(start) = self.start
+            && start + self.count == order_idx
+        {
+            self.count += 1;
+            return;
+        }
+        self.flush(renderer, pass);
+        self.start = Some(order_idx);
+        self.count = 1;
+    }
+}
+
+#[derive(Default)]
+struct TextRunBatch {
+    start: u32,
+    end: u32,
+    active: bool,
+}
+
+impl TextRunBatch {
+    fn flush<'a>(&mut self, renderer: &'a TextRenderer, pass: &mut wgpu::RenderPass<'a>) {
+        if self.active {
+            renderer.encode_range(pass, self.start, self.end);
+            self.active = false;
+        }
+    }
+
+    fn extend<'a>(
+        &mut self,
+        renderer: &'a TextRenderer,
+        pass: &mut wgpu::RenderPass<'a>,
+        start: u32,
+        end: u32,
+    ) {
+        if self.active && self.end == start {
+            self.end = end;
+            return;
+        }
+        self.flush(renderer, pass);
+        self.start = start;
+        self.end = end;
+        self.active = start < end;
     }
 }
 

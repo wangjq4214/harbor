@@ -95,6 +95,223 @@ impl PhysicalRoundedClip {
     }
 }
 
+pub(crate) const GPU_CLIP_WGSL: &str = r#"
+struct GpuClip {
+    rect0: vec4<f32>,
+    radii0: vec4<f32>,
+    rect1: vec4<f32>,
+    radii1: vec4<f32>,
+    clip_meta: vec4<u32>,
+}
+"#;
+
+/// Deduplicated viewport-space rounded clip pair (`80 B`, 16-byte aligned for WGSL storage).
+/// Slot `0` is always unclipped (`meta[0] == 0`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuClip {
+    rect0_bits: [u32; 4],
+    radii0_bits: [u32; 4],
+    rect1_bits: [u32; 4],
+    radii1_bits: [u32; 4],
+    meta: [u32; 4],
+}
+
+#[inline]
+fn norm_f32_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+impl GpuClip {
+    pub(crate) fn from_clips(clips: &[RoundedClip]) -> Self {
+        let packed = pack_active_clips(clips, Point::ZERO);
+        if packed.clip_meta[0] == 0 {
+            return Self::default();
+        }
+        Self {
+            rect0_bits: packed.clip_rect0.map(norm_f32_bits),
+            radii0_bits: packed.clip_radii0.map(norm_f32_bits),
+            rect1_bits: packed.clip_rect1.map(norm_f32_bits),
+            radii1_bits: packed.clip_radii1.map(norm_f32_bits),
+            meta: packed.clip_meta,
+        }
+    }
+
+    pub(crate) const fn is_unclipped(&self) -> bool {
+        self.meta[0] == 0
+    }
+}
+
+pub(crate) const INITIAL_CLIP_CAPACITY: u32 = 16;
+
+/// Shared storage buffer interning deduplicated `GpuClip`s (slot 0 = unclipped).
+pub(crate) struct ClipBuffer {
+    buffer: wgpu::Buffer,
+    capacity: u32,
+    entries: Vec<GpuClip>,
+    index: hashbrown::HashMap<GpuClip, u32>,
+    ref_counts: Vec<u32>,
+    free_slots: Vec<u32>,
+    dirty: bool,
+}
+
+impl ClipBuffer {
+    pub(crate) fn new(device: &wgpu::Device, label: &'static str) -> Self {
+        let capacity = INITIAL_CLIP_CAPACITY;
+        let buffer = Self::create_buffer(device, label, capacity);
+        Self {
+            buffer,
+            capacity,
+            entries: vec![GpuClip::default()],
+            index: hashbrown::HashMap::new(),
+            ref_counts: vec![u32::MAX],
+            free_slots: Vec::new(),
+            dirty: true,
+        }
+    }
+
+    fn create_buffer(device: &wgpu::Device, label: &'static str, capacity: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: u64::from(capacity) * std::mem::size_of::<GpuClip>() as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub(crate) fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    /// Resets all non-zero interned clips (for full-repack renderers like `TextRenderer`).
+    pub(crate) fn reset(&mut self) {
+        self.entries.truncate(1);
+        self.entries[0] = GpuClip::default();
+        self.index.clear();
+        self.ref_counts.truncate(1);
+        self.ref_counts[0] = u32::MAX;
+        self.free_slots.clear();
+        self.dirty = true;
+    }
+
+    /// Interns `clip` without writing immediately; pair with [`Self::flush_all`].
+    pub(crate) fn intern_deferred(&mut self, clip: GpuClip) -> u32 {
+        if clip.is_unclipped() {
+            return 0;
+        }
+        if let Some(&slot) = self.index.get(&clip) {
+            self.ref_counts[slot as usize] = self.ref_counts[slot as usize].saturating_add(1);
+            return slot;
+        }
+        let slot = self.entries.len() as u32;
+        self.entries.push(clip);
+        self.ref_counts.push(1);
+        self.index.insert(clip, slot);
+        self.dirty = true;
+        slot
+    }
+
+    /// Uploads all deferred entries in one `write_buffer`, returning `true` if buffer grew.
+    pub(crate) fn flush_all(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+    ) -> bool {
+        let mut recreated = false;
+        let required = self.entries.len() as u32;
+        if required > self.capacity {
+            let new_cap = self.capacity.saturating_mul(2).max(required);
+            self.buffer = Self::create_buffer(device, label, new_cap);
+            self.capacity = new_cap;
+            recreated = true;
+            self.dirty = true;
+        }
+        if self.dirty {
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.entries));
+            self.dirty = false;
+        }
+        recreated
+    }
+
+    /// Interns `clip` with refcounting and immediate single-slot upload (for retained `QuadRenderer`).
+    pub(crate) fn intern_retained(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        clip: GpuClip,
+    ) -> (u32, bool) {
+        if clip.is_unclipped() {
+            return (0, false);
+        }
+        if let Some(&slot) = self.index.get(&clip) {
+            self.ref_counts[slot as usize] = self.ref_counts[slot as usize].saturating_add(1);
+            return (slot, false);
+        }
+        let mut recreated = false;
+        let slot = if let Some(reused) = self.free_slots.pop() {
+            self.entries[reused as usize] = clip;
+            self.ref_counts[reused as usize] = 1;
+            reused
+        } else {
+            let slot = self.entries.len() as u32;
+            if slot >= self.capacity {
+                let new_cap = self.capacity.saturating_mul(2).max(slot + 1);
+                let new_buf = Self::create_buffer(device, label, new_cap);
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("widget-clip-buffer-grow"),
+                });
+                encoder.copy_buffer_to_buffer(
+                    &self.buffer,
+                    0,
+                    &new_buf,
+                    0,
+                    u64::from(self.capacity) * std::mem::size_of::<GpuClip>() as u64,
+                );
+                queue.submit(Some(encoder.finish()));
+                self.buffer = new_buf;
+                self.capacity = new_cap;
+                recreated = true;
+            }
+            self.entries.push(clip);
+            self.ref_counts.push(1);
+            slot
+        };
+        self.index.insert(clip, slot);
+        queue.write_buffer(
+            &self.buffer,
+            u64::from(slot) * std::mem::size_of::<GpuClip>() as u64,
+            bytemuck::bytes_of(&clip),
+        );
+        (slot, recreated)
+    }
+
+    pub(crate) fn release_retained(&mut self, slot: u32) {
+        if slot == 0 {
+            return;
+        }
+        let idx = slot as usize;
+        if idx >= self.ref_counts.len() || self.ref_counts[idx] == 0 {
+            return;
+        }
+        self.ref_counts[idx] -= 1;
+        if self.ref_counts[idx] == 0 {
+            let old = self.entries[idx];
+            self.index.remove(&old);
+            self.entries[idx] = GpuClip::default();
+            self.free_slots.push(slot);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_clip_count(&self) -> usize {
+        self.index.len()
+    }
+}
+
 /// Two GPU clip slots packed relative to an instance origin in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PackedClips {
