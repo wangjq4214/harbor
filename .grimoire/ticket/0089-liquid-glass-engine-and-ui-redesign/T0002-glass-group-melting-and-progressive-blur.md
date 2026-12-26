@@ -15,6 +15,7 @@ Enable up to 8 glass shapes to melt seamlessly into one unified SDF contour (`Gl
 - `crates/harbor-widget/src/renderer/backdrop.rs` (packing multi-shape uniforms, union bounding crop/outset computation, and progressive blur pipeline)
 - `crates/harbor-widget/src/widgets/glass_group.rs` & `crates/harbor-widget/src/widgets/progressive_blur.rs` (new `view!`-compatible widgets)
 - `crates/harbor-widget/src/widgets.rs`, `lib.rs`, `prelude.rs`
+- `crates/harbor-widget/examples/glass_gallery.rs` (add `GlassGroup` & `ProgressiveBlur` showcase section)
 
 ## Approach
 
@@ -26,13 +27,14 @@ Enable up to 8 glass shapes to melt seamlessly into one unified SDF contour (`Gl
 
 - **Blocked by:** T0001 (requires shared Mipmap pyramid and unified SDF glass shader).
 - **Blocks:** T0005, T0006, T0007, T0008.
-- **Coordination risks:** Shares `backdrop.rs`, `backdrop.wgsl`, and `primitive.rs` with T0003 and T0004; keep shape/progressive-blur uniform slots orthogonal to readback and `uContent` slots.
+- **Coordination risks:** Shares `backdrop.rs`, `backdrop.wgsl`, `primitive.rs`, and `examples/glass_gallery.rs` with T0003 and T0004; keep shape/progressive-blur uniform slots orthogonal to readback and `uContent` slots, and append the gallery section cleanly in its own tab/module.
 
 ## Acceptance
 
 - [ ] Unit tests validate `GlassGroup` shape collection (1–8 shapes, overflow handling, `melt`/`soft` validation) and `ProgressiveBlur` edge parameter validation (`>= 0`, finite) without altering child layout or hit testing.
 - [ ] WARP GPU tests confirm two adjacent shapes inside a `GlassGroup` (`melt > 0`) fuse into a continuous contour with shared rim highlight and drop shadow, and `soft > 0` smoothly softens/blends two overlapping shapes.
 - [ ] WARP GPU tests confirm `ProgressiveBlur` increases blur smoothly along configured `top`/`right`/`bottom`/`left` bands with zero hard seams and leaves interior content outside the band sharp.
+- [ ] `cargo run -p harbor-widget --features winit --example glass_gallery` visually verifies adjacent shapes inside `GlassGroup` fusing with adjustable/demonstrated `melt` and `soft`, and `ProgressiveBlur` smoothly fading scrolled rows along configured edge bands while interior rows remain sharp.
 
 ## Out of Scope
 

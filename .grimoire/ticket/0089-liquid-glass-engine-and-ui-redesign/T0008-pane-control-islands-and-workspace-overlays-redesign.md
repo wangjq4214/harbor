@@ -35,6 +35,8 @@ Redesign multi-pane top controls into hover-expanding `GlassGroup` control islan
 - [ ] `SearchBar`, `CommandPalette`, `GroupPopup`, `ProfileChooser`, `Confirmation`, `QuickSave`, `Resume`, `Scratchpad`, `Notifications`, `Tooltip`, and context menus all adopt the upgraded iOS 27 recipes, `GlassGroup` clusters, `ProgressiveBlur` lists, `GlassHighlight` rows, and `Morph` anchored menu opening where applicable.
 - [ ] All workspace overlay test suites (`search`, `palette_*`, `popups`, `profile_chooser`, `quick_save`, `scratchpad`, `notifications`, `confirmation`) pass, including `PopupSlot` exclusivity and `Confirmation Input Gate` safety.
 - [ ] Under `reduced_transparency`, `HighContrast`, and WARP, every overlay and pane island degrades to opaque solid surfaces (`0` glass primitives, `0` backdrop VRAM); under `reduced_motion`, all `Morph`/`Flex`/`GlassHighlight` transitions snap immediately with `0` `Poll` frames.
+- [ ] Visual verification directly in the main Harbor application (`harbor-app`) covers multi-pane hover-expanding control islands, Broadcast/Maximized pills, `SearchBar`, `CommandPalette`, `GroupPopup`, `ProfileChooser`, `Confirmation`, `QuickSave`, `Resume`, `Scratchpad`, `Notifications`, `Tooltip`, and context menus across Dark, Light, HighContrast, `reduced_transparency`, and `reduced_motion`.
+- [ ] WARP `gpu::` regression (`$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`) and `pwsh -NoProfile -File scripts/dev/check_quick.ps1` pass cleanly.
 
 ## Out of Scope
 

@@ -14,6 +14,7 @@ Enable eligible small, untinted glass surfaces (`shortest side <= 88 dp`, `appea
 - `crates/harbor-widget/src/runtime.rs` & `crates/harbor-widget/src/runtime/frame_encoder.rs` (surface luma delivery, `darkness` transition ticking via `Runtime::update(now)`, `ControlFlowEffect::Poll` while transitioning)
 - `crates/harbor-widget/src/glass/tone.rs` (new: `GlassAppearanceMode::Auto/Light/Dark`, `GlassTone::Light/Dark`, hysteresis state machine, `BuildCx` descendant tone access)
 - `crates/harbor-widget/src/view.rs`
+- `crates/harbor-widget/examples/glass_gallery.rs` (add `Auto Tone` dark/bright backdrop showcase section)
 
 ## Approach
 
@@ -25,13 +26,14 @@ Enable eligible small, untinted glass surfaces (`shortest side <= 88 dp`, `appea
 
 - **Blocked by:** T0001 (requires Mipmap pyramid lowest-mip target and interpolable `GlassRecipe`).
 - **Blocks:** T0006.
-- **Coordination risks:** Shares `backdrop.rs` and `frame_encoder.rs` with T0002 and T0004; keep luminance readback isolated in a dedicated `LumaMeter` helper struct owned by `BackdropRenderer`.
+- **Coordination risks:** Shares `backdrop.rs`, `frame_encoder.rs`, and `examples/glass_gallery.rs` with T0002 and T0004; keep luminance readback isolated in a dedicated `LumaMeter` helper struct owned by `BackdropRenderer`, and append the gallery section cleanly in its own tab/module.
 
 ## Acceptance
 
 - [ ] Unit tests verify eligibility (`shortest side <= 88 dp`, `Auto`, untinted), hysteresis stability across boundary jitter (`[0.1, 0.3]` / `[0.7, 0.9]`), `0.3 s` `darkness` convergence, `reduced_motion` immediate snap, and zero `Poll` frames once settled.
 - [ ] WARP GPU tests confirm a small untinted `Auto` glass surface placed over a dark backdrop resolves `GlassTone::Dark`, flips to `GlassTone::Light` when moved over a bright backdrop, and never deadlocks or blocks frame submission.
 - [ ] Descendant widgets reading `GlassTone` rebuild cleanly when the tone flips without triggering infinite rebuild loops.
+- [ ] `cargo run -p harbor-widget --features winit --example glass_gallery` visually verifies a small untinted `Auto` glass surface over dark vs. bright backdrops smoothly flipping tone over ~`0.3 s` (snapping immediately under `reduced_motion`) and adapting descendant label contrast without frame stalls.
 
 ## Out of Scope
 

@@ -15,6 +15,7 @@ Extend `harbor-widget`'s spring physics with iOS `(response, damping_ratio)` tim
 - `crates/harbor-widget/src/glass/motion/lens.rs` (new: `Lens` rest ↔ lifted recipe/size/radius interpolation + `Drift`)
 - `crates/harbor-widget/src/glass/motion/morph.rs` (new: `Morph` two-shape SDF liquid menu open/close + softened content cut geometry)
 - `crates/harbor-widget/src/glass/motion/mod.rs`
+- `crates/harbor-widget/examples/glass_gallery.rs` (add interactive `Flex`/`Drift`/`Lens`/`Morph` motion playground section)
 
 ## Approach
 
@@ -35,6 +36,7 @@ Extend `harbor-widget`'s spring physics with iOS `(response, damping_ratio)` tim
 - [ ] Unit tests verify `SpringSpec::from_response_damping`, impulse velocity preservation, rubber-band `soft`/`band` monotonicity, and exact settlement to `ControlFlowEffect::Wait`.
 - [ ] Unit tests verify `Flex` produces bounded growth/lean/glow under press+drag (with 50% mouse attenuation), `Drift` stretches along velocity and squashes on braking, `Lens` interpolates rest ↔ lifted recipes cleanly, and `Morph` transitions smoothly between trigger and panel bounds (including mid-flight reversal).
 - [ ] Under `Theme.reduced_motion == true`, all four controllers snap immediately to target geometry/recipe with `0` `Poll` frames.
+- [ ] `cargo run -p harbor-widget --features winit --example glass_gallery` interactively verifies clicking/dragging demonstrates `Flex` press growth/lean/glow, `Drift` velocity squash/stretch, `Lens` rest↔lifted transition, and `Morph` menu open/close (including mid-flight reversal and immediate snap under `reduced_motion`).
 
 ## Out of Scope
 
