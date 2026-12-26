@@ -241,6 +241,14 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - belongs to Harbor Server
   - references Application UI Composition
 
+### Quick Pane Layout Presets
+- **Definition:** Server-authoritative multi-pane layout presets (`Equalize`, `Columns`, `Rows`, `Grid` for `4–6` panes, and `Main + Stack` for `3–6` panes at a `0.60 / 0.40` root split) strictly scoped to `2..=6`-pane tabs over `harbor-ipc` (`PROTOCOL_VERSION` 22) and exposed via 5 unbound palette-visible commands plus inline `PaneHoverPill` buttons (hidden along with their divider on narrow panes so Maximize/Close stay unclipped). `Main + Stack` promotes the clicked pill's pane (or `focused_pane` from palette/keybinding) to the left slot, `Columns`/`Rows`/`Grid` preserve `collect_preorder`, and `Equalize` rebalances same-axis split chains to equal shares without changing tree structure; all presets preserve live sessions, `focused_pane`, and `Broadcast Input`, auto-restore maximized tabs, and mark `Workspace Session Persistence` dirty ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md), [ADR 0135](./adr/0135-pane-maximize-affordances-and-drag-rearrangement.md)).
+- **Relationships:**
+  - belongs to Harbor Server
+  - references Broadcast Input
+  - references Workspace Session Persistence
+  - references Application UI Composition
+
 ### Workspace Session Persistence
 - **Definition:** Opt-in (`[workspace].restore_session`, default `false`) cold-start restoration of single-window server-owned layout topology (groups reconciled by ID with `tab-groups.json`, `rail_order`, tabs, pane split trees/ratios, active tab, focused/maximized pane), per-pane `profile_id`, and validated local `OSC 9;9`/`OSC 7` CWD via an isolated atomic `workspace-state.json` file (Installed, `Portable Distribution Mode`, and dev/named-instance paths). Separate from hot reattach to live `Harbor Server` sessions and client-owned `window-state.json`; persists debounced runtime updates plus clean-shutdown flushes (empty snapshot when all tabs close), never stores environment variables/secrets/command history, resets `Broadcast Input` to `false`, degrades safely on missing CWD (`group.default_directory` → `[shell].working_directory` → `~`) or missing `Named Session Profile` (default `[shell]` with non-blocking notice), and reserves an optional `resume` slot for future OSC 7577 integration ([ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md)).
 - **Relationships:**
@@ -336,7 +344,7 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - references Harbor Server
 
 ### Floating Scratchpad Terminal
-- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0137](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`.
+- **Definition:** Single window-wide `ServerSession` owned by `Harbor Server` outside `tabs` and `rail_order`, rendered in a dedicated `Portal` layer above the workspace/tab rail and below `PopupSlot` modals with `Native Glass Material`, drag/resize, outside-click collapse, `Esc` pass-through, default `Ctrl+Shift+J` toggle, and lossless Promote-to-Tab transfer ([ADR 0137](./adr/0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)). When minimized while alive, it shows an on-demand bottom-right (`End, End`) corner pill reusing the `Hidden` Tab Rail idle-ghost fade and is excluded from cold-start `Workspace Session Persistence`. Expanded scratchpads support isolated `CurrentPane` scrollback search (`ScratchpadController` + `ServerWorkspace::scratchpad_search`) outside `PopupSlot` as an adaptive top-right overlay inside the floating window (reusing `SearchQuery`/`SearchMatches` by `session_id` without disturbing main-workspace search, returning focus to the scratchpad PTY on close, and auto-closing/clearing highlights on minimize, close, promote, or reset).
 - **Relationships:**
   - belongs to Harbor Server
   - depends on Portal
