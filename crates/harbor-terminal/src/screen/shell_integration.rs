@@ -4,7 +4,9 @@ use super::{BufferState, Screen};
 use crate::content_anchor::{ContentAnchor, ContentProjection};
 use crate::events::{CommandStatus, ShellIntegrationMarker};
 use crate::model::SelectionBounds;
+use crate::revision::Revision;
 use crate::selection_model::GenPos;
+use crate::types::ScrollbarCommandMark;
 
 impl Screen {
     fn primary_buffer(&self) -> &BufferState {
@@ -14,6 +16,53 @@ impl Screen {
     /// Returns the latest primary-buffer command status observed via OSC 133 (`C` / `D`).
     pub fn latest_command_status(&self) -> Option<CommandStatus> {
         self.primary_buffer().command_tracker.latest_status()
+    }
+
+    pub(crate) fn command_tracker_revision(&self) -> Revision {
+        self.primary_buffer().command_tracker.stamp()
+    }
+
+    pub(crate) fn scrollbar_marks(&self) -> Vec<ScrollbarCommandMark> {
+        if self.active.is_alternate()
+            || self.active.normal.scroll_count() == 0
+            || self.active.command_tracker.is_empty()
+        {
+            return Vec::new();
+        }
+        let Ok(projection) = self.content_projection() else {
+            return Vec::new();
+        };
+        self.active.command_tracker.scrollbar_marks(&projection)
+    }
+
+    pub(crate) fn scrollbar_mark_targets(&self) -> Vec<(u64, ScrollbarCommandMark)> {
+        if self.active.is_alternate()
+            || self.active.normal.scroll_count() == 0
+            || self.active.command_tracker.is_empty()
+        {
+            return Vec::new();
+        }
+        let Ok(projection) = self.content_projection() else {
+            return Vec::new();
+        };
+        self.active
+            .command_tracker
+            .scrollbar_mark_targets(&projection)
+    }
+
+    pub(crate) fn focus_and_scroll_to_command(&mut self, command_id: u64) -> bool {
+        if self.active.is_alternate() {
+            return false;
+        }
+        let Ok(projection) = self.content_projection() else {
+            return false;
+        };
+        let Some((anchor, focus_changed)) = self.active.command_tracker.focus_command(command_id)
+        else {
+            return false;
+        };
+        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
+        focus_changed || scrolled
     }
 
     pub(crate) fn record_shell_integration_marker(&mut self, marker: ShellIntegrationMarker) {
@@ -84,6 +133,40 @@ impl Screen {
             return false;
         };
         let Some((anchor, focus_changed)) = self.active.command_tracker.navigate_next() else {
+            return false;
+        };
+        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
+        focus_changed || scrolled
+    }
+
+    pub(crate) fn previous_failed_command(&mut self) -> bool {
+        if self.active.is_alternate() {
+            return false;
+        }
+        let Ok(projection) = self.content_projection() else {
+            return false;
+        };
+        let live_cursor = self.active.live_cursor_position();
+        let Some((anchor, focus_changed)) = self
+            .active
+            .command_tracker
+            .navigate_previous_failed(&projection, live_cursor)
+        else {
+            return false;
+        };
+        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
+        focus_changed || scrolled
+    }
+
+    pub(crate) fn next_failed_command(&mut self) -> bool {
+        if self.active.is_alternate() {
+            return false;
+        }
+        let Ok(projection) = self.content_projection() else {
+            return false;
+        };
+        let Some((anchor, focus_changed)) = self.active.command_tracker.navigate_next_failed()
+        else {
             return false;
         };
         let scrolled = self.scroll_to_command_anchor(&projection, anchor);

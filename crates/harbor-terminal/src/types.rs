@@ -47,6 +47,20 @@ impl ShellIntegrationMarker {
     }
 }
 
+/// Classification of a completed OSC 133 command mark on the scrollbar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum CommandMarkKind {
+    Pass,
+    Fail,
+}
+
+/// Primary-buffer OSC 133 command mark projected for scrollbar rendering.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ScrollbarCommandMark {
+    pub generation: u64,
+    pub kind: CommandMarkKind,
+}
+
 /// Latest primary-buffer shell command execution status derived from OSC 133 (`C` / `D`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandStatus {

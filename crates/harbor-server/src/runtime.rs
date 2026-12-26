@@ -623,6 +623,16 @@ impl ServerState {
                     self.send(&msg);
                 }
             }
+            ClientMessage::PreviousFailedCommand { session_id } => {
+                if let Some(msg) = self.workspace.previous_failed_command(session_id, now) {
+                    self.send(&msg);
+                }
+            }
+            ClientMessage::NextFailedCommand { session_id } => {
+                if let Some(msg) = self.workspace.next_failed_command(session_id, now) {
+                    self.send(&msg);
+                }
+            }
             ClientMessage::CopyCommandOutput { session_id } => {
                 let (msg, effects) = self.workspace.copy_command_output(session_id, now);
                 if let Some(m) = msg

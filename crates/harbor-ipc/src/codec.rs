@@ -18,7 +18,9 @@ use harbor_terminal::input::{
     TerminalKeyLocation, TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers,
     TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
-use harbor_terminal::snapshot::{CursorShape, DirtyRange, SelectionBounds};
+use harbor_terminal::snapshot::{
+    CommandMarkKind, CursorShape, DirtyRange, ScrollbarCommandMark, SelectionBounds,
+};
 
 use crate::protocol::RgbaImagePayload;
 use crate::{IpcError, MAX_FRAME_BYTES};
@@ -605,6 +607,16 @@ impl_struct_codec!(SelectionBounds {
     start_col: usize,
     end_row: u64,
     end_col: usize,
+});
+
+impl_enum_codec!(CommandMarkKind, "CommandMarkKind" {
+    0 => Pass,
+    1 => Fail,
+});
+
+impl_struct_codec!(ScrollbarCommandMark {
+    generation: u64,
+    kind: CommandMarkKind,
 });
 
 impl_struct_codec!(Preedit {

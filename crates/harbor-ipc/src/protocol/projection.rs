@@ -8,8 +8,8 @@ use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::graphics::ImagePlacementDescriptor;
 use harbor_terminal::input::{InputModes, Preedit};
 use harbor_terminal::snapshot::{
-    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, SelectionBounds, SnapshotCells,
-    TextUnitOverflow,
+    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, ScrollbarCommandMark, SelectionBounds,
+    SnapshotCells, TextUnitOverflow,
 };
 use harbor_terminal::{
     FrameDemand, TerminalAppearance, TerminalProjection, TerminalSnapshot, UpdateDamage,
@@ -118,7 +118,11 @@ pub struct TerminalProjectionDto {
     pub blink_visible: bool,
     pub image_placements: Vec<ImagePlacementDescriptor>,
     pub image_inventory_revision: u64,
+    pub scrollbar_marks: Vec<ScrollbarCommandMark>,
 }
+
+/// Maximum number of primary-buffer OSC 133 scrollbar marks permitted on the wire.
+const MAX_SCROLLBAR_MARKS: usize = 256;
 
 impl TerminalProjectionDto {
     /// Converts an engine `TerminalProjection` into a wire DTO (full or incremental delta).
@@ -190,6 +194,7 @@ impl TerminalProjectionDto {
             blink_visible,
             image_placements: projection.image_placements.to_vec(),
             image_inventory_revision: projection.image_inventory_revision,
+            scrollbar_marks: projection.scrollbar_marks.to_vec(),
         }
     }
 
@@ -262,6 +267,13 @@ impl TerminalProjectionDto {
             dirty_ranges: self.dirty_ranges,
         });
 
+        if self.scrollbar_marks.len() > MAX_SCROLLBAR_MARKS {
+            return Err(IpcError::Codec(format!(
+                "scrollbar mark count {} exceeds maximum {MAX_SCROLLBAR_MARKS}",
+                self.scrollbar_marks.len()
+            )));
+        }
+
         let projection = TerminalProjection {
             snapshot,
             damage,
@@ -278,6 +290,7 @@ impl TerminalProjectionDto {
             },
             image_placements: self.image_placements.into(),
             image_inventory_revision: self.image_inventory_revision,
+            scrollbar_marks: self.scrollbar_marks.into(),
         };
         Ok((projection, self.blink_visible))
     }

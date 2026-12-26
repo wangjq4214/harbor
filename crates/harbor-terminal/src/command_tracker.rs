@@ -8,6 +8,7 @@ use crate::content_anchor::{
 use crate::events::{CommandStatus, ShellIntegrationMarker};
 use crate::model::SelectionBounds;
 use crate::selection_model::GenPos;
+use crate::types::{CommandMarkKind, ScrollbarCommandMark};
 
 /// Maximum number of retained primary-buffer command records per session.
 pub(crate) const MAX_COMMAND_RECORDS: usize = 256;
@@ -404,6 +405,130 @@ impl CommandTracker {
         target.prompt_anchor().map(|anchor| (anchor, focus_changed))
     }
 
+    fn failed_indices(&self) -> Vec<usize> {
+        self.records
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, record)| {
+                (matches!(record.state, CommandLifecycle::Finished(Some(code)) if code != 0)
+                    && record.prompt_anchor().is_some())
+                .then_some(idx)
+            })
+            .collect()
+    }
+
+    pub(crate) fn navigate_previous_failed(
+        &mut self,
+        projection: &ContentProjection,
+        live_cursor: GenPos,
+    ) -> Option<(ContentAnchor, bool)> {
+        let failed = self.failed_indices();
+        if failed.is_empty() {
+            return None;
+        }
+
+        let target_idx = match self.focused_command_id {
+            Some(focused_id) => {
+                match self
+                    .records
+                    .iter()
+                    .position(|record| record.id == focused_id)
+                {
+                    Some(focused_idx) => failed
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&idx| idx < focused_idx)
+                        .unwrap_or(failed[0]),
+                    None => *failed.last().expect("non-empty failed"),
+                }
+            }
+            None => failed
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| {
+                    self.records[idx]
+                        .prompt_anchor()
+                        .and_then(|anchor| projection.resolve_cursor(anchor))
+                        .is_some_and(|pos| pos.pos.generation < live_cursor.generation)
+                })
+                .unwrap_or_else(|| *failed.last().expect("non-empty failed")),
+        };
+
+        let target = &self.records[target_idx];
+        let focus_changed = self.focused_command_id != Some(target.id);
+        self.focused_command_id = Some(target.id);
+        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+    }
+
+    pub(crate) fn navigate_next_failed(&mut self) -> Option<(ContentAnchor, bool)> {
+        let focused_id = self.focused_command_id?;
+        let failed = self.failed_indices();
+        if failed.is_empty() {
+            return None;
+        }
+
+        let focused_idx = self
+            .records
+            .iter()
+            .position(|record| record.id == focused_id)?;
+        let target_idx = failed
+            .iter()
+            .copied()
+            .find(|&idx| idx > focused_idx)
+            .unwrap_or_else(|| *failed.last().expect("non-empty failed"));
+        let target = &self.records[target_idx];
+        let focus_changed = self.focused_command_id != Some(target.id);
+        self.focused_command_id = Some(target.id);
+        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+    }
+
+    pub(crate) fn focus_command(&mut self, command_id: u64) -> Option<(ContentAnchor, bool)> {
+        let target = self.records.iter().find(|record| record.id == command_id)?;
+        let anchor = target.prompt_anchor()?;
+        let focus_changed = self.focused_command_id != Some(command_id);
+        self.focused_command_id = Some(command_id);
+        Some((anchor, focus_changed))
+    }
+
+    pub(crate) fn scrollbar_mark_targets(
+        &self,
+        projection: &ContentProjection,
+    ) -> Vec<(u64, ScrollbarCommandMark)> {
+        self.records
+            .iter()
+            .filter_map(|record| {
+                let kind = match record.state {
+                    CommandLifecycle::Finished(Some(0)) => CommandMarkKind::Pass,
+                    CommandLifecycle::Finished(Some(_)) => CommandMarkKind::Fail,
+                    CommandLifecycle::Prompting
+                    | CommandLifecycle::Running
+                    | CommandLifecycle::Finished(None) => return None,
+                };
+                let anchor = record.prompt_anchor()?;
+                let projected = projection.resolve_cursor(anchor)?;
+                Some((
+                    record.id,
+                    ScrollbarCommandMark {
+                        generation: projected.pos.generation,
+                        kind,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    pub(crate) fn scrollbar_marks(
+        &self,
+        projection: &ContentProjection,
+    ) -> Vec<ScrollbarCommandMark> {
+        self.scrollbar_mark_targets(projection)
+            .into_iter()
+            .map(|(_, mark)| mark)
+            .collect()
+    }
+
     pub(crate) fn resolve_output_range(
         &self,
         projection: &ContentProjection,
@@ -520,5 +645,140 @@ mod tests {
         tracker.record_marker(ShellIntegrationMarker::PromptStart, anchor, 0);
         assert_eq!(tracker.record_count(), MAX_COMMAND_RECORDS);
         assert_eq!(tracker.focused_command_id(), None);
+    }
+
+    #[test]
+    fn scrollbar_marks_emit_only_explicit_pass_and_fail_exit_codes() {
+        let mut screen = Screen::new(6, 20);
+        let put_cmd = |screen: &mut Screen, cmd: &str, exit: Option<Option<i32>>| {
+            screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+            for ch in cmd.chars() {
+                screen.write_char(ch);
+            }
+            screen.newline();
+            screen.carriage_return();
+            screen.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+            if let Some(code) = exit {
+                screen
+                    .record_shell_integration_marker(ShellIntegrationMarker::CommandFinished(code));
+            }
+        };
+
+        put_cmd(&mut screen, "ok", Some(Some(0)));
+        put_cmd(&mut screen, "bad", Some(Some(2)));
+        put_cmd(&mut screen, "none", Some(None));
+        put_cmd(&mut screen, "run", None);
+
+        // Hidden while scroll_count == 0.
+        assert_eq!(screen.scroll_count(), 0);
+        assert!(screen.scrollbar_marks().is_empty());
+
+        // Scroll past viewport height so scrollbar marks become visible.
+        for _ in 0..4 {
+            screen.newline();
+            screen.carriage_return();
+        }
+        assert!(screen.scroll_count() > 0);
+        let marks = screen.scrollbar_marks();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].kind, CommandMarkKind::Pass);
+        assert_eq!(marks[1].kind, CommandMarkKind::Fail);
+        assert_eq!(marks[0].generation, 0);
+        assert_eq!(marks[1].generation, 1);
+
+        // Prompt-only record produces no mark.
+        screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        assert_eq!(screen.scrollbar_marks().len(), 2);
+    }
+
+    #[test]
+    fn failed_navigation_clamps_shares_focus_and_supports_output_resolution() {
+        let mut screen = Screen::new(4, 20);
+        let mut record_cmd = |label: &str, out: &str, exit: Option<i32>| {
+            screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+            for ch in label.chars() {
+                screen.write_char(ch);
+            }
+            screen.newline();
+            screen.carriage_return();
+            screen.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+            for ch in out.chars() {
+                screen.write_char(ch);
+            }
+            screen.newline();
+            screen.carriage_return();
+            screen.record_shell_integration_marker(ShellIntegrationMarker::CommandFinished(exit));
+        };
+
+        // Pass, Fail A, Pass, Fail B, Pass.
+        record_cmd("p0", "o0", Some(0));
+        record_cmd("fA", "err-A", Some(1));
+        record_cmd("p1", "o1", Some(0));
+        record_cmd("fB", "err-B", Some(2));
+        record_cmd("p2", "o2", Some(0));
+
+        let targets = screen.scrollbar_mark_targets();
+        let fail_a_id = targets
+            .iter()
+            .find(|(_, m)| m.kind == CommandMarkKind::Fail)
+            .unwrap()
+            .0;
+        let fail_b_id = targets
+            .iter()
+            .rev()
+            .find(|(_, m)| m.kind == CommandMarkKind::Fail)
+            .unwrap()
+            .0;
+        assert_ne!(fail_a_id, fail_b_id);
+
+        // Unfocused next_failed is a safe no-op.
+        assert!(!screen.next_failed_command());
+
+        // Previous failed visits Fail B, then Fail A, then clamps at Fail A.
+        assert!(screen.previous_failed_command());
+        assert!(screen.previous_failed_command());
+        assert!(!screen.previous_failed_command());
+
+        // Shared focused_command_id targets Fail A for output extraction.
+        let (start, end) = screen.resolve_command_output_range(None).unwrap();
+        let text = screen.selected_text(SelectionBounds {
+            start_row: start.generation,
+            start_col: start.col,
+            end_row: end.generation,
+            end_col: end.col,
+        });
+        assert_eq!(text, "err-A");
+
+        // Next failed steps to Fail B, then clamps at Fail B.
+        assert!(screen.next_failed_command());
+        assert!(!screen.next_failed_command());
+        let (start, end) = screen.resolve_command_output_range(None).unwrap();
+        let text = screen.selected_text(SelectionBounds {
+            start_row: start.generation,
+            start_col: start.col,
+            end_row: end.generation,
+            end_col: end.col,
+        });
+        assert_eq!(text, "err-B");
+
+        // Focus command directly jumps back to Fail A.
+        assert!(screen.focus_and_scroll_to_command(fail_a_id));
+        let (start, end) = screen.resolve_command_output_range(None).unwrap();
+        let text = screen.selected_text(SelectionBounds {
+            start_row: start.generation,
+            start_col: start.col,
+            end_row: end.generation,
+            end_col: end.col,
+        });
+        assert_eq!(text, "err-A");
+    }
+
+    #[test]
+    fn failed_navigation_is_noop_when_no_failed_commands_exist() {
+        let mut screen = Screen::new(4, 20);
+        screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        screen.record_shell_integration_marker(ShellIntegrationMarker::CommandFinished(Some(0)));
+        assert!(!screen.previous_failed_command());
+        assert!(!screen.next_failed_command());
     }
 }

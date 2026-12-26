@@ -150,7 +150,13 @@ impl TerminalRenderPipeline {
         let selection = Selection::new(gpu, Arc::clone(&colored_quad_pipeline), palette.selection);
         let cursor =
             Cursor::new_with_pipeline(gpu, Arc::clone(&colored_quad_pipeline), palette.cursor);
-        let scrollbar = Scrollbar::new_with_pipeline(gpu, scrollbar_pipeline, snap, &viewport);
+        let scrollbar = Scrollbar::new_with_pipelines(
+            gpu,
+            scrollbar_pipeline,
+            Arc::clone(&colored_quad_pipeline),
+            snap,
+            &viewport,
+        );
         let images = ImageLayer::new_shared(gpu.device(), image_cache);
 
         Ok(Self {
@@ -500,7 +506,13 @@ impl TerminalRenderPipeline {
             blink_visible,
             focused,
         );
-        self.scrollbar.prepare(gpu, Some(snap), &viewport);
+        self.scrollbar.prepare_with_marks(
+            gpu,
+            Some(snap),
+            &update.scrollbar_marks,
+            update.appearance.palette(),
+            &viewport,
+        );
         true
     }
 

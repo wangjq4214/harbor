@@ -642,6 +642,22 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             shell_alt,
         ),
         spec(
+            "shell.previous-failed-command",
+            "Previous failed command",
+            AppCommand::PreviousFailedCommand,
+            None,
+            true,
+            shell_alt,
+        ),
+        spec(
+            "shell.next-failed-command",
+            "Next failed command",
+            AppCommand::NextFailedCommand,
+            None,
+            true,
+            shell_alt,
+        ),
+        spec(
             "shell.copy-command-output",
             "Copy command output",
             AppCommand::CopyCommandOutput,

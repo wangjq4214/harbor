@@ -388,10 +388,97 @@ fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
     let stale = SessionIdDto(999);
     assert!(ws.previous_prompt(stale, now).is_none());
     assert!(ws.next_prompt(stale, now).is_none());
+    assert!(ws.previous_failed_command(stale, now).is_none());
+    assert!(ws.next_failed_command(stale, now).is_none());
     let (stale_update, stale_effects) = ws.copy_command_output(stale, now);
     assert!(stale_update.is_none());
     assert!(stale_effects.is_empty());
     assert!(ws.open_output_in_editor(stale).is_empty());
+}
+
+#[test]
+fn scrollbar_marks_and_failed_navigation_sync_across_reattach_and_scratchpad() {
+    use harbor_terminal::snapshot::CommandMarkKind;
+
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let now = Instant::now();
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        for i in 0..30 {
+            let code = if i == 5 || i == 15 { 1 } else { 0 };
+            session.terminal.put_str(&format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd-{i}\x1b]133;C\x07\r\nout-{i}\r\n\x1b]133;D;{code}\x07"
+            ));
+        }
+    }
+
+    // Reattach snapshot carries bounded pass/fail scrollbar marks.
+    let ServerMessage::WorkspaceSnapshot { sessions, .. } = ws.build_workspace_snapshot(now) else {
+        panic!("expected WorkspaceSnapshot");
+    };
+    let marks = &sessions
+        .iter()
+        .find(|s| s.session_id == sid)
+        .unwrap()
+        .projection
+        .scrollbar_marks;
+    assert!(!marks.is_empty());
+    assert!(marks.len() <= 256);
+    assert_eq!(
+        marks
+            .iter()
+            .filter(|m| m.kind == CommandMarkKind::Fail)
+            .count(),
+        2
+    );
+
+    // Bidirectional failed-command navigation targets the two failures and clamps.
+    assert!(ws.previous_failed_command(sid, now).is_some());
+    assert!(ws.previous_failed_command(sid, now).is_some());
+    assert!(ws.previous_failed_command(sid, now).is_none());
+    let (_, effects) = ws.copy_command_output(sid, now);
+    assert_eq!(
+        effects,
+        vec![HostEffectDto::SetClipboard("out-5".to_owned())]
+    );
+    assert!(ws.next_failed_command(sid, now).is_some());
+    assert!(ws.next_failed_command(sid, now).is_none());
+    let (_, effects) = ws.copy_command_output(sid, now);
+    assert_eq!(
+        effects,
+        vec![HostEffectDto::SetClipboard("out-15".to_owned())]
+    );
+
+    // Scratchpad session shares the exact same navigation and projection path.
+    let sp_sid = SessionIdDto(777);
+    insert_io_session(&mut ws, sp_sid, SharedWriter::default());
+    {
+        let sp_term = &mut ws.sessions.get_mut(&sp_sid).unwrap().terminal;
+        for i in 0..30 {
+            let code = if i == 2 { 3 } else { 0 };
+            sp_term.put_str(&format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07sp-{i}\x1b]133;C\x07\r\nsp-out-{i}\r\n\x1b]133;D;{code}\x07"
+            ));
+        }
+    }
+    ws.topology.scratchpad_session = Some(sp_sid);
+    let sp_update = ws.previous_failed_command(sp_sid, now);
+    assert!(sp_update.is_some());
+    let (_, sp_effects) = ws.copy_command_output(sp_sid, now);
+    assert_eq!(
+        sp_effects,
+        vec![HostEffectDto::SetClipboard("sp-out-2".to_owned())]
+    );
+    let ServerMessage::WorkspaceSnapshot { sessions, .. } = ws.build_workspace_snapshot(now) else {
+        panic!("expected WorkspaceSnapshot");
+    };
+    let sp_marks = &sessions
+        .iter()
+        .find(|s| s.session_id == sp_sid)
+        .unwrap()
+        .projection
+        .scrollbar_marks;
+    assert!(sp_marks.iter().any(|m| m.kind == CommandMarkKind::Fail));
 }
 
 #[test]

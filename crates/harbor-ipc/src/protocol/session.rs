@@ -303,6 +303,12 @@ pub enum ClientMessage {
     NextPrompt {
         session_id: SessionIdDto,
     },
+    PreviousFailedCommand {
+        session_id: SessionIdDto,
+    },
+    NextFailedCommand {
+        session_id: SessionIdDto,
+    },
     CopyCommandOutput {
         session_id: SessionIdDto,
     },

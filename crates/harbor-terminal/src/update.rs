@@ -42,6 +42,7 @@ pub struct TerminalProjection {
     pub frame_demand: FrameDemand,
     pub image_placements: std::sync::Arc<[ImagePlacementDescriptor]>,
     pub image_inventory_revision: u64,
+    pub scrollbar_marks: std::sync::Arc<[crate::snapshot::ScrollbarCommandMark]>,
 }
 
 /// Engine-issued projections are read-only; clone the projection explicitly for
@@ -62,6 +63,7 @@ impl TerminalUpdate {
 pub(crate) struct MutationRevisions {
     pub(crate) screen: [crate::revision::Revision; 4],
     pub(crate) graphics: [crate::revision::Revision; 2],
+    pub(crate) command_tracker: crate::revision::Revision,
     pub(crate) selection: crate::revision::Revision,
     pub(crate) blink: crate::revision::Revision,
 }

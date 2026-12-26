@@ -74,6 +74,8 @@ pub enum AppCommand {
     ScrollToBottom,
     PreviousPrompt,
     NextPrompt,
+    PreviousFailedCommand,
+    NextFailedCommand,
     CopyCommandOutput,
     OpenOutputInEditor,
     ZoomIn,
@@ -484,7 +486,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 80);
+        assert_eq!(registry.len(), 82);
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")
@@ -859,6 +861,94 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn failed_command_navigation_commands_are_palette_visible_unbound_and_primary_only() {
+        let tabs = [crate::tab_manager::TabSnapshot {
+            id: TabId(1),
+            group_id: None,
+            binding: crate::tab_manager::PaneBinding {
+                workspace: TabId(1),
+                pane: crate::tab_manager::PaneId(1),
+                session: SessionId(1),
+            },
+            title: "pwsh".to_owned(),
+            working_directory: None,
+            shell_integration: None,
+            command_status: None,
+            progress: crate::tab_manager::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            draw_id: harbor_widget::ext::ExternalDrawId::new(1),
+            active: true,
+            pane_count: 1,
+            maximized: false,
+            broadcast_input: false,
+        }];
+
+        for (id, label, command) in [
+            (
+                "shell.previous-failed-command",
+                "Previous failed command",
+                AppCommand::PreviousFailedCommand,
+            ),
+            (
+                "shell.next-failed-command",
+                "Next failed command",
+                AppCommand::NextFailedCommand,
+            ),
+        ] {
+            let entry = command_registry()
+                .into_iter()
+                .find(|e| e.command == command)
+                .expect("failed command navigation must be registered");
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.label, label);
+            assert!(entry.palette_visible);
+            assert!(entry.default_chords.is_empty());
+            assert!(palette_command_supported(command));
+
+            let overridden =
+                validate_keybindings(&raw(vec![(id, vec![binding(&["ctrl", "alt"], "f")])]))
+                    .unwrap();
+            assert!(overridden.bindings().any(|b| b
+                == (
+                    KeyChord::new(
+                        Key::Character('f'),
+                        Modifiers {
+                            ctrl: true,
+                            alt: true,
+                            ..Modifiers::default()
+                        },
+                    ),
+                    command
+                )));
+
+            assert!(
+                command_availability(
+                    command,
+                    &tabs,
+                    CommandContext {
+                        alternate_screen: false,
+                        ..CommandContext::default()
+                    },
+                )
+                .is_ok()
+            );
+            assert!(
+                command_availability(
+                    command,
+                    &tabs,
+                    CommandContext {
+                        alternate_screen: true,
+                        ..CommandContext::default()
+                    },
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 24);
+    assert_eq!(crate::PROTOCOL_VERSION, 25);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -87,11 +87,25 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
     write_message(&mut buf, &editor_effect).expect("encode editor effect");
     let decoded: ServerMessage = read_message(&mut buf.as_slice()).expect("decode editor effect");
     assert_eq!(decoded, editor_effect);
+
+    for failed_nav in [
+        ClientMessage::PreviousFailedCommand {
+            session_id: SessionIdDto(5),
+        },
+        ClientMessage::NextFailedCommand {
+            session_id: SessionIdDto(5),
+        },
+    ] {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &failed_nav).expect("encode failed nav");
+        let decoded: ClientMessage = read_message(&mut buf.as_slice()).expect("decode failed nav");
+        assert_eq!(decoded, failed_nav);
+    }
 }
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 24);
+    assert_eq!(crate::PROTOCOL_VERSION, 25);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -130,7 +144,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 24);
+    assert_eq!(crate::PROTOCOL_VERSION, 25);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,
