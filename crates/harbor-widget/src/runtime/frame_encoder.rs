@@ -6,13 +6,13 @@ use crate::renderer::FrameTarget;
 use crate::renderer::Viewport;
 use crate::renderer::backdrop::{BackdropRenderer, begin_pass};
 use crate::renderer::external_composite::ExternalComposite;
-use crate::renderer::quad::{QuadRenderer, QuadRun};
+use crate::renderer::quad::QuadRenderer;
 use crate::renderer::text_renderer::TextRenderer;
 use crate::renderer::widget_text_atlas::WidgetTextAtlas;
 use crate::scene::clip::RoundedClip;
 use crate::scene::primitive::{
-    ExternalDrawContext, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId, ExternalDrawMode,
-    Primitive, ScissorRect,
+    ExternalDamageFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId,
+    ExternalDrawMode, Primitive, ScissorRect,
 };
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::RuntimeId;
@@ -33,8 +33,50 @@ enum ExternalClipPlan {
     },
 }
 
+fn rounded_corners_intersect(rect: ScissorRect, clip: &RoundedClip, viewport: &Viewport) -> bool {
+    if clip.behavior() == ClipBehavior::None {
+        return false;
+    }
+    let radii = clip.radii().as_array();
+    if radii.iter().all(|&r| r <= 0.0) {
+        return false;
+    }
+    let bounds = clip.rect();
+    let scale = viewport.scale_factor;
+    let phys = viewport.physical_size;
+    let corner_rects = [
+        Rect::from_min_size(bounds.min, crate::layout::Size::new(radii[0], radii[0])),
+        Rect::from_min_size(
+            crate::layout::Point::new(bounds.max.x - radii[1], bounds.min.y),
+            crate::layout::Size::new(radii[1], radii[1]),
+        ),
+        Rect::from_min_size(
+            crate::layout::Point::new(bounds.max.x - radii[2], bounds.max.y - radii[2]),
+            crate::layout::Size::new(radii[2], radii[2]),
+        ),
+        Rect::from_min_size(
+            crate::layout::Point::new(bounds.min.x, bounds.max.y - radii[3]),
+            crate::layout::Size::new(radii[3], radii[3]),
+        ),
+    ];
+    corner_rects.into_iter().enumerate().any(|(i, corner)| {
+        radii[i] > 0.0
+            && rect.intersects(&ExternalDrawContext::compute_scissor(corner, scale, phys))
+    })
+}
+
 impl ExternalClipPlan {
+    #[cfg(test)]
     fn from(rect: Rect, clips: &[RoundedClip], viewport: &Viewport) -> Self {
+        Self::from_with_format(rect, clips, viewport, true)
+    }
+
+    fn from_with_format(
+        rect: Rect,
+        clips: &[RoundedClip],
+        viewport: &Viewport,
+        is_srgb: bool,
+    ) -> Self {
         let mut scissor = ExternalDrawContext::compute_scissor(
             rect,
             viewport.scale_factor,
@@ -43,12 +85,10 @@ impl ExternalClipPlan {
         if scissor.is_empty() {
             return Self::Skip;
         }
-        let mut apply_rounded_mask = false;
         for clip in clips {
             if clip.behavior() == ClipBehavior::None {
                 continue;
             }
-            apply_rounded_mask = true;
             let clip_scissor = ExternalDrawContext::compute_scissor(
                 clip.rect(),
                 viewport.scale_factor,
@@ -57,6 +97,16 @@ impl ExternalClipPlan {
             scissor = scissor.intersect(&clip_scissor);
             if scissor.is_empty() {
                 return Self::Skip;
+            }
+        }
+        let mut apply_rounded_mask = false;
+        for clip in clips {
+            if clip.behavior() == ClipBehavior::None {
+                continue;
+            }
+            let has_radius = clip.radii().as_array().iter().any(|&r| r > 0.0);
+            if has_radius && (is_srgb || rounded_corners_intersect(scissor, clip, viewport)) {
+                apply_rounded_mask = true;
             }
         }
         Self::Draw {
@@ -79,6 +129,7 @@ struct ExternalDrawInvocation {
     mask_slot: u32,
 }
 
+#[cfg(test)]
 fn plan_external_draw(
     id: impl Into<ExternalDrawId>,
     rect: Rect,
@@ -87,8 +138,20 @@ fn plan_external_draw(
     eligible: bool,
     commit: bool,
 ) -> Option<ExternalDrawInvocation> {
+    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true)
+}
+
+fn plan_external_draw_for_format(
+    id: impl Into<ExternalDrawId>,
+    rect: Rect,
+    clips: &[RoundedClip],
+    viewport: &Viewport,
+    eligible: bool,
+    commit: bool,
+    is_srgb: bool,
+) -> Option<ExternalDrawInvocation> {
     let id = id.into();
-    match ExternalClipPlan::from(rect, clips, viewport) {
+    match ExternalClipPlan::from_with_format(rect, clips, viewport, is_srgb) {
         ExternalClipPlan::Skip => None,
         ExternalClipPlan::Draw {
             scissor,
@@ -109,8 +172,37 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) scene_graph: &'a SceneGraph,
     pub(crate) pending_delta: &'a mut Option<SceneDelta>,
     pub(crate) external_draws: &'a HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
+    pub(crate) external_damage: &'a HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     pub(crate) external_eligible: &'a HashMap<ExternalDrawId, bool>,
     pub(crate) commit: bool,
+}
+
+fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> ScissorRect {
+    let rect = match &item.primitive {
+        Primitive::Quad { rect, .. }
+        | Primitive::Border { rect, .. }
+        | Primitive::OuterShadow { rect, .. }
+        | Primitive::Icon { rect, .. }
+        | Primitive::External { rect, .. }
+        | Primitive::Backdrop { rect, .. } => *rect,
+        Primitive::Text { origin, text, .. } => {
+            // Conservative upper bound for text run damage checks.
+            let est_w = (text.chars().count() as f32 * 24.0).max(24.0);
+            Rect::from_min_size(*origin, crate::layout::Size::new(est_w, 48.0))
+        }
+    };
+    let mut scissor =
+        ExternalDrawContext::compute_scissor(rect, viewport.scale_factor, viewport.physical_size);
+    for clip in &item.clips {
+        if clip.behavior() != ClipBehavior::None {
+            scissor = scissor.intersect(&ExternalDrawContext::compute_scissor(
+                clip.rect(),
+                viewport.scale_factor,
+                viewport.physical_size,
+            ));
+        }
+    }
+    scissor
 }
 
 /// Owns GPU renderers and encodes a paint-ordered scene into a render pass.
@@ -125,8 +217,21 @@ pub(crate) struct FrameEncoder {
     text_run_cache: TextRunCache,
     text_atlas: Option<Rc<RefCell<WidgetTextAtlas>>>,
     prepared_atlas_revision: Option<u64>,
+    prepared_raster_scale: Option<f32>,
+    prepared_metrics_stamp: Option<u64>,
+    text_scene_dirty: bool,
     text_instances_dirty: bool,
     encoded_viewport: Option<Viewport>,
+    prev_item_bounds: HashMap<u64, ScissorRect>,
+    prev_clear_bits: Option<[u64; 4]>,
+}
+
+struct FrameSliceInputs<'a, 'scene> {
+    gpu: ExternalDrawGpu<'a>,
+    view: &'a wgpu::TextureView,
+    viewport: &'a Viewport,
+    scene: &'a EncodeScene<'scene>,
+    plan: &'a HashMap<u64, ExternalDrawInvocation>,
 }
 
 impl FrameEncoder {
@@ -139,8 +244,13 @@ impl FrameEncoder {
             text_run_cache: TextRunCache::new(),
             text_atlas: None,
             prepared_atlas_revision: None,
+            prepared_raster_scale: None,
+            prepared_metrics_stamp: None,
+            text_scene_dirty: true,
             text_instances_dirty: false,
             encoded_viewport: None,
+            prev_item_bounds: HashMap::new(),
+            prev_clear_bits: None,
         }
     }
 
@@ -213,17 +323,37 @@ impl FrameEncoder {
             .unwrap_or(fallback)
     }
 
+    pub(crate) fn mark_text_scene_dirty(&mut self) {
+        self.text_scene_dirty = true;
+    }
+
+    pub(crate) fn has_cached_text_run(&self, id: u64) -> bool {
+        self.text_run_cache
+            .get(crate::scene::primitive::TextRunId::new(id))
+            .is_some()
+    }
+
     pub(crate) fn prepare_text(
         &mut self,
         scene_graph: &SceneGraph,
         metrics: &TextMetrics,
         owner: RuntimeId,
         raster_scale: f32,
+        metrics_stamp: u64,
         queue: &wgpu::Queue,
     ) {
         let Some(atlas) = self.text_atlas.as_ref().map(Rc::clone) else {
             return;
         };
+        let norm_scale = crate::text::normalize_raster_scale(raster_scale);
+        let current_revision = atlas.borrow().revision();
+        if !self.text_scene_dirty
+            && self.prepared_atlas_revision == Some(current_revision)
+            && self.prepared_raster_scale == Some(norm_scale)
+            && self.prepared_metrics_stamp == Some(metrics_stamp)
+        {
+            return;
+        }
         let mut atlas = atlas.borrow_mut();
         let revision = atlas.ensure_scene_text(
             owner,
@@ -247,6 +377,9 @@ impl FrameEncoder {
             raster_scale,
             &|ch, text_scale| atlas.glyph(ch, raster_scale * text_scale).copied(),
         );
+        self.text_scene_dirty = false;
+        self.prepared_raster_scale = Some(norm_scale);
+        self.prepared_metrics_stamp = Some(metrics_stamp);
     }
 
     pub(crate) fn release_text_owner(&mut self, owner: RuntimeId) {
@@ -262,6 +395,9 @@ impl FrameEncoder {
             atlas.borrow_mut().replace_fonts(fonts);
         }
         self.prepared_atlas_revision = None;
+        self.prepared_raster_scale = None;
+        self.prepared_metrics_stamp = None;
+        self.text_scene_dirty = true;
         self.text_run_cache.clear();
         self.text_instances_dirty = true;
     }
@@ -361,6 +497,27 @@ impl FrameEncoder {
     }
 
     /// Encodes ordinary scenes into a caller-owned render pass.
+    pub(crate) fn offscreen_vram_bytes(&self) -> u64 {
+        self.backdrop
+            .as_ref()
+            .map_or(0, BackdropRenderer::vram_bytes)
+            + self
+                .external_composite
+                .as_ref()
+                .map_or(0, ExternalComposite::vram_bytes)
+    }
+
+    /// Releases transient offscreen targets and cached backdrop outputs (e.g. on minimize).
+    pub(crate) fn trim_offscreen_resources(&mut self) {
+        if let Some(backdrop) = &mut self.backdrop {
+            backdrop.trim();
+        }
+        if let Some(composite) = &mut self.external_composite {
+            composite.release_scratch();
+        }
+        self.prev_item_bounds.clear();
+    }
+
     pub(crate) fn encode<'a>(
         &'a mut self,
         gpu: ExternalDrawGpu<'a>,
@@ -398,14 +555,120 @@ impl FrameEncoder {
         if !viewport.is_drawable() {
             return;
         }
+        let clear_bits = [
+            target.clear_color.r.to_bits(),
+            target.clear_color.g.to_bits(),
+            target.clear_color.b.to_bits(),
+            target.clear_color.a.to_bits(),
+        ];
+        let full_invalidate = self.encoded_viewport.as_ref() != Some(&viewport)
+            || self.prev_clear_bits != Some(clear_bits)
+            || self.prev_item_bounds.is_empty();
+        self.prev_clear_bits = Some(clear_bits);
+
+        let delta_damage_snapshot = scene.pending_delta.as_ref().map(|delta| {
+            let mut removed_rects = Vec::with_capacity(delta.removed.len());
+            for id in &delta.removed {
+                if let Some(&bounds) = self.prev_item_bounds.get(id) {
+                    removed_rects.push(bounds);
+                }
+            }
+            let mut dirty_ids: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
+            for item in &delta.added {
+                if !item.primitive.is_backdrop() {
+                    dirty_ids.insert(item.id);
+                }
+            }
+            for item in &delta.modified {
+                if !item.primitive.is_backdrop() {
+                    dirty_ids.insert(item.id);
+                    if let Some(&old_bounds) = self.prev_item_bounds.get(&item.id) {
+                        removed_rects.push(old_bounds);
+                    }
+                }
+            }
+            (removed_rects, dirty_ids)
+        });
+
         let plan = self.prepare(gpu, &viewport, &mut scene, true);
         let items = scene.scene_graph.items();
         if self.backdrop.is_none() && items.iter().any(|i| i.primitive.is_backdrop()) {
             self.backdrop = Some(BackdropRenderer::new(gpu.device(), gpu.target_format()));
         }
         if let Some(backdrop) = &mut self.backdrop {
-            backdrop.prepare(gpu.device(), gpu.queue(), &viewport, items);
+            let mut damage_below: Vec<(usize, ScissorRect)> = Vec::new();
+            let mut removed_rects: Vec<ScissorRect> = Vec::new();
+            if !full_invalidate {
+                if let Some((removed, dirty_ids)) = delta_damage_snapshot {
+                    removed_rects = removed;
+                    for (idx, item) in items.iter().enumerate() {
+                        if !item.primitive.is_backdrop() && dirty_ids.contains(&item.id) {
+                            damage_below.push((idx, scene_item_bounds(item, &viewport)));
+                        }
+                    }
+                }
+                for (idx, item) in items.iter().enumerate() {
+                    if let Primitive::External { draw, .. } = &item.primitive
+                        && let Some(inv) = plan.get(&item.id)
+                    {
+                        let ext_dmg = match scene.external_damage.get(draw) {
+                            Some(cb) => cb(inv.id, &inv.context),
+                            None => Some(inv.scissor),
+                        };
+                        if let Some(r) = ext_dmg
+                            && !r.is_empty()
+                        {
+                            damage_below.push((idx, r));
+                        }
+                    }
+                }
+            }
+            let mut backdrop_indices: HashMap<u64, usize> = HashMap::new();
+            for (idx, item) in items.iter().enumerate() {
+                if item.primitive.is_backdrop() {
+                    backdrop_indices.insert(item.id, idx);
+                }
+            }
+            backdrop.prepare(
+                gpu.device(),
+                gpu.queue(),
+                &viewport,
+                items,
+                target.copy_source.is_some(),
+                |filter_id, crop| {
+                    if full_invalidate {
+                        return true;
+                    }
+                    let Some(&filter_idx) = backdrop_indices.get(&filter_id) else {
+                        return true;
+                    };
+                    if removed_rects.iter().any(|r| r.intersects(&crop)) {
+                        return true;
+                    }
+                    // Also check if any prior backdrop filter's destination was damaged or overlaps crop.
+                    damage_below
+                        .iter()
+                        .any(|&(idx, r)| idx < filter_idx && r.intersects(&crop))
+                },
+            );
+            // If an earlier backdrop filter is dirty and its destination overlaps a later
+            // backdrop filter's crop, mark the later one dirty too by clearing its cache.
+            // (Conservatively handled by tracking dirty destinations in the encode loop below.)
         }
+
+        // Update tracked item bounds for next frame's delta damage checks.
+        if items.iter().any(|i| i.primitive.is_backdrop()) {
+            self.prev_item_bounds.clear();
+            for item in items {
+                if !item.primitive.is_backdrop() {
+                    self.prev_item_bounds
+                        .insert(item.id, scene_item_bounds(item, &viewport));
+                }
+            }
+        } else {
+            self.prev_item_bounds.clear();
+        }
+
         let view = self
             .backdrop
             .as_ref()
@@ -413,24 +676,91 @@ impl FrameEncoder {
             .unwrap_or(target.view);
         let mut start = 0;
         let mut load = wgpu::LoadOp::Clear(target.clear_color);
-        let mut pending_composite: Option<(ScissorRect, u32)> = None;
-        for (index, item) in items.iter().enumerate() {
+        let mut pending_composites: Vec<(ScissorRect, u32)> = Vec::new();
+        let mut dirty_backdrop_dests: Vec<ScissorRect> = Vec::new();
+        let mut completed_batched_filters: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
+        let mut index = 0usize;
+        let slice_inputs = FrameSliceInputs {
+            gpu,
+            view,
+            viewport: &viewport,
+            scene: &scene,
+            plan: &plan,
+        };
+        while index < items.len() {
+            let item = &items[index];
             if item.primitive.is_backdrop() {
-                self.flush_frame_slice(
-                    gpu,
-                    encoder,
-                    view,
-                    &mut load,
-                    &viewport,
-                    &scene,
-                    &items[start..index],
-                    &plan,
-                    &mut pending_composite,
-                );
-                if let Some(backdrop) = &self.backdrop {
-                    backdrop.filter(encoder, item.id);
+                if completed_batched_filters.contains(&item.id) {
+                    index += 1;
+                    continue;
                 }
-                start = index + 1;
+                let is_cached = self
+                    .backdrop
+                    .as_ref()
+                    .is_some_and(|b| b.has_cached_output(item.id));
+                let dest_overlaps_dirty = self
+                    .backdrop
+                    .as_ref()
+                    .and_then(|b| b.filter_region(item.id))
+                    .is_some_and(|(crop, _, _)| {
+                        dirty_backdrop_dests.iter().any(|d| d.intersects(&crop))
+                    });
+                if is_cached && !dest_overlaps_dirty {
+                    // Cache hit: keep the active main RenderPass open and blit inside encode_items!
+                    index += 1;
+                    continue;
+                }
+
+                // Cache miss or damaged: flush the open main pass once, then batch any following
+                // independent dirty backdrop filters before resuming the main pass.
+                self.flush_frame_slice(
+                    &slice_inputs,
+                    encoder,
+                    &mut load,
+                    &items[start..index],
+                    &mut pending_composites,
+                );
+                let mut deferred_items_bounds: Vec<ScissorRect> = Vec::new();
+                let mut batch_dests: Vec<ScissorRect> = Vec::new();
+                if let Some(backdrop) = &self.backdrop {
+                    let mut scan = index;
+                    while scan < items.len() {
+                        let cand = &items[scan];
+                        if cand.primitive.is_backdrop() {
+                            let Some((crop, dest, _)) = backdrop.filter_region(cand.id) else {
+                                scan += 1;
+                                continue;
+                            };
+                            let cand_cached = backdrop.has_cached_output(cand.id)
+                                && !dirty_backdrop_dests.iter().any(|d| d.intersects(&crop))
+                                && !batch_dests.iter().any(|d| d.intersects(&crop));
+                            if cand_cached {
+                                deferred_items_bounds.push(dest);
+                                scan += 1;
+                                continue;
+                            }
+                            if scan > index
+                                && (deferred_items_bounds.iter().any(|b| b.intersects(&crop))
+                                    || batch_dests.iter().any(|d| d.intersects(&crop)))
+                            {
+                                break;
+                            }
+                            backdrop.filter(encoder, cand.id, target.copy_source, target.view);
+                            if backdrop.wants_cache_populate(cand.id) {
+                                backdrop.mark_cache_populated(cand.id);
+                            }
+                            batch_dests.push(dest);
+                            dirty_backdrop_dests.push(dest);
+                            completed_batched_filters.insert(cand.id);
+                        } else {
+                            deferred_items_bounds.push(scene_item_bounds(cand, &viewport));
+                        }
+                        scan += 1;
+                    }
+                }
+                start = index;
+                index += 1;
+                continue;
             } else if let Primitive::External { draw, .. } = &item.primitive
                 && let (Some(invocation), Some(cb)) =
                     (plan.get(&item.id), scene.external_draws.get(draw))
@@ -440,22 +770,32 @@ impl FrameEncoder {
                     .as_ref()
                     .and_then(ExternalComposite::scratch_view)
             {
-                self.flush_frame_slice(
-                    gpu,
-                    encoder,
-                    view,
-                    &mut load,
-                    &viewport,
-                    &scene,
-                    &items[start..index],
-                    &plan,
-                    &mut pending_composite,
-                );
-                {
-                    let mut ext_pass = begin_pass(
+                let overlaps_pending = pending_composites
+                    .iter()
+                    .any(|(prev_s, _)| prev_s.intersects(&invocation.scissor));
+                if start < index || overlaps_pending {
+                    self.flush_frame_slice(
+                        &slice_inputs,
                         encoder,
-                        scratch_view,
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        &mut load,
+                        &items[start..index],
+                        &mut pending_composites,
+                    );
+                }
+                let scratch_load = if pending_composites.is_empty() {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                {
+                    let mut ext_pass = begin_pass(encoder, scratch_view, scratch_load);
+                    ext_pass.set_viewport(
+                        0.0,
+                        0.0,
+                        viewport.physical_size.0 as f32,
+                        viewport.physical_size.1 as f32,
+                        0.0,
+                        1.0,
                     );
                     ext_pass.set_scissor_rect(
                         invocation.scissor.x,
@@ -471,56 +811,62 @@ impl FrameEncoder {
                         invocation.mode,
                     );
                 }
-                pending_composite = Some((invocation.scissor, invocation.mask_slot));
+                pending_composites.push((invocation.scissor, invocation.mask_slot));
                 start = index + 1;
             }
+            index += 1;
         }
         self.flush_frame_slice(
-            gpu,
+            &slice_inputs,
             encoder,
-            view,
             &mut load,
-            &viewport,
-            &scene,
             &items[start..],
-            &plan,
-            &mut pending_composite,
+            &mut pending_composites,
         );
         if let Some(backdrop) = &self.backdrop {
             backdrop.present(encoder, target.view);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn flush_frame_slice(
         &self,
-        gpu: ExternalDrawGpu<'_>,
+        inputs: &FrameSliceInputs<'_, '_>,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
         load: &mut wgpu::LoadOp<wgpu::Color>,
-        viewport: &Viewport,
-        scene: &EncodeScene<'_>,
         items: &[crate::scene::SceneItem],
-        plan: &HashMap<u64, ExternalDrawInvocation>,
-        pending_composite: &mut Option<(ScissorRect, u32)>,
+        pending_composites: &mut Vec<(ScissorRect, u32)>,
     ) {
         if !matches!(*load, wgpu::LoadOp::Clear(_))
-            && pending_composite.is_none()
+            && pending_composites.is_empty()
             && items.is_empty()
         {
             return;
         }
-        let mut pass = begin_pass(encoder, view, *load);
+        let mut pass = begin_pass(encoder, inputs.view, *load);
         *load = wgpu::LoadOp::Load;
-        if let Some((scissor, mask_slot)) = pending_composite.take()
+        if !pending_composites.is_empty()
             && let Some(external_composite) = &self.external_composite
         {
-            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            external_composite.encode(&mut pass, mask_slot);
-            pass.set_scissor_rect(0, 0, viewport.physical_size.0, viewport.physical_size.1);
+            for (scissor, mask_slot) in pending_composites.drain(..) {
+                pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+                external_composite.encode(&mut pass, mask_slot);
+            }
+            pass.set_scissor_rect(
+                0,
+                0,
+                inputs.viewport.physical_size.0,
+                inputs.viewport.physical_size.1,
+            );
         }
         if !items.is_empty() {
-            self.encode_items(gpu, &mut pass, viewport, scene, items, plan);
+            self.encode_items(
+                inputs.gpu,
+                &mut pass,
+                inputs.viewport,
+                inputs.scene,
+                items,
+                inputs.plan,
+            );
         }
     }
 
@@ -541,6 +887,9 @@ impl FrameEncoder {
             renderer.update(queue, delta, viewport);
         }
         let raw_items = scene.scene_graph.items();
+        if delta.is_some() {
+            renderer.sync_paint_order(queue, raw_items);
+        }
         if viewport_changed {
             renderer.refresh_viewport(queue, raw_items, viewport);
         }
@@ -562,9 +911,15 @@ impl FrameEncoder {
                 continue;
             }
             let eligible = scene.external_eligible.get(draw).copied().unwrap_or(true);
-            let Some(mut invocation) =
-                plan_external_draw(*draw, *rect, &item.clips, viewport, eligible, scene.commit)
-            else {
+            let Some(mut invocation) = plan_external_draw_for_format(
+                *draw,
+                *rect,
+                &item.clips,
+                viewport,
+                eligible,
+                scene.commit,
+                gpu.target_format().is_srgb(),
+            ) else {
                 continue;
             };
             if invocation.apply_rounded_mask {
@@ -579,6 +934,8 @@ impl FrameEncoder {
                     ExternalComposite::new(gpu.device(), gpu.target_format())
                 });
                 external_composite.prepare(queue, viewport, &clip_masks);
+            } else if let Some(external_composite) = &mut self.external_composite {
+                external_composite.release_scratch();
             }
         } else {
             renderer.upload_clip_masks(queue, &clip_masks, viewport);
@@ -598,11 +955,15 @@ impl FrameEncoder {
         let Some(renderer) = &self.renderer else {
             return;
         };
-        let mut quad_run = QuadRun::new();
+        let mut quad_run = PaintOrderQuadRun::default();
+        let mut text_run = TextRunBatch::default();
         for item in items {
             match &item.primitive {
                 Primitive::External { draw, .. } => {
                     quad_run.flush(renderer, pass);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
                     if let (Some(invocation), Some(cb)) =
                         (plan.get(&item.id), scene.external_draws.get(draw))
                     {
@@ -639,15 +1000,30 @@ impl FrameEncoder {
                 Primitive::Text { .. } => {
                     quad_run.flush(renderer, pass);
                     if let Some(ref tr) = self.text_renderer {
-                        tr.encode_item(pass, item.id);
+                        if let Some((start, end)) = tr.range_of(item.id) {
+                            text_run.extend(tr, pass, start, end);
+                        } else {
+                            text_run.flush(tr, pass);
+                        }
                     }
                 }
                 primitive if primitive.is_backdrop() => {
                     quad_run.flush(renderer, pass);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
+                    if let Some(backdrop) = &self.backdrop
+                        && backdrop.has_cached_output(item.id)
+                    {
+                        backdrop.encode_cached_in_pass(pass, item.id, viewport.physical_size);
+                    }
                 }
                 _ => {
-                    if let Some(slot) = renderer.slot_of(item.id) {
-                        quad_run.extend(renderer, pass, slot);
+                    if let Some(ref tr) = self.text_renderer {
+                        text_run.flush(tr, pass);
+                    }
+                    if let Some(order_idx) = renderer.paint_order_of(item.id) {
+                        quad_run.extend(renderer, pass, order_idx);
                     } else {
                         quad_run.flush(renderer, pass);
                     }
@@ -655,6 +1031,74 @@ impl FrameEncoder {
             }
         }
         quad_run.flush(renderer, pass);
+        if let Some(ref tr) = self.text_renderer {
+            text_run.flush(tr, pass);
+        }
+    }
+}
+
+#[derive(Default)]
+struct PaintOrderQuadRun {
+    start: Option<u32>,
+    count: u32,
+}
+
+impl PaintOrderQuadRun {
+    fn flush<'a>(&mut self, renderer: &'a QuadRenderer, pass: &mut wgpu::RenderPass<'a>) {
+        if let Some(start) = self.start.take() {
+            renderer.encode_paint_order_range(pass, start, self.count);
+        }
+        self.count = 0;
+    }
+
+    fn extend<'a>(
+        &mut self,
+        renderer: &'a QuadRenderer,
+        pass: &mut wgpu::RenderPass<'a>,
+        order_idx: u32,
+    ) {
+        if let Some(start) = self.start
+            && start + self.count == order_idx
+        {
+            self.count += 1;
+            return;
+        }
+        self.flush(renderer, pass);
+        self.start = Some(order_idx);
+        self.count = 1;
+    }
+}
+
+#[derive(Default)]
+struct TextRunBatch {
+    start: u32,
+    end: u32,
+    active: bool,
+}
+
+impl TextRunBatch {
+    fn flush<'a>(&mut self, renderer: &'a TextRenderer, pass: &mut wgpu::RenderPass<'a>) {
+        if self.active {
+            renderer.encode_range(pass, self.start, self.end);
+            self.active = false;
+        }
+    }
+
+    fn extend<'a>(
+        &mut self,
+        renderer: &'a TextRenderer,
+        pass: &mut wgpu::RenderPass<'a>,
+        start: u32,
+        end: u32,
+    ) {
+        if self.active && self.end == start {
+            self.end = end;
+            return;
+        }
+        self.flush(renderer, pass);
+        self.start = start;
+        self.end = end;
+        self.active = start < end;
     }
 }
 
@@ -948,6 +1392,38 @@ mod tests {
                 assert!(apply_rounded_mask);
             }
             ExternalClipPlan::Skip => panic!("nested overlapping clips must remain drawable"),
+        }
+    }
+
+    #[test]
+    fn non_srgb_interior_external_skips_rounded_mask_when_outside_corners() {
+        let viewport = Viewport::new(800, 600, 1.0);
+        let rounded_outer = [clip(
+            Rect::from_min_size(Point::new(0.0, 0.0), Size::new(800.0, 600.0)),
+            8.0,
+            ClipBehavior::AntiAlias,
+        )];
+        let interior = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(200.0, 200.0));
+        match ExternalClipPlan::from_with_format(interior, &rounded_outer, &viewport, false) {
+            ExternalClipPlan::Draw {
+                apply_rounded_mask, ..
+            } => assert!(!apply_rounded_mask),
+            ExternalClipPlan::Skip => panic!("interior rect must draw"),
+        }
+        // Corner-overlapping child still requires the mask.
+        let corner = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(200.0, 200.0));
+        match ExternalClipPlan::from_with_format(corner, &rounded_outer, &viewport, false) {
+            ExternalClipPlan::Draw {
+                apply_rounded_mask, ..
+            } => assert!(apply_rounded_mask),
+            ExternalClipPlan::Skip => panic!("corner rect must draw"),
+        }
+        // sRGB surfaces retain the mask for premultiplied-alpha interior adjustment.
+        match ExternalClipPlan::from_with_format(interior, &rounded_outer, &viewport, true) {
+            ExternalClipPlan::Draw {
+                apply_rounded_mask, ..
+            } => assert!(apply_rounded_mask),
+            ExternalClipPlan::Skip => panic!("sRGB interior rect must draw"),
         }
     }
 

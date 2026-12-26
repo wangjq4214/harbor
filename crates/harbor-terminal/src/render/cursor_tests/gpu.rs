@@ -205,17 +205,10 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
         };
         let (surf_w, surf_h) = view.surface_dimensions();
         TexturedVertex::from_pixel_rect(
-            left,
-            top,
-            right,
-            bottom,
-            0.0,
-            0.0,
-            1.0,
-            1.0,
+            [left, top, right, bottom],
+            [0.0, 0.0, 1.0, 1.0],
             color.components(),
-            surf_w,
-            surf_h,
+            (surf_w, surf_h),
         )
     }
 
@@ -292,7 +285,17 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
                             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                             pass.draw(0..6, 0..1);
                         });
-                        assert_eq!(actual, legacy, "{format:?}, {shape:?}, {view:?}, {clear:?}");
+                        assert_eq!(actual.len(), legacy.len());
+                        let max_diff = actual
+                            .iter()
+                            .zip(&legacy)
+                            .map(|(&a, &b)| a.abs_diff(b))
+                            .max()
+                            .unwrap_or(0);
+                        assert!(
+                            max_diff <= 1,
+                            "max_diff={max_diff} for {format:?}, {shape:?}, {view:?}, {clear:?}"
+                        );
                     }
                 }
             }

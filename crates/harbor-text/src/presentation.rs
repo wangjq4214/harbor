@@ -150,7 +150,7 @@ pub struct PresentationTile {
     /// Actual formats selected by DirectWrite color translation (or outline
     /// format for monochrome), not inferred from the font's COLR table version.
     pub image_formats: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

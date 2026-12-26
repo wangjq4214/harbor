@@ -534,6 +534,7 @@ fn encode_and_wait(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     runtime: &mut Runtime,
+    target: &wgpu::Texture,
     view: &wgpu::TextureView,
     viewport: &Viewport,
 ) {
@@ -546,6 +547,7 @@ fn encode_and_wait(
         FrameTarget {
             view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(target),
         },
         viewport.clone(),
         true,
@@ -584,7 +586,7 @@ fn main() {
     runtime.init_renderer(&device, FORMAT);
 
     println!(
-        "| Viewport | Background | Scenario | Passes | Est. Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta vs Opaque |"
+        "| Viewport | Background | Scenario | Passes | Actual Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta vs Opaque |"
     );
     println!("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
 
@@ -631,7 +633,7 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &view, &viewport);
+                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
                 }
                 let mut samples_ms = Vec::with_capacity(args.frames);
                 for i in 0..args.frames {
@@ -640,7 +642,7 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, args.warmup + i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &view, &viewport);
+                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
                     samples_ms.push(start.elapsed().as_secs_f64() * 1000.0);
                 }
                 samples_ms.sort_by(|a, b| a.total_cmp(b));
@@ -661,14 +663,15 @@ fn main() {
                     ),
                     None => "—".to_string(),
                 };
-                let (passes, est_bytes) = estimated_backdrop_bytes(vp, scenario);
+                let (passes, _est_bytes) = estimated_backdrop_bytes(vp, scenario);
+                let actual_bytes = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
                 println!(
                     "| {} | {} | {} | {} | {:.2} MiB | {:.3} | {:.3} | {:.3} | {} |",
                     vp.label,
                     if live { "live" } else { "static" },
                     scenario.as_str(),
                     passes,
-                    est_bytes as f64 / (1024.0 * 1024.0),
+                    actual_bytes as f64 / (1024.0 * 1024.0),
                     med,
                     p95,
                     max,
@@ -715,6 +718,7 @@ fn main() {
         FrameTarget {
             view: &view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(&target),
         },
         viewport.clone(),
         true,
@@ -765,6 +769,7 @@ fn main() {
         FrameTarget {
             view: &view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(&target),
         },
         viewport,
         true,

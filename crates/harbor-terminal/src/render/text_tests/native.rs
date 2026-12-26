@@ -133,10 +133,12 @@ fn complete_tiles_suppress_combining_overlays_and_conceal_removes_presentation()
                 palette: &layer.palette,
                 viewport: &viewport,
             },
-            layer.sequences.suppressed_cells(),
-            &[],
-            &[],
-            true,
+            OverlayDamage {
+                suppressed: layer.sequences.suppressed_cells(),
+                preedit_spans: &[],
+                dirty: &[],
+                force_full: true,
+            },
         );
     }
     layer.prepare_preedit(gpu, None, &snap, &viewport);

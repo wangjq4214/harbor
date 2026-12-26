@@ -1152,3 +1152,30 @@ fn should_not_request_redraw_from_ineligible_schedule_redraw_now() {
     assert!(idle.has_deferred_externals);
     assert!(!idle.force_present);
 }
+
+#[test]
+fn presenter_notify_external_surface_clears_deferral_when_eligible_again() {
+    use harbor_widget::scene::primitive::{ExternalScheduleDemand, ExternalScheduleFn};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let now = Instant::now();
+    let eligible = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&eligible);
+    let schedule: Arc<ExternalScheduleFn> = Arc::new(move |_, _| ExternalScheduleDemand {
+        redraw_now: true,
+        ordinary_present_eligible: flag.load(Ordering::Relaxed),
+        ..ExternalScheduleDemand::empty()
+    });
+    let mut runtime = Runtime::new();
+    runtime.set_root(ExternalSurface::new(9).schedule_with(schedule));
+    let mut presenter = WindowPresenter::new(800, 600, 1.0);
+
+    let deferred = presenter.notify_external_surface(&mut runtime, now);
+    assert!(!deferred.request_redraw);
+    assert!(deferred.has_deferred_externals);
+
+    eligible.store(true, Ordering::Relaxed);
+    let resumed = presenter.notify_external_surface(&mut runtime, now);
+    assert!(resumed.request_redraw);
+    assert!(!resumed.has_deferred_externals);
+}

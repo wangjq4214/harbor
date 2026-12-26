@@ -27,19 +27,30 @@ fn sync_dpi_scale(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ProjectionPrepare<'a> {
+    viewport: RenderViewport,
+    grid_changed: bool,
+    projection: &'a TerminalProjection,
+    blink_visible: bool,
+    focused: bool,
+    err_message: &'a str,
+}
+
 fn prepare_projection_and_images(
     renderer: &mut TerminalRenderPipeline,
     gpu: TerminalGpuAccess<'_>,
-    viewport: RenderViewport,
-    grid_changed: bool,
-    projection: &TerminalProjection,
-    blink_visible: bool,
-    focused: bool,
-    err_message: &str,
+    input: ProjectionPrepare<'_>,
     has_image: impl FnMut(u32, u64) -> bool,
     fetch_image: impl FnMut(u32, u64) -> Option<Arc<DecodedImage>>,
 ) -> bool {
+    let ProjectionPrepare {
+        viewport,
+        grid_changed,
+        projection,
+        blink_visible,
+        focused,
+        err_message,
+    } = input;
     if !renderer.sync_viewport(viewport, grid_changed)
         || !renderer.prepare_with_focus(gpu, projection, blink_visible, focused)
     {
@@ -51,18 +62,27 @@ fn prepare_projection_and_images(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct RemoteDrawInput<'a> {
+    pub(super) remote: &'a RemoteTerminalHandle,
+    pub(super) hover_underline: &'a [harbor_terminal::snapshot::DirtyRange],
+    pub(super) on_ack: &'a (dyn Fn(u64) + Send + Sync),
+    pub(super) on_request_sync: &'a (dyn Fn() + Send + Sync),
+}
+
 pub(super) fn draw_remote_projection<'pass>(
-    remote: &RemoteTerminalHandle,
-    hover_underline: &[harbor_terminal::snapshot::DirtyRange],
-    on_ack: &(dyn Fn(u64) + Send + Sync),
-    on_request_sync: &(dyn Fn() + Send + Sync),
+    input: RemoteDrawInput<'_>,
     renderer: &mut TerminalRenderPipeline,
     gpu: TerminalGpuAccess<'_>,
     target: RenderTarget,
     pass: &mut wgpu::RenderPass<'pass>,
     mode: ExternalDrawMode,
 ) {
+    let RemoteDrawInput {
+        remote,
+        hover_underline,
+        on_ack,
+        on_request_sync,
+    } = input;
     let Ok(mut state) = remote.state.lock() else {
         return;
     };
@@ -107,15 +127,21 @@ pub(super) fn draw_remote_projection<'pass>(
         || renderer.has_pending_decoration_update();
 
     let prepared_update_id = if needs_prepare {
+        let prepared_cursor = (projection.snapshot.cursor_x, projection.snapshot.cursor_y);
+        let prepared_selection = projection.selection;
+        let prepared_had_overlay =
+            projection.preedit.is_some() || !projection.image_placements.is_empty();
         if !prepare_projection_and_images(
             renderer,
             gpu,
-            viewport,
-            grid_changed,
-            projection,
-            blink_visible,
-            state.focused,
-            "remote terminal projection preparation rejected",
+            ProjectionPrepare {
+                viewport,
+                grid_changed,
+                projection,
+                blink_visible,
+                focused: state.focused,
+                err_message: "remote terminal projection preparation rejected",
+            },
             |id, rev| {
                 state
                     .images
@@ -136,7 +162,12 @@ pub(super) fn draw_remote_projection<'pass>(
         state.last_viewport = Some((viewport, target.scale_factor));
         state.last_blink_visible = Some(blink_visible);
         state.last_focused = Some(state.focused);
+        state.last_cursor = Some(prepared_cursor);
+        state.last_selection = prepared_selection;
+        state.last_had_overlay = prepared_had_overlay;
         state.blink.take_pending_redraw();
+        state.unprepared_updates = 0;
+        state.aux_dirty = false;
         state.dirty = false;
         update_changed.then_some(update_id)
     } else {

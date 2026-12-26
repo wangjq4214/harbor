@@ -1407,6 +1407,7 @@ fn button_text_rebuilds_and_marks_instances_dirty_when_atlas_revision_changes() 
             advance_width: 8.0,
             atlas_x: 0,
             atlas_y: 0,
+            has_ink: true,
         })
     };
     let text_id = rt

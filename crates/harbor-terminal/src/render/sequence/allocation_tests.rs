@@ -42,39 +42,57 @@ fn hot_path_sequence_allocation_measurements() {
         }];
         let mut layer = SequenceLayer::default();
         let (_, cold) = measure(|| {
-            layer.prepare(gpu, &fonts, &scalar, &snap, &viewport, &palette, 1.0);
+            layer.prepare(
+                gpu,
+                SequenceView {
+                    fonts: &fonts,
+                    scalar: &scalar,
+                    snap: &snap,
+                    viewport: &viewport,
+                    palette: &palette,
+                    scale: 1.0,
+                },
+            );
         });
         eprintln!("HOT sequence layer_initial {rows}x{cols} {cold:?}");
         for width in [1, 2, 1, 2] {
             snap.cells[0].width = width;
             layer.prepare_with_dirty(
                 gpu,
-                &fonts,
-                &scalar,
-                &snap,
-                &viewport,
-                &palette,
-                1.0,
-                &dirty,
-                &[],
-                false,
-                false,
+                SequenceView {
+                    fonts: &fonts,
+                    scalar: &scalar,
+                    snap: &snap,
+                    viewport: &viewport,
+                    palette: &palette,
+                    scale: 1.0,
+                },
+                SequenceDamage {
+                    dirty: &dirty,
+                    preedit_spans: &[],
+                    force_full: false,
+                    scalar_changed: false,
+                },
             );
         }
         let (_, replay) = measure(|| {
             for _ in 0..64 {
                 std::hint::black_box(layer.prepare_with_dirty(
                     gpu,
-                    &fonts,
-                    &scalar,
-                    &snap,
-                    &viewport,
-                    &palette,
-                    1.0,
-                    &dirty,
-                    &[],
-                    false,
-                    false,
+                    SequenceView {
+                        fonts: &fonts,
+                        scalar: &scalar,
+                        snap: &snap,
+                        viewport: &viewport,
+                        palette: &palette,
+                        scale: 1.0,
+                    },
+                    SequenceDamage {
+                        dirty: &dirty,
+                        preedit_spans: &[],
+                        force_full: false,
+                        scalar_changed: false,
+                    },
                 ));
             }
         });
@@ -83,16 +101,20 @@ fn hot_path_sequence_allocation_measurements() {
                 snap.cells[0].width = if i % 2 == 0 { 1 } else { 2 };
                 std::hint::black_box(layer.prepare_with_dirty(
                     gpu,
-                    &fonts,
-                    &scalar,
-                    &snap,
-                    &viewport,
-                    &palette,
-                    1.0,
-                    &dirty,
-                    &[],
-                    false,
-                    false,
+                    SequenceView {
+                        fonts: &fonts,
+                        scalar: &scalar,
+                        snap: &snap,
+                        viewport: &viewport,
+                        palette: &palette,
+                        scale: 1.0,
+                    },
+                    SequenceDamage {
+                        dirty: &dirty,
+                        preedit_spans: &[],
+                        force_full: false,
+                        scalar_changed: false,
+                    },
                 ));
             }
         });
@@ -110,16 +132,20 @@ fn hot_path_sequence_allocation_measurements() {
             for _ in 0..64 {
                 layer.prepare_with_dirty(
                     gpu,
-                    &fonts,
-                    &scalar,
-                    &snap,
-                    &viewport,
-                    &palette,
-                    1.0,
-                    &[],
-                    &[],
-                    false,
-                    true,
+                    SequenceView {
+                        fonts: &fonts,
+                        scalar: &scalar,
+                        snap: &snap,
+                        viewport: &viewport,
+                        palette: &palette,
+                        scale: 1.0,
+                    },
+                    SequenceDamage {
+                        dirty: &[],
+                        preedit_spans: &[],
+                        force_full: false,
+                        scalar_changed: true,
+                    },
                 );
             }
         });

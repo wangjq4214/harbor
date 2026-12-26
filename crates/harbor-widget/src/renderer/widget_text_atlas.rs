@@ -142,10 +142,12 @@ impl WidgetTextAtlas {
             );
             match upload_kind(&result) {
                 AtlasUploadKind::None => {}
-                AtlasUploadKind::Incremental => self.upload_glyphs(queue, &result.new_keys),
+                AtlasUploadKind::Incremental => self.upload_tiles(queue, &result.uploads),
                 AtlasUploadKind::Full => {
                     let side = self.atlas.side();
-                    if side != self.texture_side {
+                    if result.grew_from.is_some() {
+                        self.grow_texture(queue, side);
+                    } else {
                         let (texture, bind_group) = create_texture_and_bind_group(
                             &self.device,
                             &self.bind_group_layout,
@@ -156,7 +158,7 @@ impl WidgetTextAtlas {
                         self.bind_group = bind_group;
                         self.texture_side = side;
                     }
-                    self.upload_full(queue);
+                    self.upload_tiles(queue, &result.uploads);
                     self.revision = self
                         .revision
                         .checked_add(1)
@@ -195,7 +197,6 @@ impl WidgetTextAtlas {
         self.texture_side
     }
 
-    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -219,47 +220,60 @@ impl WidgetTextAtlas {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn upload_full(&self, queue: &wgpu::Queue) {
-        let side = self.atlas.side();
-        queue.write_texture(
+    fn grow_texture(&mut self, queue: &wgpu::Queue, new_side: u32) {
+        if self.texture_side >= new_side {
+            return;
+        }
+        let old_side = self.texture_side;
+        let (new_texture, new_bind_group) = create_texture_and_bind_group(
+            &self.device,
+            &self.bind_group_layout,
+            &self.sampler,
+            new_side,
+        );
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("widget glyph atlas gpu grow copy"),
+            });
+        encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            self.atlas.pixels(),
-            wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(side),
-                rows_per_image: Some(side),
-                offset: 0,
+            wgpu::TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
             },
             wgpu::Extent3d {
-                width: side,
-                height: side,
+                width: old_side,
+                height: old_side,
                 depth_or_array_layers: 1,
             },
         );
+        queue.submit([encoder.finish()]);
+        self.texture = new_texture;
+        self.bind_group = new_bind_group;
+        self.texture_side = new_side;
     }
 
-    fn upload_glyphs(&self, queue: &wgpu::Queue, new_keys: &[GlyphKey]) {
-        let side = self.atlas.side();
-        for key in new_keys {
-            let Some(glyph) = self.atlas.glyph(*key) else {
-                continue;
-            };
+    fn upload_tiles(&self, queue: &wgpu::Queue, uploads: &[harbor_text::GlyphUpload]) {
+        for glyph in uploads {
             if glyph.width == 0 || glyph.height == 0 {
                 continue;
             }
-
             let padded_bytes_per_row = glyph.width.div_ceil(256) * 256;
             let mut tile_data = vec![0u8; (padded_bytes_per_row * glyph.height) as usize];
-            let pixels = self.atlas.pixels();
-            for row in 0..glyph.height {
-                let src_offset = ((glyph.atlas_y + row) * side + glyph.atlas_x) as usize;
-                let dst_offset = (row * padded_bytes_per_row) as usize;
-                tile_data[dst_offset..dst_offset + glyph.width as usize]
-                    .copy_from_slice(&pixels[src_offset..src_offset + glyph.width as usize]);
+            let width = glyph.width as usize;
+            for row in 0..glyph.height as usize {
+                let src_offset = row * width;
+                let dst_offset = row * padded_bytes_per_row as usize;
+                tile_data[dst_offset..dst_offset + width]
+                    .copy_from_slice(&glyph.pixels[src_offset..src_offset + width]);
             }
 
             queue.write_texture(
@@ -306,7 +320,9 @@ fn create_texture_and_bind_group(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -369,6 +385,8 @@ mod tests {
             upload_kind(&RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
+                grew_from: None,
+                uploads: Vec::new(),
             }),
             AtlasUploadKind::None
         );
@@ -382,6 +400,8 @@ mod tests {
             upload_kind(&RasterizeResult {
                 new_keys: vec![key],
                 evicted: false,
+                grew_from: None,
+                uploads: Vec::new(),
             }),
             AtlasUploadKind::Incremental
         );
@@ -389,6 +409,8 @@ mod tests {
             upload_kind(&RasterizeResult {
                 new_keys: vec![key],
                 evicted: true,
+                grew_from: None,
+                uploads: Vec::new(),
             }),
             AtlasUploadKind::Full
         );

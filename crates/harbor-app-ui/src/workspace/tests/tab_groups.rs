@@ -82,15 +82,15 @@ fn expanded_and_collapsed_groups_render_alongside_ungrouped_tabs_and_plus_launch
         RailItem::Group(g1),
         RailItem::Group(g2),
     ];
-    ui.sync_remote_panes(
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots,
         groups,
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2), SessionId(3)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2), SessionId(3)],
+        logical_width: 1200.0,
+    });
 
     let mut rt = mount(ui.clone(), 1200, 720);
     assert!(has_keyed(&rt, "terminal-tab-1"));
@@ -121,24 +121,24 @@ fn expanded_and_collapsed_groups_render_alongside_ungrouped_tabs_and_plus_launch
 fn compact_rail_mode_keeps_group_headers_and_grouped_tabs_within_compact_width() {
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 640.0);
     let g1 = TabGroupId(1);
-    ui.sync_remote_panes(
-        vec![
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![
             grouped_snapshot(1, None, false, false),
             grouped_snapshot(2, Some(1), true, true),
         ],
-        vec![TabGroupSnapshot {
+        groups: vec![TabGroupSnapshot {
             id: g1,
             name: "VeryLongRepositoryGroupName".to_owned(),
             default_directory: Some("D:\\Code\\harbor".to_owned()),
             collapsed: false,
             persistent: true,
         }],
-        vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)],
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        640.0,
-    );
+        rail_order: vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 640.0,
+    });
 
     let rt = mount(ui, 640, 480);
     for key in ["terminal-tab-1", "tab-group-header-1", "terminal-tab-2"] {
@@ -157,21 +157,21 @@ fn compact_rail_mode_keeps_group_headers_and_grouped_tabs_within_compact_width()
 fn right_clicking_group_header_opens_context_menu_dismissing_palette_and_dispatches_all_actions() {
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
     let g1 = TabGroupId(1);
-    ui.sync_remote_panes(
-        vec![grouped_snapshot(1, Some(1), true, false)],
-        vec![TabGroupSnapshot {
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![grouped_snapshot(1, Some(1), true, false)],
+        groups: vec![TabGroupSnapshot {
             id: g1,
             name: "Repo".to_owned(),
             default_directory: Some("~/repo".to_owned()),
             collapsed: false,
             persistent: true,
         }],
-        vec![RailItem::Group(g1)],
-        Some(bridge(1)),
-        None,
-        &[SessionId(1)],
-        1200.0,
-    );
+        rail_order: vec![RailItem::Group(g1)],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1)],
+        logical_width: 1200.0,
+    });
     let mut rt = mount(ui.clone(), 1200, 720);
 
     // 1. Right-click group header emits OpenContextMenu.
@@ -252,21 +252,21 @@ fn escape_and_outside_click_dismiss_context_menu_and_editor_without_leaking_to_t
     let (bridge1, _handle) = remote_bridge_with_terminal(ExternalDrawId::new(1), term);
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge1.clone()), 1200.0);
     let g1 = TabGroupId(1);
-    ui.sync_remote_panes(
-        vec![grouped_snapshot(1, Some(1), true, false)],
-        vec![TabGroupSnapshot {
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![grouped_snapshot(1, Some(1), true, false)],
+        groups: vec![TabGroupSnapshot {
             id: g1,
             name: "Repo".to_owned(),
             default_directory: None,
             collapsed: false,
             persistent: false,
         }],
-        vec![RailItem::Group(g1)],
-        Some(bridge1),
-        None,
-        &[SessionId(1)],
-        1200.0,
-    );
+        rail_order: vec![RailItem::Group(g1)],
+        active_bridge: Some(bridge1),
+        layout: None,
+        live_sessions: &[SessionId(1)],
+        logical_width: 1200.0,
+    });
     let mut rt = mount(ui.clone(), 1200, 720);
 
     // Context menu: Escape dispatches ClosePopup without leaking Escape bytes to PTY.
@@ -439,15 +439,15 @@ fn tab_drag_distinguishes_normal_click_from_reorder_and_in_group_reorder() {
         RailItem::Tab(TabId(2)),
         RailItem::Group(g1),
     ];
-    ui.sync_remote_panes(
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots,
         groups,
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+        logical_width: 1200.0,
+    });
 
     let mut rt = mount(ui.clone(), 1200, 720);
     let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
@@ -529,15 +529,15 @@ fn tab_drag_moves_into_group_header_and_out_to_ungrouped() {
         default_directory: None,
     }];
     let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)];
-    ui.sync_remote_panes(
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots,
         groups,
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
 
     let mut rt = mount(ui.clone(), 1200, 720);
     let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
@@ -583,15 +583,15 @@ fn tab_drag_dwell_switches_between_reorder_and_hover_to_group() {
         grouped_snapshot(2, None, false, false),
     ];
     let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))];
-    ui.sync_remote_panes(
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots,
-        Vec::new(),
+        groups: Vec::new(),
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
 
     let mut rt = mount(ui.clone(), 1200, 720);
     let tab1_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
@@ -660,15 +660,15 @@ fn tab_drag_cancels_on_escape_and_window_deactivation_without_emitting() {
         grouped_snapshot(2, None, false, false),
     ];
     let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))];
-    ui.sync_remote_panes(
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots,
-        Vec::new(),
+        groups: Vec::new(),
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
 
     let mut rt = mount(ui.clone(), 1200, 720);
     rt.request_focus(&ui.terminal_focus());
@@ -711,21 +711,21 @@ fn context_menu_clamps_near_bottom_right_edge_and_supports_keyboard_navigation()
     let (bridge1, _handle) = remote_bridge_with_terminal(ExternalDrawId::new(1), term);
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge1.clone()), 800.0);
     let g1 = TabGroupId(1);
-    ui.sync_remote_panes(
-        vec![grouped_snapshot(1, Some(1), true, false)],
-        vec![TabGroupSnapshot {
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![grouped_snapshot(1, Some(1), true, false)],
+        groups: vec![TabGroupSnapshot {
             id: g1,
             name: "Repo".to_owned(),
             default_directory: None,
             collapsed: false,
             persistent: false,
         }],
-        vec![RailItem::Group(g1)],
-        Some(bridge1),
-        None,
-        &[SessionId(1)],
-        800.0,
-    );
+        rail_order: vec![RailItem::Group(g1)],
+        active_bridge: Some(bridge1),
+        layout: None,
+        live_sessions: &[SessionId(1)],
+        logical_width: 800.0,
+    });
     let mut rt = mount(ui.clone(), 800, 600);
 
     // Anchor right against the bottom-right corner; menu must remain wholly inside viewport bounds.
@@ -810,6 +810,7 @@ mod gpu {
                     b: 0.12,
                     a: 1.0,
                 },
+                copy_source: None,
             },
             viewport,
             false,
@@ -903,15 +904,15 @@ mod gpu {
                 RailItem::Group(g1),
                 RailItem::Group(g2),
             ];
-            ui.sync_remote_panes(
-                snapshots.clone(),
-                groups.clone(),
-                rail_order.clone(),
-                Some(bridge(1)),
-                None,
-                &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
-                1200.0,
-            );
+            ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                snapshots: snapshots.clone(),
+                groups: groups.clone(),
+                rail_order: rail_order.clone(),
+                active_bridge: Some(bridge(1)),
+                layout: None,
+                live_sessions: &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+                logical_width: 1200.0,
+            });
 
             // 1. Expanded rail with ungrouped tabs + expanded & collapsed groups.
             let expanded_vp = Viewport::new(1200, 720, 1.0);
@@ -974,15 +975,15 @@ mod gpu {
             ui.drain_actions();
 
             // 4. Compact rail mode renders expanded & collapsed groups cleanly.
-            ui.sync_remote_panes(
+            ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
                 snapshots,
                 groups,
                 rail_order,
-                Some(bridge(1)),
-                None,
-                &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
-                560.0,
-            );
+                active_bridge: Some(bridge(1)),
+                layout: None,
+                live_sessions: &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+                logical_width: 560.0,
+            });
             let compact_vp = Viewport::new(560, 720, 1.0);
             rt.set_viewport(compact_vp.clone());
             rt.update(Instant::now());
@@ -1020,15 +1021,15 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     }];
     let rail_order = vec![RailItem::Group(TabGroupId(1))];
     let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
-    ui.sync_remote_panes(
-        vec![t1.clone(), t2.clone()],
-        groups.clone(),
-        rail_order.clone(),
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1.clone(), t2.clone()],
+        groups: groups.clone(),
+        rail_order: rail_order.clone(),
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
     let mut rt = mount(ui.clone(), 1200, 720);
 
     // OSC 7501 badge and OSC 9;4 progress bar are rendered on t1; t2 has no progress bar.
@@ -1071,15 +1072,15 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
         collapsed: true,
         persistent: false,
     }];
-    ui.sync_remote_panes(
-        vec![t1.clone(), t2.clone()],
-        collapsed_groups,
-        rail_order.clone(),
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1.clone(), t2.clone()],
+        groups: collapsed_groups,
+        rail_order: rail_order.clone(),
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
     rt.update(Instant::now());
     assert!(has_keyed(&rt, "tab-group-program-status-1"));
     assert!(has_keyed(&rt, "tab-group-attention-1"));
@@ -1089,15 +1090,15 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     t1.progress = ProgressState::Hidden;
     t1.needs_attention = false;
     t2.program_status = None;
-    ui.sync_remote_panes(
-        vec![t1, t2],
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1, t2],
         groups,
         rail_order,
-        Some(bridge(1)),
-        None,
-        &[SessionId(1), SessionId(2)],
-        1200.0,
-    );
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
     rt.update(Instant::now());
     assert!(!has_keyed(&rt, "tab-program-status-1"));
     assert!(!has_keyed(&rt, "tab-program-status-2"));

@@ -1,7 +1,7 @@
 //! Whole-unit terminal projection, fitted geometry and lazy GPU composition.
 use super::{
     color_atlas::ColorAtlas,
-    gpu::{self, ColoredVertex, TerminalGpuAccess, TexturedVertex, VertexBuffer},
+    gpu::{self, PackedColoredVertex, TerminalGpuAccess, TexturedVertex, VertexBuffer},
     selection::VisibleSelection,
     text::effective_glyph_color,
 };
@@ -52,6 +52,45 @@ pub(super) fn emoji_candidate(cell: &Cell) -> bool {
     }
 }
 
+pub(super) fn fitted_local_instance(
+    bounds: TileBounds,
+    uv: [f32; 4],
+    cell: [f32; 4],
+    color: [f32; 4],
+) -> Option<gpu::TexturedInstance> {
+    let [cx, cy, cw, ch] = cell;
+    if bounds.width == 0 || bounds.height == 0 || cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    let scale = (cw / bounds.width as f32)
+        .min(ch / bounds.height as f32)
+        .min(1.0);
+    let (w, h) = (bounds.width as f32 * scale, bounds.height as f32 * scale);
+    let left = (cx + bounds.left as f32 * scale).clamp(cx, (cx + cw - w).max(cx));
+    let top = (cy + bounds.top as f32 * scale).clamp(cy, (cy + ch - h).max(cy));
+    let right = left + w;
+    let bottom = top + h;
+    let [l, t, r, b] = [
+        left.max(cx),
+        top.max(cy),
+        right.min(cx + cw),
+        bottom.min(cy + ch),
+    ];
+    if l >= r || t >= b {
+        return None;
+    }
+    let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
+    let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
+    Some(gpu::TexturedInstance::from_local_rect(
+        l,
+        t,
+        r,
+        b,
+        [u(l), v(t), u(r), v(b)],
+        color,
+    ))
+}
+
 /// Uniform downscale, retain native origin/bearings when they fit, translate ink
 /// back inside the assigned cell, then final-clip and correct UVs. No advance.
 pub(super) fn fitted_quad(
@@ -85,31 +124,17 @@ pub(super) fn fitted_quad(
     let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
     let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
     Some(TexturedVertex::from_pixel_rect(
-        l,
-        t,
-        r,
-        b,
-        u(l),
-        v(t),
-        u(r),
-        v(b),
+        [l, t, r, b],
+        [u(l), v(t), u(r), v(b)],
         color,
-        surface.0,
-        surface.1,
+        surface,
     ))
 }
 
 fn usable_scalar(atlas: &GlyphAtlas, ch: char) -> bool {
-    atlas.glyph_by_char(ch).is_some_and(|g| {
-        g.width > 0
-            && g.height > 0
-            && (0..g.height).any(|row| {
-                let start = ((g.atlas_y + row) * atlas.side() + g.atlas_x) as usize;
-                atlas.pixels()[start..start + g.width as usize]
-                    .iter()
-                    .any(|&a| a != 0)
-            })
-    })
+    atlas
+        .glyph_by_char(ch)
+        .is_some_and(|g| g.width > 0 && g.height > 0 && g.has_ink)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,10 +188,10 @@ impl Candidate {
 struct SequenceRow {
     cells: Vec<Candidate>,
     vertices: Vec<TexturedVertex>,
-    missing: Vec<ColoredVertex>,
+    missing: Vec<PackedColoredVertex>,
     suppressed: HashSet<usize>,
     quads: Option<VertexBuffer<TexturedVertex>>,
-    cues: Option<VertexBuffer<ColoredVertex>>,
+    cues: Option<VertexBuffer<PackedColoredVertex>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -185,7 +210,7 @@ struct SequenceScratch {
     touched: Vec<bool>,
     cells: Vec<Candidate>,
     vertices: Vec<TexturedVertex>,
-    missing: Vec<ColoredVertex>,
+    missing: Vec<PackedColoredVertex>,
     suppressed: HashSet<usize>,
     usability: HashMap<char, bool>,
 }
@@ -312,6 +337,24 @@ fn sequence_request_with_selection(
     Some(request)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SequenceView<'a> {
+    pub(super) fonts: &'a FontBook,
+    pub(super) scalar: &'a GlyphAtlas,
+    pub(super) snap: &'a TerminalSnapshot,
+    pub(super) viewport: &'a RenderViewport,
+    pub(super) palette: &'a Palette,
+    pub(super) scale: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SequenceDamage<'a> {
+    pub(super) dirty: &'a [crate::model::DirtyRange],
+    pub(super) preedit_spans: &'a [crate::layout::PreeditSpan],
+    pub(super) force_full: bool,
+    pub(super) scalar_changed: bool,
+}
+
 impl SequenceLayer {
     #[cfg(test)]
     pub fn atlas_generation_changed(&self, fonts: &FontBook) -> bool {
@@ -320,29 +363,16 @@ impl SequenceLayer {
             .is_none_or(|k| k.generation != fonts.presentation_generation())
     }
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        &mut self,
-        gpu: TerminalGpuAccess<'_>,
-        fonts: &FontBook,
-        scalar: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        palette: &Palette,
-        scale: f32,
-    ) {
+    fn prepare(&mut self, gpu: TerminalGpuAccess<'_>, view: SequenceView<'_>) {
         self.prepare_with_dirty(
             gpu,
-            fonts,
-            scalar,
-            snap,
-            viewport,
-            palette,
-            scale,
-            &[],
-            &[],
-            true,
-            true,
+            view,
+            SequenceDamage {
+                dirty: &[],
+                preedit_spans: &[],
+                force_full: true,
+                scalar_changed: true,
+            },
         );
     }
 
@@ -367,21 +397,26 @@ impl SequenceLayer {
     }
 
     /// Content damage is borrowed, never consumed. Returns extra scalar suppression damage.
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare_with_dirty(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
-        fonts: &FontBook,
-        scalar: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        palette: &Palette,
-        scale: f32,
-        dirty: &[crate::model::DirtyRange],
-        preedit_spans: &[crate::layout::PreeditSpan],
-        force_full: bool,
-        scalar_changed: bool,
+        view: SequenceView<'_>,
+        damage: SequenceDamage<'_>,
     ) -> Vec<crate::model::DirtyRange> {
+        let SequenceView {
+            fonts,
+            scalar,
+            snap,
+            viewport,
+            palette,
+            scale,
+        } = view;
+        let SequenceDamage {
+            dirty,
+            preedit_spans,
+            force_full,
+            scalar_changed,
+        } = damage;
         #[cfg(test)]
         {
             super::observations::reset_sequence();
@@ -664,7 +699,7 @@ impl SequenceLayer {
 }
 
 fn append_missing_cue(
-    vertices: &mut Vec<ColoredVertex>,
+    vertices: &mut Vec<PackedColoredVertex>,
     rect: [f32; 4],
     surface: (f32, f32),
     color: [f32; 4],
@@ -679,7 +714,7 @@ fn append_missing_cue(
         [l, t + stroke, l + stroke, b - stroke],
         [r - stroke, t + stroke, r, b - stroke],
     ] {
-        vertices.extend(ColoredVertex::from_pixel_rect(
+        vertices.extend(PackedColoredVertex::from_pixel_rect(
             l, t, r, b, color, surface.0, surface.1,
         ));
     }
@@ -703,27 +738,27 @@ fn sync_color_gpu(
     if has_quads && shared_color.gpu.is_none() {
         let gpu_atlas = ColorGpu::new(gpu, &shared_color.atlas);
         // The texture may have accumulated tiles before its first visible quad.
-        if !shared_color.atlas.pixels.is_empty() {
-            gpu_atlas.upload_full(gpu, &shared_color.atlas);
+        if shared_color.atlas.has_placed_tiles() {
+            let uploaded = gpu_atlas.upload_full(gpu, &shared_color.atlas);
             #[cfg(test)]
             {
-                super::observations::record_sequence(|work| {
-                    work.texture_bytes += shared_color.atlas.pixels.len()
-                });
+                super::observations::record_sequence(|work| work.texture_bytes += uploaded);
             }
+            #[cfg(not(test))]
+            let _ = uploaded;
         }
         shared_color.gpu = Some(gpu_atlas);
     } else if let Some(color) = &mut shared_color.gpu {
         if (changes.full || color.side != shared_color.atlas.side())
-            && !shared_color.atlas.pixels.is_empty()
+            && shared_color.atlas.has_placed_tiles()
         {
-            color.sync_full(gpu, &shared_color.atlas);
+            let uploaded = color.sync_full(gpu, &shared_color.atlas);
             #[cfg(test)]
             {
-                super::observations::record_sequence(|work| {
-                    work.texture_bytes += shared_color.atlas.pixels.len()
-                });
+                super::observations::record_sequence(|work| work.texture_bytes += uploaded);
             }
+            #[cfg(not(test))]
+            let _ = uploaded;
         } else {
             for request in &changes.added {
                 color.upload_tile(gpu, &shared_color.atlas, request);
@@ -778,17 +813,24 @@ impl ColorGpu {
         }
     }
 
-    fn sync_full(&mut self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
+    fn sync_full(&mut self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) -> usize {
         let side = atlas.side();
-        self.atlas.ensure_side(gpu.device(), side);
+        // Recreate zero-initialized texture so obsolete rows below `used_height` stay clear.
+        self.atlas.reset_side(gpu.device(), side);
         self.side = side;
-        self.upload_full(gpu, atlas);
+        self.upload_full(gpu, atlas)
     }
 
-    fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
+    fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) -> usize {
         let side = atlas.side();
+        let height = atlas.used_height();
+        if height == 0 {
+            return 0;
+        }
+        let rows = atlas.materialize_rows();
         self.atlas
-            .write_rect(gpu.queue(), [0, 0], [side, side], side * 4, &atlas.pixels);
+            .write_rect(gpu.queue(), [0, 0], [side, height], side * 4, &rows);
+        rows.len()
     }
 
     fn upload_tile(

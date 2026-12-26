@@ -25,6 +25,10 @@ pub use harbor_widget_macros::view;
 /// Internal helpers used by `benches/` to time individual pipeline stages.
 #[doc(hidden)]
 pub mod __bench {
+    pub fn offscreen_vram_bytes(runtime: &crate::runtime::Runtime) -> u64 {
+        runtime.bench_offscreen_vram_bytes()
+    }
+
     pub fn reconcile_only(runtime: &mut crate::runtime::Runtime) {
         runtime.bench_reconcile_only();
     }

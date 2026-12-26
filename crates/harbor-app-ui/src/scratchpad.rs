@@ -128,15 +128,17 @@ pub(crate) fn scratchpad_portal(
         ScratchpadVisibility::Expanded => expanded_floating_window(
             cx,
             controller,
-            &session.title,
-            sp_state.bridge,
-            sp_state.search,
-            portal_viewport,
-            is_dragging,
-            drag_anchor,
-            resize_anchor,
-            bindings,
-            appearance,
+            ExpandedScratchpadWindow {
+                title: &session.title,
+                bridge: sp_state.bridge,
+                search: sp_state.search,
+                portal_viewport,
+                is_dragging,
+                drag_anchor,
+                resize_anchor,
+                bindings,
+                appearance,
+            },
         ),
     }
 }
@@ -242,20 +244,34 @@ fn minimized_corner_pill(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn expanded_floating_window(
-    cx: &mut BuildCx,
-    controller: &WorkspaceUiController,
-    title: &str,
+struct ExpandedScratchpadWindow<'a> {
+    title: &'a str,
     bridge: Option<harbor_app::terminal_view::TerminalWidgetBridge>,
     search: Option<ScratchpadSearchState>,
     portal_viewport: Signal<Size>,
     is_dragging: Signal<bool>,
     drag_anchor: DragAnchor,
     resize_anchor: ResizeAnchor,
-    bindings: &ResolvedKeybindings,
+    bindings: &'a ResolvedKeybindings,
     appearance: ResolvedAppearance,
+}
+
+fn expanded_floating_window(
+    cx: &mut BuildCx,
+    controller: &WorkspaceUiController,
+    window: ExpandedScratchpadWindow<'_>,
 ) -> View {
+    let ExpandedScratchpadWindow {
+        title,
+        bridge,
+        search,
+        portal_viewport,
+        is_dragging,
+        drag_anchor,
+        resize_anchor,
+        bindings,
+        appearance,
+    } = window;
     let sp = controller.scratchpad();
     let viewport = *portal_viewport.read();
     let rect = sp.effective_rect(viewport.width, viewport.height);

@@ -543,6 +543,12 @@ impl WinitWindowHost {
         self.backdrop_available
     }
 
+    /// Reconfigures the swapchain alpha mode to match active backdrop translucency.
+    /// When `compositing` is false, selects `Opaque` (if supported) to enable MPO scanout.
+    pub fn set_surface_compositing(&mut self, compositing: bool) -> wgpu::CompositeAlphaMode {
+        self.surface.set_compositing(&self.gpu, compositing)
+    }
+
     /// Records a pointer activation rejected by an application-owned modal gate.
     pub fn quarantine_blocked_pointer_event(&mut self, event: &WindowEvent) {
         self.adapter.quarantine_blocked_pointer_event(event);
@@ -697,6 +703,16 @@ impl WinitWindowHost {
         self.idle_outcome(wait)
     }
 
+    /// Schedules a redraw for external-surface content updates (e.g. terminal
+    /// output) without invalidating or rebuilding the widget tree.
+    pub fn notify_external_surface(&mut self) -> HostIdleOutcome {
+        let effects = self
+            .presenter
+            .notify_external_surface(&mut self.runtime, Instant::now());
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
+    }
+
     pub fn request_frame(&mut self) -> HostIdleOutcome {
         let effects = self.presenter.request_frame();
         let wait = self.apply_folded_effects(effects);
@@ -797,6 +813,9 @@ impl WinitWindowHost {
             event,
             Some((size.width, size.height)),
         );
+        if matches!(event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
+            let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        }
         if matches!(
             event,
             WindowEvent::Ime(winit::event::Ime::Enabled)

@@ -25,14 +25,22 @@ fn compaction_removes_only_zero_area_padding_and_keeps_triangle_order() {
     padded.extend_from_slice(&thin);
     let mut compact = Vec::new();
     ColoredRows::append(&mut compact, &padded);
+    let expected_quad: Vec<PackedColoredVertex> = quad()
+        .into_iter()
+        .map(PackedColoredVertex::from_colored_vertex)
+        .collect();
+    let expected_thin: Vec<PackedColoredVertex> = thin
+        .into_iter()
+        .map(PackedColoredVertex::from_colored_vertex)
+        .collect();
     assert_eq!(compact.len(), 9);
     assert_eq!(
         bytemuck::cast_slice::<_, u8>(&compact[..6]),
-        bytemuck::cast_slice::<_, u8>(&quad())
+        bytemuck::cast_slice::<_, u8>(&expected_quad)
     );
     assert_eq!(
         bytemuck::cast_slice::<_, u8>(&compact[6..]),
-        bytemuck::cast_slice::<_, u8>(&thin)
+        bytemuck::cast_slice::<_, u8>(&expected_thin)
     );
 }
 
@@ -43,8 +51,11 @@ mod gpu {
         TerminalGpuAccess::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)
     }
 
-    fn fill(vertices: &mut Vec<ColoredVertex>, count: usize) {
-        vertices.extend(std::iter::repeat_n(quad()[0], count));
+    fn fill(vertices: &mut Vec<PackedColoredVertex>, count: usize) {
+        vertices.extend(std::iter::repeat_n(
+            PackedColoredVertex::from_colored_vertex(quad()[0]),
+            count,
+        ));
     }
 
     fn dirty(row: usize) -> DirtyRange {
@@ -108,7 +119,7 @@ mod gpu {
             });
         });
         assert_eq!(built, [0], "overlapping damage builds each row once");
-        assert_eq!(bytes, 12 * std::mem::size_of::<ColoredVertex>());
+        assert_eq!(bytes, 12 * std::mem::size_of::<PackedColoredVertex>());
         assert_eq!(rows.buffers()[1], untouched);
         assert_eq!(rows.vertex_storage(), (60, 144, 144));
         built.clear();

@@ -113,16 +113,18 @@ impl TerminalRenderPipeline {
         ) = {
             let mut state = shared.inner.borrow_mut();
             let colored_quad_pipeline = Arc::clone(&state.colored_quad_pipeline);
+            let colored_instance_pipeline = Arc::clone(&state.colored_instance_pipeline);
             let scrollbar_pipeline = Arc::clone(&state.scrollbar_pipeline);
             let image_cache = std::rc::Rc::clone(&state.image_cache);
+            let state = &mut *state;
             let background = Background::new_with_viewport_and_staging(
                 gpu,
-                Arc::clone(&colored_quad_pipeline),
-                &viewport,
+                colored_instance_pipeline,
+                (&state.viewport_bind_group_layout, &viewport),
                 snap,
                 tint,
                 palette,
-                &mut state.colored_staging,
+                &mut state.colored_instance_staging,
             );
             (
                 state.font_revision,
@@ -289,11 +291,20 @@ impl TerminalRenderPipeline {
         if !valid_projection(&viewport, self.grid, self.metrics()) {
             return false;
         }
-        let viewport_changed = self.viewport != viewport;
+        let prev = self.viewport;
+        let viewport_changed = prev != viewport;
         if viewport_changed || grid_changed {
+            let metrics_changed = prev.cell_width != viewport.cell_width
+                || prev.line_height != viewport.line_height
+                || prev.padding != viewport.padding;
             self.viewport = viewport;
-            self.background.invalidate_projection();
-            self.text.invalidate_projection();
+            // Background and Text store allocation-relative pixels and apply
+            // `ViewportUniform` in VS, so origin/surface-size resizes with the
+            // same cell metrics and grid never rebuild per-cell GPU buffers.
+            if grid_changed || metrics_changed {
+                self.background.invalidate_projection();
+                self.text.invalidate_projection();
+            }
             self.boxes.invalidate_projection();
             self.decoration.invalidate_projection();
             self.highlights.invalidate_projection();
@@ -456,7 +467,7 @@ impl TerminalRenderPipeline {
                 &dirty_ranges,
                 &viewport,
                 tint,
-                &mut state.colored_staging,
+                &mut state.colored_instance_staging,
             );
         }
         self.highlights.reproject_if_needed(gpu, viewport);

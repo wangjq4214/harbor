@@ -1,4 +1,4 @@
-use super::gpu::{ColoredVertex, TerminalGpuAccess, VertexBuffer};
+use super::gpu::{PackedColoredVertex, TerminalGpuAccess, VertexBuffer};
 use crate::read_model::CellSpan;
 use crate::render::RenderViewport;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 /// Prepared current-geometry overlay, independent of terminal cells/SGR/selection.
 pub(super) struct Highlights {
     pipeline: Arc<wgpu::RenderPipeline>,
-    quads: VertexBuffer<ColoredVertex>,
+    quads: VertexBuffer<PackedColoredVertex>,
     spans: Vec<CellSpan>,
     viewport: Option<RenderViewport>,
 }
@@ -40,7 +40,7 @@ impl Highlights {
             }
             let (left, top, _, bottom) = viewport.cell_bounds(span.row, span.start_col);
             let (_, _, right, _) = viewport.cell_bounds(span.row, span.end_col - 1);
-            vertices.extend_from_slice(&ColoredVertex::from_pixel_rect(
+            vertices.extend_from_slice(&PackedColoredVertex::from_pixel_rect(
                 left,
                 top,
                 right,

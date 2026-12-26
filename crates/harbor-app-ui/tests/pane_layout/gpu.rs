@@ -20,6 +20,7 @@ fn render(
         FrameTarget {
             view: &view,
             clear_color: wgpu::Color::TRANSPARENT,
+            copy_source: None,
         },
         viewport,
         false,

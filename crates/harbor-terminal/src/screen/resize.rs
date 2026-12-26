@@ -406,8 +406,7 @@ impl BufferState {
         };
         let prepared = PreparedPrimaryResize::prepare_geometry_with_tracking(
             normal_source,
-            requested_rows,
-            requested_cols,
+            (requested_rows, requested_cols),
             cursor_floor,
             viewport,
             &retention,
@@ -485,7 +484,6 @@ impl BufferState {
         prepared.attach_screen_anchors(live_cursor, saved_cursor, review)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare_resize_for_role(
         &self,
         rows: usize,

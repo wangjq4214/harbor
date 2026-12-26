@@ -391,8 +391,11 @@ impl RemotePaneRegistry {
             self.ensure_pane_entry(*sid, initial_for(*sid));
         }
         self.topology = topology;
-        self.sync_active_tab_renderers(surface_size);
-        self.sync_ui_from_topology(workspace_ui, logical_width, now)
+        // Sync UI first so newly created server scratchpad state updates `is_expanded()`
+        // before deciding whether to attach its GPU render pipeline.
+        let outcome = self.sync_ui_from_topology(workspace_ui, logical_width, now);
+        self.sync_active_tab_renderers(surface_size, workspace_ui.scratchpad().is_expanded());
+        outcome
     }
 
     fn retain_live_panes(&mut self, live_ids: &[SessionIdDto]) {
@@ -406,15 +409,32 @@ impl RemotePaneRegistry {
         });
     }
 
-    fn sync_active_tab_renderers(&mut self, surface_size: (u32, u32)) {
-        let active_ids = collect_active_tab_session_ids(&self.topology);
+    pub(super) fn sync_renderer_visibility(
+        &mut self,
+        surface_size: (u32, u32),
+        workspace_ui: &WorkspaceUiController,
+    ) {
+        self.sync_active_tab_renderers(surface_size, workspace_ui.scratchpad().is_expanded());
+    }
 
-        // Detach inactive tab pipelines first so their vertex buffers and shared cache entries drop
-        // before newly activated panes allocate pipelines.
+    fn sync_active_tab_renderers(&mut self, surface_size: (u32, u32), scratchpad_expanded: bool) {
+        let surface_drawable = surface_size.0 > 0 && surface_size.1 > 0;
+        let active_ids =
+            collect_active_tab_session_ids(&self.topology, scratchpad_expanded, surface_drawable);
+
+        // Detach inactive/hidden/occluded/minimized pane pipelines first so their vertex buffers
+        // and shared cache entries drop before newly activated panes allocate pipelines.
+        let mut any_detached = false;
         for (sid, entry) in &self.panes {
             if !active_ids.contains(sid) {
-                entry.bridge.detach_renderer();
+                any_detached |= entry.bridge.detach_renderer();
             }
+        }
+        if any_detached && !surface_drawable {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        if !surface_drawable {
+            return;
         }
 
         let gpu = self.gpu_access();
@@ -595,15 +615,15 @@ impl RemotePaneRegistry {
             .map(convert::rail_item_from_dto)
             .collect();
 
-        workspace_ui.sync_remote_panes(
+        workspace_ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
             snapshots,
             groups,
             rail_order,
             active_bridge,
-            active_layout,
-            &live_sessions,
+            layout: active_layout,
+            live_sessions: &live_sessions,
             logical_width,
-        );
+        });
 
         if let Some(sp) = &self.topology.scratchpad {
             let meta = harbor_app::scratchpad::ScratchpadMetadata {
@@ -631,6 +651,7 @@ impl RemotePaneRegistry {
         let viewport = host.viewport();
         let scale = viewport.scale_factor;
         let surface = viewport.physical_size;
+        self.sync_active_tab_renderers(surface, workspace_ui.scratchpad().is_expanded());
         let metrics = self.fonts.metrics();
         workspace_ui.publish_pane_input_metrics(scale, surface, metrics);
 
@@ -821,6 +842,20 @@ impl RemotePaneRegistry {
         }
     }
 
+    pub(super) fn trim_image_cache(&self, max_bytes: usize) -> usize {
+        self.fonts.shared_resources.trim_image_cache(max_bytes)
+    }
+
+    pub(super) fn trim_idle_text_resources(&self, now: Instant, max_idle: Duration) -> bool {
+        self.fonts
+            .shared_resources
+            .trim_idle_resources(now, max_idle)
+    }
+
+    pub(super) fn idle_text_resource_deadline(&self, max_idle: Duration) -> Option<Instant> {
+        self.fonts.shared_resources.idle_resource_deadline(max_idle)
+    }
+
     pub(super) fn collect_missing_image_requests(&self) -> Vec<(SessionIdDto, u32, u64)> {
         let mut requests = Vec::new();
         for (&session_id, entry) in &self.panes {
@@ -843,13 +878,28 @@ fn default_projection(backdrop_available: bool) -> TerminalProjection {
     terminal.read_update(Instant::now()).projection().clone()
 }
 
-fn collect_active_tab_session_ids(topology: &WorkspaceTopologyDto) -> HashSet<SessionIdDto> {
+fn collect_active_tab_session_ids(
+    topology: &WorkspaceTopologyDto,
+    scratchpad_expanded: bool,
+    surface_drawable: bool,
+) -> HashSet<SessionIdDto> {
+    if !surface_drawable {
+        return HashSet::new();
+    }
     let mut ids: HashSet<SessionIdDto> = topology
         .active_tab
         .and_then(|active_tab| topology.tabs.iter().find(|tab| tab.id == active_tab))
-        .map(|tab| collect_tree_sessions(&tab.tree).into_iter().collect())
+        .map(|tab| {
+            if let Some(max_pane) = tab.maximized_pane
+                && let Some(sid) = find_session_for_pane(&tab.tree, max_pane)
+            {
+                std::iter::once(sid).collect()
+            } else {
+                collect_tree_sessions(&tab.tree).into_iter().collect()
+            }
+        })
         .unwrap_or_default();
-    if let Some(sp) = &topology.scratchpad {
+    if scratchpad_expanded && let Some(sp) = &topology.scratchpad {
         ids.insert(sp.session_id);
     }
     ids
@@ -1507,7 +1557,8 @@ mod tests {
                 session_snapshot(90, "scratchpad"),
             ];
             let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
-            // Hot reattach with existing server scratchpad starts minimized with live bridge/renderer.
+            // Hot reattach with existing server scratchpad starts minimized with live bridge,
+            // but no GPU render pipeline until expanded.
             let sync = registry.apply_workspace_snapshot(
                 base_topology.clone(),
                 sessions,
@@ -1517,11 +1568,13 @@ mod tests {
             );
             assert!(!sync.became_expanded);
             assert!(ui.scratchpad().is_minimized());
-            assert!(has_renderer(&registry, SessionIdDto(90)));
+            assert!(!has_renderer(&registry, SessionIdDto(90)));
             let original_draw_id = registry.get(&SessionIdDto(90)).unwrap().draw_id;
 
-            // Expand scratchpad, switch tabs, and verify draw_id and bridge survive.
+            // Expand scratchpad, sync visibility, switch tabs, and verify draw_id and bridge survive.
             assert!(ui.scratchpad().expand());
+            registry.sync_renderer_visibility((800, 600), &ui);
+            assert!(has_renderer(&registry, SessionIdDto(90)));
             let mut tab2_active = base_topology.clone();
             tab2_active.active_tab = Some(TabIdDto(2));
             registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
@@ -1530,6 +1583,16 @@ mod tests {
                 registry.get(&SessionIdDto(90)).unwrap().draw_id,
                 original_draw_id
             );
+            assert!(has_renderer(&registry, SessionIdDto(90)));
+
+            // Minimizing the scratchpad releases its GPU pipeline while keeping its bridge.
+            assert!(ui.scratchpad().minimize(Instant::now()));
+            registry.sync_renderer_visibility((800, 600), &ui);
+            assert!(!has_renderer(&registry, SessionIdDto(90)));
+
+            // Re-expand before promoting to tab 3.
+            assert!(ui.scratchpad().expand());
+            registry.sync_renderer_visibility((800, 600), &ui);
             assert!(has_renderer(&registry, SessionIdDto(90)));
 
             // Promote to tab 3: exact draw_id & renderer stay attached without recreating bridge,
@@ -1546,6 +1609,48 @@ mod tests {
                 original_draw_id
             );
             assert!(has_renderer(&registry, SessionIdDto(90)));
+        }
+
+        #[test]
+        fn active_session_ids_exclude_minimized_window_occluded_splits_and_hidden_scratchpad() {
+            let mut split_tab = tab(1, 1, split(leaf(1, 1), leaf(2, 2)));
+            split_tab.maximized_pane = Some(PaneIdDto(1));
+            let mut topology = WorkspaceTopologyDto {
+                active_tab: Some(TabIdDto(1)),
+                groups: Vec::new(),
+                tabs: vec![split_tab],
+                rail_order: Vec::new(),
+                scratchpad: Some(ScratchpadSummaryDto {
+                    session_id: SessionIdDto(90),
+                    title: "scratch".to_owned(),
+                    unread: false,
+                    command_status: None,
+                    progress: harbor_terminal::events::ProgressState::Hidden,
+                    program_status: None,
+                    needs_attention: false,
+                }),
+            };
+
+            // Minimized 0x0 window detaches everything.
+            assert!(collect_active_tab_session_ids(&topology, true, false).is_empty());
+            assert!(collect_active_tab_session_ids(&topology, false, false).is_empty());
+
+            // Maximized pane excludes occluded split sibling (2) and hidden scratchpad (90).
+            assert_eq!(
+                collect_active_tab_session_ids(&topology, false, true),
+                HashSet::from([SessionIdDto(1)])
+            );
+            // Expanding scratchpad includes only maximized pane (1) + scratchpad (90).
+            assert_eq!(
+                collect_active_tab_session_ids(&topology, true, true),
+                HashSet::from([SessionIdDto(1), SessionIdDto(90)])
+            );
+            // Unmaximizing attaches sibling pane (2) again.
+            topology.tabs[0].maximized_pane = None;
+            assert_eq!(
+                collect_active_tab_session_ids(&topology, false, true),
+                HashSet::from([SessionIdDto(1), SessionIdDto(2)])
+            );
         }
     }
 }

@@ -160,18 +160,22 @@ fn underline_cell_vertices_with_selection(
     selected: bool,
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
     underline_cell_vertices_with_selection_and_hover(
-        metrics, snap, viewport, palette, row, col, selected, false,
+        metrics,
+        snap,
+        viewport,
+        palette,
+        (row, col),
+        selected,
+        false,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn underline_cell_vertices_with_selection_and_hover(
     metrics: &TextMetrics,
     snap: &TerminalSnapshot,
     viewport: &RenderViewport,
     palette: &Palette,
-    row: usize,
-    col: usize,
+    (row, col): (usize, usize),
     selected: bool,
     hovered: bool,
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
@@ -434,7 +438,7 @@ pub(super) fn slot_count(snap: &TerminalSnapshot, max_buffer_size: u64) -> Optio
         return None;
     }
     let vertices = cells.checked_mul(UNDERLINE_VERTICES_PER_CELL)?;
-    let bytes = vertices.checked_mul(std::mem::size_of::<ColoredVertex>())?;
+    let bytes = vertices.checked_mul(std::mem::size_of::<gpu::PackedColoredVertex>())?;
     (vertices <= u32::MAX as usize && bytes as u64 <= max_buffer_size).then_some(cells)
 }
 
@@ -584,7 +588,13 @@ impl Decoration {
                         gpu::ColoredRows::append(
                             vertices,
                             &underline_cell_vertices_with_selection_and_hover(
-                                metrics, snap, viewport, palette, row, col, selected, hovered,
+                                metrics,
+                                snap,
+                                viewport,
+                                palette,
+                                (row, col),
+                                selected,
+                                hovered,
                             ),
                         );
                     }
@@ -811,7 +821,13 @@ mod tests {
             UnderlineStyle::Single
         );
         let hovered_verts = underline_cell_vertices_with_selection_and_hover(
-            &metrics, &snap, &viewport, &palette, 0, 0, false, true,
+            &metrics,
+            &snap,
+            &viewport,
+            &palette,
+            (0, 0),
+            false,
+            true,
         );
         assert_ne!(hovered_verts[0].position, [0.0, 0.0]);
         assert_eq!(hovered_verts[6].position, [0.0, 0.0]);

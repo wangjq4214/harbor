@@ -230,6 +230,29 @@ impl SharedImageCache {
         });
     }
 
+    /// Evicts least-recently-used textures until `total_vram_bytes <= target_budget`.
+    /// Returns the total bytes freed.
+    pub fn trim_to_budget(&mut self, target_budget: usize) -> usize {
+        let before = self.total_vram_bytes;
+        while self.total_vram_bytes > target_budget {
+            if self.evict_lru_one().is_none() {
+                break;
+            }
+        }
+        before.saturating_sub(self.total_vram_bytes)
+    }
+
+    fn evict_lru_one(&mut self) -> Option<usize> {
+        let victim_key = self
+            .textures
+            .iter()
+            .min_by_key(|&(&k, tex)| (tex.last_used_tick, k))
+            .map(|(&k, _)| k)?;
+        let victim = self.textures.remove(&victim_key)?;
+        self.total_vram_bytes = self.total_vram_bytes.saturating_sub(victim.vram_bytes);
+        Some(victim.vram_bytes)
+    }
+
     fn ensure_uploaded(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
@@ -268,16 +291,8 @@ impl SharedImageCache {
         }
 
         while self.total_vram_bytes.saturating_add(needed_bytes) > self.vram_budget {
-            let Some(victim_key) = self
-                .textures
-                .iter()
-                .min_by_key(|&(&k, tex)| (tex.last_used_tick, k))
-                .map(|(&k, _)| k)
-            else {
+            if self.evict_lru_one().is_none() {
                 break;
-            };
-            if let Some(victim) = self.textures.remove(&victim_key) {
-                self.total_vram_bytes = self.total_vram_bytes.saturating_sub(victim.vram_bytes);
             }
         }
 
@@ -456,17 +471,10 @@ impl ImageLayer {
 
                 let vertex_start = vertices.len() as u32;
                 vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
-                    quad.left,
-                    quad.top,
-                    quad.right,
-                    quad.bottom,
-                    quad.u0,
-                    quad.v0,
-                    quad.u1,
-                    quad.v1,
+                    [quad.left, quad.top, quad.right, quad.bottom],
+                    [quad.u0, quad.v0, quad.u1, quad.v1],
                     [1.0, 1.0, 1.0, 1.0],
-                    surf_w,
-                    surf_h,
+                    (surf_w, surf_h),
                 ));
                 let call = ImageDrawCall {
                     image_id: desc.image_id,
@@ -859,5 +867,74 @@ mod tests {
                 && px[3] == 255,
             "expected sRGB midtone (30, 30, 46, 255) without double gamma, got {px:?}"
         );
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_trim_to_budget_frees_vram_and_prepare_reuploads_cleanly() {
+        let (device, queue) = crate::test_gpu::device();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let gpu = TerminalGpuAccess::new(&device, &queue, format);
+
+        let mut layer = ImageLayer::with_vram_budget(&device, format, 64);
+        let viewport = RenderViewport::with_surface(10.0, 20.0, (100, 100), (100, 100));
+        let img1 = Arc::new(DecodedImage {
+            width: 2,
+            height: 2,
+            rgba: [255, 0, 0, 255].repeat(4),
+        });
+        let img2 = Arc::new(DecodedImage {
+            width: 2,
+            height: 2,
+            rgba: [0, 255, 0, 255].repeat(4),
+        });
+        let img3 = Arc::new(DecodedImage {
+            width: 2,
+            height: 2,
+            rgba: [0, 0, 255, 255].repeat(4),
+        });
+        let resolve = |id: u32, _: u64| match id {
+            1 => Some(Arc::clone(&img1)),
+            2 => Some(Arc::clone(&img2)),
+            3 => Some(Arc::clone(&img3)),
+            _ => None,
+        };
+
+        let d1 = sample_descriptor(1, 1, (0, 0), (1, 1), (5, 10));
+        let d2 = sample_descriptor(2, 1, (0, 1), (1, 1), (5, 10));
+        let d3 = sample_descriptor(3, 1, (0, 2), (1, 1), (5, 10));
+        layer.prepare(
+            gpu,
+            &[d1.clone(), d2.clone(), d3.clone()],
+            &viewport,
+            resolve,
+        );
+        assert_eq!(layer.vram_bytes(), 48);
+        assert_eq!(layer.cached_texture_count(), 3);
+
+        // Soft trim to 20 bytes evicts oldest entries (img1, img2), leaving img3 (16 bytes).
+        let freed = layer.shared.borrow_mut().trim_to_budget(20);
+        assert_eq!(freed, 32);
+        assert_eq!(layer.vram_bytes(), 16);
+        assert_eq!(layer.cached_texture_count(), 1);
+        assert!(
+            layer
+                .shared
+                .borrow()
+                .textures
+                .contains_key(&(layer.owner_id, 3))
+        );
+
+        // Trim to 0 (window minimize) frees all remaining GPU texture VRAM.
+        let freed_all = layer.shared.borrow_mut().trim_to_budget(0);
+        assert_eq!(freed_all, 16);
+        assert_eq!(layer.vram_bytes(), 0);
+        assert_eq!(layer.cached_texture_count(), 0);
+
+        // Restore: prepare re-uploads visible placements cleanly.
+        layer.prepare(gpu, &[d1, d2, d3], &viewport, resolve);
+        assert_eq!(layer.vram_bytes(), 48);
+        assert_eq!(layer.cached_texture_count(), 3);
+        assert_eq!(layer.above_draw_count(), 3);
     }
 }

@@ -14,9 +14,10 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, PaintScratch,
-    ReconcileChanges, layout_fiber_with_scratch, paint_fiber_with_scratch, propagate_dirty,
-    rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutRequest, LayoutScratch,
+    PaintRequest, PaintScratch, ReconcileChanges, layout_fiber_with_scratch,
+    paint_fiber_with_scratch, propagate_dirty, rebuild_deferred_fiber, rebuild_root_fiber,
+    unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -27,7 +28,8 @@ use crate::renderer::Viewport;
 use crate::runtime::event_router::EventRouter;
 use crate::runtime::frame_encoder::{EncodeScene, FrameEncoder};
 use crate::scene::primitive::{
-    ExternalDrawFn, ExternalDrawGpu, ExternalDrawId, ExternalImeFn, ExternalScheduleFn,
+    ExternalDamageFn, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId, ExternalImeFn,
+    ExternalScheduleFn,
 };
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::{RuntimeId, RuntimeScope, mark_dirty_for, remove_runtime, take_dirty};
@@ -57,6 +59,7 @@ struct ExternalRegistry {
     draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
     ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
+    damage: HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     ime_active: bool,
     /// Tracks per-draw present eligibility for synchronized output.
     eligible: HashMap<ExternalDrawId, bool>,
@@ -80,6 +83,7 @@ impl ExternalRegistry {
         self.draws.clear();
         self.schedules.clear();
         self.ime.clear();
+        self.damage.clear();
         let mut has_conflict = false;
         for regs in self.by_fiber.values() {
             for (id, handler) in &regs.draws {
@@ -91,11 +95,15 @@ impl ExternalRegistry {
             for (id, provider) in &regs.ime {
                 has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
             }
+            for (id, provider) in &regs.damage {
+                has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
+            }
         }
         if has_conflict && let Some(root_id) = root_id {
             self.draws.clear();
             self.schedules.clear();
             self.ime.clear();
+            self.damage.clear();
             scratch.clear();
             scratch.push(root_id);
             while let Some(fiber_id) = scratch.pop() {
@@ -108,6 +116,9 @@ impl ExternalRegistry {
                     }
                     for (id, provider) in &regs.ime {
                         self.ime.insert(*id, Arc::clone(provider));
+                    }
+                    for (id, provider) in &regs.damage {
+                        self.damage.insert(*id, Arc::clone(provider));
                     }
                 }
                 if let Some(fiber) = arena.get(fiber_id) {
@@ -312,6 +323,7 @@ impl Runtime {
         let old_events = std::mem::replace(&mut self.events, next_events);
         remove_runtime(self.runtime_id);
         self.encoder.release_text_owner(self.runtime_id);
+        self.encoder.mark_text_scene_dirty();
 
         let removal = self.scene_graph.diff(Vec::new());
         if let Some(pending_delta) = &mut self.pending_delta {
@@ -621,6 +633,23 @@ impl Runtime {
         RuntimeEffects::request_redraw()
     }
 
+    /// Notifies the runtime that external-surface content changed without
+    /// invalidating the widget tree. Collects fresh external schedule demands
+    /// and focused IME metadata while skipping root rebuild, layout, and paint.
+    pub fn notify_external_surface(&mut self, now: Instant) -> RuntimeEffects {
+        if self.root_id.is_none() {
+            return RuntimeEffects::default();
+        }
+
+        let mut effects = self.externals.collect_schedule(now);
+        effects.merge(self.externals.collect_focused_ime(
+            &self.arena,
+            &self.events,
+            self.current_viewport.as_ref(),
+        ));
+        effects
+    }
+
     /// Shared rebuild → reconcile → layout → paint sequence.
     fn rebuild_root(&mut self, root_id: FiberId) {
         let focused_handle = self.events.focused_handle(&self.arena);
@@ -722,12 +751,14 @@ impl Runtime {
         self.geometry_stamp = self.metrics_stamp;
         let outcome = layout_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            constraints,
-            Point::ZERO,
-            &self.text_metrics,
-            self.metrics_stamp,
-            true,
+            LayoutRequest {
+                id: root_id,
+                constraints,
+                origin: Point::ZERO,
+                metrics: &self.text_metrics,
+                metrics_stamp: self.metrics_stamp,
+                use_cache: true,
+            },
             &mut self.layout_scratch,
         );
         if outcome.committed {
@@ -879,6 +910,7 @@ impl Runtime {
                 scene_graph: &self.scene_graph,
                 pending_delta: &mut self.pending_delta,
                 external_draws: &self.externals.draws,
+                external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
                 commit,
             },
@@ -905,6 +937,7 @@ impl Runtime {
                 scene_graph: &self.scene_graph,
                 pending_delta: &mut self.pending_delta,
                 external_draws: &self.externals.draws,
+                external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
                 commit,
             },
@@ -1057,16 +1090,33 @@ impl Runtime {
 
         let items = paint_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            self.layout_scratch.portals(),
-            0,
+            PaintRequest {
+                id: root_id,
+                portals: self.layout_scratch.portals(),
+                base_order: 0,
+                metrics: &self.text_metrics,
+                use_cache: true,
+            },
             &mut self.next_scene_item_id,
-            &self.text_metrics,
-            true,
             &mut self.paint_scratch,
         );
         let (delta, recycled) = self.scene_graph.diff_reuse(items);
         self.paint_scratch.return_items(recycled);
+
+        let text_dirty = delta
+            .added
+            .iter()
+            .any(|item| item.primitive.text_run().is_some())
+            || delta.modified.iter().any(|item| {
+                item.primitive.text_run().is_some() || self.encoder.has_cached_text_run(item.id)
+            })
+            || delta
+                .removed
+                .iter()
+                .any(|id| self.encoder.has_cached_text_run(*id));
+        if text_dirty {
+            self.encoder.mark_text_scene_dirty();
+        }
 
         if let Some(pending_delta) = &mut self.pending_delta {
             pending_delta.coalesce(delta);
@@ -1088,6 +1138,7 @@ impl Runtime {
             &self.text_metrics,
             self.runtime_id,
             raster_scale,
+            self.metrics_stamp,
             queue,
         );
     }
@@ -1256,6 +1307,16 @@ impl Runtime {
         EventRouter::tree_has_modal(&self.arena, fiber_id)
     }
 
+    /// Releases transient offscreen targets and cached backdrop outputs (e.g. when minimized).
+    pub fn trim_offscreen_resources(&mut self) {
+        self.encoder.trim_offscreen_resources();
+    }
+
+    #[doc(hidden)]
+    pub fn bench_offscreen_vram_bytes(&self) -> u64 {
+        self.encoder.offscreen_vram_bytes()
+    }
+
     #[doc(hidden)]
     pub fn bench_reconcile_only(&mut self) {
         let Some(root_id) = self.root_id else {
@@ -1285,12 +1346,14 @@ impl Runtime {
         let constraints = BoxConstraints::loose(viewport_size);
         let _ = layout_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            constraints,
-            Point::ZERO,
-            &self.text_metrics,
-            self.metrics_stamp,
-            true,
+            LayoutRequest {
+                id: root_id,
+                constraints,
+                origin: Point::ZERO,
+                metrics: &self.text_metrics,
+                metrics_stamp: self.metrics_stamp,
+                use_cache: true,
+            },
             &mut self.layout_scratch,
         );
     }
@@ -1302,12 +1365,14 @@ impl Runtime {
         };
         paint_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            self.layout_scratch.portals(),
-            0,
+            PaintRequest {
+                id: root_id,
+                portals: self.layout_scratch.portals(),
+                base_order: 0,
+                metrics: &self.text_metrics,
+                use_cache: true,
+            },
             &mut self.next_scene_item_id,
-            &self.text_metrics,
-            true,
             &mut self.paint_scratch,
         )
     }

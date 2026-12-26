@@ -449,28 +449,40 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
     ) -> BackdropStatus {
         let opaque = resolved.opaque_surfaces();
         let is_light = resolved.preset == ResolvedAppearancePreset::Light;
-        if let Some(state) = self.state.borrow().as_ref()
-            && state
-                .update(style, is_light, opaque, resolved.window_active)
-                .is_ok()
-        {
-            return BackdropStatus {
-                tier: if opaque {
-                    BackdropTier::OpaqueFallback
-                } else {
-                    BackdropTier::WasdkAcrylic
-                },
-                backdrop_available: !opaque,
-            };
-        }
         if opaque {
+            if let Some(state) = self.state.borrow_mut().take() {
+                state.teardown(window);
+            }
             let _ = apply_accent_disabled_backdrop(window);
             return BackdropStatus {
                 tier: BackdropTier::OpaqueFallback,
                 backdrop_available: false,
             };
         }
-        self.apply(window, style)
+        let updated = self
+            .state
+            .borrow()
+            .as_ref()
+            .map(|state| state.update(style, is_light, false, resolved.window_active));
+        match updated {
+            Some(Ok(())) => BackdropStatus {
+                tier: BackdropTier::WasdkAcrylic,
+                backdrop_available: true,
+            },
+            Some(Err(_)) => {
+                if let Some(old) = self.state.borrow_mut().take() {
+                    old.teardown(window);
+                }
+                self.apply(window, style)
+            }
+            None => {
+                let applied = self.apply(window, style);
+                if let Some(state) = self.state.borrow().as_ref() {
+                    let _ = state.update(style, is_light, false, resolved.window_active);
+                }
+                applied
+            }
+        }
     }
 }
 // ── Tier 2: DWM TransientWindow acrylic ─────────────────────────────────────

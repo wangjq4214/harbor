@@ -62,6 +62,17 @@ impl ResolvedAppearance {
     }
 }
 
+/// Remote server-driven tab state and pane layout snapshot published to the workspace UI.
+pub struct RemotePanesSync<'a> {
+    pub snapshots: Vec<TabSnapshot>,
+    pub groups: Vec<crate::tab_manager::TabGroupSnapshot>,
+    pub rail_order: Vec<crate::tab_manager::RailItem>,
+    pub active_bridge: Option<TerminalWidgetBridge>,
+    pub layout: Option<crate::pane_layout::PaneLayout>,
+    pub live_sessions: &'a [crate::tab_manager::SessionId],
+    pub logical_width: f64,
+}
+
 /// Host OS appearance and accessibility preferences observed by the native client.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemAppearanceSignals {
@@ -412,17 +423,16 @@ impl WorkspaceUiController {
         }
     }
     /// Publishes remote server-driven tab snapshots and pane layout.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync_remote_panes(
-        &self,
-        snapshots: Vec<TabSnapshot>,
-        groups: Vec<crate::tab_manager::TabGroupSnapshot>,
-        rail_order: Vec<crate::tab_manager::RailItem>,
-        active_bridge: Option<TerminalWidgetBridge>,
-        layout: Option<crate::pane_layout::PaneLayout>,
-        live_sessions: &[crate::tab_manager::SessionId],
-        logical_width: f64,
-    ) {
+    pub fn sync_remote_panes(&self, sync: RemotePanesSync<'_>) {
+        let RemotePanesSync {
+            snapshots,
+            groups,
+            rail_order,
+            active_bridge,
+            layout,
+            live_sessions,
+            logical_width,
+        } = sync;
         self.pane_focus
             .borrow_mut()
             .retain(|session, _| live_sessions.contains(session));

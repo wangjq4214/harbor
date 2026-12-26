@@ -64,3 +64,41 @@ fn make_rounded_item(id: u64, primitive: Primitive) -> SceneItem {
         paint_order: 0,
     }
 }
+
+#[test]
+fn stage6_gpu_structs_and_paint_capacity_match_compact_layout() {
+    assert_eq!(std::mem::size_of::<QuadInstance>(), 144);
+    assert_eq!(std::mem::size_of::<GpuClip>(), 80);
+    assert_eq!(INITIAL_PAINT_CAPACITY, 8);
+}
+
+#[test]
+fn gpu_clip_normalizes_negative_zero_and_treats_none_as_unclipped() {
+    use crate::decoration::{BorderRadius, ClipBehavior};
+
+    let none_clip = RoundedClip::new(
+        Rect::from_min_size(Point::new(0.0, 0.0), Size::new(20.0, 20.0)),
+        BorderRadius::all(4.0).unwrap(),
+        ClipBehavior::None,
+    )
+    .unwrap();
+    assert!(GpuClip::from_clips(&[]).is_unclipped());
+    assert!(GpuClip::from_clips(&[none_clip]).is_unclipped());
+
+    let pos_clip = RoundedClip::new(
+        Rect::from_min_size(Point::new(0.0, 0.0), Size::new(20.0, 20.0)),
+        BorderRadius::all(4.0).unwrap(),
+        ClipBehavior::HardEdge,
+    )
+    .unwrap();
+    let neg_clip = RoundedClip::new(
+        Rect::from_min_size(Point::new(-0.0, -0.0), Size::new(20.0, 20.0)),
+        BorderRadius::all(4.0).unwrap(),
+        ClipBehavior::HardEdge,
+    )
+    .unwrap();
+    assert_eq!(
+        GpuClip::from_clips(&[pos_clip]),
+        GpuClip::from_clips(&[neg_clip])
+    );
+}

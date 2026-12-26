@@ -268,6 +268,21 @@ impl DwriteState {
     pub(crate) fn sequence_capabilities(&self) -> crate::SequenceCapabilities {
         self.sequence.borrow_mut().capabilities(&self.session)
     }
+    pub(crate) fn trim_idle_offscreen(
+        &self,
+        now: std::time::Instant,
+        max_idle: std::time::Duration,
+    ) -> bool {
+        self.sequence
+            .borrow_mut()
+            .trim_idle_offscreen(now, max_idle)
+    }
+    pub(crate) fn offscreen_idle_deadline(
+        &self,
+        max_idle: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.sequence.borrow().offscreen_idle_deadline(max_idle)
+    }
 
     fn from_session(session: DirectWriteSession, primary_metrics: FontMetrics) -> Self {
         let session = Rc::new(session);

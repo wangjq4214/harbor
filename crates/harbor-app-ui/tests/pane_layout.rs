@@ -186,15 +186,16 @@ impl RemoteLayoutFixture {
             broadcast_input: false,
         };
         let layout = self.build_layout();
-        self.ui.sync_remote_panes(
-            vec![snap],
-            Vec::new(),
-            vec![RailItem::Tab(TabId(1))],
-            Some(active.bridge.clone()),
-            Some(layout),
-            &live_sessions,
-            width,
-        );
+        self.ui
+            .sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                snapshots: vec![snap],
+                groups: Vec::new(),
+                rail_order: vec![RailItem::Tab(TabId(1))],
+                active_bridge: Some(active.bridge.clone()),
+                layout: Some(layout),
+                live_sessions: &live_sessions,
+                logical_width: width,
+            });
     }
 
     fn resize_from_allocations(&mut self, viewport: &Viewport, metrics: &TextMetrics) {

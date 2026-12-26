@@ -15,10 +15,10 @@ pub use reconcile::{ReconcileDiagnostic, ReconcileSiblingList};
 
 #[cfg(test)]
 pub(crate) use layout::layout_fiber;
-pub(crate) use layout::{LayoutOutcome, LayoutScratch, layout_fiber_with_scratch};
+pub(crate) use layout::{LayoutOutcome, LayoutRequest, LayoutScratch, layout_fiber_with_scratch};
 #[cfg(test)]
 pub(crate) use paint::paint_fiber;
-pub(crate) use paint::{PaintScratch, paint_fiber_with_scratch};
+pub(crate) use paint::{PaintRequest, PaintScratch, paint_fiber_with_scratch};
 #[cfg(test)]
 pub(crate) use reconcile::reconcile_children_with_externals;
 pub(crate) use reconcile::{

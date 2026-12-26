@@ -33,6 +33,16 @@ use windows::core::Interface;
 ))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+const DEFAULT_MAX_FRAME_LATENCY: u32 = 1;
+
+fn select_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if modes.contains(&wgpu::PresentMode::Fifo) {
+        wgpu::PresentMode::Fifo
+    } else {
+        modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo)
+    }
+}
+
 /// The desktop composition target layer for the renderer surface is always the upper slot
 /// (ADR 0028). The application-owned backdrop occupies the lower slot.
 #[cfg(target_os = "windows")]
@@ -86,6 +96,25 @@ pub fn select_compositing_alpha_mode(
         return Auto;
     }
     modes.first().copied().unwrap_or(Auto)
+}
+
+/// Selects a surface alpha mode matching whether window translucency is active.
+/// When `compositing` is false, prefers `Opaque` so the compositor can use MPO
+/// direct scanout without blending against the desktop.
+pub fn select_surface_alpha_mode(
+    modes: &[wgpu::CompositeAlphaMode],
+    compositing: bool,
+) -> wgpu::CompositeAlphaMode {
+    if compositing {
+        select_compositing_alpha_mode(modes)
+    } else if modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+        wgpu::CompositeAlphaMode::Opaque
+    } else {
+        modes
+            .first()
+            .copied()
+            .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+    }
 }
 
 #[cfg(all(
@@ -207,7 +236,9 @@ impl SharedGpu {
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                // Terminal/glass rendering is 2D compositor work; prefer the integrated
+                // GPU so hybrid laptops avoid waking the dGPU and paying cross-adapter copies.
+                power_preference: wgpu::PowerPreference::LowPower,
                 compatible_surface: Some(&surface),
                 ..Default::default()
             })
@@ -302,6 +333,7 @@ impl SharedGpu {
 pub(crate) struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     #[cfg(all(
         target_os = "windows",
         any(feature = "backend-dx12", feature = "wgpu-default")
@@ -329,25 +361,29 @@ impl WindowSurface {
             .find(wgpu::TextureFormat::is_srgb)
             .or_else(|| capabilities.formats.first().copied())
             .context("surface reports no supported texture formats")?;
+        let alpha_modes = capabilities.alpha_modes;
         let alpha_mode = if compositing {
-            select_compositing_alpha_mode(&capabilities.alpha_modes)
+            select_surface_alpha_mode(&alpha_modes, true)
         } else {
-            capabilities
-                .alpha_modes
+            alpha_modes
                 .first()
                 .copied()
                 .context("surface reports no supported alpha modes")?
         };
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.0.max(1),
             height: size.1.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: select_present_mode(&capabilities.present_modes),
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
         };
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
@@ -362,6 +398,7 @@ impl WindowSurface {
         Ok(Self {
             surface,
             config,
+            alpha_modes,
             #[cfg(all(
                 target_os = "windows",
                 any(feature = "backend-dx12", feature = "wgpu-default")
@@ -387,6 +424,30 @@ impl WindowSurface {
         }
     }
 
+    /// Switches surface alpha mode between transparent compositing and opaque scanout
+    /// when supported by the swapchain capabilities.
+    pub fn set_compositing(
+        &mut self,
+        gpu: &SharedGpu,
+        compositing: bool,
+    ) -> wgpu::CompositeAlphaMode {
+        let target = select_surface_alpha_mode(&self.alpha_modes, compositing);
+        if target != self.config.alpha_mode {
+            self.config.alpha_mode = target;
+            if self.config.width > 0 && self.config.height > 0 {
+                self.surface.configure(gpu.device(), &self.config);
+                #[cfg(all(
+                    target_os = "windows",
+                    any(feature = "backend-dx12", feature = "wgpu-default")
+                ))]
+                if let Some(host) = self.composition_host.as_ref() {
+                    host.commit();
+                }
+            }
+        }
+        self.config.alpha_mode
+    }
+
     pub fn surface(&self) -> &wgpu::Surface<'static> {
         &self.surface
     }
@@ -397,6 +458,10 @@ impl WindowSurface {
 
     pub fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
         self.config.alpha_mode
+    }
+
+    pub fn supports_copy_src(&self) -> bool {
+        self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
     }
 }
 
@@ -418,6 +483,37 @@ mod tests {
         assert_eq!(select_compositing_alpha_mode(&[Opaque, Auto]), Auto);
         assert_eq!(select_compositing_alpha_mode(&[Opaque]), Opaque);
         assert_eq!(select_compositing_alpha_mode(&[]), Auto);
+    }
+
+    #[test]
+    fn surface_alpha_mode_switches_between_compositing_and_opaque() {
+        let both = [PreMultiplied, Opaque, PostMultiplied];
+        assert_eq!(select_surface_alpha_mode(&both, true), PreMultiplied);
+        assert_eq!(select_surface_alpha_mode(&both, false), Opaque);
+        assert_eq!(
+            select_surface_alpha_mode(&[PreMultiplied], false),
+            PreMultiplied
+        );
+        assert_eq!(select_surface_alpha_mode(&[Opaque], true), Opaque);
+        assert_eq!(select_surface_alpha_mode(&[], false), Auto);
+    }
+
+    #[test]
+    fn present_mode_prefers_fifo_for_low_latency_vsync_pacing() {
+        assert_eq!(
+            select_present_mode(&[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(
+            select_present_mode(&[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            select_present_mode(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(select_present_mode(&[]), wgpu::PresentMode::Fifo);
+        assert_eq!(DEFAULT_MAX_FRAME_LATENCY, 1);
     }
 
     #[cfg(all(

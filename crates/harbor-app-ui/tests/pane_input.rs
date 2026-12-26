@@ -264,7 +264,15 @@ impl Fixture {
         let live = self.live_indices();
         if live.is_empty() {
             self.ui
-                .sync_remote_panes(Vec::new(), Vec::new(), Vec::new(), None, None, &[], 1200.0);
+                .sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                    snapshots: Vec::new(),
+                    groups: Vec::new(),
+                    rail_order: Vec::new(),
+                    active_bridge: None,
+                    layout: None,
+                    live_sessions: &[],
+                    logical_width: 1200.0,
+                });
             return;
         }
         let active = &self.entries[self.active_index];
@@ -290,15 +298,16 @@ impl Fixture {
             .iter()
             .map(|&i| self.entries[i].binding.session)
             .collect();
-        self.ui.sync_remote_panes(
-            vec![snap],
-            Vec::new(),
-            vec![RailItem::Tab(TabId(1))],
-            Some(active.bridge.clone()),
-            self.build_layout(),
-            &sessions,
-            1200.0,
-        );
+        self.ui
+            .sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                snapshots: vec![snap],
+                groups: Vec::new(),
+                rail_order: vec![RailItem::Tab(TabId(1))],
+                active_bridge: Some(active.bridge.clone()),
+                layout: self.build_layout(),
+                live_sessions: &sessions,
+                logical_width: 1200.0,
+            });
     }
 
     fn geometry(&mut self) {

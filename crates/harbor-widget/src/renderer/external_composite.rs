@@ -307,14 +307,22 @@ impl ExternalComposite {
     }
 
     fn ensure_scratch(&mut self, size: (u32, u32)) {
-        if self.scratch.as_ref().is_some_and(|s| s.size == size) {
-            return;
+        if let Some(cur) = self.scratch.as_ref().map(|s| s.size) {
+            let cur_area = u64::from(cur.0) * u64::from(cur.1);
+            let req_area = u64::from(size.0) * u64::from(size.1);
+            if size.0 <= cur.0 && size.1 <= cur.1 && cur_area <= req_area.saturating_mul(4) {
+                return;
+            }
         }
+        let target_size = match self.scratch.as_ref().map(|s| s.size) {
+            Some(cur) if size.0 > cur.0 || size.1 > cur.1 => (cur.0.max(size.0), cur.1.max(size.1)),
+            _ => size,
+        };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("widget-external-composite-scratch"),
             size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
+                width: target_size.0,
+                height: target_size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -334,7 +342,7 @@ impl ExternalComposite {
             }],
         });
         self.scratch = Some(ScratchTarget {
-            size,
+            size: target_size,
             _texture: texture,
             view,
             bind_group,
@@ -350,6 +358,9 @@ impl ExternalComposite {
         if masks.is_empty() || !viewport.is_drawable() {
             return;
         }
+        // External callbacks project NDC against `viewport.physical_size` and
+        // `FrameEncoder` sets `ext_pass.set_viewport(0, 0, W, H)`, which
+        // requires the scratch attachment to be at least `viewport.physical_size`.
         self.ensure_scratch(viewport.physical_size);
         self.ensure_instance_capacity(masks.len() as u32);
         let flags = u32::from(self.format.is_srgb());
@@ -372,6 +383,16 @@ impl ExternalComposite {
             })
             .collect();
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
+    }
+
+    pub(crate) fn release_scratch(&mut self) {
+        self.scratch = None;
+    }
+
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        self.scratch
+            .as_ref()
+            .map_or(0, |s| u64::from(s.size.0) * u64::from(s.size.1) * 4)
     }
 
     pub(crate) fn scratch_view(&self) -> Option<&wgpu::TextureView> {

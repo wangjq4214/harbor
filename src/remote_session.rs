@@ -267,6 +267,7 @@ impl RemoteSearchState {
 pub(super) struct HostEffects {
     focus: Option<harbor_widget::FocusHandle>,
     invalidate_external: bool,
+    notify_external_surface: bool,
     request_frame: bool,
 }
 
@@ -274,6 +275,7 @@ pub(super) struct HostEffects {
 enum HostEffectStep {
     RequestFocus(harbor_widget::FocusHandle),
     InvalidateExternal,
+    NotifyExternalSurface,
     RequestFrame,
 }
 
@@ -285,9 +287,9 @@ impl HostEffects {
         }
     }
 
-    fn invalidate() -> Self {
+    fn external_surface() -> Self {
         Self {
-            invalidate_external: true,
+            notify_external_surface: true,
             ..Self::default()
         }
     }
@@ -324,6 +326,9 @@ impl HostEffects {
                         .wait,
                 );
             }
+            HostEffectStep::NotifyExternalSurface => {
+                merge_wait(wait, host.notify_external_surface().wait);
+            }
             HostEffectStep::RequestFrame => {
                 merge_wait(wait, host.request_frame().wait);
             }
@@ -336,6 +341,9 @@ impl HostEffects {
         }
         if self.invalidate_external {
             on_step(HostEffectStep::InvalidateExternal);
+        }
+        if self.notify_external_surface {
+            on_step(HostEffectStep::NotifyExternalSurface);
         }
         if self.request_frame {
             on_step(HostEffectStep::RequestFrame);
@@ -393,18 +401,28 @@ impl PasteConfirmationState {
     }
 }
 
+pub(crate) struct RemoteSurfaceInit {
+    pub(crate) gpu: Arc<SharedGpu>,
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) surface_size: (u32, u32),
+    pub(crate) backdrop_available: bool,
+    pub(crate) logical_width: f64,
+}
+
 impl RemoteSessionCoordinator {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_initial_connection(
         pending: PendingIpcConnection,
         endpoint: PipeEndpoint,
-        gpu: Arc<SharedGpu>,
-        format: wgpu::TextureFormat,
-        surface_size: (u32, u32),
-        backdrop_available: bool,
-        logical_width: f64,
+        surface: RemoteSurfaceInit,
         event_proxy: EventLoopProxy<AppEvent>,
     ) -> Result<(Self, harbor_app::command::ResolvedKeybindings)> {
+        let RemoteSurfaceInit {
+            gpu,
+            format,
+            surface_size,
+            backdrop_available,
+            logical_width,
+        } = surface;
         let (ipc, initial) =
             IpcSessionSlot::from_initial_connection(pending, endpoint, event_proxy)?;
         let clipboard_images_dir =
@@ -484,6 +502,25 @@ impl RemoteSessionCoordinator {
         self.paste.confirmation.clear(&self.workspace_ui);
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
+    }
+
+    pub(crate) fn trim_image_cache(&self, max_bytes: usize) {
+        let freed = self.panes.trim_image_cache(max_bytes);
+        if freed > 0 {
+            tracing::debug!(
+                freed_bytes = freed,
+                max_bytes,
+                "trimmed kitty GPU image cache"
+            );
+        }
+    }
+
+    pub(crate) fn trim_idle_text_resources(&self, now: Instant, max_idle: Duration) -> bool {
+        self.panes.trim_idle_text_resources(now, max_idle)
+    }
+
+    pub(crate) fn idle_text_resource_deadline(&self, max_idle: Duration) -> Option<Instant> {
+        self.panes.idle_text_resource_deadline(max_idle)
     }
 
     fn apply_workspace_snapshot(
@@ -617,6 +654,11 @@ impl RemoteSessionCoordinator {
             self.ipc
                 .send(&ClientMessage::SetBackdropAvailable(available));
         }
+    }
+
+    pub(crate) fn sync_renderer_visibility(&mut self, host: &WinitWindowHost) {
+        self.panes
+            .sync_renderer_visibility(host.viewport().physical_size, &self.workspace_ui);
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
@@ -811,6 +853,7 @@ impl RemoteSessionCoordinator {
                         .then(|| self.workspace_ui.terminal_focus()),
                     invalidate_external: true,
                     request_frame: true,
+                    ..HostEffects::default()
                 };
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
@@ -845,6 +888,7 @@ impl RemoteSessionCoordinator {
                     focus,
                     invalidate_external: true,
                     request_frame: true,
+                    ..HostEffects::default()
                 };
             }
             ServerMessage::TerminalUpdate {
@@ -867,7 +911,7 @@ impl RemoteSessionCoordinator {
                                     image_revision,
                                 });
                             }
-                            effects = HostEffects::invalidate();
+                            effects = HostEffects::external_surface();
                         }
                         Err(err) => {
                             tracing::debug!(%err, "delta apply failed; requesting full sync");
@@ -979,7 +1023,11 @@ impl RemoteSessionCoordinator {
                     image.height,
                     image.rgba,
                 ) {
-                    effects = HostEffects::invalidate_and_frame();
+                    effects = HostEffects {
+                        notify_external_surface: true,
+                        request_frame: true,
+                        ..HostEffects::default()
+                    };
                 }
             }
             ServerMessage::TerminalImageEvict {
@@ -987,7 +1035,11 @@ impl RemoteSessionCoordinator {
                 image_ids,
             } => {
                 if self.panes.evict_images(session_id, &image_ids) {
-                    effects = HostEffects::invalidate_and_frame();
+                    effects = HostEffects {
+                        notify_external_surface: true,
+                        request_frame: true,
+                        ..HostEffects::default()
+                    };
                 }
             }
             ServerMessage::QuickSaveCaptured { result } => match result {
@@ -1204,6 +1256,7 @@ mod tests {
             focus: Some(focus),
             invalidate_external: true,
             request_frame: true,
+            ..HostEffects::default()
         };
         effects.apply_in_order(|step| steps.push(step));
         assert_eq!(

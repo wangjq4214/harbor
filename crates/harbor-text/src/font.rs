@@ -83,6 +83,23 @@ impl FontBook {
         self.native.sequence_capabilities()
     }
 
+    /// Drops the idle D3D11 WARP offscreen renderer while keeping `shapes`/`rasters` caches warm.
+    pub fn trim_idle_resources(
+        &self,
+        now: std::time::Instant,
+        max_idle: std::time::Duration,
+    ) -> bool {
+        self.native.trim_idle_offscreen(now, max_idle)
+    }
+
+    /// Returns when an active offscreen renderer becomes eligible for idle release.
+    pub fn idle_resource_deadline(
+        &self,
+        max_idle: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.native.offscreen_idle_deadline(max_idle)
+    }
+
     pub fn font_metrics(&self) -> FontMetrics {
         self.native.font_metrics(self.size())
     }

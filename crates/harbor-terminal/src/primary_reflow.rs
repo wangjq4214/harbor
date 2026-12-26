@@ -354,7 +354,6 @@ impl PreparedPrimaryResize {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_geometry_with_limits(
         normal: &NormalBuf,
         requested_rows: usize,
@@ -366,8 +365,7 @@ impl PreparedPrimaryResize {
     ) -> Result<Self, PreparationError> {
         Self::prepare_geometry_with_tracking(
             normal,
-            requested_rows,
-            requested_cols,
+            (requested_rows, requested_cols),
             cursor_floor,
             viewport,
             retained_cursors,
@@ -376,11 +374,9 @@ impl PreparedPrimaryResize {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_geometry_with_tracking(
         normal: &NormalBuf,
-        requested_rows: usize,
-        requested_cols: usize,
+        (requested_rows, requested_cols): (usize, usize),
         cursor_floor: Option<usize>,
         viewport: ReflowViewport,
         retained_cursors: &[CursorRetention],
@@ -722,19 +718,19 @@ impl PreparedPrimaryResize {
         generation_base
             .checked_add(final_generation_count)
             .ok_or(PreparationError::ArithmeticOverflow)?;
-        let mut detached = NormalBuf::from_prepared_flat(
-            &rows.cells,
-            &rows.cell_state,
-            &rows.row_offsets[dropped_rows..],
-            &rows.metadata[dropped_rows..],
-            target_rows,
+        let mut detached = NormalBuf::from_prepared_flat(crate::normal_buf::PreparedFlatBuffer {
+            cells: &rows.cells,
+            cell_state: &rows.cell_state,
+            row_offsets: &rows.row_offsets[dropped_rows..],
+            metadata: &rows.metadata[dropped_rows..],
+            visible_rows: target_rows,
             cols,
             limits,
             next_logical_line_id,
-            generation_base,
-            0,
-            Some(retained_history_bytes),
-        )?;
+            history_start: generation_base,
+            view_offset: 0,
+            precomputed_history_bytes: Some(retained_history_bytes),
+        })?;
         detached.set_producer_live_boundary(next_producer_boundary);
 
         let prepared = Self {

@@ -51,6 +51,19 @@ impl WindowPresenter {
         self.fold_effects(runtime.invalidate_external(work))
     }
 
+    /// Schedules a repaint for external-surface content changes without
+    /// rebuilding the widget tree. Uses `schedule` (not `fold_effects`) so
+    /// newly collected `?2026` eligibility replaces prior deferral state.
+    pub fn notify_external_surface(
+        &mut self,
+        runtime: &mut Runtime,
+        now: Instant,
+    ) -> RuntimeEffects {
+        self.surface_state.reset_recovery_budget();
+        self.scheduler
+            .schedule(runtime.notify_external_surface(now))
+    }
+
     pub fn redraw_requested(&mut self, runtime: &mut Runtime, now: Instant) -> RuntimeEffects {
         self.scheduler.frame_started(runtime.update(now))
     }
@@ -152,6 +165,7 @@ impl WindowPresenter {
             adapter.quarantine_active_pointers();
             let canceled =
                 runtime.cancel_active_input_ownership(adapter.logical_pointer_position());
+            runtime.trim_offscreen_resources();
             effects.merge(self.fold_effects(canceled));
         }
         self.surface_state.reset_recovery_budget();
@@ -330,6 +344,7 @@ pub(super) fn execute_wgpu_frame(
         frame_clear_rgba(runtime.has_external_draws()),
         target.alpha_mode(),
     );
+    let supports_copy_src = target.supports_copy_src();
     let viewport = runtime
         .current_viewport()
         .cloned()
@@ -337,11 +352,13 @@ pub(super) fn execute_wgpu_frame(
     execute_presented_frame(
         || Ok(output),
         |output| {
-            output
+            let texture = supports_copy_src.then(|| output.texture.clone());
+            let view = output
                 .texture
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
         },
-        |view| {
+        |(texture, view)| {
             let mut encoder =
                 target
                     .device()
@@ -354,6 +371,7 @@ pub(super) fn execute_wgpu_frame(
                 crate::renderer::FrameTarget {
                     view: &view,
                     clear_color,
+                    copy_source: texture.as_ref(),
                 },
                 viewport,
                 commit,
@@ -455,6 +473,10 @@ impl<'frame> WinitFrameTarget<'frame> {
 
     pub(crate) fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
         self.surface.alpha_mode()
+    }
+
+    pub(crate) fn supports_copy_src(&self) -> bool {
+        self.surface.supports_copy_src()
     }
 }
 

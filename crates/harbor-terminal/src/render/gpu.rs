@@ -245,6 +245,148 @@ impl<'frame> TerminalGpuAccess<'frame> {
     }
 }
 
+// ── Shared vertex packing helpers ──────────────────────────────────────────
+
+#[inline]
+pub fn pack_unorm8x4(color: [f32; 4]) -> [u8; 4] {
+    color.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+}
+
+#[inline]
+pub fn pack_unorm16x4(uv: [f32; 4]) -> [u16; 4] {
+    uv.map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
+}
+
+/// 16-byte GPU uniform shared by terminal instance layers so window/split
+/// origin or surface-size changes never rebuild per-cell vertex buffers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ViewportUniform {
+    pub surface_size: [f32; 2],
+    pub origin: [f32; 2],
+}
+
+impl ViewportUniform {
+    pub(crate) fn from_viewport(viewport: &super::RenderViewport) -> Self {
+        let (sw, sh) = viewport.surface_dimensions();
+        Self {
+            surface_size: [sw.max(1.0), sh.max(1.0)],
+            origin: [viewport.allocation_origin.0, viewport.allocation_origin.1],
+        }
+    }
+}
+
+pub(crate) fn create_viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("terminal viewport uniform layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: std::num::NonZeroU64::new(
+                    std::mem::size_of::<ViewportUniform>() as u64
+                ),
+            },
+            count: None,
+        }],
+    })
+}
+
+pub(crate) struct ViewportUniformBuffer {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    uploaded: Option<ViewportUniform>,
+}
+
+impl ViewportUniformBuffer {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        initial: ViewportUniform,
+    ) -> Self {
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("terminal viewport uniform"),
+            contents: bytemuck::bytes_of(&initial),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terminal viewport uniform bind group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            buffer,
+            bind_group,
+            uploaded: Some(initial),
+        }
+    }
+
+    pub(crate) fn sync(&mut self, gpu: TerminalGpuAccess<'_>, viewport: &super::RenderViewport) {
+        let next = ViewportUniform::from_viewport(viewport);
+        if self.uploaded != Some(next) {
+            gpu.queue()
+                .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&next));
+            self.uploaded = Some(next);
+        }
+    }
+
+    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+}
+
+/// Compact GPU vertex for solid-color quads (`12 B/vert` vs `24 B/vert`).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackedColoredVertex {
+    /// NDC position (x, y), range [-1, 1].
+    pub position: [f32; 2],
+    /// Per-vertex RGBA color packed as `Unorm8x4`.
+    pub color: [u8; 4],
+}
+
+impl PackedColoredVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+
+    #[inline]
+    pub fn from_colored_vertex(v: ColoredVertex) -> Self {
+        Self {
+            position: v.position,
+            color: pack_unorm8x4(v.color),
+        }
+    }
+
+    pub fn from_pixel_rect(
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        color: [f32; 4],
+        surf_w: f32,
+        surf_h: f32,
+    ) -> [Self; 6] {
+        let packed = pack_unorm8x4(color);
+        pixel_rect_positions(left, top, right, bottom, surf_w, surf_h).map(|position| Self {
+            position,
+            color: packed,
+        })
+    }
+}
+
 // ── Shared vertex type ────────────────────────────────────────────────────
 
 /// GPU vertex for textured quads. Replaces both `text::Vertex` and
@@ -310,24 +452,19 @@ impl TexturedVertex {
     /// rect, and tint color, transformed to clip space.
     ///
     /// # Parameters
-    /// - `left/top/right/bottom`: pixel-space rectangle
-    /// - `uv_l/uv_t/uv_r/uv_b`: atlas sub-region UV rectangle
+    /// - `rect`: pixel-space rectangle `[left, top, right, bottom]`
+    /// - `uv`: atlas sub-region UV rectangle `[uv_l, uv_t, uv_r, uv_b]`
     /// - `color`: RGBA tint to apply (shader multiplies alpha, uses rgb as literal)
-    /// - `surf_w/surf_h`: surface dimensions (for pixel→NDC transform)
-    #[allow(clippy::too_many_arguments)]
+    /// - `surface`: surface dimensions `(surf_w, surf_h)` (for pixel→NDC transform)
     pub fn from_pixel_rect(
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        uv_l: f32,
-        uv_t: f32,
-        uv_r: f32,
-        uv_b: f32,
+        rect: [f32; 4],
+        uv: [f32; 4],
         color: [f32; 4],
-        surf_w: f32,
-        surf_h: f32,
+        surface: (f32, f32),
     ) -> [Self; 6] {
+        let [left, top, right, bottom] = rect;
+        let [uv_l, uv_t, uv_r, uv_b] = uv;
+        let (surf_w, surf_h) = surface;
         let positions = pixel_rect_positions(left, top, right, bottom, surf_w, surf_h);
         let tex_coords = [
             [uv_l, uv_t],
@@ -382,7 +519,6 @@ impl ColoredVertex {
 
     /// Builds 6 vertices (two triangles) from a pixel-space rect and a single
     /// color, transformed to clip space.
-    #[allow(clippy::too_many_arguments)]
     pub fn from_pixel_rect(
         left: f32,
         top: f32,
@@ -500,12 +636,356 @@ pub(super) fn create_sized_vertex_buffer<T>(
     })
 }
 
+/// Compact per-cell GPU instance for solid-color quads (`20 B/cell` vs `32 B/cell`).
+///
+/// Coordinates are stored relative to `viewport.allocation_origin` in physical pixels;
+/// the vertex shader applies `ViewportUniform` to map to NDC.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ColoredInstance {
+    /// Allocation-relative physical pixel bounds `[left, top, right, bottom]`.
+    pub rect: [f32; 4],
+    /// Per-instance RGBA color packed as `Unorm8x4`.
+    pub color: [u8; 4],
+}
+
+impl ColoredInstance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm8x4];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+
+    #[inline]
+    pub fn from_local_rect(left: f32, top: f32, right: f32, bottom: f32, color: [f32; 4]) -> Self {
+        Self {
+            rect: [left, top, right, bottom],
+            color: pack_unorm8x4(color),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_pixel_rect(
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        color: [f32; 4],
+        origin_x: f32,
+        origin_y: f32,
+    ) -> Self {
+        Self {
+            rect: [
+                left - origin_x,
+                top - origin_y,
+                right - origin_x,
+                bottom - origin_y,
+            ],
+            color: pack_unorm8x4(color),
+        }
+    }
+}
+
+/// Compact per-cell GPU instance for textured glyph quads (`28 B/cell` vs `48 B/cell`).
+///
+/// Coordinates are stored relative to `viewport.allocation_origin` in physical pixels;
+/// `uv_rect` is packed as `Unorm16x4` (0.03-texel accuracy even at 2048×2048).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TexturedInstance {
+    /// Allocation-relative physical pixel bounds `[left, top, right, bottom]`.
+    pub rect: [f32; 4],
+    /// Normalized atlas UV bounds `[u0, v0, u1, v1]` packed as `Unorm16x4`.
+    pub uv_rect: [u16; 4],
+    /// Per-instance RGBA tint packed as `Unorm8x4`.
+    pub color: [u8; 4],
+}
+
+impl TexturedInstance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm16x4, 2 => Unorm8x4];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+
+    #[inline]
+    pub fn from_local_rect(
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        uv: [f32; 4],
+        color: [f32; 4],
+    ) -> Self {
+        Self {
+            rect: [left, top, right, bottom],
+            uv_rect: pack_unorm16x4(uv),
+            color: pack_unorm8x4(color),
+        }
+    }
+}
+
+/// Creates a colored-instance GPU buffer initialized from `instances` (seeding one
+/// degenerate instance when empty because wgpu buffers cannot have zero length).
+#[cfg(test)]
+pub fn create_colored_instance_buffer(
+    device: &wgpu::Device,
+    instances: &[ColoredInstance],
+) -> wgpu::Buffer {
+    create_vertex_buffer_from(device, instances)
+}
+
+/// Creates an uninitialized instance buffer of at least `instance_count` elements.
+pub(super) fn create_sized_instance_buffer<T>(
+    device: &wgpu::Device,
+    instance_count: usize,
+) -> wgpu::Buffer {
+    create_sized_vertex_buffer::<T>(device, instance_count)
+}
+
+const COLORED_INSTANCE_SHADER: &str = r#"
+struct Viewport {
+    surface_size: vec2<f32>,
+    origin: vec2<f32>,
+}
+@group(0) @binding(0) var<uniform> vp: Viewport;
+struct InstanceInput {
+    @location(0) rect: vec4<f32>, // x0, y0, x1, y1 (allocation-relative pixels)
+    @location(1) color: vec4<f32>,
+}
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+}
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, in: InstanceInput) -> VertexOutput {
+    let corners = array<vec2<f32>, 4>(
+        vec2<f32>(in.rect.x, in.rect.y),
+        vec2<f32>(in.rect.x, in.rect.w),
+        vec2<f32>(in.rect.z, in.rect.y),
+        vec2<f32>(in.rect.z, in.rect.w),
+    );
+    let px = corners[vid] + vp.origin;
+    let ndc = vec2<f32>(
+        px.x / vp.surface_size.x * 2.0 - 1.0,
+        1.0 - px.y / vp.surface_size.y * 2.0,
+    );
+    var out: VertexOutput;
+    out.position = vec4<f32>(ndc, 0.0, 1.0);
+    out.color = in.color;
+    return out;
+}
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return in.color;
+}
+@fragment
+fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+}
+"#;
+
+pub(super) fn create_colored_instance_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    viewport_layout: &wgpu::BindGroupLayout,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(COLORED_INSTANCE_SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(viewport_layout)],
+        immediate_size: 0,
+    });
+    let fs_entry = if format.is_srgb() {
+        "fs_main_srgb"
+    } else {
+        "fs_main"
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(ColoredInstance::layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fs_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+const GLYPH_INSTANCE_SHADER: &str = r#"
+struct Viewport {
+    surface_size: vec2<f32>,
+    origin: vec2<f32>,
+}
+struct InstanceInput {
+    @location(0) rect: vec4<f32>,    // x0, y0, x1, y1 (allocation-relative pixels)
+    @location(1) uv_rect: vec4<f32>, // u0, v0, u1, v1 (Unorm16x4)
+    @location(2) color: vec4<f32>,   // Unorm8x4
+}
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) tex_coords: vec2<f32>,
+    @location(1) color: vec4<f32>,
+}
+@group(0) @binding(0) var glyph_atlas: texture_2d<f32>;
+@group(0) @binding(1) var glyph_sampler: sampler;
+@group(1) @binding(0) var<uniform> vp: Viewport;
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, in: InstanceInput) -> VertexOutput {
+    let corners = array<vec2<f32>, 4>(
+        vec2<f32>(in.rect.x, in.rect.y),
+        vec2<f32>(in.rect.x, in.rect.w),
+        vec2<f32>(in.rect.z, in.rect.y),
+        vec2<f32>(in.rect.z, in.rect.w),
+    );
+    let uvs = array<vec2<f32>, 4>(
+        vec2<f32>(in.uv_rect.x, in.uv_rect.y),
+        vec2<f32>(in.uv_rect.x, in.uv_rect.w),
+        vec2<f32>(in.uv_rect.z, in.uv_rect.y),
+        vec2<f32>(in.uv_rect.z, in.uv_rect.w),
+    );
+    let px = corners[vid] + vp.origin;
+    let ndc = vec2<f32>(
+        px.x / vp.surface_size.x * 2.0 - 1.0,
+        1.0 - px.y / vp.surface_size.y * 2.0,
+    );
+    var out: VertexOutput;
+    out.position = vec4<f32>(ndc, 0.0, 1.0);
+    out.tex_coords = uvs[vid];
+    out.color = in.color;
+    return out;
+}
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+}
+@fragment
+fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * alpha);
+}
+"#;
+
+pub(super) fn create_glyph_instance_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    viewport_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("terminal glyph instance shader"),
+        source: wgpu::ShaderSource::Wgsl(GLYPH_INSTANCE_SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("terminal glyph instance layout"),
+        bind_group_layouts: &[Some(bind_group_layout), Some(viewport_layout)],
+        immediate_size: 0,
+    });
+    let fs_entry = if format.is_srgb() {
+        "fs_main_srgb"
+    } else {
+        "fs_main"
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("terminal glyph instance pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(TexturedInstance::layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fs_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Creates a vertex buffer from a slice of `ColoredVertex`. Uploads one
 /// default vertex when the slice is empty (wgpu requires non-zero buffers);
 /// the caller must set `vertex_count` to 0 to skip drawing.
+#[cfg(test)]
 pub fn create_colored_vertex_buffer(
     device: &wgpu::Device,
     vertices: &[ColoredVertex],
+) -> wgpu::Buffer {
+    let packed: Vec<PackedColoredVertex> = vertices
+        .iter()
+        .copied()
+        .map(PackedColoredVertex::from_colored_vertex)
+        .collect();
+    create_vertex_buffer_from(device, &packed)
+}
+
+/// Creates a vertex buffer from a slice of `PackedColoredVertex`.
+pub fn create_packed_colored_vertex_buffer(
+    device: &wgpu::Device,
+    vertices: &[PackedColoredVertex],
 ) -> wgpu::Buffer {
     create_vertex_buffer_from(device, vertices)
 }
@@ -564,7 +1044,7 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Builds the terminal's shared untextured colored-quad pipeline.
+/// Builds the terminal's shared untextured colored-quad pipeline (`PackedColoredVertex`, 12 B/vert).
 pub(super) fn create_colored_quad_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -594,7 +1074,7 @@ pub(super) fn create_colored_quad_pipeline(
             module: &shader,
             entry_point: Some("vs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(ColoredVertex::layout())],
+            buffers: &[Some(PackedColoredVertex::layout())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
@@ -674,12 +1154,6 @@ pub(super) fn update_row_buffer<T: bytemuck::Pod + Default>(
         *old = Vec::new();
     }
     bytes
-}
-/// Creates an uninitialized vertex buffer of at least `vertex_count` vertices.
-///
-/// This avoids allocating a temporary zero-filled CPU vertex array during resize.
-pub fn create_vertex_buffer_sized(device: &wgpu::Device, vertex_count: usize) -> wgpu::Buffer {
-    create_sized_vertex_buffer::<TexturedVertex>(device, vertex_count)
 }
 
 /// Creates a standard textured quad render pipeline with the given WGSL shader and blend mode.
@@ -782,7 +1256,9 @@ impl AtlasTexture {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -839,10 +1315,7 @@ impl AtlasTexture {
         }
     }
 
-    pub(super) fn ensure_side(&mut self, device: &wgpu::Device, side: u32) {
-        if self.side == side {
-            return;
-        }
+    pub(super) fn reset_side(&mut self, device: &wgpu::Device, side: u32) {
         let (texture, bind_group) = Self::create_texture_and_bind_group(
             device,
             &self.bind_group_layout,
@@ -854,6 +1327,48 @@ impl AtlasTexture {
         self.texture = texture;
         self.bind_group = bind_group;
         self.side = side;
+    }
+
+    /// Grows the texture on the GPU via `copy_texture_to_texture` without a CPU shadow buffer.
+    pub(super) fn grow_side(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, new_side: u32) {
+        if self.side >= new_side {
+            return;
+        }
+        let old_side = self.side;
+        let (new_texture, new_bind_group) = Self::create_texture_and_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.sampler,
+            self.format,
+            self.label,
+            new_side,
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("atlas gpu grow copy"),
+        });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: old_side,
+                height: old_side,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        self.texture = new_texture;
+        self.bind_group = new_bind_group;
+        self.side = new_side;
     }
 
     pub(super) fn write_rect(

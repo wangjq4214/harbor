@@ -37,6 +37,7 @@ fn glyph(_: char) -> Option<crate::text::AtlasGlyph> {
         advance_width: 8.0,
         atlas_x: 0,
         atlas_y: 0,
+        has_ink: true,
     })
 }
 

@@ -444,27 +444,40 @@ pub(crate) fn layout_fiber(
     let mut scratch = LayoutScratch::default();
     layout_fiber_with_scratch(
         arena,
-        id,
-        constraints,
-        origin,
-        metrics,
-        0,
-        false,
+        LayoutRequest {
+            id,
+            constraints,
+            origin,
+            metrics,
+            metrics_stamp: 0,
+            use_cache: false,
+        },
         &mut scratch,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct LayoutRequest<'a> {
+    pub id: FiberId,
+    pub constraints: BoxConstraints,
+    pub origin: Point,
+    pub metrics: &'a TextMetrics,
+    pub metrics_stamp: u64,
+    pub use_cache: bool,
+}
+
 pub(crate) fn layout_fiber_with_scratch(
     arena: &mut FiberArena,
-    id: FiberId,
-    constraints: BoxConstraints,
-    origin: Point,
-    metrics: &TextMetrics,
-    metrics_stamp: u64,
-    use_cache: bool,
+    request: LayoutRequest<'_>,
     scratch: &mut LayoutScratch,
 ) -> LayoutOutcome {
+    let LayoutRequest {
+        id,
+        constraints,
+        origin,
+        metrics,
+        metrics_stamp,
+        use_cache,
+    } = request;
     if !arena.contains(id) {
         scratch.clear_for_pass();
         return LayoutOutcome {

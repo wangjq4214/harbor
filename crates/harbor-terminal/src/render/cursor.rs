@@ -4,7 +4,7 @@ use harbor_text::TextMetrics;
 
 use std::sync::Arc;
 
-use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
+use super::gpu::{self, PackedColoredVertex, TerminalGpuAccess};
 use crate::model::UnfocusedCursorStyle;
 use crate::render::RenderViewport;
 use crate::snapshot::CursorShape;
@@ -126,8 +126,10 @@ impl Cursor {
         pipeline: Arc<wgpu::RenderPipeline>,
         color: Rgba,
     ) -> Self {
-        let vertex_buffer =
-            gpu::create_colored_vertex_buffer(gpu.device(), &[ColoredVertex::default(); 24]);
+        let vertex_buffer = gpu::create_packed_colored_vertex_buffer(
+            gpu.device(),
+            &[PackedColoredVertex::default(); 24],
+        );
         Self {
             pipeline,
             vertex_buffer,
@@ -220,7 +222,7 @@ impl Cursor {
                     .round()
                     .min(cursor_width * 0.5)
                     .min(viewport.line_height * 0.5);
-                let top_edge = ColoredVertex::from_pixel_rect(
+                let top_edge = PackedColoredVertex::from_pixel_rect(
                     left,
                     top,
                     right,
@@ -229,7 +231,7 @@ impl Cursor {
                     surf_w,
                     surf_h,
                 );
-                let bottom_edge = ColoredVertex::from_pixel_rect(
+                let bottom_edge = PackedColoredVertex::from_pixel_rect(
                     left,
                     bottom - stroke,
                     right,
@@ -238,7 +240,7 @@ impl Cursor {
                     surf_w,
                     surf_h,
                 );
-                let left_edge = ColoredVertex::from_pixel_rect(
+                let left_edge = PackedColoredVertex::from_pixel_rect(
                     left,
                     top + stroke,
                     left + stroke,
@@ -247,7 +249,7 @@ impl Cursor {
                     surf_w,
                     surf_h,
                 );
-                let right_edge = ColoredVertex::from_pixel_rect(
+                let right_edge = PackedColoredVertex::from_pixel_rect(
                     right - stroke,
                     top + stroke,
                     right,
@@ -256,7 +258,7 @@ impl Cursor {
                     surf_w,
                     surf_h,
                 );
-                let mut vertices = [ColoredVertex::default(); 24];
+                let mut vertices = [PackedColoredVertex::default(); 24];
                 vertices[0..6].copy_from_slice(&top_edge);
                 vertices[6..12].copy_from_slice(&bottom_edge);
                 vertices[12..18].copy_from_slice(&left_edge);
@@ -291,8 +293,9 @@ impl Cursor {
                     }
                 };
 
-                let vertices =
-                    ColoredVertex::from_pixel_rect(left, top, right, bottom, color, surf_w, surf_h);
+                let vertices = PackedColoredVertex::from_pixel_rect(
+                    left, top, right, bottom, color, surf_w, surf_h,
+                );
                 gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
                 self.vertex_count = 6;
             }

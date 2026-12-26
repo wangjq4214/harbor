@@ -264,6 +264,7 @@ impl ActiveSession {
         let effective_backdrop = self
             .backdrop_controller
             .reconcile_appearance(self.main_host.window(), resolved);
+        self.main_host.set_surface_compositing(effective_backdrop);
         self.remote.set_backdrop_available(effective_backdrop);
         self.last_reconciled_appearance = Some(resolved);
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
@@ -425,11 +426,20 @@ impl ActiveSession {
 
         let (scratchpad_idle_changed, scratchpad_idle_deadline) =
             self.remote.workspace_ui.scratchpad().advance_idle(now);
+        if scratchpad_idle_changed {
+            self.remote.sync_renderer_visibility(&self.main_host);
+        }
         self.arbitrate_timed_work(
             &mut combined_flow,
             scratchpad_idle_changed,
             scratchpad_idle_deadline,
         );
+
+        const IDLE_WARP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        let _ = self.remote.trim_idle_text_resources(now, IDLE_WARP_TIMEOUT);
+        if let Some(deadline) = self.remote.idle_text_resource_deadline(IDLE_WARP_TIMEOUT) {
+            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+        }
 
         self.remote.flush_pending_file_drop();
 
@@ -524,6 +534,12 @@ impl ActiveSession {
         }
 
         let outcome = self.main_host.handle_window_event(&event);
+        if matches!(&event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
+            self.remote.trim_image_cache(0);
+            let _ = self
+                .remote
+                .trim_idle_text_resources(Instant::now(), std::time::Duration::ZERO);
+        }
         if !self.show_pending && matches!(&event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             if let Some(rect) =
                 crate::window_state::capture_normal_window_rect(self.main_host.window())
@@ -715,11 +731,13 @@ impl Shell {
                 let (remote, keybindings) = RemoteSessionCoordinator::from_initial_connection(
                     pending,
                     endpoint,
-                    std::sync::Arc::clone(context.shared_gpu()),
-                    surface.format,
-                    surface.physical_size,
-                    context.backdrop_available(),
-                    logical_window_width(context.window()),
+                    crate::remote_session::RemoteSurfaceInit {
+                        gpu: std::sync::Arc::clone(context.shared_gpu()),
+                        format: surface.format,
+                        surface_size: surface.physical_size,
+                        backdrop_available: context.backdrop_available(),
+                        logical_width: logical_window_width(context.window()),
+                    },
                     event_proxy,
                 )?;
                 remote

@@ -681,31 +681,59 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
 
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let pipeline = Arc::new(crate::render::gpu::create_colored_quad_pipeline(
+    let viewport_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+    let pipeline = Arc::new(crate::render::gpu::create_colored_instance_pipeline(
         &device,
         gpu.format(),
+        &viewport_layout,
         "background initialized reference",
     ));
     let view = RenderViewport::with_surface(16.0, 24.0, (256, 192), (256, 192));
+    let vp_uniform = crate::render::gpu::ViewportUniformBuffer::new(
+        &device,
+        &viewport_layout,
+        crate::render::gpu::ViewportUniform::from_viewport(&view),
+    );
     let tint = [0.2, 0.3, 0.4, 0.5];
     let mut palette = Palette::default();
     palette.normal[1] = harbor_config::Rgba::from_rgb8(255, 0, 0);
     let reference = |snap: &TerminalSnapshot, palette: &Palette| {
-        let vertices: Vec<_> = (0..snap.rows)
-            .flat_map(|row| {
-                Background::build_background_row_vertices_with_palette(row, snap, &view, palette)
-            })
-            .collect();
-        let full_rect = Background::build_full_rect_vertices(&view, tint);
-        let cell_buffer = crate::render::gpu::create_colored_vertex_buffer(&device, &vertices);
-        let rect_buffer = crate::render::gpu::create_colored_vertex_buffer(&device, &full_rect);
+        let (ox, oy) = view.allocation_origin;
+        let mut instances = Vec::new();
+        for row in 0..snap.rows {
+            let row_cells = snap.row(row);
+            for (col, cell) in row_cells.iter().enumerate() {
+                let inverse = cell.attrs.contains(crate::snapshot::CellAttrs::INVERSE);
+                if cell.bg != crate::snapshot::Color::Default || inverse {
+                    let (left, top, right, bottom) = view.cell_bounds(row, col);
+                    let color = if inverse {
+                        palette.resolve(cell.fg)
+                    } else {
+                        palette.resolve(cell.bg)
+                    };
+                    instances.push(crate::render::gpu::ColoredInstance::from_pixel_rect(
+                        left, top, right, bottom, color, ox, oy,
+                    ));
+                }
+            }
+        }
+        let full_rect = crate::render::gpu::ColoredInstance::from_local_rect(
+            0.0,
+            0.0,
+            view.allocation_size.0 as f32,
+            view.allocation_size.1 as f32,
+            tint,
+        );
+        let cell_buffer = crate::render::gpu::create_colored_instance_buffer(&device, &instances);
+        let rect_buffer = crate::render::gpu::create_colored_instance_buffer(&device, &[full_rect]);
         raster_draw(&device, &queue, |pass| {
             pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, vp_uniform.bind_group(), &[]);
             pass.set_vertex_buffer(0, rect_buffer.slice(..));
-            pass.draw(0..6, 0..1);
+            pass.draw(0..4, 0..1);
             pass.set_vertex_buffer(0, cell_buffer.slice(..));
-            if !vertices.is_empty() {
-                pass.draw(0..vertices.len() as u32, 0..1);
+            if !instances.is_empty() {
+                pass.draw(0..4, 0..instances.len() as u32);
             }
         })
     };
@@ -715,8 +743,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
         pipeline.clone(),
         (256, 192),
         &initial,
-        16.0,
-        24.0,
+        (16.0, 24.0),
         tint,
         palette,
     );
@@ -750,8 +777,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
             pipeline.clone(),
             (256, 192),
             &snap,
-            16.0,
-            24.0,
+            (16.0, 24.0),
             tint,
             palette,
         );
@@ -773,8 +799,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
         pipeline.clone(),
         (256, 192),
         &empty,
-        16.0,
-        24.0,
+        (16.0, 24.0),
         tint,
         palette,
     );
@@ -809,33 +834,39 @@ fn gpu_background_oversize_initialized_buffer_has_distinct_scoped_failure() {
     }))
     .expect("explicit GPU test requires a usable device");
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let pipeline = Arc::new(crate::render::gpu::create_colored_quad_pipeline(
+    let viewport_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+    let pipeline = Arc::new(crate::render::gpu::create_colored_instance_pipeline(
         &device,
         gpu.format(),
+        &viewport_layout,
         "background scoped size failure",
     ));
-    let snap = snapshot("\x1b[41mA", 1, 32);
-    let size = (snap.rows * snap.cols * 6 * std::mem::size_of::<ColoredVertex>()) as u64;
+    let snap = snapshot(&"\x1b[41mA\x1b[44mB".repeat(120), 1, 240);
+    let size =
+        (snap.rows * snap.cols * std::mem::size_of::<crate::render::gpu::ColoredInstance>()) as u64;
     assert!(size > device.limits().max_buffer_size);
 
-    // Background's public constructor does not preflight this limit. The old
-    // initialized helper maps immediately; a sized allocation does not, even
-    // though both report the same validation failure to the enclosing scope.
+    // An initialized buffer maps immediately (panicking on validation failure),
+    // whereas a sized uninitialized allocation only reports the error to the scope.
+    let instances = vec![crate::render::gpu::ColoredInstance::default(); 240];
     let initialized_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let initialized = catch_unwind(AssertUnwindSafe(|| {
-        Background::new(
-            gpu,
-            pipeline,
-            (256, 192),
-            &snap,
-            16.0,
-            24.0,
-            [0.0; 4],
-            Palette::default(),
-        )
+        crate::render::gpu::create_colored_instance_buffer(&device, &instances)
     }));
     assert!(pollster::block_on(initialized_scope.pop()).is_some());
     assert!(initialized.is_err());
+
+    let rle_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _rle_layer = Background::new(
+        gpu,
+        pipeline,
+        (256, 192),
+        &snap,
+        (16.0, 24.0),
+        [0.0; 4],
+        Palette::default(),
+    );
+    assert!(pollster::block_on(rle_scope.pop()).is_some());
 
     let sized_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let sized = catch_unwind(AssertUnwindSafe(|| {

@@ -79,6 +79,19 @@ impl std::fmt::Debug for PersistedResumeRecord {
     }
 }
 
+/// Verified OSC 7577 resume report payload for recording in [`ResumeRecordStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeReport {
+    pub session_id: u64,
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub process_start_time_100ns: u64,
+    pub report_time: u64,
+    pub argv: Vec<String>,
+    pub report_cwd: Option<String>,
+    pub os_cwd: Option<String>,
+}
+
 /// Authoritative in-memory and on-disk store for OSC 7577 resume records.
 pub struct ResumeRecordStore {
     path: Option<PathBuf>,
@@ -161,18 +174,17 @@ impl ResumeRecordStore {
     }
 
     /// Records or replaces a verified OSC 7577 report for `(session_id, pid)`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_report(
-        &mut self,
-        session_id: u64,
-        pid: u32,
-        parent_pid: Option<u32>,
-        process_start_time_100ns: u64,
-        report_time: u64,
-        argv: Vec<String>,
-        report_cwd: Option<String>,
-        os_cwd: Option<String>,
-    ) {
+    pub fn record_report(&mut self, report: ResumeReport) {
+        let ResumeReport {
+            session_id,
+            pid,
+            parent_pid,
+            process_start_time_100ns,
+            report_time,
+            argv,
+            report_cwd,
+            os_cwd,
+        } = report;
         self.active
             .retain(|r| !(r.session_id == session_id && r.pid == pid));
         let id = self.alloc_id();
@@ -779,16 +791,16 @@ mod tests {
         let sid = test_sid();
 
         let mut store = ResumeRecordStore::empty(Some(path.clone()), sid.clone());
-        store.record_report(
-            10,
-            500,
-            Some(100),
-            999,
-            1_000,
-            vec!["pi".into(), "--session".into(), "abc".into()],
-            Some(r"C:\work".into()),
-            None,
-        );
+        store.record_report(ResumeReport {
+            session_id: 10,
+            pid: 500,
+            parent_pid: Some(100),
+            process_start_time_100ns: 999,
+            report_time: 1_000,
+            argv: vec!["pi".into(), "--session".into(), "abc".into()],
+            report_cwd: Some(r"C:\work".into()),
+            os_cwd: None,
+        });
         assert_eq!(store.active_records().len(), 1);
         assert!(path.is_file());
 
@@ -824,8 +836,26 @@ mod tests {
 
         let mut store = ResumeRecordStore::empty(Some(path.clone()), sid.clone());
         // Parent (pid 10) and descendant (pid 20 -> ppid 10).
-        store.record_report(1, 10, None, 1, 100, vec!["parent".into()], None, None);
-        store.record_report(1, 20, Some(10), 2, 200, vec!["child".into()], None, None);
+        store.record_report(ResumeReport {
+            session_id: 1,
+            pid: 10,
+            parent_pid: None,
+            process_start_time_100ns: 1,
+            report_time: 100,
+            argv: vec!["parent".into()],
+            report_cwd: None,
+            os_cwd: None,
+        });
+        store.record_report(ResumeReport {
+            session_id: 1,
+            pid: 20,
+            parent_pid: Some(10),
+            process_start_time_100ns: 2,
+            report_time: 200,
+            argv: vec!["child".into()],
+            report_cwd: None,
+            os_cwd: None,
+        });
         assert_eq!(store.record_for_session(1).unwrap().pid, 10);
 
         // Mark pid 10 dead at t=1000ms; pid 20 dead at t=5000ms.
@@ -855,7 +885,16 @@ mod tests {
         let sid = test_sid();
 
         let mut store = ResumeRecordStore::empty(Some(path.clone()), sid.clone());
-        store.record_report(1, 77, None, 1, 100, vec!["pi".into()], None, None);
+        store.record_report(ResumeReport {
+            session_id: 1,
+            pid: 77,
+            parent_pid: None,
+            process_start_time_100ns: 1,
+            report_time: 100,
+            argv: vec!["pi".into()],
+            report_cwd: None,
+            os_cwd: None,
+        });
         assert!(store.remove_pid(1, 77));
         assert!(!store.remove_pid(1, 77));
         let reloaded = ResumeRecordStore::load(Some(path), sid);

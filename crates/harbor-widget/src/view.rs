@@ -60,12 +60,19 @@ pub(crate) struct ExternalRegistrations {
     pub(crate) draws: Vec<(ExternalDrawId, Arc<ExternalDrawFn<'static>>)>,
     pub(crate) schedules: Vec<(ExternalDrawId, Arc<ExternalScheduleFn>)>,
     pub(crate) ime: Vec<(ExternalDrawId, Arc<crate::scene::primitive::ExternalImeFn>)>,
+    pub(crate) damage: Vec<(
+        ExternalDrawId,
+        Arc<crate::scene::primitive::ExternalDamageFn>,
+    )>,
     pub(crate) animations: Vec<std::rc::Rc<std::cell::RefCell<crate::animation::AnimationTrack>>>,
 }
 
 impl ExternalRegistrations {
     pub(crate) fn has_externals(&self) -> bool {
-        !self.draws.is_empty() || !self.schedules.is_empty() || !self.ime.is_empty()
+        !self.draws.is_empty()
+            || !self.schedules.is_empty()
+            || !self.ime.is_empty()
+            || !self.damage.is_empty()
     }
 }
 
@@ -121,6 +128,15 @@ impl BuildCx {
         provider: Arc<crate::scene::primitive::ExternalImeFn>,
     ) {
         self.externals.ime.push((id.into(), provider));
+    }
+
+    /// Registers an optional external damage provider used to preserve static backdrop caches.
+    pub fn register_external_damage(
+        &mut self,
+        id: impl Into<ExternalDrawId>,
+        provider: Arc<crate::scene::primitive::ExternalDamageFn>,
+    ) {
+        self.externals.damage.push((id.into(), provider));
     }
 
     /// Returns a Signal for state of type `T`.

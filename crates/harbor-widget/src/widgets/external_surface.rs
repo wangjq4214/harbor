@@ -62,6 +62,7 @@ pub struct ExternalSurface {
     handler: Option<Arc<ExternalDrawFn<'static>>>,
     schedule: Option<Arc<ExternalScheduleFn>>,
     ime: Option<Arc<crate::scene::primitive::ExternalImeFn>>,
+    damage: Option<Arc<crate::scene::primitive::ExternalDamageFn>>,
     on_input: Option<Arc<ExternalInputFn>>,
     on_unmount: Option<Arc<ExternalUnmountFn>>,
     cursor: Option<Arc<ExternalCursorFn>>,
@@ -74,6 +75,7 @@ impl ExternalSurface {
         ExternalSurface {
             draw_id: draw_id.into(),
             ime: None,
+            damage: None,
             handler: None,
             schedule: None,
             on_input: None,
@@ -110,6 +112,13 @@ impl ExternalSurface {
     /// Sets the IME effect provider consulted while this external leaf owns focus.
     pub fn ime_with(mut self, ime: Arc<crate::scene::primitive::ExternalImeFn>) -> Self {
         self.ime = Some(ime);
+        self
+    }
+
+    /// Sets an optional physical damage provider so unchanged external surfaces do not
+    /// invalidate cached backdrop filters drawn above them.
+    pub fn damage_with(mut self, damage: Arc<crate::scene::primitive::ExternalDamageFn>) -> Self {
+        self.damage = Some(damage);
         self
     }
 
@@ -154,6 +163,9 @@ impl Component for ExternalSurface {
         }
         if let Some(ime) = &self.ime {
             cx.register_external_ime(self.draw_id, Arc::clone(ime));
+        }
+        if let Some(damage) = &self.damage {
+            cx.register_external_damage(self.draw_id, Arc::clone(damage));
         }
         View::new(self.clone(), self.child.iter().cloned().collect(), None)
     }

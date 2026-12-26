@@ -712,3 +712,95 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
         .1;
     assert_ne!(child_bg_before, child_bg_after);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn prepare_text_skips_unchanged_scenes_and_rebuilds_on_text_scale_or_atlas_change() {
+    let (device, queue) = gpu_device();
+    let viewport = Viewport::new(800, 600, 1.0);
+    let label = crate::Signal::new("Initial UI".to_owned());
+
+    #[derive(Clone)]
+    struct DynamicLabel {
+        text: crate::Signal<String>,
+        show_text: crate::Signal<bool>,
+    }
+
+    impl crate::Component for DynamicLabel {
+        fn build(&self, cx: &mut crate::BuildCx) -> crate::View {
+            cx.track(&self.text);
+            cx.track(&self.show_text);
+            if *self.show_text.read() {
+                TextLabel::new(self.text.read().clone()).build(cx)
+            } else {
+                crate::Component::build(
+                    &crate::SizedBox::new(crate::Size::new(20.0, 20.0)).unwrap(),
+                    cx,
+                )
+            }
+        }
+    }
+
+    let show_text = crate::Signal::new(true);
+    let mut rt = Runtime::new();
+    rt.set_viewport(viewport.clone());
+    rt.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    rt.init_text_renderer(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)
+        .expect("system UI fonts");
+    rt.set_root(DynamicLabel {
+        text: label.clone(),
+        show_text: show_text.clone(),
+    });
+    rt.update(Instant::now());
+    assert!(rt.encoder.text_scene_dirty);
+
+    rt.prepare_text(&queue);
+    assert!(!rt.encoder.text_scene_dirty);
+    assert_eq!(rt.encoder.cached_text_run_count(), 1);
+    encode(&mut rt, &device, &queue, viewport.clone());
+
+    // Repeated prepare_text on an unchanged scene stays clean (fast-path skip).
+    rt.prepare_text(&queue);
+    assert!(!rt.encoder.text_scene_dirty);
+
+    // Non-text paint invalidation keeps text_scene_dirty false.
+    rt.invalidate_paint();
+    rt.update(Instant::now());
+    assert!(!rt.encoder.text_scene_dirty);
+
+    // Text content mutation marks text_scene_dirty and updates cached run.
+    label.set("Updated UI text".to_owned());
+    rt.update(Instant::now());
+    assert!(rt.encoder.text_scene_dirty);
+    rt.prepare_text(&queue);
+    assert!(!rt.encoder.text_scene_dirty);
+
+    // Removing / replacing a text item clears cached text runs.
+    show_text.set(false);
+    rt.update(Instant::now());
+    assert!(rt.encoder.text_scene_dirty);
+    rt.prepare_text(&queue);
+    assert_eq!(rt.encoder.cached_text_run_count(), 0);
+    assert!(!rt.encoder.text_scene_dirty);
+
+    // Restoring text and changing DPI scale forces re-preparation.
+    show_text.set(true);
+    rt.update(Instant::now());
+    rt.prepare_text(&queue);
+    assert_eq!(rt.encoder.cached_text_run_count(), 1);
+    assert!(!rt.encoder.text_scene_dirty);
+    let hidpi = Viewport::new(1600, 1200, 2.0);
+    rt.set_viewport(hidpi.clone());
+    rt.update(Instant::now());
+    rt.prepare_text(&queue);
+    assert_eq!(rt.encoder.prepared_raster_scale, Some(2.0));
+    assert!(!rt.encoder.text_scene_dirty);
+
+    // Sibling runtime reloading shared UI fonts bumps atlas revision and invalidates fast path.
+    let mut child = rt.create_child_runtime(&device, wgpu::TextureFormat::Bgra8Unorm);
+    let rev_before = rt.encoder.prepared_atlas_revision;
+    let fonts = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings::default()).unwrap();
+    child.reload_ui_fonts(fonts);
+    rt.prepare_text(&queue);
+    assert_ne!(rt.encoder.prepared_atlas_revision, rev_before);
+}

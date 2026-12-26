@@ -1,7 +1,7 @@
 //! Retained projections with distinct cell-content and IME lifecycles.
 use std::collections::{BTreeSet, HashSet};
 
-use super::gpu::ColoredVertex;
+use super::gpu::PackedColoredVertex;
 use super::*;
 use crate::layout::{PreeditSpan, preedit_spans_cover_cell};
 use crate::render::selection::VisibleSelection;
@@ -121,22 +121,31 @@ pub(super) struct CellOverlays {
     scratch: Vec<TexturedVertex>,
 }
 
+pub(super) struct OverlayDamage<'a> {
+    pub(super) suppressed: &'a HashSet<usize>,
+    pub(super) preedit_spans: &'a [PreeditSpan],
+    pub(super) dirty: &'a [DirtyRange],
+    pub(super) force_full: bool,
+}
+
 impl CellOverlays {
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
         snap: &TerminalSnapshot,
         view: OverlayView<'_>,
-        suppressed: &HashSet<usize>,
-        preedit_spans: &[PreeditSpan],
-        dirty: &[DirtyRange],
-        force_full: bool,
+        damage: OverlayDamage<'_>,
     ) {
+        let OverlayDamage {
+            suppressed,
+            preedit_spans,
+            dirty,
+            force_full,
+        } = damage;
         #[cfg(test)]
         super::super::observations::reset_cell_overlay();
         let key = ProjectionKey::new(snap, &view);
@@ -317,8 +326,8 @@ pub(super) struct ImeOverlay {
     text: String,
     spans: Vec<PreeditSpan>,
     glyphs: Vec<GlyphDependency>,
-    underline: Batch<ColoredVertex>,
-    underline_scratch: Vec<ColoredVertex>,
+    underline: Batch<PackedColoredVertex>,
+    underline_scratch: Vec<PackedColoredVertex>,
     batch: Batch,
     scratch: Vec<TexturedVertex>,
 }
@@ -381,7 +390,7 @@ impl ImeOverlay {
                 .clamp(1.0, 2.0)
                 .min((bottom - top).max(0.0));
             self.underline_scratch
-                .extend_from_slice(&ColoredVertex::from_pixel_rect(
+                .extend_from_slice(&PackedColoredVertex::from_pixel_rect(
                     left,
                     bottom - thickness,
                     right,
@@ -406,17 +415,15 @@ impl ImeOverlay {
             let bottom = baseline - glyph.bearing_y as f32;
             self.scratch
                 .extend_from_slice(&TexturedVertex::from_pixel_rect(
-                    left,
-                    bottom - glyph.height as f32,
-                    left + glyph.width as f32,
-                    bottom,
-                    glyph.uv.left,
-                    glyph.uv.top,
-                    glyph.uv.right,
-                    glyph.uv.bottom,
+                    [
+                        left,
+                        bottom - glyph.height as f32,
+                        left + glyph.width as f32,
+                        bottom,
+                    ],
+                    [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
                     color,
-                    surf_w,
-                    surf_h,
+                    (surf_w, surf_h),
                 ));
         }
         let bytes = self.underline.update(gpu, &mut self.underline_scratch)
