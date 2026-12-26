@@ -80,6 +80,11 @@ pub mod error;
 pub use error::ConfigError;
 pub mod ext;
 pub mod fiber;
+pub mod glass;
+pub use glass::{
+    ColorMatrix3x4, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassRecipeCache,
+    GlassSpec, mix_recipes, outset, reach, tint_matrix, tone_matrix,
+};
 pub mod input;
 pub use input::event::Modifiers;
 pub use input::event_ctx::{EventCtx, EventHandled};

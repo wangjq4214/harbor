@@ -9,6 +9,10 @@ pub use crate::decoration::{
     NormalizedBorderRadius,
 };
 pub use crate::error::ConfigError;
+pub use crate::glass::{
+    ColorMatrix3x4, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassSpec, mix_recipes,
+    outset, reach, tint_matrix, tone_matrix,
+};
 pub use crate::icon::LucideIcon;
 pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};
 pub use crate::scene::primitive::Color;

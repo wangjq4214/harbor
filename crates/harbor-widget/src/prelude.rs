@@ -21,10 +21,10 @@ pub use crate::state::{
 };
 pub use crate::style::{
     AppearanceError, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ControlBackdrop,
-    ControlColors, ControlStyle, ControlVisualState, DecorationError, EdgeRefraction,
-    GradientError, GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme,
-    TooltipStyle,
+    BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ColorMatrix3x4,
+    ControlBackdrop, ControlColors, ControlStyle, ControlVisualState, DecorationError,
+    EdgeRefraction, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassSpec, GradientError,
+    GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{

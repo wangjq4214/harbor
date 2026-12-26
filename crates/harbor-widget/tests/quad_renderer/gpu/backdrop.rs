@@ -1166,3 +1166,270 @@ fn cached_backdrop_at_odd_origin_matches_live_composite_bit_for_bit() {
         );
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_mipmap_pyramid_progressively_softens_and_renders_regular_and_clear_on_srgb_and_unorm() {
+    use harbor_widget::{BackdropFilter, GlassSpec};
+    let (device, queue) = gpu_device();
+    for format in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let viewport = Viewport::new(64, 64, 1.0);
+        let build_scene = |spec: Option<GlassSpec>| {
+            let mut stack = Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(64.0, 64.0))
+                        .unwrap()
+                        .background(Color::from_srgb_u8(20, 30, 50, 255))
+                        .unwrap(),
+                )
+                .push_child(
+                    Padding::trbl(0.0, 0.0, 0.0, 31.0).unwrap().child(
+                        SizedBox::new(Size::new(2.0, 64.0))
+                            .unwrap()
+                            .background(Color::WHITE)
+                            .unwrap(),
+                    ),
+                );
+            if let Some(glass_spec) = spec {
+                stack = stack.push_child(
+                    Padding::all(8.0).unwrap().child(
+                        BackdropFilter::glass(glass_spec)
+                            .border_radius(BorderRadius::all(12.0).unwrap())
+                            .child(SizedBox::new(Size::new(48.0, 48.0)).unwrap()),
+                    ),
+                );
+            }
+            stack.push_child(
+                Padding::all(29.0).unwrap().child(
+                    SizedBox::new(Size::new(6.0, 6.0))
+                        .unwrap()
+                        .background(Color::RED)
+                        .unwrap(),
+                ),
+            )
+        };
+
+        let mut rt = Runtime::new();
+        rt.init_renderer(&device, format);
+        rt.set_viewport(viewport.clone());
+
+        rt.set_root(build_scene(None));
+        rt.update(Instant::now());
+        let plain = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+        rt.set_root(build_scene(Some(GlassSpec::clear(true))));
+        rt.update(Instant::now());
+        let clear = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+        rt.set_root(build_scene(Some(GlassSpec::regular(true))));
+        rt.update(Instant::now());
+        let regular = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+
+        // Sample stripe peak inside the glass above the foreground red square (x=31, y=20).
+        let plain_peak = bgra(&plain, 31, 20)[0];
+        let clear_peak = bgra(&clear, 31, 20)[0];
+        let regular_peak = bgra(&regular, 31, 20)[0];
+        assert!(
+            plain_peak > clear_peak && clear_peak > regular_peak,
+            "{format:?}: Mipmap pyramid should progressively soften stripe: plain={plain_peak}, clear={clear_peak}, regular={regular_peak}"
+        );
+        // Sample neighbor pixels off the stripe (x=26, y=20) to confirm blur spreads energy.
+        let plain_side = bgra(&plain, 26, 20)[0];
+        let regular_side = bgra(&regular, 26, 20)[0];
+        assert!(
+            regular_side > plain_side,
+            "{format:?}: Regular blur must spread stripe energy laterally: plain={plain_side}, regular={regular_side}"
+        );
+        // Foreground red square remains crisp and unblurred.
+        assert_eq!(bgra(&regular, 32, 32), [0, 0, 255, 255]);
+        assert_eq!(bgra(&clear, 32, 32), [0, 0, 255, 255]);
+    }
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
+    use harbor_widget::{BackdropFilter, GlassGlow, GlassRecipe, GlassSpec};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let scene = |spec: GlassSpec| {
+        Stack::new()
+            // Bright white background so drop shadow in outset is clearly measurable.
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(230, 230, 230, 255))
+                    .unwrap(),
+            )
+            // High-contrast vivid magenta strip just outside the left edge of the card (x=4..12)
+            // to test edge color bleed and edge refraction.
+            .push_child(
+                Padding::trbl(10.0, 0.0, 0.0, 4.0).unwrap().child(
+                    SizedBox::new(Size::new(8.0, 36.0))
+                        .unwrap()
+                        .background(Color::from_srgb_u8(240, 20, 220, 255))
+                        .unwrap(),
+                ),
+            )
+            // Glass card at (12, 10) size 40x36 with radius 14.
+            .push_child(
+                Padding::trbl(10.0, 0.0, 0.0, 12.0).unwrap().child(
+                    BackdropFilter::glass(spec)
+                        .border_radius(BorderRadius::all(14.0).unwrap())
+                        .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
+                ),
+            )
+    };
+
+    // 1. Baseline Regular Dark glass without glow.
+    let base_spec = GlassSpec::regular(true);
+    rt.set_root(scene(base_spec));
+    rt.update(Instant::now());
+    let base = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+    // Check integrated drop shadow renders below the card (y=49, outside layout bottom y=46)
+    // within outset bounds, darkening the bright 230 background.
+    let shadow_px = bgra(&base, 32, 49);
+    assert!(
+        shadow_px[0] < 225,
+        "integrated drop shadow must darken pixels in bottom outset: {shadow_px:?}"
+    );
+    // Far outside outset (y=63) remains much closer to untouched bright background.
+    assert!(bgra(&base, 32, 63)[0] > shadow_px[0]);
+
+    // Check edge color bleed + refraction near left edge (x=14, y=28): magenta strip has high R & B, low G.
+    let left_edge = bgra(&base, 14, 28);
+    assert!(
+        left_edge[2] > left_edge[1] + 5 && left_edge[0] > left_edge[1] + 5,
+        "edge bleed/refraction should pull magenta hue into left glass edge: {left_edge:?}"
+    );
+
+    // Check Squircle curvature: at top-right corner box (rect max.x=52, min.y=10, r=14),
+    // center of corner arc is (38, 24). At 45deg, circle boundary is at d=14*0.707=9.9 -> (47.9, 14.1).
+    // Squircle (n=4.4) extends further out to d=14*0.854=11.96 -> (50.0, 12.0).
+    // So (49, 13) is OUTSIDE a circular corner but INSIDE the Apple Squircle corner!
+    let squircle_probe = bgra(&base, 49, 13);
+    let corner_outside = bgra(&base, 51, 11);
+    assert_ne!(
+        squircle_probe, corner_outside,
+        "Squircle corner must extend past circular arc at 45deg: probe={squircle_probe:?}, outside={corner_outside:?}"
+    );
+
+    // Check vivid rim highlight: top edge pixel (32, 11) is brighter than interior (32, 28).
+    let top_rim = bgra(&base, 32, 11);
+    let interior = bgra(&base, 32, 28);
+    assert!(
+        top_rim[1] > interior[1],
+        "top vivid rim highlight must lift top edge above interior: rim={top_rim:?}, interior={interior:?}"
+    );
+
+    // 2. Interactive pointer glow at (32, 28) brightens the interior.
+    let glow_spec = base_spec.glow(GlassGlow::new(Point::new(32.0, 28.0), 1.0).unwrap());
+    rt.set_root(scene(glow_spec));
+    rt.update(Instant::now());
+    let glowing = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    let glow_center = bgra(&glowing, 32, 28);
+    assert!(
+        glow_center[1] > interior[1] + 10,
+        "pointer glow must brighten glass at pointer position: base={interior:?}, glow={glow_center:?}"
+    );
+
+    // 3. Zero-refraction comparison verifies dual-ray refraction alters edge sampling.
+    let mut no_refract =
+        GlassRecipe::for_surface(harbor_widget::GlassMaterial::Regular, 36.0, true);
+    no_refract.refract_inner_strength = 0.0;
+    no_refract.refract_outer_strength = 0.0;
+    rt.set_root(scene(base_spec.recipe(no_refract)));
+    rt.update(Instant::now());
+    let unrefracted = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+    assert_ne!(
+        bgra(&base, 14, 28),
+        bgra(&unrefracted, 14, 28),
+        "dual-ray refraction must displace edge samples"
+    );
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_static_cache_invalidates_on_outset_and_crop_damage_and_zero_glass_allocates_zero_vram() {
+    use harbor_widget::{BackdropFilter, GlassSpec};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let scene = |outset_strip_color: Color| {
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(200, 200, 200, 255))
+                    .unwrap(),
+            )
+            // Strip sits at y=48..54: strictly OUTSIDE the card's layout rect (y=10..46),
+            // but INSIDE the card's bottom drop-shadow outset!
+            .push_child(
+                Padding::trbl(48.0, 0.0, 0.0, 12.0).unwrap().child(
+                    SizedBox::new(Size::new(40.0, 6.0))
+                        .unwrap()
+                        .background(outset_strip_color)
+                        .unwrap(),
+                ),
+            )
+            .push_child(
+                Padding::trbl(10.0, 0.0, 0.0, 12.0).unwrap().child(
+                    BackdropFilter::glass(GlassSpec::regular(true))
+                        .border_radius(BorderRadius::all(12.0).unwrap())
+                        .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
+                ),
+            )
+    };
+
+    rt.set_root(scene(Color::GREEN));
+    rt.update(Instant::now());
+    let f1 = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    let f2 = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    assert_eq!(
+        f1, f2,
+        "cached glass output must match live composite bit-for-bit"
+    );
+    assert!(harbor_widget::__bench::offscreen_vram_bytes(&rt) > 0);
+
+    // Mutate only the background strip in the outset region -> cache must invalidate!
+    rt.set_root(scene(Color::BLUE));
+    rt.update(Instant::now());
+    let f3 = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    let before_outset = bgra(&f2, 32, 50);
+    let after_outset = bgra(&f3, 32, 50);
+    assert!(
+        after_outset[0] > before_outset[0] && after_outset[1] < before_outset[1],
+        "outset damage must invalidate CachedFilterOutput: before={before_outset:?}, after={after_outset:?}"
+    );
+
+    // Removing all glass primitives must release all offscreen VRAM (0 bytes).
+    rt.set_root(
+        SizedBox::new(Size::new(64.0, 64.0))
+            .unwrap()
+            .background(Color::BLACK)
+            .unwrap(),
+    );
+    rt.update(Instant::now());
+    let _ = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&rt),
+        0,
+        "zero active glass primitives must allocate 0 offscreen backdrop bytes"
+    );
+}

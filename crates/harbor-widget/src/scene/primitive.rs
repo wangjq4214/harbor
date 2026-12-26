@@ -505,6 +505,14 @@ pub enum Primitive {
         refraction: crate::EdgeRefraction,
         material: Option<crate::BackdropMaterial>,
     },
+    /// Native iOS 27 Liquid Glass surface evaluated via the shared Mipmap blur pyramid
+    /// and single-pass optical fragment shader. Visual outset (drop shadow and outward
+    /// hairline) extends beyond `rect` without changing layout or hit-testing bounds.
+    Glass {
+        rect: Rect,
+        corner_radii: [f32; 4],
+        spec: crate::glass::GlassSpec,
+    },
     External {
         draw: ExternalDrawId,
         rect: crate::layout::Rect,
@@ -647,9 +655,18 @@ impl Primitive {
         }
     }
 
+    /// Creates a native iOS 27 Liquid Glass primitive backed by the shared Mipmap pyramid.
+    pub const fn glass(rect: Rect, corner_radii: [f32; 4], spec: crate::glass::GlassSpec) -> Self {
+        Self::Glass {
+            rect,
+            corner_radii,
+            spec,
+        }
+    }
+
     /// Whether this primitive captures and filters background framebuffer pixels.
     pub fn is_backdrop(&self) -> bool {
-        matches!(self, Self::Backdrop { .. })
+        matches!(self, Self::Backdrop { .. } | Self::Glass { .. })
     }
 
     /// Shared text payload for ordinary and locally scaled labels.

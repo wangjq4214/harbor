@@ -161,6 +161,7 @@ pub struct BackdropFilter {
     radius: BorderRadius,
     refraction: EdgeRefraction,
     material: Option<BackdropMaterial>,
+    glass: Option<crate::glass::GlassSpec>,
     child: Option<View>,
 }
 
@@ -181,8 +182,29 @@ impl BackdropFilter {
             radius: BorderRadius::default(),
             refraction: EdgeRefraction::default(),
             material: None,
+            glass: None,
             child: None,
         })
+    }
+
+    /// Constructs a native iOS 27 Liquid Glass filter backed by the shared Mipmap blur pyramid.
+    ///
+    /// Visual outset (drop shadow and outward hairline) never alters layout size or hit-testing.
+    pub fn glass(spec: crate::glass::GlassSpec) -> Self {
+        Self {
+            sigma: 0.0,
+            radius: BorderRadius::default(),
+            refraction: EdgeRefraction::default(),
+            material: None,
+            glass: Some(spec),
+            child: None,
+        }
+    }
+
+    /// Opts into or clears the native iOS 27 Liquid Glass specification.
+    pub fn glass_spec(mut self, spec: Option<crate::glass::GlassSpec>) -> Self {
+        self.glass = spec;
+        self
     }
 
     /// Opt-in edge/corner refraction of the backdrop, never of the child.
@@ -245,15 +267,18 @@ impl AnyView for BackdropFilter {
     }
 
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
-        if (self.material.is_none() && self.sigma == 0.0 && !self.refraction.enabled())
-            || rect.size().width <= 0.0
-            || rect.size().height <= 0.0
-        {
+        if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
             return Vec::new();
         }
         let Ok(radius) = self.radius.normalize(rect.size()) else {
             return Vec::new();
         };
+        if let Some(spec) = self.glass {
+            return vec![Primitive::glass(rect, radius.as_array(), spec)];
+        }
+        if self.material.is_none() && self.sigma == 0.0 && !self.refraction.enabled() {
+            return Vec::new();
+        }
         if let Some(material) = self.material {
             return vec![Primitive::backdrop_material(
                 rect,
@@ -402,5 +427,29 @@ mod tests {
                 .paint_primitives(rect, &DEFAULT_TEXT_METRICS)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn glass_filter_is_layout_and_hit_test_neutral_despite_visual_outset() {
+        let spec = crate::glass::GlassSpec::regular(true);
+        let filter = BackdropFilter::glass(spec).border_radius(BorderRadius::all(16.0).unwrap());
+        let size = Size::new(120.0, 64.0);
+        let rect = Rect::from_min_size(Point::new(20.0, 20.0), size);
+        assert_eq!(
+            filter.layout_children(BoxConstraints::loose(size), &[size], &DEFAULT_TEXT_METRICS),
+            (size, vec![Point::ZERO])
+        );
+        assert!(!filter.hit_test(Point::new(30.0, 30.0), rect));
+        assert!(!filter.hit_test(Point::new(15.0, 15.0), rect));
+        let prims = filter.paint_primitives(rect, &DEFAULT_TEXT_METRICS);
+        assert_eq!(prims.len(), 1);
+        assert!(matches!(
+            prims[0],
+            Primitive::Glass {
+                rect: r,
+                spec: s,
+                ..
+            } if r == rect && s == spec
+        ));
     }
 }

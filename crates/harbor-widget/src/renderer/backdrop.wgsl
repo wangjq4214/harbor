@@ -1,6 +1,27 @@
-// Nonlinear refraction, rim response and frost/tone adapted from Glass HQ
-// liquid-glass a4331da89ee47bcaaef3276de522257f37b0ee26 (MIT).
-// Copyright (c) 2026 Glass HQ. See ../../README.md for acknowledgement and license.
+// Native iOS 27 Liquid Glass optics, 13-tap diamond Mipmap downsample, Squircle SDF,
+// dual-ray refraction, vivid rim response, and legacy frost/tone adapted from
+// Glass-HQ/liquid-glass (MIT).
+//
+// Copyright (c) 2026 Glass HQ
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
 // Native rounded geometry, premultiplied composition and legacy path are Harbor's.
 struct Params {
     crop: vec4<f32>,
@@ -336,4 +357,356 @@ fn fs_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(params.frost_dims.zw), 0);
+}
+
+// ── Shared 13-Tap Diamond Mipmap Pyramid Downsample ─────────────────────────
+
+struct MipDownsampleParams {
+    src_bounds: vec4<f32>, // src_active_w/src_tex_w, src_active_h/src_tex_h, 0.5/src_tex_w, 0.5/src_tex_h
+    texel_step: vec4<f32>, // 1.0/src_tex_w, 1.0/src_tex_h, dst_active_w, dst_active_h
+};
+
+@group(0) @binding(5) var<uniform> mip_params: MipDownsampleParams;
+
+fn sample_mip_clamped(uv: vec2<f32>) -> vec4<f32> {
+    let half_texel = mip_params.src_bounds.zw;
+    let max_uv = max(mip_params.src_bounds.xy - half_texel, half_texel);
+    return textureSampleLevel(source, linear_sampler, clamp(uv, half_texel, max_uv), 0.0);
+}
+
+@fragment
+fn fs_downsample_mip(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv_norm = p.xy / mip_params.texel_step.zw;
+    let center = clamp_pool_uv(uv_norm, mip_params.src_bounds);
+    let step = mip_params.texel_step.xy;
+
+    // 13-tap diamond (QuartzCore / Jimenez) weights summing to 1.0:
+    // center: 0.125, 4 inner diagonals: 0.125 each, 4 outer axis: 0.0625 each, 4 outer corners: 0.03125 each.
+    let e = sample_mip_clamped(center);
+
+    let b = sample_mip_clamped(center + vec2<f32>(-step.x, -step.y));
+    let d = sample_mip_clamped(center + vec2<f32>( step.x, -step.y));
+    let f = sample_mip_clamped(center + vec2<f32>(-step.x,  step.y));
+    let h = sample_mip_clamped(center + vec2<f32>( step.x,  step.y));
+
+    let j = sample_mip_clamped(center + vec2<f32>(0.0, -2.0 * step.y));
+    let k = sample_mip_clamped(center + vec2<f32>(-2.0 * step.x, 0.0));
+    let l = sample_mip_clamped(center + vec2<f32>( 2.0 * step.x, 0.0));
+    let m = sample_mip_clamped(center + vec2<f32>(0.0,  2.0 * step.y));
+
+    let a = sample_mip_clamped(center + vec2<f32>(-2.0 * step.x, -2.0 * step.y));
+    let c = sample_mip_clamped(center + vec2<f32>( 2.0 * step.x, -2.0 * step.y));
+    let g = sample_mip_clamped(center + vec2<f32>(-2.0 * step.x,  2.0 * step.y));
+    let i = sample_mip_clamped(center + vec2<f32>( 2.0 * step.x,  2.0 * step.y));
+
+    return e * 0.125
+        + (b + d + f + h) * 0.125
+        + (j + k + l + m) * 0.0625
+        + (a + c + g + i) * 0.03125;
+}
+
+// ── Single-Pass iOS 27 Liquid Glass Optics Shader ───────────────────────────
+
+struct GlassParams {
+    crop: vec4<f32>,          // physical crop (x, y, w, h)
+    shape: vec4<f32>,         // logical shape (x, y, w, h)
+    radii: vec4<f32>,         // logical corner radii (tl, tr, br, bl)
+    viewport_meta: vec4<f32>, // scale, max_lod, dest_even_x, dest_even_y
+    pool_bounds: vec4<f32>,   // crop_w/pyr_w, crop_h/pyr_h, 0.5/pyr_w, 0.5/pyr_h
+    clip_rect0: vec4<f32>,
+    clip_radii0: vec4<f32>,
+    clip_rect1: vec4<f32>,
+    clip_radii1: vec4<f32>,
+    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (1=dark, 2=sRGB)
+    blur_refract: vec4<f32>,  // blur_center, blur_edge, blur_depth, ovalization
+    refract_rays: vec4<f32>,  // inner_width, inner_strength, outer_width, outer_strength
+    bleed_params: vec4<f32>,  // bleed_amount, bleed_width, bleed_offset, squircle_n
+    rim_params: vec4<f32>,    // rim_top_gain, rim_bottom_gain, rim_saturation, rim_width
+    rim_extra: vec4<f32>,     // rim_diffuse, hairline_opacity, hairline_width, ring_opacity
+    shadow_params: vec4<f32>, // ring_width, shadow_opacity, shadow_blur, shadow_offset_y
+    glow_params: vec4<f32>,   // glow_x, glow_y, glow_intensity, glow_radius
+    glow_levels: vec4<f32>,   // glow_lift, glow_spot, 0, 0
+    tone_row0: vec4<f32>,
+    tone_row1: vec4<f32>,
+    tone_row2: vec4<f32>,
+    bleed_row0: vec4<f32>,
+    bleed_row1: vec4<f32>,
+    bleed_row2: vec4<f32>,
+    tint_row0: vec4<f32>,
+    tint_row1: vec4<f32>,
+    tint_row2: vec4<f32>,
+};
+
+@group(0) @binding(6) var<uniform> glass: GlassParams;
+
+fn clamp_pyramid_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
+    let half_texel = glass.pool_bounds.zw * exp2(lod);
+    let max_uv = max(glass.pool_bounds.xy - half_texel, half_texel);
+    return clamp(uv * glass.pool_bounds.xy, half_texel, max_uv);
+}
+
+// Apple continuous-curvature Squircle SDF + outward unit normal in logical dp.
+fn corner_squircle_sdf(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, n_in: f32) -> vec3<f32> {
+    let half_size = rect.zw * 0.5;
+    let local = p - rect.xy - half_size;
+    let right = local.x > 0.0;
+    let bottom = local.y > 0.0;
+    let raw_r = select(
+        select(radii.x, radii.y, right),
+        select(radii.w, radii.z, right),
+        bottom,
+    );
+    let r = clamp(raw_r, 0.0, min(half_size.x, half_size.y));
+    let signs = vec2<f32>(select(-1.0, 1.0, local.x >= 0.0), select(-1.0, 1.0, local.y >= 0.0));
+    let q = abs(local) - half_size + vec2<f32>(r);
+
+    if r <= 0.001 || q.x <= 0.0 || q.y <= 0.0 {
+        let d_box = abs(local) - half_size;
+        let outside = max(d_box, vec2<f32>(0.0));
+        let distance = select(max(q.x, q.y) - r, length(outside) + min(max(d_box.x, d_box.y), 0.0), r <= 0.001);
+        var normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+        if r <= 0.001 && length(outside) > 0.0001 {
+            normal = normalize(outside);
+        }
+        return vec3<f32>(distance, normal * signs);
+    }
+
+    let n = clamp(n_in, 2.0, 8.0);
+    let u = max(q, vec2<f32>(0.00001)) / r;
+    let ux_n = pow(u.x, n);
+    let uy_n = pow(u.y, n);
+    let lp = pow(ux_n + uy_n, 1.0 / n);
+    let distance = (lp - 1.0) * r;
+
+    let grad = vec2<f32>(pow(u.x, n - 1.0), pow(u.y, n - 1.0));
+    let grad_len = max(length(grad), 0.00001);
+    let normal = (grad / grad_len) * signs;
+    return vec3<f32>(distance, normal);
+}
+
+fn blur_at(depth: f32) -> f32 {
+    let t = smoothstep(0.0, max(glass.blur_refract.z, 0.001), depth);
+    let blur_dp = mix(glass.blur_refract.y, glass.blur_refract.x, t);
+    let blur_px = blur_dp * glass.viewport_meta.x;
+    if blur_px <= 1.0 {
+        return 0.0;
+    }
+    return clamp(log2(blur_px) * 0.85, 0.0, glass.viewport_meta.y);
+}
+
+fn dual_ray_refract_offset(logical: vec2<f32>, field: vec3<f32>) -> vec2<f32> {
+    let depth = max(-field.x, 0.0);
+    let half_min = min(glass.shape.z, glass.shape.w) * 0.5;
+    let inner_w = min(glass.refract_rays.x, half_min);
+    let inner_s = glass.refract_rays.y;
+    let outer_w = min(glass.refract_rays.z, half_min);
+    let outer_s = glass.refract_rays.w;
+
+    var disp = 0.0;
+    if outer_w > 0.0 && outer_s > 0.0 {
+        let t_out = clamp(depth / outer_w, 0.0, 1.0);
+        let falloff_out = 1.0 - clamp(sqrt((2.0 - t_out) * t_out), 0.0, 1.0);
+        disp += outer_s * falloff_out;
+    }
+    if inner_w > 0.0 && inner_s > 0.0 {
+        let t_in = clamp(depth / inner_w, 0.0, 1.0);
+        let falloff_in = (1.0 - t_in) * (1.0 - t_in);
+        disp += inner_s * falloff_in;
+    }
+    if disp <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+
+    let center_vec = logical - (glass.shape.xy + glass.shape.zw * 0.5);
+    let center_len = length(center_vec);
+    let center_dir = select(field.yz, center_vec / max(center_len, 0.0001), center_len > 0.001);
+    let refr_n = normalize(mix(field.yz, center_dir, clamp(glass.blur_refract.w, 0.0, 1.0)));
+    return -refr_n * disp;
+}
+
+fn apply_matrix_3x4(rgb: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
+    return clamp(
+        vec3<f32>(
+            dot(r0.xyz, rgb) + r0.w,
+            dot(r1.xyz, rgb) + r1.w,
+            dot(r2.xyz, rgb) + r2.w,
+        ),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+}
+
+fn boost_saturation(rgb: vec3<f32>, sat: f32) -> vec3<f32> {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3<f32>(luma), rgb, sat), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn lobe(ny: f32, spread: f32) -> f32 {
+    let c = cos(spread);
+    return pow(clamp((ny - c) / max(1.0 - c, 0.0001), 0.0, 1.0), 1.35);
+}
+
+fn shine(depth: f32, width: f32, aa: f32) -> f32 {
+    return clamp((width - depth) / max(aa, 0.25) + 0.5, 0.0, 1.0)
+        * clamp(depth / max(aa, 0.25) + 0.5, 0.0, 1.0);
+}
+
+fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
+    let scale = glass.viewport_meta.x;
+    let uv = (abs_pos - glass.crop.xy) / glass.crop.zw;
+    let logical = abs_pos / scale;
+
+    var clip_mask = 1.0;
+    if glass.clip_meta.x > 0u {
+        clip_mask *= coverage(logical, glass.clip_rect0, glass.clip_radii0, glass.clip_meta.y);
+    }
+    if glass.clip_meta.x > 1u {
+        clip_mask *= coverage(logical, glass.clip_rect1, glass.clip_radii1, glass.clip_meta.z);
+    }
+
+    let before = textureSampleLevel(original, linear_sampler, clamp_pyramid_uv(uv, 0.0), 0.0);
+    if clip_mask <= 0.0001 {
+        return before;
+    }
+
+    let field = corner_squircle_sdf(logical, glass.shape, glass.radii, glass.bleed_params.w);
+    let d = field.x;
+    let aa = max(fwidth(d), 1.0 / scale);
+    let glass_mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+
+    let srgb_attachment = (glass.clip_meta.w & 2u) != 0u;
+    let is_dark = (glass.clip_meta.w & 1u) != 0u;
+
+    // 1. Exterior layer (within outset bounds): soft drop shadow + outward hairline.
+    var exterior = before;
+    let shadow_opacity = glass.shadow_params.y;
+    let shadow_blur = glass.shadow_params.z;
+    let shadow_offset_y = glass.shadow_params.w;
+    if shadow_opacity > 0.0 && shadow_blur > 0.0 {
+        let shadow_field = corner_squircle_sdf(
+            logical - vec2<f32>(0.0, shadow_offset_y),
+            glass.shape,
+            glass.radii,
+            glass.bleed_params.w,
+        );
+        let sd = max(shadow_field.x, 0.0);
+        let sigma = max(shadow_blur * 0.55, 0.5);
+        let shadow_a = shadow_opacity * exp(-0.5 * (sd / sigma) * (sd / sigma)) * (1.0 - glass_mask);
+        exterior = exterior * (1.0 - shadow_a) + vec4<f32>(0.0, 0.0, 0.0, shadow_a);
+    }
+
+    let hairline_opacity = glass.rim_extra.y;
+    let hairline_width = glass.rim_extra.z;
+    if hairline_opacity > 0.0 && hairline_width > 0.0 {
+        let hl = smoothstep(-aa * 0.5, aa * 0.5, d)
+            * (1.0 - smoothstep(hairline_width - aa * 0.5, hairline_width + aa * 0.5, d));
+        let hl_a = hl * hairline_opacity;
+        let hl_rgb = select(vec3<f32>(1.0), vec3<f32>(0.88), is_dark);
+        let hl_lin = select(hl_rgb, to_linear(hl_rgb), srgb_attachment);
+        exterior = vec4<f32>(hl_lin * hl_a, hl_a) + exterior * (1.0 - hl_a);
+    }
+
+    if glass_mask <= 0.0001 {
+        return mix(before, exterior, clip_mask);
+    }
+
+    // 2. Interior layer: depth-dependent pyramid blur + dual-ray refraction + edge bleed.
+    let depth = max(-d, 0.0);
+    let lod = blur_at(depth);
+    let refract_dp = dual_ray_refract_offset(logical, field);
+    let refract_uv = uv + refract_dp * scale / glass.crop.zw;
+    let base_sample = textureSampleLevel(
+        source,
+        linear_sampler,
+        clamp_pyramid_uv(refract_uv, lod),
+        lod,
+    );
+
+    var rgb = straight(base_sample);
+    if srgb_attachment {
+        rgb = to_srgb(rgb);
+    }
+
+    // Tone matrix (saturation vibrancy, gain, lift).
+    rgb = apply_matrix_3x4(rgb, glass.tone_row0, glass.tone_row1, glass.tone_row2);
+
+    // Large-surface edge color bleed from outside the glass boundary.
+    let bleed_amount = glass.bleed_params.x;
+    let bleed_width = glass.bleed_params.y;
+    let bleed_offset = glass.bleed_params.z;
+    if bleed_amount > 0.0 && bleed_width > 0.0 && depth < bleed_width {
+        let bleed_uv = uv + field.yz * (bleed_offset * scale) / glass.crop.zw;
+        let bleed_lod = min(lod + 1.0, glass.viewport_meta.y);
+        let bleed_sample = textureSampleLevel(
+            source,
+            linear_sampler,
+            clamp_pyramid_uv(bleed_uv, bleed_lod),
+            bleed_lod,
+        );
+        var bleed_rgb = straight(bleed_sample);
+        if srgb_attachment {
+            bleed_rgb = to_srgb(bleed_rgb);
+        }
+        bleed_rgb = apply_matrix_3x4(bleed_rgb, glass.bleed_row0, glass.bleed_row1, glass.bleed_row2);
+        let bw = bleed_amount * pow(1.0 - clamp(depth / bleed_width, 0.0, 1.0), 1.6);
+        rgb = mix(rgb, bleed_rgb, bw * bleed_sample.a);
+    }
+
+    // Luminance-adaptive tint matrix.
+    rgb = apply_matrix_3x4(rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
+
+    // Vivid saturation/gain directional rim highlights (top lobe + bottom bounce + soft diffuse).
+    let n = field.yz;
+    let top_lobe = lobe(-n.y, 1.12);
+    let bottom_lobe = lobe(n.y, 1.02);
+    let rim_stroke = shine(depth, glass.rim_params.w, aa);
+    let rim_soft = pow(1.0 - clamp(depth / max(glass.rim_params.w * 4.5, 1.0), 0.0, 1.0), 2.0);
+    let dir_energy = glass.rim_params.x * top_lobe + glass.rim_params.y * bottom_lobe;
+    let rim_weight = clamp(dir_energy * (rim_stroke + rim_soft * glass.rim_extra.x), 0.0, 1.0);
+    if rim_weight > 0.0001 {
+        let vivid = boost_saturation(rgb, glass.rim_params.z);
+        let specular_target = clamp(vivid * 1.45 + vec3<f32>(0.22), vec3<f32>(0.0), vec3<f32>(1.0));
+        rgb = mix(rgb, specular_target, rim_weight);
+    }
+
+    // Integrated inner shadow ring just inside the glass boundary.
+    let ring_opacity = glass.rim_extra.w;
+    let ring_width = glass.shadow_params.x;
+    if ring_opacity > 0.0 && ring_width > 0.0 && depth < ring_width * 2.0 {
+        let ring_falloff = pow(1.0 - clamp(depth / max(ring_width, 0.5), 0.0, 1.0), 1.5);
+        let side_bias = clamp(abs(n.x) * 0.7 + 0.3, 0.0, 1.0);
+        rgb *= 1.0 - ring_opacity * ring_falloff * side_bias;
+    }
+
+    // Interactive pointer glow (uniform lift + radial Gaussian spot).
+    let glow_intensity = glass.glow_params.z;
+    if glow_intensity > 0.0 {
+        let dist = length(logical - glass.glow_params.xy);
+        let radius = max(glass.glow_params.w, 1.0);
+        let spot = exp(-0.5 * (dist / radius) * (dist / radius)) * glass.glow_levels.y;
+        let lift = (glass.glow_levels.x + spot) * glow_intensity;
+        rgb = clamp(rgb + vec3<f32>(lift) * (1.0 - rgb * 0.35), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+
+    if srgb_attachment {
+        rgb = to_linear(rgb);
+    }
+    let interior = vec4<f32>(rgb * base_sample.a, base_sample.a);
+    let combined = mix(exterior, interior, glass_mask);
+    return mix(before, combined, clip_mask);
+}
+
+@fragment
+fn fs_glass(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return glass_composite_at(p.xy);
+}
+
+@fragment
+fn fs_glass_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return glass_composite_at(p.xy + glass.viewport_meta.zw);
+}
+
+@fragment
+fn fs_glass_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(glass.viewport_meta.zw), 0);
 }

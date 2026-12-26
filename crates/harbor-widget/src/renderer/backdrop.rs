@@ -19,6 +19,45 @@ const MAX_PRECOMPUTED_TAPS: usize = 48;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct MipDownsampleParams {
+    src_bounds: [f32; 4],
+    texel_step: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GlassParams {
+    crop: [f32; 4],
+    shape: [f32; 4],
+    radii: [f32; 4],
+    viewport_meta: [f32; 4], // scale, max_lod, dest_even_x, dest_even_y
+    pool_bounds: [f32; 4],   // crop_w/pyr_w, crop_h/pyr_h, 0.5/pyr_w, 0.5/pyr_h
+    clip_rect0: [f32; 4],
+    clip_radii0: [f32; 4],
+    clip_rect1: [f32; 4],
+    clip_radii1: [f32; 4],
+    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (1=dark, 2=sRGB)
+    blur_refract: [f32; 4],
+    refract_rays: [f32; 4],
+    bleed_params: [f32; 4],
+    rim_params: [f32; 4],
+    rim_extra: [f32; 4],
+    shadow_params: [f32; 4],
+    glow_params: [f32; 4],
+    glow_levels: [f32; 4],
+    tone_row0: [f32; 4],
+    tone_row1: [f32; 4],
+    tone_row2: [f32; 4],
+    bleed_row0: [f32; 4],
+    bleed_row1: [f32; 4],
+    bleed_row2: [f32; 4],
+    tint_row0: [f32; 4],
+    tint_row1: [f32; 4],
+    tint_row2: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
     crop: [f32; 4],
     shape: [f32; 4],
@@ -283,6 +322,248 @@ impl Region {
     }
 }
 
+struct GlassRegion {
+    crop: ScissorRect,
+    destination: ScissorRect,
+    params: GlassParams,
+}
+
+impl GlassRegion {
+    fn new(
+        item: &SceneItem,
+        viewport: &Viewport,
+        cache: &mut crate::glass::GlassRecipeCache,
+    ) -> Option<Self> {
+        let (rect, corner_radii, spec) = match item.primitive {
+            Primitive::Glass {
+                rect,
+                corner_radii,
+                spec,
+            } => (rect, corner_radii, spec),
+            _ => return None,
+        };
+        if !viewport.is_drawable()
+            || !viewport.scale_factor.is_finite()
+            || viewport.scale_factor <= 0.0
+        {
+            return None;
+        }
+        let size = rect.size();
+        if !size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width <= 0.0
+            || size.height <= 0.0
+        {
+            return None;
+        }
+        let radius = BorderRadius::only(
+            corner_radii[0],
+            corner_radii[1],
+            corner_radii[2],
+            corner_radii[3],
+        )
+        .ok()?;
+        let shape =
+            crate::scene::clip::RoundedClip::new(rect, radius, ClipBehavior::AntiAlias).ok()?;
+        let shortest_side = size.width.min(size.height);
+        let scale = viewport.scale_factor;
+        let (recipe, tone, bleed, out, reach_dp) = match spec.recipe_override {
+            Some(override_recipe) => {
+                let valid = override_recipe.validate().ok()?;
+                (
+                    valid,
+                    crate::glass::tone_matrix(&valid, spec.dark),
+                    crate::glass::bleed_matrix(&valid, spec.dark),
+                    crate::glass::outset(&valid, scale),
+                    crate::glass::reach(&valid, scale),
+                )
+            }
+            None => {
+                let cached = cache.get_or_compute(spec.material, shortest_side, spec.dark, scale);
+                (
+                    cached.recipe,
+                    cached.tone,
+                    cached.bleed,
+                    cached.outset,
+                    cached.reach,
+                )
+            }
+        };
+        let default_luma = if spec.dark { 0.2 } else { 0.8 };
+        let tint = crate::glass::tint_matrix(spec.tint, spec.dark, default_luma);
+
+        // Expand destination scissor by layout-neutral outset (drop shadow + outward hairline),
+        // then intersect with ancestor clips and clamp to viewport.
+        let expanded_rect = out.expand_rect(rect);
+        let mut destination =
+            ExternalDrawContext::compute_scissor(expanded_rect, scale, viewport.physical_size);
+        for clip in &item.clips {
+            if clip.behavior() != ClipBehavior::None {
+                destination = destination.intersect(&ExternalDrawContext::compute_scissor(
+                    clip.rect(),
+                    scale,
+                    viewport.physical_size,
+                ));
+            }
+        }
+        if destination.is_empty() {
+            return None;
+        }
+
+        // Expand sampled crop beyond shape rect by `reach` (in physical pixels),
+        // also ensuring it covers the entire outset destination.
+        let support = (f64::from(reach_dp) * f64::from(scale))
+            .ceil()
+            .min(f64::from(u32::MAX)) as u32;
+        let shape_scissor =
+            ExternalDrawContext::compute_scissor(rect, scale, viewport.physical_size);
+        let x = shape_scissor.x.saturating_sub(support).min(destination.x);
+        let y = shape_scissor.y.saturating_sub(support).min(destination.y);
+        let right = shape_scissor
+            .x
+            .saturating_add(shape_scissor.width)
+            .saturating_add(support)
+            .max(destination.x.saturating_add(destination.width))
+            .min(viewport.physical_size.0);
+        let bottom = shape_scissor
+            .y
+            .saturating_add(shape_scissor.height)
+            .saturating_add(support)
+            .max(destination.y.saturating_add(destination.height))
+            .min(viewport.physical_size.1);
+        let crop = ScissorRect {
+            x,
+            y,
+            width: right.saturating_sub(x),
+            height: bottom.saturating_sub(y),
+        };
+        if crop.is_empty() {
+            return None;
+        }
+        let clips = pack_active_clips(&item.clips, Point::ZERO);
+        let (even_origin, _, _) = cached_output_geometry(destination);
+        let glow_intensity = if spec.glow.intensity.is_finite() {
+            spec.glow.intensity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let glow_pos = if spec.glow.position.x.is_finite() && spec.glow.position.y.is_finite() {
+            spec.glow.position
+        } else {
+            Point::ZERO
+        };
+
+        Some(Self {
+            crop,
+            destination,
+            params: GlassParams {
+                crop: [x as f32, y as f32, crop.width as f32, crop.height as f32],
+                shape: [rect.min.x, rect.min.y, size.width, size.height],
+                radii: shape.radii().as_array(),
+                viewport_meta: [scale, 0.0, even_origin.0 as f32, even_origin.1 as f32],
+                pool_bounds: [1.0, 1.0, 0.0, 0.0],
+                clip_rect0: clips.clip_rect0,
+                clip_radii0: clips.clip_radii0,
+                clip_rect1: clips.clip_rect1,
+                clip_radii1: clips.clip_radii1,
+                clip_meta: [
+                    clips.clip_meta[0],
+                    clips.clip_meta[1],
+                    clips.clip_meta[2],
+                    u32::from(spec.dark),
+                ],
+                blur_refract: [
+                    recipe.blur_center,
+                    recipe.blur_edge,
+                    recipe.blur_depth,
+                    recipe.ovalization,
+                ],
+                refract_rays: [
+                    recipe.refract_inner_width,
+                    recipe.refract_inner_strength,
+                    recipe.refract_outer_width,
+                    recipe.refract_outer_strength,
+                ],
+                bleed_params: [
+                    recipe.bleed_amount,
+                    recipe.bleed_width,
+                    recipe.bleed_offset,
+                    recipe.squircle_n,
+                ],
+                rim_params: [
+                    recipe.rim_top_gain,
+                    recipe.rim_bottom_gain,
+                    recipe.rim_saturation,
+                    recipe.rim_width,
+                ],
+                rim_extra: [
+                    recipe.rim_diffuse,
+                    recipe.hairline_opacity,
+                    recipe.hairline_width,
+                    recipe.ring_opacity,
+                ],
+                shadow_params: [
+                    recipe.ring_width,
+                    recipe.shadow_opacity,
+                    recipe.shadow_blur,
+                    recipe.shadow_offset_y,
+                ],
+                glow_params: [glow_pos.x, glow_pos.y, glow_intensity, recipe.glow_radius],
+                glow_levels: [recipe.glow_lift, recipe.glow_spot, 0.0, 0.0],
+                tone_row0: tone[0],
+                tone_row1: tone[1],
+                tone_row2: tone[2],
+                bleed_row0: bleed[0],
+                bleed_row1: bleed[1],
+                bleed_row2: bleed[2],
+                tint_row0: tint[0],
+                tint_row1: tint[1],
+                tint_row2: tint[2],
+            },
+        })
+    }
+}
+
+fn mip_size_at(base: (u32, u32), level: u32) -> (u32, u32) {
+    ((base.0 >> level).max(1), (base.1 >> level).max(1))
+}
+
+struct PyramidPool {
+    size: (u32, u32),
+    mip_count: u32,
+    texture: wgpu::Texture,
+    full_view: wgpu::TextureView,
+    mip_views: Vec<wgpu::TextureView>,
+    generation: u64,
+}
+
+impl PyramidPool {
+    fn vram_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for level in 0..self.mip_count {
+            let (w, h) = mip_size_at(self.size, level);
+            total += u64::from(w) * u64::from(h) * BYTES_PER_PIXEL;
+        }
+        total
+    }
+}
+
+struct MipDownsampleStep {
+    params: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    dst_active_size: (u32, u32),
+}
+
+struct GlassFilterEntry {
+    params: wgpu::Buffer,
+    pyramid_generation: u64,
+    mip_steps: Vec<MipDownsampleStep>,
+    composite_group: wgpu::BindGroup,
+    cached_output: Option<CachedFilterOutput>,
+    cache_valid: std::cell::Cell<bool>,
+    region: GlassRegion,
+}
+
 fn cached_output_geometry(destination: ScissorRect) -> ((u32, u32), (u32, u32), (u32, u32)) {
     let even_origin = (destination.x & !1, destination.y & !1);
     let parity = (destination.x & 1, destination.y & 1);
@@ -366,7 +647,10 @@ struct FilterEntry {
 pub(crate) struct BackdropRenderer {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
+    mip_layout: wgpu::BindGroupLayout,
+    glass_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    mipmap_sampler: wgpu::Sampler,
     downsample2_blur: wgpu::RenderPipeline,
     downsample2_frost: wgpu::RenderPipeline,
     horizontal: wgpu::RenderPipeline,
@@ -378,10 +662,17 @@ pub(crate) struct BackdropRenderer {
     composite_cached: wgpu::RenderPipeline,
     cached_blit: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    downsample_mip: wgpu::RenderPipeline,
+    glass_composite: wgpu::RenderPipeline,
+    glass_composite_cached: wgpu::RenderPipeline,
+    glass_cached_blit: wgpu::RenderPipeline,
     frame: Option<FrameTarget>,
     pool: Option<BackdropPool>,
+    pyramid: Option<PyramidPool>,
     pool_generation: u64,
+    recipe_cache: crate::glass::GlassRecipeCache,
     filters: HashMap<u64, FilterEntry>,
+    glass_filters: HashMap<u64, GlassFilterEntry>,
 }
 
 struct FrameTarget {
@@ -433,19 +724,75 @@ impl BackdropRenderer {
                 },
             ],
         });
+        let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("backdrop mip downsample layout"),
+            entries: &[
+                texture_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let glass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("liquid glass optics layout"),
+            entries: &[
+                texture_entry(0),
+                texture_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("local backdrop pipelines"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let mip_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("backdrop mip downsample pipeline"),
+            bind_group_layouts: &[Some(&mip_layout)],
+            immediate_size: 0,
+        });
+        let glass_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("liquid glass pipelines"),
+                bind_group_layouts: &[Some(&glass_layout)],
+                immediate_size: 0,
+            });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("local backdrop shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("backdrop.wgsl").into()),
         });
-        let pipeline = |entry| {
+        let make_pipeline = |pipe_layout: &wgpu::PipelineLayout, entry: &str| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&pipeline_layout),
+                layout: Some(pipe_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
@@ -469,16 +816,30 @@ impl BackdropRenderer {
                 cache: None,
             })
         };
+        let pipeline = |entry| make_pipeline(&pipeline_layout, entry);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("local backdrop clamp sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let mipmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("liquid glass trilinear mipmap sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
         Self {
             format,
             layout,
+            mip_layout,
+            glass_layout,
             sampler,
+            mipmap_sampler,
             downsample2_blur: pipeline("fs_downsample2_blur"),
             downsample2_frost: pipeline("fs_downsample2_frost"),
             horizontal: pipeline("fs_horizontal"),
@@ -490,10 +851,17 @@ impl BackdropRenderer {
             composite_cached: pipeline("fs_composite_cached"),
             cached_blit: pipeline("fs_cached_blit"),
             blit: pipeline("fs_blit"),
+            downsample_mip: make_pipeline(&mip_pipeline_layout, "fs_downsample_mip"),
+            glass_composite: make_pipeline(&glass_pipeline_layout, "fs_glass"),
+            glass_composite_cached: make_pipeline(&glass_pipeline_layout, "fs_glass_cached"),
+            glass_cached_blit: make_pipeline(&glass_pipeline_layout, "fs_glass_cached_blit"),
             frame: None,
             pool: None,
+            pyramid: None,
             pool_generation: 0,
+            recipe_cache: crate::glass::GlassRecipeCache::new(),
             filters: HashMap::new(),
+            glass_filters: HashMap::new(),
         }
     }
 
@@ -668,10 +1036,119 @@ impl BackdropRenderer {
         pool.generation = next_gen;
     }
 
+    fn mip_group(
+        &self,
+        device: &wgpu::Device,
+        src_view: &wgpu::TextureView,
+        params: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("backdrop mip downsample bindings"),
+            layout: &self.mip_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn glass_group(
+        &self,
+        device: &wgpu::Device,
+        pyramid_view: &wgpu::TextureView,
+        original_view: &wgpu::TextureView,
+        params: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("liquid glass optics bindings"),
+            layout: &self.glass_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(pyramid_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(original_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.mipmap_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn ensure_pyramid(&mut self, device: &wgpu::Device, max_crop: (u32, u32)) {
+        let realloc = pool_target_size(self.pyramid.as_ref().map(|p| p.size), max_crop);
+        let Some(size) = realloc else {
+            return;
+        };
+        let mip_count = crate::glass::pyramid_mip_levels(size.0, size.1);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shared liquid glass mipmap pyramid"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let full_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("pyramid full view"),
+            base_mip_level: 0,
+            mip_level_count: Some(mip_count),
+            ..Default::default()
+        });
+        let mip_views = (0..mip_count)
+            .map(|level| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("pyramid mip slice"),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let next_gen = self.next_generation();
+        self.pyramid = Some(PyramidPool {
+            size,
+            mip_count,
+            texture,
+            full_view,
+            mip_views,
+            generation: next_gen,
+        });
+    }
+
     pub(crate) fn trim(&mut self) {
         self.frame = None;
         self.pool = None;
+        self.pyramid = None;
         self.filters.clear();
+        self.glass_filters.clear();
     }
 
     pub(crate) fn vram_bytes(&self) -> u64 {
@@ -679,14 +1156,23 @@ impl BackdropRenderer {
             .filters
             .values()
             .filter_map(|f| f.cached_output.as_ref().map(CachedFilterOutput::vram_bytes))
-            .sum();
+            .sum::<u64>()
+            + self
+                .glass_filters
+                .values()
+                .filter_map(|f| f.cached_output.as_ref().map(CachedFilterOutput::vram_bytes))
+                .sum::<u64>();
         self.frame.as_ref().map_or(0, FrameTarget::vram_bytes)
             + self.pool.as_ref().map_or(0, BackdropPool::vram_bytes)
+            + self.pyramid.as_ref().map_or(0, PyramidPool::vram_bytes)
             + cached
     }
 
     pub(crate) fn filter_region(&self, id: u64) -> Option<(ScissorRect, ScissorRect, bool)> {
-        self.filters
+        if let Some(f) = self.filters.get(&id) {
+            return Some((f.region.crop, f.region.destination, f.cache_valid.get()));
+        }
+        self.glass_filters
             .get(&id)
             .map(|f| (f.region.crop, f.region.destination, f.cache_valid.get()))
     }
@@ -701,11 +1187,25 @@ impl BackdropRenderer {
         is_crop_damaged: impl Fn(u64, ScissorRect) -> bool,
     ) {
         let mut prepared = Vec::new();
+        let mut prepared_glass = Vec::new();
         let mut max_snapshot = (0u32, 0u32);
+        let mut max_pyramid = (0u32, 0u32);
         let mut max_blur: Option<(u32, u32)> = None;
         let mut max_frost: Option<(u32, u32)> = None;
 
         for item in items {
+            if let Some(mut region) = GlassRegion::new(item, viewport, &mut self.recipe_cache) {
+                if self.format.is_srgb() {
+                    region.params.clip_meta[3] |= 2;
+                }
+                let crop_size = (region.crop.width, region.crop.height);
+                max_pyramid = (
+                    max_pyramid.0.max(crop_size.0),
+                    max_pyramid.1.max(crop_size.1),
+                );
+                prepared_glass.push((item.id, region));
+                continue;
+            }
             let Some(mut region) = Region::new(item, viewport) else {
                 continue;
             };
@@ -768,10 +1268,15 @@ impl BackdropRenderer {
 
         let live_ids: hashbrown::HashSet<u64> = prepared.iter().map(|entry| entry.0).collect();
         self.filters.retain(|id, _| live_ids.contains(id));
+        let live_glass_ids: hashbrown::HashSet<u64> =
+            prepared_glass.iter().map(|entry| entry.0).collect();
+        self.glass_filters
+            .retain(|id, _| live_glass_ids.contains(id));
 
-        if prepared.is_empty() {
+        if prepared.is_empty() && prepared_glass.is_empty() {
             self.frame = None;
             self.pool = None;
+            self.pyramid = None;
             return;
         }
 
@@ -804,228 +1309,443 @@ impl BackdropRenderer {
             });
         }
 
-        self.ensure_pool(device, max_snapshot, max_blur, max_frost);
+        if prepared.is_empty() {
+            self.pool = None;
+        } else {
+            self.ensure_pool(device, max_snapshot, max_blur, max_frost);
+        }
 
-        let pool = self.pool.as_ref().expect("pool exists for live filters");
-        let snap_size = pool.snapshot_size;
-        let h_pool_size = pool.shared_horizontal.as_ref().map(|h| h.size);
-        let blur_pool_size = pool.blur_vertical.as_ref().map(|b| b.size);
-        let frost_pool_size = pool.frost_vertical.as_ref().map(|f| f.size);
-        let pool_gen = pool.generation;
+        if prepared_glass.is_empty() {
+            self.pyramid = None;
+        } else {
+            self.ensure_pyramid(device, max_pyramid);
+        }
 
-        for (
-            id,
-            mut region,
-            needs_blur,
-            blur_factor,
-            blur_size,
-            needs_frost,
-            frost_factor,
-            frost_size,
-        ) in prepared
-        {
-            let crop_size = (region.crop.width, region.crop.height);
-            let snap_bounds = pool_bounds(crop_size, snap_size);
-            region.params.pool_bounds = snap_bounds;
-            region.params.blur_bounds = if needs_blur {
-                pool_bounds(blur_size, blur_pool_size.expect("blur pool exists"))
-            } else {
-                snap_bounds
-            };
-            region.params.frost_bounds = if needs_frost {
-                pool_bounds(frost_size, frost_pool_size.expect("frost pool exists"))
-            } else {
-                snap_bounds
-            };
-            region.params.blur_h_bounds = if needs_blur {
-                pool_bounds(blur_size, h_pool_size.expect("shared horizontal exists"))
-            } else {
-                snap_bounds
-            };
-            region.params.frost_h_bounds = if needs_frost {
-                pool_bounds(frost_size, h_pool_size.expect("shared horizontal exists"))
-            } else {
-                snap_bounds
-            };
-            let blur_sigma_texels = region.params.settings[0] / blur_factor as f32;
-            let frost_sigma_texels = region.params.material[0] / frost_factor as f32;
-            region.params.blur_params = [
-                blur_sigma_texels,
-                frost_sigma_texels,
-                blur_size.0 as f32,
-                blur_size.1 as f32,
-            ];
-            let (even_origin, _, _) = cached_output_geometry(region.destination);
-            region.params.frost_dims = [
-                frost_size.0 as f32,
-                frost_size.1 as f32,
-                even_origin.0 as f32,
-                even_origin.1 as f32,
-            ];
-            let (blur_tap_count, blur_center_weight, blur_taps) = if needs_blur {
-                precompute_gaussian_taps(blur_sigma_texels)
-            } else {
-                (0, 1.0, [[0.0; 4]; 24])
-            };
-            let (frost_tap_count, frost_center_weight, frost_taps) = if needs_frost {
-                precompute_gaussian_taps(frost_sigma_texels)
-            } else {
-                (0, 1.0, [[0.0; 4]; 24])
-            };
-            region.params.tap_counts = [blur_tap_count, frost_tap_count, 0, 0];
-            region.params.center_weights = [blur_center_weight, frost_center_weight, 0.0, 0.0];
-            region.params.blur_taps = blur_taps;
-            region.params.frost_taps = frost_taps;
+        if !prepared.is_empty() {
+            let pool = self.pool.as_ref().expect("pool exists for live filters");
+            let snap_size = pool.snapshot_size;
+            let h_pool_size = pool.shared_horizontal.as_ref().map(|h| h.size);
+            let blur_pool_size = pool.blur_vertical.as_ref().map(|b| b.size);
+            let frost_pool_size = pool.frost_vertical.as_ref().map(|f| f.size);
+            let pool_gen = pool.generation;
 
-            let existing_unchanged = self.filters.get(&id).is_some_and(|f| {
-                f.pool_generation == pool_gen
-                    && f.needs_blur == needs_blur
-                    && f.blur_factor == blur_factor
-                    && f.needs_frost == needs_frost
-                    && f.frost_factor == frost_factor
-                    && f.region.crop == region.crop
-                    && f.region.destination == region.destination
-                    && bytemuck::bytes_of(&f.region.params) == bytemuck::bytes_of(&region.params)
-            });
-            let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
-
-            let rebuild_groups = self.filters.get(&id).is_none_or(|f| {
-                f.pool_generation != pool_gen
-                    || f.needs_blur != needs_blur
-                    || f.blur_factor != blur_factor
-                    || f.needs_frost != needs_frost
-                    || f.frost_factor != frost_factor
-            });
-            if rebuild_groups {
-                let params = match self.filters.remove(&id) {
-                    Some(existing) => existing.params,
-                    None => device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("per-filter backdrop params"),
-                        size: std::mem::size_of::<Params>() as u64,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    }),
-                };
-                let snapshot_view = &pool.snapshot_view;
-                let shared_h_view = pool.shared_horizontal.as_ref().map(|h| &h.view);
-                let (blur_down_group, horizontal_group, vertical_group, composite_source) =
-                    if needs_blur {
-                        let blur_v = &pool.blur_vertical.as_ref().expect("blur pool exists").view;
-                        let h_view = shared_h_view.expect("shared horizontal exists");
-                        let blur_down = blur_factor > 1;
-                        let down_group = blur_down.then(|| {
-                            self.group(device, snapshot_view, snapshot_view, snapshot_view, &params)
-                        });
-                        let h_src = if blur_down { blur_v } else { snapshot_view };
-                        (
-                            down_group,
-                            Some(self.group(device, h_src, snapshot_view, snapshot_view, &params)),
-                            Some(self.group(device, h_view, snapshot_view, snapshot_view, &params)),
-                            blur_v,
-                        )
-                    } else {
-                        (None, None, None, snapshot_view)
-                    };
-                let (frost_down_group, frost_h_group, frost_v_group, composite_fill) =
-                    if needs_frost {
-                        let frost_v = &pool
-                            .frost_vertical
-                            .as_ref()
-                            .expect("frost pool exists")
-                            .view;
-                        let h_view = shared_h_view.expect("shared horizontal exists");
-                        let frost_down = frost_factor > 1;
-                        let down_group = frost_down.then(|| {
-                            self.group(device, snapshot_view, snapshot_view, snapshot_view, &params)
-                        });
-                        let h_src = if frost_down { frost_v } else { snapshot_view };
-                        (
-                            down_group,
-                            Some(self.group(device, h_src, snapshot_view, snapshot_view, &params)),
-                            Some(self.group(device, h_view, snapshot_view, snapshot_view, &params)),
-                            frost_v,
-                        )
-                    } else {
-                        (None, None, None, snapshot_view)
-                    };
-                let composite_group = self.group(
-                    device,
-                    composite_source,
-                    snapshot_view,
-                    composite_fill,
-                    &params,
-                );
-                self.filters.insert(
-                    id,
-                    FilterEntry {
-                        params,
-                        pool_generation: pool_gen,
-                        needs_blur,
-                        blur_factor,
-                        needs_frost,
-                        frost_factor,
-                        blur_size,
-                        frost_size,
-                        blur_down_group,
-                        horizontal_group,
-                        vertical_group,
-                        frost_down_group,
-                        frost_h_group,
-                        frost_v_group,
-                        composite_group,
-                        cached_output: None,
-                        cache_valid: std::cell::Cell::new(false),
-                        region,
-                    },
-                );
-            } else {
-                let entry = self.filters.get_mut(&id).expect("filter exists");
-                entry.blur_size = blur_size;
-                entry.frost_size = frost_size;
-                entry.region = region;
-            }
-            let alloc_cached = if crop_damaged {
-                None
-            } else {
-                let entry = &self.filters[&id];
-                if !entry.cache_valid.get() {
-                    let dest = entry.region.destination;
-                    let (_, _, cache_size) = cached_output_geometry(dest);
-                    (dest.width > 0
-                        && dest.height > 0
-                        && entry
-                            .cached_output
-                            .as_ref()
-                            .is_none_or(|c| c.size != cache_size))
-                    .then(|| (cache_size, entry.params.clone()))
+            for (
+                id,
+                mut region,
+                needs_blur,
+                blur_factor,
+                blur_size,
+                needs_frost,
+                frost_factor,
+                frost_size,
+            ) in prepared
+            {
+                let crop_size = (region.crop.width, region.crop.height);
+                let snap_bounds = pool_bounds(crop_size, snap_size);
+                region.params.pool_bounds = snap_bounds;
+                region.params.blur_bounds = if needs_blur {
+                    pool_bounds(blur_size, blur_pool_size.expect("blur pool exists"))
                 } else {
+                    snap_bounds
+                };
+                region.params.frost_bounds = if needs_frost {
+                    pool_bounds(frost_size, frost_pool_size.expect("frost pool exists"))
+                } else {
+                    snap_bounds
+                };
+                region.params.blur_h_bounds = if needs_blur {
+                    pool_bounds(blur_size, h_pool_size.expect("shared horizontal exists"))
+                } else {
+                    snap_bounds
+                };
+                region.params.frost_h_bounds = if needs_frost {
+                    pool_bounds(frost_size, h_pool_size.expect("shared horizontal exists"))
+                } else {
+                    snap_bounds
+                };
+                let blur_sigma_texels = region.params.settings[0] / blur_factor as f32;
+                let frost_sigma_texels = region.params.material[0] / frost_factor as f32;
+                region.params.blur_params = [
+                    blur_sigma_texels,
+                    frost_sigma_texels,
+                    blur_size.0 as f32,
+                    blur_size.1 as f32,
+                ];
+                let (even_origin, _, _) = cached_output_geometry(region.destination);
+                region.params.frost_dims = [
+                    frost_size.0 as f32,
+                    frost_size.1 as f32,
+                    even_origin.0 as f32,
+                    even_origin.1 as f32,
+                ];
+                let (blur_tap_count, blur_center_weight, blur_taps) = if needs_blur {
+                    precompute_gaussian_taps(blur_sigma_texels)
+                } else {
+                    (0, 1.0, [[0.0; 4]; 24])
+                };
+                let (frost_tap_count, frost_center_weight, frost_taps) = if needs_frost {
+                    precompute_gaussian_taps(frost_sigma_texels)
+                } else {
+                    (0, 1.0, [[0.0; 4]; 24])
+                };
+                region.params.tap_counts = [blur_tap_count, frost_tap_count, 0, 0];
+                region.params.center_weights = [blur_center_weight, frost_center_weight, 0.0, 0.0];
+                region.params.blur_taps = blur_taps;
+                region.params.frost_taps = frost_taps;
+
+                let existing_unchanged = self.filters.get(&id).is_some_and(|f| {
+                    f.pool_generation == pool_gen
+                        && f.needs_blur == needs_blur
+                        && f.blur_factor == blur_factor
+                        && f.needs_frost == needs_frost
+                        && f.frost_factor == frost_factor
+                        && f.region.crop == region.crop
+                        && f.region.destination == region.destination
+                        && bytemuck::bytes_of(&f.region.params)
+                            == bytemuck::bytes_of(&region.params)
+                });
+                let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
+
+                let rebuild_groups = self.filters.get(&id).is_none_or(|f| {
+                    f.pool_generation != pool_gen
+                        || f.needs_blur != needs_blur
+                        || f.blur_factor != blur_factor
+                        || f.needs_frost != needs_frost
+                        || f.frost_factor != frost_factor
+                });
+                if rebuild_groups {
+                    let params = match self.filters.remove(&id) {
+                        Some(existing) => existing.params,
+                        None => device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("per-filter backdrop params"),
+                            size: std::mem::size_of::<Params>() as u64,
+                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        }),
+                    };
+                    let snapshot_view = &pool.snapshot_view;
+                    let shared_h_view = pool.shared_horizontal.as_ref().map(|h| &h.view);
+                    let (blur_down_group, horizontal_group, vertical_group, composite_source) =
+                        if needs_blur {
+                            let blur_v =
+                                &pool.blur_vertical.as_ref().expect("blur pool exists").view;
+                            let h_view = shared_h_view.expect("shared horizontal exists");
+                            let blur_down = blur_factor > 1;
+                            let down_group = blur_down.then(|| {
+                                self.group(
+                                    device,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )
+                            });
+                            let h_src = if blur_down { blur_v } else { snapshot_view };
+                            (
+                                down_group,
+                                Some(self.group(
+                                    device,
+                                    h_src,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )),
+                                Some(self.group(
+                                    device,
+                                    h_view,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )),
+                                blur_v,
+                            )
+                        } else {
+                            (None, None, None, snapshot_view)
+                        };
+                    let (frost_down_group, frost_h_group, frost_v_group, composite_fill) =
+                        if needs_frost {
+                            let frost_v = &pool
+                                .frost_vertical
+                                .as_ref()
+                                .expect("frost pool exists")
+                                .view;
+                            let h_view = shared_h_view.expect("shared horizontal exists");
+                            let frost_down = frost_factor > 1;
+                            let down_group = frost_down.then(|| {
+                                self.group(
+                                    device,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )
+                            });
+                            let h_src = if frost_down { frost_v } else { snapshot_view };
+                            (
+                                down_group,
+                                Some(self.group(
+                                    device,
+                                    h_src,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )),
+                                Some(self.group(
+                                    device,
+                                    h_view,
+                                    snapshot_view,
+                                    snapshot_view,
+                                    &params,
+                                )),
+                                frost_v,
+                            )
+                        } else {
+                            (None, None, None, snapshot_view)
+                        };
+                    let composite_group = self.group(
+                        device,
+                        composite_source,
+                        snapshot_view,
+                        composite_fill,
+                        &params,
+                    );
+                    self.filters.insert(
+                        id,
+                        FilterEntry {
+                            params,
+                            pool_generation: pool_gen,
+                            needs_blur,
+                            blur_factor,
+                            needs_frost,
+                            frost_factor,
+                            blur_size,
+                            frost_size,
+                            blur_down_group,
+                            horizontal_group,
+                            vertical_group,
+                            frost_down_group,
+                            frost_h_group,
+                            frost_v_group,
+                            composite_group,
+                            cached_output: None,
+                            cache_valid: std::cell::Cell::new(false),
+                            region,
+                        },
+                    );
+                } else {
+                    let entry = self.filters.get_mut(&id).expect("filter exists");
+                    entry.blur_size = blur_size;
+                    entry.frost_size = frost_size;
+                    entry.region = region;
+                }
+                let alloc_cached = if crop_damaged {
                     None
+                } else {
+                    let entry = &self.filters[&id];
+                    if !entry.cache_valid.get() {
+                        let dest = entry.region.destination;
+                        let (_, _, cache_size) = cached_output_geometry(dest);
+                        (dest.width > 0
+                            && dest.height > 0
+                            && entry
+                                .cached_output
+                                .as_ref()
+                                .is_none_or(|c| c.size != cache_size))
+                        .then(|| (cache_size, entry.params.clone()))
+                    } else {
+                        None
+                    }
+                };
+                let newly_allocated_cache = alloc_cached.map(|(dest_size, params)| {
+                    let texture = self.texture(
+                        device,
+                        dest_size,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    );
+                    let view = texture.create_view(&Default::default());
+                    let blit_group = self.group(device, &view, &view, &view, &params);
+                    CachedFilterOutput {
+                        size: dest_size,
+                        view,
+                        blit_group,
+                    }
+                });
+                let entry = self.filters.get_mut(&id).expect("filter exists");
+                if crop_damaged {
+                    // Release cached output on animated/damaged backdrops so live scrolling pays zero extra VRAM.
+                    entry.cached_output = None;
+                    entry.cache_valid.set(false);
+                } else if let Some(cached) = newly_allocated_cache {
+                    entry.cached_output = Some(cached);
                 }
-            };
-            let newly_allocated_cache = alloc_cached.map(|(dest_size, params)| {
-                let texture = self.texture(
-                    device,
-                    dest_size,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                );
-                let view = texture.create_view(&Default::default());
-                let blit_group = self.group(device, &view, &view, &view, &params);
-                CachedFilterOutput {
-                    size: dest_size,
-                    view,
-                    blit_group,
+                if !existing_unchanged {
+                    queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
                 }
-            });
-            let entry = self.filters.get_mut(&id).expect("filter exists");
-            if crop_damaged {
-                // Release cached output on animated/damaged backdrops so live scrolling pays zero extra VRAM.
-                entry.cached_output = None;
-                entry.cache_valid.set(false);
-            } else if let Some(cached) = newly_allocated_cache {
-                entry.cached_output = Some(cached);
             }
-            if !existing_unchanged {
-                queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
+        }
+
+        if !prepared_glass.is_empty() {
+            let pyramid = self
+                .pyramid
+                .as_ref()
+                .expect("pyramid exists for live glass filters");
+            let pyr_size = pyramid.size;
+            let pyr_mips = pyramid.mip_count;
+            let pyr_gen = pyramid.generation;
+
+            for (id, mut region) in prepared_glass {
+                let crop_size = (region.crop.width, region.crop.height);
+                region.params.pool_bounds = pool_bounds(crop_size, pyr_size);
+                let active_mips =
+                    crate::glass::pyramid_mip_levels(crop_size.0, crop_size.1).min(pyr_mips);
+                region.params.viewport_meta[1] = active_mips.saturating_sub(1) as f32;
+
+                let existing_unchanged = self.glass_filters.get(&id).is_some_and(|f| {
+                    f.pyramid_generation == pyr_gen
+                        && f.region.crop == region.crop
+                        && f.region.destination == region.destination
+                        && bytemuck::bytes_of(&f.region.params)
+                            == bytemuck::bytes_of(&region.params)
+                });
+                let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
+
+                let rebuild_groups = self.glass_filters.get(&id).is_none_or(|f| {
+                    f.pyramid_generation != pyr_gen
+                        || f.mip_steps.len() != active_mips.saturating_sub(1) as usize
+                });
+
+                if rebuild_groups {
+                    let params = match self.glass_filters.remove(&id) {
+                        Some(existing) => existing.params,
+                        None => device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("per-glass optics params"),
+                            size: std::mem::size_of::<GlassParams>() as u64,
+                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        }),
+                    };
+                    let pyramid = self
+                        .pyramid
+                        .as_ref()
+                        .expect("pyramid exists for live glass filters");
+                    let mut mip_steps = Vec::with_capacity(active_mips.saturating_sub(1) as usize);
+                    for level in 1..active_mips {
+                        let step_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("pyramid mip step params"),
+                            size: std::mem::size_of::<MipDownsampleParams>() as u64,
+                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        let step_group = self.mip_group(
+                            device,
+                            &pyramid.mip_views[(level - 1) as usize],
+                            &step_buf,
+                        );
+                        mip_steps.push(MipDownsampleStep {
+                            params: step_buf,
+                            group: step_group,
+                            dst_active_size: mip_size_at(crop_size, level),
+                        });
+                    }
+                    let composite_group = self.glass_group(
+                        device,
+                        &pyramid.full_view,
+                        &pyramid.mip_views[0],
+                        &params,
+                    );
+                    self.glass_filters.insert(
+                        id,
+                        GlassFilterEntry {
+                            params,
+                            pyramid_generation: pyr_gen,
+                            mip_steps,
+                            composite_group,
+                            cached_output: None,
+                            cache_valid: std::cell::Cell::new(false),
+                            region,
+                        },
+                    );
+                } else {
+                    let entry = self
+                        .glass_filters
+                        .get_mut(&id)
+                        .expect("glass filter exists");
+                    entry.region = region;
+                }
+
+                // Update per-level mip downsample params whenever the crop or pyramid changes.
+                if !existing_unchanged {
+                    let entry = self
+                        .glass_filters
+                        .get_mut(&id)
+                        .expect("glass filter exists");
+                    for (idx, step) in entry.mip_steps.iter_mut().enumerate() {
+                        let dst_level = (idx + 1) as u32;
+                        let src_level = idx as u32;
+                        let src_active = mip_size_at(crop_size, src_level);
+                        let src_tex = mip_size_at(pyr_size, src_level);
+                        let dst_active = mip_size_at(crop_size, dst_level);
+                        step.dst_active_size = dst_active;
+                        let mip_params = MipDownsampleParams {
+                            src_bounds: pool_bounds(src_active, src_tex),
+                            texel_step: [
+                                1.0 / src_tex.0.max(1) as f32,
+                                1.0 / src_tex.1.max(1) as f32,
+                                dst_active.0 as f32,
+                                dst_active.1 as f32,
+                            ],
+                        };
+                        queue.write_buffer(&step.params, 0, bytemuck::bytes_of(&mip_params));
+                    }
+                }
+
+                let alloc_cached = if crop_damaged {
+                    None
+                } else {
+                    let entry = &self.glass_filters[&id];
+                    if !entry.cache_valid.get() {
+                        let dest = entry.region.destination;
+                        let (_, _, cache_size) = cached_output_geometry(dest);
+                        (dest.width > 0
+                            && dest.height > 0
+                            && entry
+                                .cached_output
+                                .as_ref()
+                                .is_none_or(|c| c.size != cache_size))
+                        .then(|| (cache_size, entry.params.clone()))
+                    } else {
+                        None
+                    }
+                };
+                let newly_allocated_cache = alloc_cached.map(|(dest_size, params)| {
+                    let texture = self.texture(
+                        device,
+                        dest_size,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    );
+                    let view = texture.create_view(&Default::default());
+                    let blit_group = self.glass_group(device, &view, &view, &params);
+                    CachedFilterOutput {
+                        size: dest_size,
+                        view,
+                        blit_group,
+                    }
+                });
+                let entry = self
+                    .glass_filters
+                    .get_mut(&id)
+                    .expect("glass filter exists");
+                if crop_damaged {
+                    entry.cached_output = None;
+                    entry.cache_valid.set(false);
+                } else if let Some(cached) = newly_allocated_cache {
+                    entry.cached_output = Some(cached);
+                }
+                if !existing_unchanged {
+                    queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
+                }
             }
         }
     }
@@ -1038,16 +1758,29 @@ impl BackdropRenderer {
         self.filters
             .get(&id)
             .is_some_and(|e| e.cache_valid.get() && e.cached_output.is_some())
+            || self
+                .glass_filters
+                .get(&id)
+                .is_some_and(|e| e.cache_valid.get() && e.cached_output.is_some())
     }
 
     pub(crate) fn wants_cache_populate(&self, id: u64) -> bool {
         self.filters
             .get(&id)
             .is_some_and(|e| !e.cache_valid.get() && e.cached_output.is_some())
+            || self
+                .glass_filters
+                .get(&id)
+                .is_some_and(|e| !e.cache_valid.get() && e.cached_output.is_some())
     }
 
     pub(crate) fn mark_cache_populated(&self, id: u64) {
         if let Some(entry) = self.filters.get(&id)
+            && entry.cached_output.is_some()
+        {
+            entry.cache_valid.set(true);
+        }
+        if let Some(entry) = self.glass_filters.get(&id)
             && entry.cached_output.is_some()
         {
             entry.cache_valid.set(true);
@@ -1060,19 +1793,29 @@ impl BackdropRenderer {
         id: u64,
         viewport_size: (u32, u32),
     ) -> bool {
-        let Some(entry) = self.filters.get(&id) else {
-            return false;
-        };
-        let Some(cached) = &entry.cached_output else {
-            return false;
-        };
-        let scissor = entry.region.destination;
-        pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-        pass.set_pipeline(&self.cached_blit);
-        pass.set_bind_group(0, &cached.blit_group, &[]);
-        pass.draw(0..3, 0..1);
-        pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
-        true
+        if let Some(entry) = self.filters.get(&id)
+            && let Some(cached) = &entry.cached_output
+        {
+            let scissor = entry.region.destination;
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            pass.set_pipeline(&self.cached_blit);
+            pass.set_bind_group(0, &cached.blit_group, &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
+            return true;
+        }
+        if let Some(entry) = self.glass_filters.get(&id)
+            && let Some(cached) = &entry.cached_output
+        {
+            let scissor = entry.region.destination;
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            pass.set_pipeline(&self.glass_cached_blit);
+            pass.set_bind_group(0, &cached.blit_group, &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
+            return true;
+        }
+        false
     }
 
     fn run_blur_and_frost(
@@ -1179,6 +1922,53 @@ impl BackdropRenderer {
         }
     }
 
+    fn run_pyramid_downsample(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pyramid: &PyramidPool,
+        entry: &GlassFilterEntry,
+        src_texture: &wgpu::Texture,
+    ) {
+        let crop = entry.region.crop;
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: src_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: crop.x,
+                    y: crop.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &pyramid.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: crop.width,
+                height: crop.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        for (idx, step) in entry.mip_steps.iter().enumerate() {
+            let dst_level = idx + 1;
+            let (dw, dh) = step.dst_active_size;
+            let mut pass = begin_pass(
+                encoder,
+                &pyramid.mip_views[dst_level],
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            pass.set_viewport(0.0, 0.0, dw as f32, dh as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, dw, dh);
+            pass.set_pipeline(&self.downsample_mip);
+            pass.set_bind_group(0, &step.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     pub(crate) fn filter(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1186,15 +1976,44 @@ impl BackdropRenderer {
         target_texture: Option<&wgpu::Texture>,
         target_view: &wgpu::TextureView,
     ) {
-        let (Some(pool), Some(entry)) = (&self.pool, self.filters.get(&id)) else {
-            return;
-        };
         let (src_texture, dst_view) = match &self.frame {
             Some(frame) => (&frame.texture, &frame.view),
             None => match target_texture {
                 Some(texture) => (texture, target_view),
                 None => return,
             },
+        };
+        if let (Some(pyramid), Some(entry)) = (&self.pyramid, self.glass_filters.get(&id)) {
+            self.run_pyramid_downsample(encoder, pyramid, entry, src_texture);
+            if let Some(cached) = &entry.cached_output {
+                let (_, (px, py), (cw, ch)) = cached_output_geometry(entry.region.destination);
+                let mut pass = begin_pass(
+                    encoder,
+                    &cached.view,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                );
+                pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
+                pass.set_scissor_rect(
+                    px,
+                    py,
+                    entry.region.destination.width,
+                    entry.region.destination.height,
+                );
+                pass.set_pipeline(&self.glass_composite_cached);
+                pass.set_bind_group(0, &entry.composite_group, &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
+                let scissor = entry.region.destination;
+                pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+                pass.set_pipeline(&self.glass_composite);
+                pass.set_bind_group(0, &entry.composite_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            return;
+        }
+        let (Some(pool), Some(entry)) = (&self.pool, self.filters.get(&id)) else {
+            return;
         };
         self.run_blur_and_frost(encoder, pool, entry, src_texture);
         if let Some(cached) = &entry.cached_output {
@@ -1463,6 +2282,38 @@ mod tests {
                 ),
             };
             assert!(Region::new(&item, &viewport).is_none());
+        }
+    }
+
+    #[test]
+    fn glass_region_expands_destination_by_outset_and_crop_by_reach_across_scales() {
+        let mut cache = crate::glass::GlassRecipeCache::new();
+        let rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(80.0, 64.0));
+        let spec = crate::glass::GlassSpec::regular(true);
+        let item = SceneItem {
+            id: 42,
+            paint_order: 0,
+            clips: vec![],
+            primitive: Primitive::glass(rect, [16.0; 4], spec),
+        };
+        for scale in [1.0f32, 1.5, 2.0] {
+            let viewport = Viewport::new(600, 600, scale);
+            let region = GlassRegion::new(&item, &viewport, &mut cache).unwrap();
+            let shape_scissor =
+                ExternalDrawContext::compute_scissor(rect, scale, viewport.physical_size);
+            assert!(
+                region.destination.x < shape_scissor.x && region.destination.y < shape_scissor.y,
+                "destination must expand by outset at {scale}x"
+            );
+            assert!(
+                region.destination.width > shape_scissor.width
+                    && region.destination.height > shape_scissor.height,
+                "destination size must include outset at {scale}x"
+            );
+            assert!(
+                region.crop.x <= region.destination.x && region.crop.y <= region.destination.y,
+                "crop must cover destination and reach at {scale}x"
+            );
         }
     }
 }

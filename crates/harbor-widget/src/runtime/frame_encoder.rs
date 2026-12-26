@@ -185,6 +185,11 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
         | Primitive::Icon { rect, .. }
         | Primitive::External { rect, .. }
         | Primitive::Backdrop { rect, .. } => *rect,
+        Primitive::Glass { rect, spec, .. } => {
+            let side = rect.size().width.min(rect.size().height);
+            let recipe = spec.resolve_recipe(side);
+            crate::glass::outset(&recipe, viewport.scale_factor).expand_rect(*rect)
+        }
         Primitive::Text { origin, text, .. } => {
             // Conservative upper bound for text run damage checks.
             let est_w = (text.chars().count() as f32 * 24.0).max(24.0);
