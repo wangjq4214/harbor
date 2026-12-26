@@ -17,6 +17,7 @@ Build the priority reusable, `view!`-compatible Liquid Glass widget suite in `ha
 - `crates/harbor-widget/src/widgets/glass_menu.rs` (`GlassMenu`, `GlassContextMenu`, press-drag-release selection, `Morph` liquid opening from trigger/toolbar, in-place submenus, Arrow/Home/End/Escape/type-ahead keyboard navigation)
 - `crates/harbor-widget/src/widgets/glass_highlight.rs` (`GlassHighlight` pointer-following sliding highlight capsule)
 - `crates/harbor-widget/src/widgets.rs`, `lib.rs`, `prelude.rs`
+- `crates/harbor-widget/examples/glass_gallery.rs` (add Reusable Controls showcase section covering all 8 widgets)
 
 ## Approach
 
@@ -36,6 +37,7 @@ Build the priority reusable, `view!`-compatible Liquid Glass widget suite in `ha
 - [ ] `GlassMenu` supports press-slide-release selection, in-place submenu transitions, Escape dismissal, and Arrow/Home/End/type-ahead navigation; `GlassContextMenu` opens on secondary click and stays clamped inside viewport bounds.
 - [ ] WARP GPU tests render representative scenes of `GlassToolbar` (`GlassGroup` split by spacer), `GlassSegmentedControl` (lifted `Lens` over labels), `GlassMenu` (mid-`Morph`), and `GlassHighlight` cleanly without visual/clipping artifacts.
 - [ ] All widgets degrade cleanly to opaque solid surfaces (emitting `0` glass backdrop primitives) when backdrop/glass is disabled.
+- [ ] `cargo run -p harbor-widget --features winit --example glass_gallery` interactively verifies all 8 widgets (`GlassSurface`, `GlassButton`, `GlassToolbar`, `GlassTabBar`, `GlassSegmentedControl`, `GlassMenu`, `GlassContextMenu`, `GlassHighlight`) with pointer/drag/keyboard interaction, `reduced_motion`, and opaque fallback toggles.
 
 ## Out of Scope
 

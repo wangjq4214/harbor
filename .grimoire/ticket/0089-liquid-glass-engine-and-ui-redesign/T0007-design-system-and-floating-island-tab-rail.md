@@ -31,11 +31,12 @@ Overhaul `harbor-app-ui`'s visual design system (`GlassAppearance` and `design_s
 
 ## Acceptance
 
-- [ ] Docked `Expanded` and `Compact` Tab Rail render as padded side-by-side floating Squircle liquid-glass islands beside an unobstructed terminal canvas; `CompactFlyout` and `HiddenPopover` share the same optical language, `GlassGroup` action cluster, `ProgressiveBlur` scroll edges, and `GlassHighlight`/active-tab capsule.
+- [ ] Visual verification directly in the main Harbor application (`harbor-app`): docked `Expanded` and `Compact` Tab Rail render as padded side-by-side floating Squircle liquid-glass islands beside an unobstructed terminal canvas across Dark, Light, HighContrast, `reduced_transparency`, `reduced_motion`, and WARP fallback; `CompactFlyout` and `HiddenPopover` share the same optical language, `GlassGroup` action cluster, `ProgressiveBlur` scroll edges, and `GlassHighlight`/active-tab capsule.
 - [ ] All existing Tab Rail interaction contracts pass: `Expanded` / `Compact` / `Hidden` transitions, keyboard shortcuts, focus preservation across breakpoints, `Tab Group` collapse/expand/reorder, attention indicators, and tab/pane drag-and-drop.
 - [ ] Under `reduced_transparency`, `HighContrast`, or `wgpu::DeviceType::Cpu` (WARP), the entire floating-island Tab Rail and chrome degrade to crisp opaque solid surfaces emitting `0` glass primitives and `0` backdrop VRAM; under `reduced_motion`, all rail transitions snap with `0` `Poll` frames.
 - [ ] `[appearance]` TOML schema remains unchanged (no raw shader knobs) and terminal `[colors]` remain isolated from chrome appearance.
 - [ ] Foreground terminal glyphs and resting Tab Rail labels remain sharp and unwarped across `Dark`, `Light`, and `HighContrast`.
+- [ ] Full `harbor-app-ui` tests (confirming not-yet-redesigned overlays still pass without regression after `GlassAppearance` / `design_system.rs` updates), WARP `gpu::` regression (`$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`), and `pwsh -NoProfile -File scripts/dev/check_quick.ps1` pass cleanly.
 
 ## Out of Scope
 

@@ -18,7 +18,7 @@ Hard invariants across the set:
 - **`crates/harbor-widget` (Renderer & Scene):** `renderer/backdrop.rs`, `renderer/backdrop.wgsl` (and progressive blur shader), `renderer/quad.rs`, `renderer/text_renderer.rs`, `scene/primitive.rs`, `scene.rs`, `runtime/frame_encoder.rs`, `runtime.rs`.
 - **`crates/harbor-widget` (Glass Optics, Motion & Controls):** `glass/` (`optics`, `motion`), `animation.rs`, `widgets/` (`backdrop_filter.rs`, `glass_group`, `progressive_blur`, `glass_surface`, `glass_button`, `glass_toolbar`, `glass_tab_bar`, `glass_segmented`, `glass_menu`, `glass_highlight`, and follow-up `glass_switch`/`glass_slider`/`glass_pad`), `theme.rs`, `prelude.rs`, `lib.rs`.
 - **`crates/harbor-app-ui` (Design System & Floating-Island UI):** `appearance.rs`, `appearance/design_system.rs`, `tab_rail.rs` + `tab_rail/*`, `workspace.rs` + `workspace/pane_overlays.rs`, `search_bar.rs`, `palette.rs`, `group_popup.rs`, `confirmation.rs`, `quick_save.rs`, `resume_overlay.rs`, `scratchpad.rs`, `notifications.rs`.
-- **Verification & Profiling:** `crates/harbor-widget/examples/glass_chrome_bench.rs`, `scripts/profiling/bench_liquid_glass.ps1`, `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs`, `crates/harbor-app-ui/src/workspace/tests/*`.
+- **Verification & Profiling:** `crates/harbor-widget/examples/glass_gallery.rs` (permanent interactive `winit` widget sandbox for T0001–T0006 and T0009, declared in `crates/harbor-widget/Cargo.toml` with `required-features = ["winit"]`), `crates/harbor-widget/examples/glass_chrome_bench.rs`, `scripts/profiling/bench_liquid_glass.ps1`, `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs`, `crates/harbor-app-ui/src/workspace/tests/*`.
 
 ## Dependencies
 
@@ -38,7 +38,7 @@ Hard invariants across the set:
 
 | Tickets | Risk | Strategy |
 | --- | --- | --- |
-| T0002, T0003, T0004 | Concurrent edits to `backdrop.rs`, `backdrop.wgsl`, `primitive.rs`, and `frame_encoder.rs` | Keep uniform layout and `Primitive` extensions cleanly partitioned (shape array vs. readback ring vs. `uContent`/transform) or merge sequentially after T0001 |
+| T0002, T0003, T0004 | Concurrent edits to `backdrop.rs`, `backdrop.wgsl`, `primitive.rs`, `frame_encoder.rs`, and `examples/glass_gallery.rs` | Keep uniform layout and `Primitive` extensions cleanly partitioned (shape array vs. readback ring vs. `uContent`/transform) and register each ticket's `glass_gallery` showcase in an independent section/tab, or merge sequentially after T0001 |
 | T0007, T0009 | Public re-exports in `crates/harbor-widget/src/widgets.rs`, `lib.rs`, and `prelude.rs` | Append distinct widget modules cleanly; `T0009` has no dependency on `harbor-app-ui` and can land independently |
 | T0007, T0008 | Shared `crates/harbor-app-ui/src/appearance.rs` and `design_system.rs` | T0007 establishes canonical tokens and recipes first; T0008 only adds overlay-specific helpers if needed |
 
@@ -53,11 +53,17 @@ Hard invariants across the set:
 7. **T0010** — Whole-chrome benchmark against ADR 0147 soft budgets (`2.5 ms` / `64 MiB`), WARP GPU regression, multi-DPI visual audit, and ADR status closure.
 8. **T0009** (parallel-ready after T0006) — Follow-up reusable `GlassSwitch`, `GlassSlider`, and `GlassPad` primitives.
 
+## Verification Cadence
+
+- **T0001–T0006, T0009 (`harbor-widget`):** Each ticket is verified independently via unit/runtime tests, WARP GPU tests (where applicable), and its own interactive showcase section in `cargo run -p harbor-widget --features winit --example glass_gallery` (which is kept permanently in the repository).
+- **T0007, T0008 (`harbor-app-ui`):** Visual verification switches directly to the main Harbor application (`harbor-app`), paired with full `harbor-app-ui` tests, WARP `gpu::` regression, and `scripts/dev/check_quick.ps1`.
+- **T0010 (Whole-Chrome Closure):** Runs the hardware GPU benchmark (`scripts/profiling/bench_liquid_glass.ps1`), full workspace WARP/multi-DPI (`1.0x`/`1.5x`/`2.0x`) visual audit, `check_quick.ps1`, `check_examples.py --include-readmes`, and ADR 0146/0147 closure.
+
 ## Ticket Index
 
 | Ticket | File | Outcome |
 | --- | --- | --- |
-| T0001 | [T0001-mipmap-pyramid-and-ios27-optics-shader.md](./T0001-mipmap-pyramid-and-ios27-optics-shader.md) | Shared 13-tap Mipmap blur pyramid, interpolable iOS 27 `GlassRecipe` + matrices, Squircle/dual-refraction/bleed/vivid-rim/shadow/glow shader, and outset-aware caching |
+| T0001 | [T0001-mipmap-pyramid-and-ios27-optics-shader.md](./T0001-mipmap-pyramid-and-ios27-optics-shader.md) | Shared 13-tap Mipmap blur pyramid, interpolable iOS 27 `GlassRecipe` + matrices, Squircle/dual-refraction/bleed/vivid-rim/shadow/glow shader, outset-aware caching, and permanent `glass_gallery` sandbox scaffold |
 | T0002 | [T0002-glass-group-melting-and-progressive-blur.md](./T0002-glass-group-melting-and-progressive-blur.md) | Up-to-8-shape SDF melting (`GlassGroup`) and 5-band directional `ProgressiveBlur` over the shared pyramid |
 | T0003 | [T0003-async-adaptive-luminance-auto-tone.md](./T0003-async-adaptive-luminance-auto-tone.md) | Non-blocking lowest-mip GPU luminance readback, hysteresis `Auto Tone`, 0.3s `darkness` blending, and descendant `GlassTone` context |
 | T0004 | [T0004-visual-2d-transform-and-lens-content-capture.md](./T0004-visual-2d-transform-and-lens-content-capture.md) | Layout-neutral 2D visual `Transform` (identity fast path) and scoped `uContent` lens capture with 7-tap RGB chromatic fringe |

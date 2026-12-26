@@ -14,6 +14,7 @@ Complete 1:1 reusable widget parity with `Glass-HQ/liquid-glass` in `harbor-widg
 - `crates/harbor-widget/src/widgets/glass_slider.rs` (new: draggable thumb lifting into `Thumb` lens, `min`/`max`/`step`/`ticks`, flick coasting, `on_change` + `on_commit`, end-of-track rubber-band stretch)
 - `crates/harbor-widget/src/widgets/glass_pad.rs` (new: 2D `{ x, y }` `[0.0..=1.0]` slider with lifted handle lens and optional custom fill)
 - `crates/harbor-widget/src/widgets.rs`, `lib.rs`, `prelude.rs`
+- `crates/harbor-widget/examples/glass_gallery.rs` (add `GlassSwitch`, `GlassSlider`, and `GlassPad` interactive showcase section)
 
 ## Approach
 
@@ -31,6 +32,7 @@ Complete 1:1 reusable widget parity with `Glass-HQ/liquid-glass` in `harbor-widg
 - [ ] Unit and runtime interaction tests verify controlled state updates, pointer drag/click/keyboard behavior, flick coasting & tick snapping (`GlassSlider`), 2D clamping (`GlassPad`), `reduced_motion` zero-poll snapping, and opaque/HighContrast fallback for all three widgets.
 - [ ] WARP GPU tests verify resting and lifted-lens visual states (`Knob` and `Thumb` recipes) for `GlassSwitch`, `GlassSlider`, and `GlassPad` without clipping or shader artifacts.
 - [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` passes cleanly.
+- [ ] `cargo run -p harbor-widget --features winit --example glass_gallery` interactively verifies `GlassSwitch`, `GlassSlider` (flick coasting, tick detents, end-of-track rubber-banding), and `GlassPad` (2D handle) in resting and lifted-lens states as well as `reduced_motion` and opaque fallback.
 
 ## Out of Scope
 
