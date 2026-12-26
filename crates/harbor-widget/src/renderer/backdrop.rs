@@ -271,8 +271,8 @@ impl Region {
                 frost_dims: [
                     crop.width as f32,
                     crop.height as f32,
-                    destination.x as f32,
-                    destination.y as f32,
+                    (destination.x & !1) as f32,
+                    (destination.y & !1) as f32,
                 ],
                 tap_counts: [0; 4],
                 center_weights: [1.0, 1.0, 0.0, 0.0],
@@ -281,6 +281,16 @@ impl Region {
             },
         })
     }
+}
+
+fn cached_output_geometry(destination: ScissorRect) -> ((u32, u32), (u32, u32), (u32, u32)) {
+    let even_origin = (destination.x & !1, destination.y & !1);
+    let parity = (destination.x & 1, destination.y & 1);
+    let size = (
+        (parity.0 + destination.width + 1) & !1,
+        (parity.1 + destination.height + 1) & !1,
+    );
+    (even_origin, parity, size)
 }
 
 struct SizedView {
@@ -845,11 +855,12 @@ impl BackdropRenderer {
                 blur_size.0 as f32,
                 blur_size.1 as f32,
             ];
+            let (even_origin, _, _) = cached_output_geometry(region.destination);
             region.params.frost_dims = [
                 frost_size.0 as f32,
                 frost_size.1 as f32,
-                region.destination.x as f32,
-                region.destination.y as f32,
+                even_origin.0 as f32,
+                even_origin.1 as f32,
             ];
             let (blur_tap_count, blur_center_weight, blur_taps) = if needs_blur {
                 precompute_gaussian_taps(blur_sigma_texels)
@@ -978,17 +989,15 @@ impl BackdropRenderer {
             } else {
                 let entry = &self.filters[&id];
                 if !entry.cache_valid.get() {
-                    let dest_size = (
-                        entry.region.destination.width,
-                        entry.region.destination.height,
-                    );
-                    (dest_size.0 > 0
-                        && dest_size.1 > 0
+                    let dest = entry.region.destination;
+                    let (_, _, cache_size) = cached_output_geometry(dest);
+                    (dest.width > 0
+                        && dest.height > 0
                         && entry
                             .cached_output
                             .as_ref()
-                            .is_none_or(|c| c.size != dest_size))
-                    .then(|| (dest_size, entry.params.clone()))
+                            .is_none_or(|c| c.size != cache_size))
+                    .then(|| (cache_size, entry.params.clone()))
                 } else {
                     None
                 }
@@ -1189,14 +1198,19 @@ impl BackdropRenderer {
         };
         self.run_blur_and_frost(encoder, pool, entry, src_texture);
         if let Some(cached) = &entry.cached_output {
-            let (dw, dh) = cached.size;
+            let (_, (px, py), (cw, ch)) = cached_output_geometry(entry.region.destination);
             let mut pass = begin_pass(
                 encoder,
                 &cached.view,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            pass.set_viewport(0.0, 0.0, dw as f32, dh as f32, 0.0, 1.0);
-            pass.set_scissor_rect(0, 0, dw, dh);
+            pass.set_viewport(0.0, 0.0, cw as f32, ch as f32, 0.0, 1.0);
+            pass.set_scissor_rect(
+                px,
+                py,
+                entry.region.destination.width,
+                entry.region.destination.height,
+            );
             pass.set_pipeline(&self.composite_cached);
             pass.set_bind_group(0, &entry.composite_group, &[]);
             pass.draw(0..3, 0..1);

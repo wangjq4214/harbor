@@ -1102,3 +1102,67 @@ fn backdrop_direct_copy_source_matches_offscreen_frame_target_and_saves_frame_vr
     let expected_frame_bytes = 64 * 64 * 4;
     assert_eq!(offscreen_vram - direct_vram, expected_frame_bytes);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn cached_backdrop_at_odd_origin_matches_live_composite_bit_for_bit() {
+    use harbor_widget::{BackdropFilter, BackdropMaterial, Padding};
+    let (device, queue) = gpu_device();
+    for format in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let viewport = Viewport::new(64, 64, 1.0);
+        let material = BackdropMaterial::new(
+            6.0,
+            0.25,
+            BackdropTone {
+                offset: 0.04,
+                slope: 0.9,
+                quadratic: 0.0,
+                saturation: 1.2,
+            },
+            BackdropRim {
+                highlight: 0.6,
+                shade: 0.4,
+            },
+        )
+        .unwrap();
+        let mut runtime = Runtime::new();
+        runtime.init_renderer(&device, format);
+        runtime.set_viewport(viewport.clone());
+        runtime.set_root(
+            Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(64.0, 64.0))
+                        .unwrap()
+                        .background(Color::BLUE)
+                        .expect("valid color"),
+                )
+                .push_child(
+                    Padding::trbl(15.0, 0.0, 0.0, 13.0).unwrap().child(
+                        BackdropFilter::new(3.0)
+                            .unwrap()
+                            .border_radius(BorderRadius::all(8.0).unwrap())
+                            .material(Some(material))
+                            .child(SizedBox::new(Size::new(37.0, 35.0)).unwrap()),
+                    ),
+                ),
+        );
+        runtime.update(Instant::now());
+        // Frame 1 uses live fs_composite; Frame 2 populates/blits cached_output.
+        let frame1 =
+            encode_filter_frame_format(&device, &queue, &mut runtime, viewport.clone(), format);
+        let frame2 =
+            encode_filter_frame_format(&device, &queue, &mut runtime, viewport.clone(), format);
+        let frame3 = encode_filter_frame_format(&device, &queue, &mut runtime, viewport, format);
+        assert_eq!(
+            frame1, frame2,
+            "{format:?}: odd-origin cached backdrop must match live composite bit-for-bit"
+        );
+        assert_eq!(
+            frame2, frame3,
+            "{format:?}: cached blit must stay deterministic"
+        );
+    }
+}
