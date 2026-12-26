@@ -1433,3 +1433,248 @@ fn glass_static_cache_invalidates_on_outset_and_crop_damage_and_zero_glass_alloc
         "zero active glass primitives must allocate 0 offscreen backdrop bytes"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_overlap() {
+    use harbor_widget::{BackdropFilter, GlassGroup, GlassSpec, Row};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    // Two adjacent 22x24 shapes separated by a 6dp gap at x=7..29 and x=35..57, y=14..38.
+    // Bright background with a vivid green vertical bar right through the 6dp gap (x=29..35)
+    // so we can directly distinguish unmelted background vs fused glass bridge!
+    let adjacent_scene = |melt: f32| {
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(230, 230, 230, 255))
+                    .unwrap(),
+            )
+            .push_child(
+                Padding::trbl(0.0, 0.0, 0.0, 29.0).unwrap().child(
+                    SizedBox::new(Size::new(6.0, 64.0))
+                        .unwrap()
+                        .background(Color::from_srgb_u8(20, 220, 40, 255))
+                        .unwrap(),
+                ),
+            )
+            .push_child(
+                Padding::trbl(14.0, 0.0, 0.0, 7.0).unwrap().child(
+                    GlassGroup::new(GlassSpec::regular(true))
+                        .melt(melt)
+                        .unwrap()
+                        .child(
+                            Row::new()
+                                .gap(6.0)
+                                .unwrap()
+                                .push_child(
+                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                        .border_radius(BorderRadius::all(8.0).unwrap())
+                                        .child(
+                                            SizedBox::new(Size::new(22.0, 24.0)).unwrap().child(
+                                                Padding::all(8.0).unwrap().child(
+                                                    SizedBox::new(Size::new(6.0, 6.0))
+                                                        .unwrap()
+                                                        .background(Color::RED)
+                                                        .unwrap(),
+                                                ),
+                                            ),
+                                        ),
+                                )
+                                .push_child(
+                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                        .border_radius(BorderRadius::all(8.0).unwrap())
+                                        .child(SizedBox::new(Size::new(22.0, 24.0)).unwrap()),
+                                ),
+                        ),
+                ),
+            )
+    };
+
+    rt.set_root(adjacent_scene(0.0));
+    rt.update(Instant::now());
+    let unmelted = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+    rt.set_root(adjacent_scene(24.0));
+    rt.update(Instant::now());
+    let melted = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+    // At the gap center (x=32, y=26):
+    // Unmelted has raw vivid green bar; melted fuses the two shapes into a
+    // continuous glass bridge blurring the surrounding bright background into the gap!
+    let gap_unmelted = bgra(&unmelted, 32, 26);
+    let gap_melted = bgra(&melted, 32, 26);
+    assert!(
+        gap_melted[0] > gap_unmelted[0] + 40 && gap_melted[2] > gap_unmelted[2] + 40,
+        "melt > 0 must fuse the gap between adjacent shapes into a blurred glass bridge: unmelted={gap_unmelted:?}, melted={gap_melted:?}"
+    );
+
+    // Shared drop shadow below the fused bridge (x=32, y=42) darkens the green bar more when melted.
+    let shadow_unmelted = bgra(&unmelted, 32, 42);
+    let shadow_melted = bgra(&melted, 32, 42);
+    assert!(
+        shadow_melted[1] < shadow_unmelted[1],
+        "melted bridge must cast a continuous shared drop shadow: unmelted={shadow_unmelted:?}, melted={shadow_melted:?}"
+    );
+
+    // Foreground red square inside the left grouped button (x=15..21, y=22..28) remains pixel-sharp!
+    assert_eq!(bgra(&melted, 18, 25), [0, 0, 255, 255]);
+
+    // Overlapping shapes with Clark `soft > 0` smoothly soften/blend the contour compared to `soft == 0`.
+    let overlap_scene = |soft: f32| {
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(230, 230, 230, 255))
+                    .unwrap(),
+            )
+            .push_child(
+                GlassGroup::new(GlassSpec::regular(true))
+                    .soft(soft)
+                    .unwrap()
+                    .child(
+                        Stack::new()
+                            .push_child(
+                                Padding::trbl(10.0, 0.0, 0.0, 8.0).unwrap().child(
+                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                        .border_radius(BorderRadius::all(6.0).unwrap())
+                                        .child(SizedBox::new(Size::new(26.0, 24.0)).unwrap()),
+                                ),
+                            )
+                            .push_child(
+                                Padding::trbl(20.0, 0.0, 0.0, 24.0).unwrap().child(
+                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                        .border_radius(BorderRadius::all(6.0).unwrap())
+                                        .child(SizedBox::new(Size::new(30.0, 24.0)).unwrap()),
+                                ),
+                            ),
+                    ),
+            )
+    };
+
+    rt.set_root(overlap_scene(0.0));
+    rt.update(Instant::now());
+    let hard_overlap =
+        encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+    rt.set_root(overlap_scene(10.0));
+    rt.update(Instant::now());
+    let soft_overlap = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+
+    // Probe the concave corner junction (x=35, y=18) right where the two overlapping boxes meet:
+    // soft > 0 smoothly blends the junction rather than leaving a sharp 90-degree step.
+    assert_ne!(
+        bgra(&hard_overlap, 35, 18),
+        bgra(&soft_overlap, 35, 18),
+        "Clark soft > 0 must smoothly blend overlapping shapes at their junction"
+    );
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn progressive_blur_smoothly_blurs_configured_edges_and_leaves_interior_sharp() {
+    use harbor_widget::{IntoChildView, ProgressiveBlur};
+    let (device, queue) = gpu_device();
+    for format in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let viewport = Viewport::new(64, 64, 1.0);
+        let mut rt = Runtime::new();
+        rt.init_renderer(&device, format);
+        rt.set_viewport(viewport.clone());
+
+        // High-contrast vertical white stripe (x=31..33) and horizontal white stripe (y=31..33)
+        // on a dark background so blur attenuation along all 4 edges is directly measurable.
+        let build_scene = |edges: Option<[f32; 4]>| {
+            let stripes = Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(64.0, 64.0))
+                        .unwrap()
+                        .background(Color::from_srgb_u8(15, 20, 30, 255))
+                        .unwrap(),
+                )
+                .push_child(
+                    Padding::trbl(0.0, 0.0, 0.0, 31.0).unwrap().child(
+                        SizedBox::new(Size::new(2.0, 64.0))
+                            .unwrap()
+                            .background(Color::WHITE)
+                            .unwrap(),
+                    ),
+                )
+                .push_child(
+                    Padding::trbl(31.0, 0.0, 0.0, 0.0).unwrap().child(
+                        SizedBox::new(Size::new(64.0, 2.0))
+                            .unwrap()
+                            .background(Color::WHITE)
+                            .unwrap(),
+                    ),
+                );
+            if let Some([t, r, b, l]) = edges {
+                ProgressiveBlur::trbl(t, r, b, l)
+                    .unwrap()
+                    .max_blur(14.0)
+                    .unwrap()
+                    .child(stripes)
+                    .into_child_view()
+            } else {
+                stripes.into_child_view()
+            }
+        };
+
+        rt.set_root(build_scene(None));
+        rt.update(Instant::now());
+        let sharp = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+        rt.set_root(build_scene(Some([20.0, 20.0, 20.0, 20.0])));
+        rt.update(Instant::now());
+        let blurred =
+            encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+        // 1. Interior outside all 20dp bands (center x=32, y=32 and x=32, y=26) stays pixel-identical!
+        assert_eq!(
+            bgra(&blurred, 32, 32),
+            bgra(&sharp, 32, 32),
+            "{format:?}: interior center must remain completely sharp"
+        );
+        assert_eq!(
+            bgra(&blurred, 32, 26),
+            bgra(&sharp, 32, 26),
+            "{format:?}: interior stripe outside band must remain completely sharp"
+        );
+
+        // 2. Along the top band (x=32, y moving from interior 16 -> edge 2), stripe peak decreases
+        //    monotonically as blur increases smoothly with zero hard seams.
+        let top_inner = bgra(&blurred, 32, 16)[0];
+        let top_mid = bgra(&blurred, 32, 8)[0];
+        let top_outer = bgra(&blurred, 32, 2)[0];
+        assert!(
+            top_inner >= top_mid && top_mid > top_outer,
+            "{format:?}: top band must increase blur smoothly toward edge: inner={top_inner}, mid={top_mid}, outer={top_outer}"
+        );
+
+        // 3. Bottom, left, and right edges also blur their stripes near the boundary.
+        let bottom_outer = bgra(&blurred, 32, 61)[0];
+        let left_outer = bgra(&blurred, 2, 32)[0];
+        let right_outer = bgra(&blurred, 61, 32)[0];
+        assert!(
+            bottom_outer < 200 && left_outer < 200 && right_outer < 200,
+            "{format:?}: bottom/left/right bands must blur near edges: b={bottom_outer}, l={left_outer}, r={right_outer}"
+        );
+
+        // 4. Static cache determinism on second frame.
+        let cached = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+        assert_eq!(
+            blurred, cached,
+            "{format:?}: cached progressive blur must match live output"
+        );
+    }
+}

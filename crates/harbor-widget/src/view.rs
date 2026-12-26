@@ -49,6 +49,15 @@ pub(crate) struct FocusMetadata {
     pub(crate) participates_in_tab_traversal: bool,
     pub(crate) handle: Option<u64>,
 }
+
+/// Crate-private configuration exposed by [`crate::widgets::GlassGroup`] so the
+/// paint pass merges descendant glass primitives into one unified SDF contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlassGroupConfig {
+    pub(crate) spec: crate::glass::GlassSpec,
+    pub(crate) melt: f32,
+    pub(crate) soft: f32,
+}
 // ── ExternalRegistrations ───────────────────────────────────────────────────
 
 /// Side-channel registrations collected while building a View subtree.
@@ -461,6 +470,11 @@ pub(crate) trait AnyView: 'static {
     /// Optional clip inherited by descendants. The view's own primitives are
     /// intentionally painted before this clip is appended.
     fn descendant_clip(&self, _rect: Rect) -> Option<crate::scene::clip::RoundedClip> {
+        None
+    }
+
+    /// Optional `GlassGroup` melting configuration for this container.
+    fn glass_group_config(&self) -> Option<GlassGroupConfig> {
         None
     }
 

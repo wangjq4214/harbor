@@ -23,20 +23,21 @@ pub use crate::style::{
     AppearanceError, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
     BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ColorMatrix3x4,
     ControlBackdrop, ControlColors, ControlStyle, ControlVisualState, DecorationError,
-    EdgeRefraction, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassSpec, GradientError,
-    GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
+    EdgeRefraction, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassShape, GlassSpec,
+    GradientError, GradientStop, LinearGradient, LucideIcon, MAX_GLASS_SHAPES,
+    NormalizedBorderRadius, Paint, Theme, TooltipStyle,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{
     ActionHandler, ActionOutcome, Align, AnchoredOverlay, Axis, BackdropFilter, Badge, Button,
     Checkbox, Column, ConstrainedBox, DecoratedBox, Disclosure, DragRecognizer, EditableText,
-    Expanded, Flex, FlexOptions, Flexible, Focus, FocusHandle, FocusScope, FormField, Icon,
-    IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback,
+    Expanded, Flex, FlexOptions, Flexible, Focus, FocusHandle, FocusScope, FormField, GlassGroup,
+    Icon, IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback,
     LayoutObserver, LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem,
     ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, Padding,
-    PointerListener, Portal, Row, ScrollController, ScrollMetrics, ScrollView, SegmentedControl,
-    SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer, SplitAxis,
-    SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip,
+    PointerListener, Portal, ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView,
+    SegmentedControl, SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer,
+    SplitAxis, SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip,
     VerticalDirection, VirtualList,
 };
 pub use harbor_widget_macros::view;

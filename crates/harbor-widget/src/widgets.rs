@@ -1,6 +1,10 @@
 pub mod action_handler;
 pub mod backdrop_filter;
 pub use backdrop_filter::BackdropFilter;
+pub mod glass_group;
+pub use glass_group::GlassGroup;
+pub mod progressive_blur;
+pub use progressive_blur::ProgressiveBlur;
 pub mod align;
 pub mod anchored_overlay;
 pub mod badge;
@@ -118,9 +122,11 @@ pub mod display {
     };
     pub use super::badge::Badge;
     pub use super::decorated_box::DecoratedBox;
+    pub use super::glass_group::GlassGroup;
     pub use super::icon::Icon;
     pub use super::keycap::{Keycap, ShortcutBadge};
     pub use super::line_numbered_text_view::LineNumberedTextView;
+    pub use super::progressive_blur::ProgressiveBlur;
     pub use super::selectable_text::SelectableText;
     pub use super::separator::Separator;
     pub use super::text_label::TextLabel;

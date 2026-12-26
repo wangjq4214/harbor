@@ -508,10 +508,25 @@ pub enum Primitive {
     /// Native iOS 27 Liquid Glass surface evaluated via the shared Mipmap blur pyramid
     /// and single-pass optical fragment shader. Visual outset (drop shadow and outward
     /// hairline) extends beyond `rect` without changing layout or hit-testing bounds.
+    ///
+    /// When `shapes` is empty, `(rect, corner_radii)` defines the single glass shape.
+    /// When `shapes` is non-empty (up to [`crate::glass::MAX_GLASS_SHAPES`] = 8),
+    /// `rect` is the union bounding box and `shapes` are melted/softened together in one SDF.
     Glass {
         rect: Rect,
         corner_radii: [f32; 4],
+        shapes: Vec<crate::glass::GlassShape>,
+        melt: f32,
+        soft: f32,
         spec: crate::glass::GlassSpec,
+    },
+    /// Directional 5-band smooth progressive blur sampling the shared Mipmap pyramid
+    /// along configured `(top, right, bottom, left)` edge distances (in logical dp).
+    ProgressiveBlur {
+        rect: Rect,
+        corner_radii: [f32; 4],
+        edges: [f32; 4],
+        max_blur: f32,
     },
     External {
         draw: ExternalDrawId,
@@ -660,13 +675,52 @@ impl Primitive {
         Self::Glass {
             rect,
             corner_radii,
+            shapes: Vec::new(),
+            melt: 0.0,
+            soft: 0.0,
             spec,
+        }
+    }
+
+    /// Creates a multi-shape melted Liquid Glass primitive (up to 8 shapes).
+    pub fn glass_group(
+        rect: Rect,
+        shapes: Vec<crate::glass::GlassShape>,
+        melt: f32,
+        soft: f32,
+        spec: crate::glass::GlassSpec,
+    ) -> Self {
+        Self::Glass {
+            rect,
+            corner_radii: [0.0; 4],
+            shapes,
+            melt,
+            soft,
+            spec,
+        }
+    }
+
+    /// Creates a directional 5-band progressive blur primitive sampling the shared Mipmap pyramid.
+    pub const fn progressive_blur(
+        rect: Rect,
+        corner_radii: [f32; 4],
+        edges: [f32; 4],
+        max_blur: f32,
+    ) -> Self {
+        Self::ProgressiveBlur {
+            rect,
+            corner_radii,
+            edges,
+            max_blur,
         }
     }
 
     /// Whether this primitive captures and filters background framebuffer pixels.
     pub fn is_backdrop(&self) -> bool {
-        matches!(self, Self::Backdrop { .. } | Self::Glass { .. })
+        matches!(
+            self,
+            Self::Backdrop { .. } | Self::Glass { .. } | Self::ProgressiveBlur { .. }
+        )
     }
 
     /// Shared text payload for ordinary and locally scaled labels.

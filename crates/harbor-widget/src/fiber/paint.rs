@@ -17,12 +17,14 @@ pub(crate) struct CachedPaint {
 pub(crate) struct PaintScratch {
     items: Vec<SceneItem>,
     clip_stack: Vec<RoundedClip>,
+    grouped_glass_ids: hashbrown::HashSet<u64>,
 }
 
 impl PaintScratch {
     pub(crate) fn clear(&mut self) {
         self.items.clear();
         self.clip_stack.clear();
+        self.grouped_glass_ids.clear();
     }
 
     pub(crate) fn take_items(&mut self) -> Vec<SceneItem> {
@@ -88,6 +90,7 @@ pub(crate) fn paint_fiber_with_scratch(
     } = request;
     scratch.items.clear();
     scratch.clip_stack.clear();
+    scratch.grouped_glass_ids.clear();
     let mut pass = PaintPass {
         arena,
         order: base_order,
@@ -95,6 +98,7 @@ pub(crate) fn paint_fiber_with_scratch(
         metrics,
         use_cache,
         clip_stack: &mut scratch.clip_stack,
+        grouped_glass_ids: &mut scratch.grouped_glass_ids,
         out: &mut scratch.items,
     };
 
@@ -135,6 +139,7 @@ struct PaintPass<'a> {
     metrics: &'a TextMetrics,
     use_cache: bool,
     clip_stack: &'a mut Vec<RoundedClip>,
+    grouped_glass_ids: &'a mut hashbrown::HashSet<u64>,
     out: &'a mut Vec<SceneItem>,
 }
 
@@ -147,8 +152,20 @@ impl PaintPass<'_> {
             && let Some(cached) = fiber.cached_paint.as_ref()
             && cached.clips.as_slice() == self.clip_stack.as_slice()
         {
+            let is_glass_group = fiber
+                .view
+                .as_ref()
+                .is_some_and(|v| v.glass_group_config().is_some());
             self.out.reserve(cached.items.len());
             for item in &cached.items {
+                if is_glass_group
+                    && matches!(
+                        item.primitive,
+                        crate::scene::primitive::Primitive::Glass { .. }
+                    )
+                {
+                    self.grouped_glass_ids.insert(item.id);
+                }
                 let mut rebased = item.clone();
                 rebased.paint_order = self.order;
                 self.order += 1;
@@ -158,7 +175,8 @@ impl PaintPass<'_> {
         }
 
         let start_len = self.out.len();
-        let (before_primitives, after_primitives, descendant_clip, child_count) = {
+        let start_order = self.order;
+        let (before_primitives, after_primitives, descendant_clip, glass_group_cfg, child_count) = {
             let Some(fiber) = self.arena.get(id) else {
                 return;
             };
@@ -176,9 +194,10 @@ impl PaintPass<'_> {
                         self.metrics,
                     ),
                     view.descendant_clip(rect),
+                    view.glass_group_config(),
                     count,
                 ),
-                _ => (Vec::new(), Vec::new(), None, count),
+                _ => (Vec::new(), Vec::new(), None, None, count),
             }
         };
 
@@ -238,6 +257,80 @@ impl PaintPass<'_> {
                 &mut self.order,
                 self.next_scene_id,
             );
+        }
+
+        if let Some(group_cfg) = glass_group_cfg {
+            // Collect up to MAX_GLASS_SHAPES ungrouped descendant glass primitives
+            // matching this group's clip stack into one merged SDF primitive,
+            // suppressing redundant individual backdrop draws while leaving overflow
+            // shapes (> 8) intact as individual draws.
+            let mut collected_shapes = Vec::new();
+            let mut remove_indices = Vec::new();
+            for (offset, item) in self.out[start_len..].iter().enumerate() {
+                if collected_shapes.len() >= crate::glass::MAX_GLASS_SHAPES {
+                    break;
+                }
+                if self.grouped_glass_ids.contains(&item.id)
+                    || item.clips.as_slice() != self.clip_stack.as_slice()
+                {
+                    continue;
+                }
+                if let crate::scene::primitive::Primitive::Glass {
+                    rect,
+                    corner_radii,
+                    shapes,
+                    ..
+                } = &item.primitive
+                {
+                    if shapes.is_empty() {
+                        collected_shapes.push(crate::glass::GlassShape::new(*rect, *corner_radii));
+                        remove_indices.push(start_len + offset);
+                    } else if collected_shapes.len() + shapes.len()
+                        <= crate::glass::MAX_GLASS_SHAPES
+                    {
+                        collected_shapes.extend_from_slice(shapes);
+                        remove_indices.push(start_len + offset);
+                    }
+                }
+            }
+            if !collected_shapes.is_empty()
+                && let Some(union_rect) = crate::glass::union_shape_bounds(&collected_shapes)
+            {
+                for &idx in remove_indices.iter().rev() {
+                    self.out.remove(idx);
+                }
+                let merged_primitive = crate::scene::primitive::Primitive::glass_group(
+                    union_rect,
+                    collected_shapes,
+                    group_cfg.melt,
+                    group_cfg.soft,
+                    group_cfg.spec,
+                );
+                let mut merged_items = Vec::with_capacity(1);
+                let mut tmp_order = start_order;
+                append_scene_items(
+                    &mut merged_items,
+                    &mut self
+                        .arena
+                        .get_mut(id)
+                        .expect("fiber was present during paint")
+                        .scene_item_slots,
+                    vec![(0, merged_primitive)],
+                    self.clip_stack,
+                    &mut tmp_order,
+                    self.next_scene_id,
+                );
+                if let Some(merged_item) = merged_items.pop() {
+                    self.grouped_glass_ids.insert(merged_item.id);
+                    self.out.insert(start_len, merged_item);
+                }
+                let mut next_order = start_order;
+                for item in &mut self.out[start_len..] {
+                    item.paint_order = next_order;
+                    next_order += 1;
+                }
+                self.order = next_order;
+            }
         }
 
         if self.use_cache

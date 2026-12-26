@@ -435,9 +435,19 @@ struct GlassParams {
     tint_row0: vec4<f32>,
     tint_row1: vec4<f32>,
     tint_row2: vec4<f32>,
+    group_meta: vec4<f32>,           // shape_count (1..=8), melt, soft, 0
+    shapes: array<vec4<f32>, 8>,     // logical shapes (x, y, w, h)
+    shape_radii: array<vec4<f32>, 8>,// logical corner radii (tl, tr, br, bl)
 };
 
 @group(0) @binding(6) var<uniform> glass: GlassParams;
+
+struct GlassFieldSample {
+    d: f32,
+    n: vec2<f32>,
+    center: vec2<f32>,
+    half_min: f32,
+};
 
 fn clamp_pyramid_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
     let half_texel = glass.pool_bounds.zw * exp2(lod);
@@ -484,6 +494,52 @@ fn corner_squircle_sdf(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, n_in: f3
     return vec3<f32>(distance, normal);
 }
 
+// Multi-shape SDF field (up to 8 shapes) with opposing-normal smooth-union `melt`
+// and Clark-formula `soft` distance-field blending.
+fn glass_field(p: vec2<f32>) -> GlassFieldSample {
+    let count = clamp(u32(glass.group_meta.x + 0.5), 1u, 8u);
+    let melt = max(glass.group_meta.y, 0.0);
+    let soft = max(glass.group_meta.z, 0.0);
+    let squircle_n = glass.bleed_params.w;
+
+    let rect0 = glass.shapes[0];
+    let f0 = corner_squircle_sdf(p, rect0, glass.shape_radii[0], squircle_n);
+    var d = f0.x;
+    var n = f0.yz;
+    var center = rect0.xy + rect0.zw * 0.5;
+    var half_min = min(rect0.z, rect0.w) * 0.5;
+
+    for (var i = 1u; i < count; i += 1u) {
+        let rect_i = glass.shapes[i];
+        let fi = corner_squircle_sdf(p, rect_i, glass.shape_radii[i], squircle_n);
+        let center_i = rect_i.xy + rect_i.zw * 0.5;
+        let half_min_i = min(rect_i.z, rect_i.w) * 0.5;
+
+        // Modulate `melt` by opposing normals (1.0 when facing each other, 0.0 when parallel),
+        // while `soft` blends overlapping shapes unconditionally.
+        let facing = clamp(0.5 - 0.5 * dot(n, fi.yz), 0.0, 1.0);
+        let k = melt * facing + soft;
+        if k > 0.0001 {
+            let h = max(k - abs(d - fi.x), 0.0) / k;
+            let blended_d = min(d, fi.x) - h * h * k * 0.25;
+            let w = clamp(0.5 + 0.5 * (fi.x - d) / k, 0.0, 1.0);
+            let blended_n = mix(fi.yz, n, w);
+            let n_len = length(blended_n);
+            n = select(select(fi.yz, n, d < fi.x), blended_n / n_len, n_len > 0.0001);
+            center = mix(center_i, center, w);
+            half_min = mix(half_min_i, half_min, w);
+            d = blended_d;
+        } else if fi.x < d {
+            d = fi.x;
+            n = fi.yz;
+            center = center_i;
+            half_min = half_min_i;
+        }
+    }
+
+    return GlassFieldSample(d, n, center, half_min);
+}
+
 fn blur_at(depth: f32) -> f32 {
     let t = smoothstep(0.0, max(glass.blur_refract.z, 0.001), depth);
     let blur_dp = mix(glass.blur_refract.y, glass.blur_refract.x, t);
@@ -494,9 +550,9 @@ fn blur_at(depth: f32) -> f32 {
     return clamp(log2(blur_px) * 0.85, 0.0, glass.viewport_meta.y);
 }
 
-fn dual_ray_refract_offset(logical: vec2<f32>, field: vec3<f32>) -> vec2<f32> {
-    let depth = max(-field.x, 0.0);
-    let half_min = min(glass.shape.z, glass.shape.w) * 0.5;
+fn dual_ray_refract_offset(logical: vec2<f32>, sample: GlassFieldSample) -> vec2<f32> {
+    let depth = max(-sample.d, 0.0);
+    let half_min = sample.half_min;
     let inner_w = min(glass.refract_rays.x, half_min);
     let inner_s = glass.refract_rays.y;
     let outer_w = min(glass.refract_rays.z, half_min);
@@ -517,10 +573,10 @@ fn dual_ray_refract_offset(logical: vec2<f32>, field: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
 
-    let center_vec = logical - (glass.shape.xy + glass.shape.zw * 0.5);
+    let center_vec = logical - sample.center;
     let center_len = length(center_vec);
-    let center_dir = select(field.yz, center_vec / max(center_len, 0.0001), center_len > 0.001);
-    let refr_n = normalize(mix(field.yz, center_dir, clamp(glass.blur_refract.w, 0.0, 1.0)));
+    let center_dir = select(sample.n, center_vec / max(center_len, 0.0001), center_len > 0.001);
+    let refr_n = normalize(mix(sample.n, center_dir, clamp(glass.blur_refract.w, 0.0, 1.0)));
     return -refr_n * disp;
 }
 
@@ -569,10 +625,16 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         return before;
     }
 
-    let field = corner_squircle_sdf(logical, glass.shape, glass.radii, glass.bleed_params.w);
-    let d = field.x;
+    let sample = glass_field(logical);
+    let d = sample.d;
     let aa = max(fwidth(d), 1.0 / scale);
-    let glass_mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+    let soft = max(glass.group_meta.z, 0.0);
+    // Crisp AA edge when soft == 0; Clark logistic Gaussian-SDF softening when soft > aa.
+    let glass_mask = select(
+        1.0 - smoothstep(-aa * 0.5, aa * 0.5, d),
+        1.0 / (1.0 + exp(clamp(d * 2.2 / max(soft, 0.001), -12.0, 12.0))),
+        soft > aa,
+    );
 
     let srgb_attachment = (glass.clip_meta.w & 2u) != 0u;
     let is_dark = (glass.clip_meta.w & 1u) != 0u;
@@ -583,13 +645,8 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let shadow_blur = glass.shadow_params.z;
     let shadow_offset_y = glass.shadow_params.w;
     if shadow_opacity > 0.0 && shadow_blur > 0.0 {
-        let shadow_field = corner_squircle_sdf(
-            logical - vec2<f32>(0.0, shadow_offset_y),
-            glass.shape,
-            glass.radii,
-            glass.bleed_params.w,
-        );
-        let sd = max(shadow_field.x, 0.0);
+        let shadow_sample = glass_field(logical - vec2<f32>(0.0, shadow_offset_y));
+        let sd = max(shadow_sample.d, 0.0);
         let sigma = max(shadow_blur * 0.55, 0.5);
         let shadow_a = shadow_opacity * exp(-0.5 * (sd / sigma) * (sd / sigma)) * (1.0 - glass_mask);
         exterior = exterior * (1.0 - shadow_a) + vec4<f32>(0.0, 0.0, 0.0, shadow_a);
@@ -613,7 +670,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     // 2. Interior layer: depth-dependent pyramid blur + dual-ray refraction + edge bleed.
     let depth = max(-d, 0.0);
     let lod = blur_at(depth);
-    let refract_dp = dual_ray_refract_offset(logical, field);
+    let refract_dp = dual_ray_refract_offset(logical, sample);
     let refract_uv = uv + refract_dp * scale / glass.crop.zw;
     let base_sample = textureSampleLevel(
         source,
@@ -635,7 +692,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let bleed_width = glass.bleed_params.y;
     let bleed_offset = glass.bleed_params.z;
     if bleed_amount > 0.0 && bleed_width > 0.0 && depth < bleed_width {
-        let bleed_uv = uv + field.yz * (bleed_offset * scale) / glass.crop.zw;
+        let bleed_uv = uv + sample.n * (bleed_offset * scale) / glass.crop.zw;
         let bleed_lod = min(lod + 1.0, glass.viewport_meta.y);
         let bleed_sample = textureSampleLevel(
             source,
@@ -656,7 +713,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     rgb = apply_matrix_3x4(rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
 
     // Vivid saturation/gain directional rim highlights (top lobe + bottom bounce + soft diffuse).
-    let n = field.yz;
+    let n = sample.n;
     let top_lobe = lobe(-n.y, 1.12);
     let bottom_lobe = lobe(n.y, 1.02);
     let rim_stroke = shine(depth, glass.rim_params.w, aa);
@@ -709,4 +766,126 @@ fn fs_glass_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_glass_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(glass.viewport_meta.zw), 0);
+}
+
+// ── 5-Band Directional ProgressiveBlur Shader (adapted from upstream frost.frag) ──
+
+struct ProgressiveBlurParams {
+    crop: vec4<f32>,          // physical crop (x, y, w, h)
+    rect: vec4<f32>,          // logical rect (x, y, w, h)
+    radii: vec4<f32>,         // logical corner radii (tl, tr, br, bl)
+    edges: vec4<f32>,         // logical band widths (top, right, bottom, left)
+    viewport_meta: vec4<f32>, // scale, max_lod, dest_even_x, dest_even_y
+    pool_bounds: vec4<f32>,   // crop_w/pyr_w, crop_h/pyr_h, 0.5/pyr_w, 0.5/pyr_h
+    blur_meta: vec4<f32>,     // max_blur_dp, 0, 0, 0
+    clip_rect0: vec4<f32>,
+    clip_radii0: vec4<f32>,
+    clip_rect1: vec4<f32>,
+    clip_radii1: vec4<f32>,
+    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (2=sRGB)
+};
+
+@group(0) @binding(7) var<uniform> prog: ProgressiveBlurParams;
+
+fn clamp_prog_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
+    let half_texel = prog.pool_bounds.zw * exp2(lod);
+    let max_uv = max(prog.pool_bounds.xy - half_texel, half_texel);
+    return clamp(uv * prog.pool_bounds.xy, half_texel, max_uv);
+}
+
+fn prog_lod(blur_dp: f32) -> f32 {
+    let blur_px = blur_dp * prog.viewport_meta.x;
+    if blur_px <= 1.0 {
+        return 0.0;
+    }
+    return clamp(log2(blur_px) * 0.85, 0.0, prog.viewport_meta.y);
+}
+
+fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
+    let scale = prog.viewport_meta.x;
+    let uv = (abs_pos - prog.crop.xy) / prog.crop.zw;
+    let logical = abs_pos / scale;
+
+    let before = textureSampleLevel(original, linear_sampler, clamp_prog_uv(uv, 0.0), 0.0);
+
+    var mask = coverage(logical, prog.rect, prog.radii, 2u);
+    if prog.clip_meta.x > 0u {
+        mask *= coverage(logical, prog.clip_rect0, prog.clip_radii0, prog.clip_meta.y);
+    }
+    if prog.clip_meta.x > 1u {
+        mask *= coverage(logical, prog.clip_rect1, prog.clip_radii1, prog.clip_meta.z);
+    }
+    if mask <= 0.0001 {
+        return before;
+    }
+
+    // Distance from each configured edge into the interior (logical dp).
+    let d_top = logical.y - prog.rect.y;
+    let d_right = (prog.rect.x + prog.rect.z) - logical.x;
+    let d_bottom = (prog.rect.y + prog.rect.w) - logical.y;
+    let d_left = logical.x - prog.rect.x;
+
+    let e_top = select(0.0, clamp(1.0 - d_top / prog.edges.x, 0.0, 1.0), prog.edges.x > 0.0);
+    let e_right = select(0.0, clamp(1.0 - d_right / prog.edges.y, 0.0, 1.0), prog.edges.y > 0.0);
+    let e_bottom = select(0.0, clamp(1.0 - d_bottom / prog.edges.z, 0.0, 1.0), prog.edges.z > 0.0);
+    let e_left = select(0.0, clamp(1.0 - d_left / prog.edges.w, 0.0, 1.0), prog.edges.w > 0.0);
+
+    // Smooth corner composition: equals e_i along any single edge, C1-continuous at corners.
+    let t = 1.0 - (1.0 - e_top) * (1.0 - e_right) * (1.0 - e_bottom) * (1.0 - e_left);
+    if t <= 0.0001 || prog.blur_meta.x <= 0.0001 {
+        return before;
+    }
+
+    // 5-band smoothstep partition of unity (`share`) over monotonic mip radii (`reach`).
+    let s1 = smoothstep(0.0, 0.25, t);
+    let s2 = smoothstep(0.20, 0.50, t);
+    let s3 = smoothstep(0.45, 0.75, t);
+    let s4 = smoothstep(0.70, 1.00, t);
+
+    let share = array<f32, 5>(
+        1.0 - s1,
+        s1 * (1.0 - s2),
+        s2 * (1.0 - s3),
+        s3 * (1.0 - s4),
+        s4,
+    );
+    let max_blur = prog.blur_meta.x;
+    let reach = array<f32, 5>(
+        0.0,
+        max_blur * 0.15,
+        max_blur * 0.35,
+        max_blur * 0.65,
+        max_blur,
+    );
+
+    var acc = vec4<f32>(0.0);
+    for (var band = 0u; band < 5u; band += 1u) {
+        let w = share[band];
+        if w > 0.0001 {
+            let lod = prog_lod(reach[band]);
+            let sample_c = select(
+                textureSampleLevel(source, linear_sampler, clamp_prog_uv(uv, lod), lod),
+                before,
+                band == 0u,
+            );
+            acc += sample_c * w;
+        }
+    }
+
+    return mix(before, acc, mask);
+}
+
+@fragment
+fn fs_progressive_blur(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return progressive_blur_at(p.xy);
+}
+
+@fragment
+fn fs_progressive_blur_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return progressive_blur_at(p.xy + prog.viewport_meta.zw);
+}
+
+@fragment
+fn fs_progressive_blur_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(prog.viewport_meta.zw), 0);
 }

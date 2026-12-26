@@ -31,6 +31,56 @@ use hashbrown::HashMap;
 /// Maximum number of Mipmap levels generated in the shared blur pyramid.
 pub const MAX_PYRAMID_MIPS: u32 = 7;
 
+/// Maximum number of rounded shapes melted together in a single `GlassGroup` primitive.
+pub const MAX_GLASS_SHAPES: usize = 8;
+
+/// Default peak blur radius (in logical dp) at the outer edge of a `ProgressiveBlur` band.
+pub const DEFAULT_PROGRESSIVE_BLUR_RADIUS: f32 = 12.0;
+
+/// Single rounded rectangle entry inside a multi-shape [`crate::scene::primitive::Primitive::Glass`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassShape {
+    pub rect: Rect,
+    pub corner_radii: [f32; 4],
+}
+
+impl GlassShape {
+    pub const fn new(rect: Rect, corner_radii: [f32; 4]) -> Self {
+        Self { rect, corner_radii }
+    }
+}
+
+/// Computes the union bounding box of a slice of [`GlassShape`]s.
+/// Returns `None` if no shape has finite positive dimensions.
+pub fn union_shape_bounds(shapes: &[GlassShape]) -> Option<Rect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any = false;
+    for shape in shapes {
+        let size = shape.rect.size();
+        if !shape.rect.min.x.is_finite()
+            || !shape.rect.min.y.is_finite()
+            || !shape.rect.max.x.is_finite()
+            || !shape.rect.max.y.is_finite()
+            || size.width <= 0.0
+            || size.height <= 0.0
+        {
+            continue;
+        }
+        min_x = min_x.min(shape.rect.min.x);
+        min_y = min_y.min(shape.rect.min.y);
+        max_x = max_x.max(shape.rect.max.x);
+        max_y = max_y.max(shape.rect.max.y);
+        any = true;
+    }
+    any.then_some(Rect {
+        min: Point::new(min_x, min_y),
+        max: Point::new(max_x, max_y),
+    })
+}
+
 /// Number of `f32` scalars in a flattened [`GlassRecipe`].
 pub const GLASS_RECIPE_LEN: usize = 31;
 

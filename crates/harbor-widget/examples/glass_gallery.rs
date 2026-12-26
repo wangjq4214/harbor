@@ -20,14 +20,16 @@ use winit::window::{Window, WindowId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GallerySection {
     Optics,
+    GroupAndBlur,
 }
 
 impl GallerySection {
-    const ALL: &'static [Self] = &[Self::Optics];
+    const ALL: &'static [Self] = &[Self::Optics, Self::GroupAndBlur];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Optics => "Optics",
+            Self::GroupAndBlur => "Group & ProgressiveBlur",
         }
     }
 }
@@ -83,6 +85,9 @@ struct GalleryState {
     reduced_motion: bool,
     pointer_pos: Point,
     pointer_active: bool,
+    melt: f32,
+    soft: f32,
+    prog_edge: f32,
 }
 
 impl Default for GalleryState {
@@ -95,6 +100,9 @@ impl Default for GalleryState {
             reduced_motion: false,
             pointer_pos: Point::new(360.0, 260.0),
             pointer_active: false,
+            melt: 16.0,
+            soft: 0.0,
+            prog_edge: 44.0,
         }
     }
 }
@@ -123,9 +131,19 @@ impl Component for GlassGalleryApp {
             Color::from_srgb_u8(62, 70, 88, 235)
         };
 
+        let scroll_ctrl = cx.use_state(ScrollController::new);
         let controls_bar = build_controls_bar(state.clone(), cur, fg);
         let section_body = match cur.section {
             GallerySection::Optics => build_optics_section(cur, opaque, dark, fg, muted),
+            GallerySection::GroupAndBlur => build_group_and_blur_section(
+                state.clone(),
+                scroll_ctrl.read().clone(),
+                cur,
+                opaque,
+                dark,
+                fg,
+                muted,
+            ),
         };
 
         let state_move = state;
@@ -565,6 +583,243 @@ fn build_optics_section(
                 .push_child(knob_chip)
                 .push_child(thumb_chip)
                 .push_child(small_regular),
+        )
+        .into_child_view()
+}
+
+fn build_group_and_blur_section(
+    state: Signal<GalleryState>,
+    scroll_ctrl: ScrollController,
+    cur: GalleryState,
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+) -> View {
+    let glow = if cur.pointer_active && !cur.reduced_motion {
+        GlassGlow::new(cur.pointer_pos, 0.75).unwrap_or(GlassGlow::NONE)
+    } else {
+        GlassGlow::NONE
+    };
+    let group_spec = GlassSpec::regular(dark).glow(glow);
+
+    // Parameter presets for live melt, soft, and progressive blur band tuning.
+    let mut param_row = Row::new()
+        .gap(8.0)
+        .unwrap()
+        .push_child(TextLabel::new("Melt:").foreground(fg).unwrap());
+    for m in [0.0f32, 10.0, 16.0, 24.0] {
+        let label = if (cur.melt - m).abs() < 0.1 {
+            format!("[{m:.0}dp]")
+        } else {
+            format!("{m:.0}dp")
+        };
+        let st = state.clone();
+        param_row = param_row.push_child(Button::text(label).on_click(move |_| {
+            let mut next = *st.read();
+            next.melt = m;
+            st.set(next);
+        }));
+    }
+    param_row = param_row.push_child(TextLabel::new("  Soft:").foreground(fg).unwrap());
+    for s in [0.0f32, 4.0, 10.0] {
+        let label = if (cur.soft - s).abs() < 0.1 {
+            format!("[{s:.0}dp]")
+        } else {
+            format!("{s:.0}dp")
+        };
+        let st = state.clone();
+        param_row = param_row.push_child(Button::text(label).on_click(move |_| {
+            let mut next = *st.read();
+            next.soft = s;
+            st.set(next);
+        }));
+    }
+    param_row = param_row.push_child(TextLabel::new("  Edge Band:").foreground(fg).unwrap());
+    for e in [0.0f32, 28.0, 44.0, 64.0] {
+        let label = if (cur.prog_edge - e).abs() < 0.1 {
+            format!("[{e:.0}dp]")
+        } else {
+            format!("{e:.0}dp")
+        };
+        let st = state.clone();
+        param_row = param_row.push_child(Button::text(label).on_click(move |_| {
+            let mut next = *st.read();
+            next.prog_edge = e;
+            st.set(next);
+        }));
+    }
+
+    // 1. Adjacent pills inside a GlassGroup demonstrating smooth-union melting.
+    let pill = |label: &str, w: f32| {
+        glass_card(
+            label,
+            "",
+            Size::new(w, 54.0),
+            27.0,
+            group_spec,
+            opaque,
+            dark,
+            fg,
+            muted,
+        )
+    };
+    let melted_cluster: View = {
+        let row = Row::new()
+            .gap(8.0)
+            .unwrap()
+            .push_child(pill("New Tab", 118.0))
+            .push_child(pill("Profiles", 118.0))
+            .push_child(pill("Split", 96.0))
+            .push_child(pill("Search", 104.0));
+        if opaque {
+            row.into_child_view()
+        } else {
+            GlassGroup::new(group_spec)
+                .melt(cur.melt)
+                .unwrap()
+                .soft(cur.soft)
+                .unwrap()
+                .child(row)
+                .into_child_view()
+        }
+    };
+
+    // 2. Overlapping shapes demonstrating Clark `soft` morph blending.
+    let overlapping_morph: View = {
+        let pair = Stack::new()
+            .push_child(glass_card(
+                "Trigger",
+                "Base pill",
+                Size::new(130.0, 60.0),
+                24.0,
+                group_spec,
+                opaque,
+                dark,
+                fg,
+                muted,
+            ))
+            .push_child(
+                Padding::trbl(22.0, 0.0, 0.0, 96.0)
+                    .unwrap()
+                    .child(glass_card(
+                        "Morph Panel",
+                        "Overlapping SDF with Clark soft",
+                        Size::new(220.0, 96.0),
+                        24.0,
+                        group_spec,
+                        opaque,
+                        dark,
+                        fg,
+                        muted,
+                    )),
+            );
+        if opaque {
+            pair.into_child_view()
+        } else {
+            GlassGroup::new(group_spec)
+                .melt(cur.melt.max(8.0))
+                .unwrap()
+                .soft(cur.soft.max(4.0))
+                .unwrap()
+                .child(pair)
+                .into_child_view()
+        }
+    };
+
+    // 3. ScrollView wrapped in 5-band directional ProgressiveBlur (top & bottom fade, sharp middle).
+    let mut list_col = Column::new().gap(8.0).unwrap();
+    for i in 1..=18 {
+        let row_bg = if dark {
+            Color::from_srgb_u8(255, 255, 255, if i % 2 == 0 { 22 } else { 14 })
+        } else {
+            Color::from_srgb_u8(15, 23, 42, if i % 2 == 0 { 22 } else { 12 })
+        };
+        list_col = list_col.push_child(
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .try_paint(Paint::Solid(row_bg))
+                    .unwrap()
+                    .border_radius(BorderRadius::all(10.0).unwrap()),
+            )
+            .child(
+                Padding::symmetric(14.0, 10.0).unwrap().child(
+                    TextLabel::new(format!(
+                        "Session #{i:02}  —  Scroll to inspect 5-band ProgressiveBlur edges"
+                    ))
+                    .foreground(fg)
+                    .unwrap(),
+                ),
+            ),
+        );
+    }
+
+    let scroll_list = SizedBox::new(Size::new(460.0, 230.0)).unwrap().child(
+        ScrollView::new()
+            .controller(scroll_ctrl)
+            .child(Padding::all(12.0).unwrap().child(list_col)),
+    );
+    let blurred_list: View = if opaque {
+        DecoratedBox::new(
+            BoxDecoration::new()
+                .try_paint(Paint::Solid(if dark {
+                    Color::from_srgb_u8(28, 33, 44, 255)
+                } else {
+                    Color::from_srgb_u8(242, 245, 250, 255)
+                }))
+                .unwrap()
+                .border_radius(BorderRadius::all(20.0).unwrap()),
+        )
+        .child(scroll_list)
+        .into_child_view()
+    } else {
+        BackdropFilter::glass(GlassSpec::regular(dark))
+            .border_radius(BorderRadius::all(20.0).unwrap())
+            .child(
+                ProgressiveBlur::vertical(cur.prog_edge, cur.prog_edge)
+                    .unwrap()
+                    .border_radius(BorderRadius::all(20.0).unwrap())
+                    .child(scroll_list),
+            )
+            .into_child_view()
+    };
+
+    Column::new()
+        .gap(18.0)
+        .unwrap()
+        .push_child(param_row)
+        .push_child(
+            Row::new()
+                .gap(28.0)
+                .unwrap()
+                .push_child(
+                    Column::new()
+                        .gap(16.0)
+                        .unwrap()
+                        .push_child(
+                            TextLabel::new("GlassGroup Smooth-Union Melt (Adjacent Controls)")
+                                .foreground(fg)
+                                .unwrap(),
+                        )
+                        .push_child(melted_cluster)
+                        .push_child(
+                            TextLabel::new("GlassGroup Clark Soft Blend (Overlapping Shapes)")
+                                .foreground(fg)
+                                .unwrap(),
+                        )
+                        .push_child(overlapping_morph),
+                )
+                .push_child(
+                    Column::new()
+                        .gap(10.0)
+                        .unwrap()
+                        .push_child(
+                            TextLabel::new("5-Band Directional ProgressiveBlur (Scrollable List)")
+                                .foreground(fg)
+                                .unwrap(),
+                        )
+                        .push_child(blurred_list),
+                ),
         )
         .into_child_view()
 }

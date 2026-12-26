@@ -10,8 +10,9 @@ pub use crate::decoration::{
 };
 pub use crate::error::ConfigError;
 pub use crate::glass::{
-    ColorMatrix3x4, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassSpec, mix_recipes,
-    outset, reach, tint_matrix, tone_matrix,
+    ColorMatrix3x4, DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassGlow, GlassMaterial, GlassOutset,
+    GlassRecipe, GlassShape, GlassSpec, MAX_GLASS_SHAPES, mix_recipes, outset, reach, tint_matrix,
+    tone_matrix,
 };
 pub use crate::icon::LucideIcon;
 pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};

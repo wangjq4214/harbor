@@ -184,11 +184,26 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
         | Primitive::OuterShadow { rect, .. }
         | Primitive::Icon { rect, .. }
         | Primitive::External { rect, .. }
-        | Primitive::Backdrop { rect, .. } => *rect,
-        Primitive::Glass { rect, spec, .. } => {
+        | Primitive::Backdrop { rect, .. }
+        | Primitive::ProgressiveBlur { rect, .. } => *rect,
+        Primitive::Glass {
+            rect,
+            melt,
+            soft,
+            spec,
+            ..
+        } => {
             let side = rect.size().width.min(rect.size().height);
             let recipe = spec.resolve_recipe(side);
-            crate::glass::outset(&recipe, viewport.scale_factor).expand_rect(*rect)
+            let mut out = crate::glass::outset(&recipe, viewport.scale_factor);
+            let extra = (melt.max(0.0) * 0.25 + soft.max(0.0) * 0.5).min(64.0);
+            if extra.is_finite() && extra > 0.0 {
+                out.top += extra;
+                out.right += extra;
+                out.bottom += extra;
+                out.left += extra;
+            }
+            out.expand_rect(*rect)
         }
         Primitive::Text { origin, text, .. } => {
             // Conservative upper bound for text run damage checks.
