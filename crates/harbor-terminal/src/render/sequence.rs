@@ -1,7 +1,7 @@
 //! Whole-unit terminal projection, fitted geometry and lazy GPU composition.
 use super::{
     color_atlas::ColorAtlas,
-    gpu::{self, ColoredVertex, TerminalGpuAccess, TexturedVertex, VertexBuffer},
+    gpu::{self, PackedColoredVertex, TerminalGpuAccess, TexturedVertex, VertexBuffer},
     selection::VisibleSelection,
     text::effective_glyph_color,
 };
@@ -50,6 +50,45 @@ pub(super) fn emoji_candidate(cell: &Cell) -> bool {
             PresentationIntent::Auto,
         ) == UnitKind::Emoji
     }
+}
+
+pub(super) fn fitted_local_instance(
+    bounds: TileBounds,
+    uv: [f32; 4],
+    cell: [f32; 4],
+    color: [f32; 4],
+) -> Option<gpu::TexturedInstance> {
+    let [cx, cy, cw, ch] = cell;
+    if bounds.width == 0 || bounds.height == 0 || cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    let scale = (cw / bounds.width as f32)
+        .min(ch / bounds.height as f32)
+        .min(1.0);
+    let (w, h) = (bounds.width as f32 * scale, bounds.height as f32 * scale);
+    let left = (cx + bounds.left as f32 * scale).clamp(cx, (cx + cw - w).max(cx));
+    let top = (cy + bounds.top as f32 * scale).clamp(cy, (cy + ch - h).max(cy));
+    let right = left + w;
+    let bottom = top + h;
+    let [l, t, r, b] = [
+        left.max(cx),
+        top.max(cy),
+        right.min(cx + cw),
+        bottom.min(cy + ch),
+    ];
+    if l >= r || t >= b {
+        return None;
+    }
+    let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
+    let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
+    Some(gpu::TexturedInstance::from_local_rect(
+        l,
+        t,
+        r,
+        b,
+        [u(l), v(t), u(r), v(b)],
+        color,
+    ))
 }
 
 /// Uniform downscale, retain native origin/bearings when they fit, translate ink
@@ -163,10 +202,10 @@ impl Candidate {
 struct SequenceRow {
     cells: Vec<Candidate>,
     vertices: Vec<TexturedVertex>,
-    missing: Vec<ColoredVertex>,
+    missing: Vec<PackedColoredVertex>,
     suppressed: HashSet<usize>,
     quads: Option<VertexBuffer<TexturedVertex>>,
-    cues: Option<VertexBuffer<ColoredVertex>>,
+    cues: Option<VertexBuffer<PackedColoredVertex>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -185,7 +224,7 @@ struct SequenceScratch {
     touched: Vec<bool>,
     cells: Vec<Candidate>,
     vertices: Vec<TexturedVertex>,
-    missing: Vec<ColoredVertex>,
+    missing: Vec<PackedColoredVertex>,
     suppressed: HashSet<usize>,
     usability: HashMap<char, bool>,
 }
@@ -664,7 +703,7 @@ impl SequenceLayer {
 }
 
 fn append_missing_cue(
-    vertices: &mut Vec<ColoredVertex>,
+    vertices: &mut Vec<PackedColoredVertex>,
     rect: [f32; 4],
     surface: (f32, f32),
     color: [f32; 4],
@@ -679,7 +718,7 @@ fn append_missing_cue(
         [l, t + stroke, l + stroke, b - stroke],
         [r - stroke, t + stroke, r, b - stroke],
     ] {
-        vertices.extend(ColoredVertex::from_pixel_rect(
+        vertices.extend(PackedColoredVertex::from_pixel_rect(
             l, t, r, b, color, surface.0, surface.1,
         ));
     }

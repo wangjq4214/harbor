@@ -292,7 +292,17 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
                             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                             pass.draw(0..6, 0..1);
                         });
-                        assert_eq!(actual, legacy, "{format:?}, {shape:?}, {view:?}, {clear:?}");
+                        assert_eq!(actual.len(), legacy.len());
+                        let max_diff = actual
+                            .iter()
+                            .zip(&legacy)
+                            .map(|(&a, &b)| a.abs_diff(b))
+                            .max()
+                            .unwrap_or(0);
+                        assert!(
+                            max_diff <= 1,
+                            "max_diff={max_diff} for {format:?}, {shape:?}, {view:?}, {clear:?}"
+                        );
                     }
                 }
             }

@@ -221,8 +221,8 @@ fn gpu_snapped_output_uploads_follow_engine_damage() {
             ];
             for (layer, (actual, per_cell)) in actual.into_iter().zip(cell_bytes).enumerate() {
                 let plan = UploadPolicy::default().decide(rows, cols, per_cell, &ranges, false);
-                let expected = if layer == 1 || layer == 3 {
-                    0 // No previous or current box/decoration geometry in this ASCII fixture.
+                let expected = if layer == 0 || layer == 1 || layer == 3 {
+                    0 // No non-default bg spans or box/decoration geometry in this ASCII fixture.
                 } else {
                     match plan.mode {
                         UploadMode::None => 0,
@@ -381,8 +381,8 @@ fn gpu_vertex_staging_payloads() {
                     "empty slots need no writes: {mode}"
                 );
             } else {
-                assert!(actual[1] > 0 && actual[1] < rows * cols * 3744, "{mode}");
-                assert_eq!(actual[3], rows * cols * 2592, "{mode}");
+                assert!(actual[1] > 0 && actual[1] < rows * cols * 1872, "{mode}");
+                assert_eq!(actual[3], rows * cols * 1296, "{mode}");
             }
             assert!(terminal.acknowledge_update(&update));
             queue.submit([]);
@@ -1078,4 +1078,59 @@ fn gpu_pipeline_preedit_masks_decorated_cells_and_post_commit_cjk_aligns_cleanly
         read_draw(&device, &queue, |pass| pipeline.draw(pass)),
         read_draw(&device, &queue, |pass| insert_ref_pipeline.draw(pass))
     );
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_surface_and_origin_resize_skips_text_and_background_instance_rebuilds() {
+    let (device, queue) = crate::test_gpu::device();
+    let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 14.0,
+        ..harbor_config::FontSettings::default()
+    })
+    .unwrap();
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+
+    let mut terminal = Terminal::new_headless(12, 24);
+    terminal.put_str("\x1b[41mHHH\x1b[0m\r\n\r\n\r\n\r\n\r\n\r\nworld");
+    let update = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, (400, 360), fonts, metrics, &update).unwrap();
+
+    // Default-bg row merges 3 red cells into 1 RLE span.
+    assert_eq!(pipeline.background_for_test().span_count(), 1);
+    assert_eq!(pipeline.background_for_test().drawn_instance_count(), 2);
+    // Rows 0 and 6 are occupied with a 5-row blank gap -> 2 draw bands.
+    assert_eq!(
+        pipeline.text_for_test().active_row_bands(),
+        vec![(0, 1), (6, 7)]
+    );
+
+    // Moving allocation origin and growing surface size with identical cell metrics
+    // and grid must not rebuild Background or Text per-cell buffers.
+    let mut moved = pipeline.viewport();
+    moved.allocation_origin = (32.0, 24.0);
+    moved.surface_size = (640, 480);
+    assert!(pipeline.sync_viewport(moved, false));
+    assert!(!pipeline.background_for_test().is_dirty());
+    assert!(!pipeline.text_for_test().is_dirty());
+
+    let bg_writes = crate::render::observations::buffer_write_bytes(|| {
+        pipeline.background.prepare_with_dirty(
+            gpu,
+            &update.snapshot,
+            &[],
+            &moved,
+            update.appearance.clear_rgba(update.backdrop_available),
+        );
+    });
+    let text_writes = crate::render::observations::buffer_write_bytes(|| {
+        pipeline
+            .text
+            .prepare_with_dirty(gpu, &update.snapshot, &[], &moved, None);
+    });
+    assert_eq!(bg_writes, 0);
+    assert_eq!(text_writes, 0);
 }

@@ -27,6 +27,7 @@ pub(super) struct SharedRenderState {
     pub color: Rc<RefCell<SharedColorAtlas>>,
     pub colored_quad_pipeline: Arc<wgpu::RenderPipeline>,
     pub colored_instance_pipeline: Arc<wgpu::RenderPipeline>,
+    pub viewport_bind_group_layout: wgpu::BindGroupLayout,
     pub text_bind_group_layout: wgpu::BindGroupLayout,
     pub text_pipeline: Arc<wgpu::RenderPipeline>,
     pub text_instance_pipeline: Arc<wgpu::RenderPipeline>,
@@ -53,6 +54,7 @@ impl SharedTerminalRenderResources {
             super::decoration::valid_metrics(&metrics),
             "invalid terminal text metrics"
         );
+        let viewport_bind_group_layout = gpu::create_viewport_bind_group_layout(gpu.device());
         let text_bind_group_layout = gpu::create_texture_bind_group_layout(gpu.device());
         let text_pipeline = Arc::new(Text::create_pipeline(
             gpu.device(),
@@ -63,6 +65,7 @@ impl SharedTerminalRenderResources {
             gpu.device(),
             gpu.format(),
             &text_bind_group_layout,
+            &viewport_bind_group_layout,
         ));
         let colored_quad_pipeline = Arc::new(gpu::create_colored_quad_pipeline(
             gpu.device(),
@@ -72,6 +75,7 @@ impl SharedTerminalRenderResources {
         let colored_instance_pipeline = Arc::new(gpu::create_colored_instance_pipeline(
             gpu.device(),
             gpu.format(),
+            &viewport_bind_group_layout,
             "terminal colored-instance pipeline",
         ));
         let scrollbar_pipeline = Scrollbar::create_shared_pipeline(gpu.device(), gpu.format());
@@ -99,6 +103,7 @@ impl SharedTerminalRenderResources {
                 color,
                 colored_quad_pipeline,
                 colored_instance_pipeline,
+                viewport_bind_group_layout,
                 text_bind_group_layout,
                 text_pipeline,
                 text_instance_pipeline,

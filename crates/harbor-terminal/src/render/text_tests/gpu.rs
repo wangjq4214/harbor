@@ -327,8 +327,9 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
             let state = layer.shared.inner.borrow();
             pass.set_pipeline(&state.text_instance_pipeline);
             pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
+            pass.set_bind_group(1, layer.viewport_uniform.bind_group(), &[]);
             pass.set_vertex_buffer(0, layer.instance_buffer.slice(..));
-            pass.draw(0..6, 0..(snap.rows * snap.cols) as u32);
+            pass.draw(0..4, 0..(snap.rows * snap.cols) as u32);
         }
         layer.sequences.draw(pass);
         layer.draw_text_pipeline_with_buffer(pass, &reference_buffer, expected.len() as u32);

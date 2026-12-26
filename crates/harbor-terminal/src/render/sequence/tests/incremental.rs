@@ -232,7 +232,11 @@ fn local_tile_and_missing_churn_retains_other_row_and_clears_removals() {
             if source == overlong {
                 assert_eq!(
                     sequence_work().writes,
-                    vec![(0, 0, 24 * std::mem::size_of::<ColoredVertex>())]
+                    vec![(
+                        0,
+                        0,
+                        24 * std::mem::size_of::<crate::render::gpu::PackedColoredVertex>()
+                    )]
                 );
             }
             if source.is_empty() {

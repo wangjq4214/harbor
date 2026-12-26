@@ -2,18 +2,28 @@ use crate::model::TerminalSnapshot;
 use harbor_config::Palette;
 use std::sync::Arc;
 
-use super::gpu::{self, ColoredInstance, ColoredVertex, TerminalGpuAccess, UploadMode};
+use super::gpu::{self, ColoredInstance, ColoredVertex, TerminalGpuAccess};
 use crate::render::RenderViewport;
 use crate::snapshot::{CellAttrs, Color, DirtyRange};
 
 // ── BackgroundLayer ───────────────────────────────────────────────────────────
 
-/// Draws a solid-color rectangle behind each cell with a non-default background.
+/// Draws the full-allocation default tint (slot 0) plus RLE-compacted
+/// solid-color rectangles for non-default background spans.
 /// Rendered before the text layer so glyphs appear on top.
 pub struct Background {
     pipeline: Arc<wgpu::RenderPipeline>,
+    viewport_uniform: gpu::ViewportUniformBuffer,
+    /// Slot 0 is always the full-allocation default tint quad; slots `1..` hold
+    /// compacted row-wise RLE non-default background spans.
     instance_buffer: wgpu::Buffer,
-    full_rect_buffer: wgpu::Buffer,
+    instance_capacity: usize,
+    drawn_instances: u32,
+    row_spans: Vec<Vec<ColoredInstance>>,
+    row_offsets: Vec<usize>,
+    non_default_span_count: usize,
+    last_allocation_size: (u32, u32),
+    last_cell_metrics: (u32, u32, u32),
     dirty: bool,
     rows: usize,
     cols: usize,
@@ -22,14 +32,32 @@ pub struct Background {
     staging: Vec<ColoredInstance>,
 }
 
+fn cell_metrics_key(viewport: &RenderViewport) -> (u32, u32, u32) {
+    (
+        viewport.cell_width.to_bits(),
+        viewport.line_height.to_bits(),
+        viewport.padding.to_bits(),
+    )
+}
+
 impl Background {
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
 
-    /// Creates the background render pipeline and pre-allocates a vertex buffer
-    /// for the full grid (rows × cols × 6 vertices) plus a 6-vertex quad that
-    /// covers the whole allocation with the default tint.
+    /// Number of non-default RLE spans currently resident (excluding slot 0 full rect).
+    #[cfg(test)]
+    pub(crate) fn span_count(&self) -> usize {
+        self.non_default_span_count
+    }
+
+    /// Total GPU instances issued in `draw` (`1 + span_count`).
+    #[cfg(test)]
+    pub(crate) fn drawn_instance_count(&self) -> u32 {
+        self.drawn_instances
+    }
+
+    /// Creates the background layer with its own viewport uniform layout.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: TerminalGpuAccess<'_>,
@@ -58,10 +86,12 @@ impl Background {
         tint: [f32; 4],
         palette: Palette,
     ) -> Self {
+        let viewport_layout = gpu::create_viewport_bind_group_layout(gpu.device());
         let mut scratch = Vec::new();
         let mut layer = Self::new_with_viewport_and_staging(
             gpu,
             pipeline,
+            &viewport_layout,
             viewport,
             snap,
             tint,
@@ -72,41 +102,46 @@ impl Background {
         layer
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_viewport_and_staging(
         gpu: TerminalGpuAccess<'_>,
         pipeline: Arc<wgpu::RenderPipeline>,
+        viewport_layout: &wgpu::BindGroupLayout,
         viewport: &RenderViewport,
         snap: &TerminalSnapshot,
         tint: [f32; 4],
         palette: Palette,
         staging: &mut Vec<ColoredInstance>,
     ) -> Self {
-        let rows = snap.rows;
-        let cols = snap.cols;
-        let max_instances = rows * cols;
-        let instance_buffer = gpu::create_colored_instance_buffer(
+        let viewport_uniform = gpu::ViewportUniformBuffer::new(
             gpu.device(),
-            &vec![ColoredInstance::default(); max_instances.max(1)],
+            viewport_layout,
+            gpu::ViewportUniform::from_viewport(viewport),
         );
-        let full_rect_buffer =
-            gpu::create_colored_instance_buffer(gpu.device(), &[ColoredInstance::default(); 1]);
+        let initial_cap = 16usize;
+        let instance_buffer =
+            gpu::create_sized_instance_buffer::<ColoredInstance>(gpu.device(), initial_cap);
 
         let mut layer = Self {
             pipeline,
+            viewport_uniform,
             instance_buffer,
-            full_rect_buffer,
+            instance_capacity: initial_cap,
+            drawn_instances: 1,
+            row_spans: Vec::new(),
+            row_offsets: Vec::new(),
+            non_default_span_count: 0,
+            last_allocation_size: viewport.allocation_size,
+            last_cell_metrics: cell_metrics_key(viewport),
             dirty: true,
-            rows,
-            cols,
+            rows: snap.rows,
+            cols: snap.cols,
             tint,
             palette,
             staging: Vec::new(),
         };
 
-        staging.clear();
-        layer.append_all_instances(snap, viewport, staging);
-        gpu.write_buffer(&layer.instance_buffer, 0, bytemuck::cast_slice(staging));
-        layer.upload_full_rect(gpu, viewport);
+        layer.rebuild_all_spans(gpu, snap, viewport, staging);
         layer.dirty = false;
         layer
     }
@@ -131,19 +166,108 @@ impl Background {
         )
     }
 
-    fn upload_full_rect(&self, gpu: TerminalGpuAccess<'_>, viewport: &RenderViewport) {
-        let (origin_x, origin_y) = viewport.allocation_origin;
-        let (surf_w, surf_h) = viewport.surface_dimensions();
-        let full_rect = ColoredInstance::from_pixel_rect(
-            origin_x,
-            origin_y,
-            origin_x + viewport.allocation_size.0 as f32,
-            origin_y + viewport.allocation_size.1 as f32,
+    fn full_rect_instance(&self, viewport: &RenderViewport) -> ColoredInstance {
+        ColoredInstance::from_local_rect(
+            0.0,
+            0.0,
+            viewport.allocation_size.0 as f32,
+            viewport.allocation_size.1 as f32,
             self.tint,
-            surf_w,
-            surf_h,
-        );
-        gpu.write_buffer(&self.full_rect_buffer, 0, bytemuck::bytes_of(&full_rect));
+        )
+    }
+
+    fn ensure_instance_capacity(&mut self, device: &wgpu::Device, required: usize) {
+        if required > self.instance_capacity {
+            let new_cap = required.max(16).next_power_of_two();
+            self.instance_buffer =
+                gpu::create_sized_instance_buffer::<ColoredInstance>(device, new_cap);
+            self.instance_capacity = new_cap;
+        }
+    }
+
+    fn build_row_rle_spans(
+        row: usize,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+        palette: &Palette,
+        out: &mut Vec<ColoredInstance>,
+    ) {
+        out.clear();
+        let (ox, oy) = viewport.allocation_origin;
+        let row_cells = snap.row(row);
+        for (col, cell) in row_cells.iter().enumerate() {
+            let inverse = cell.attrs.contains(CellAttrs::INVERSE);
+            if cell.bg == Color::Default && !inverse {
+                continue;
+            }
+            let (left, top, right, bottom) = viewport.cell_bounds(row, col);
+            let local_left = left - ox;
+            let local_top = top - oy;
+            let local_right = right - ox;
+            let local_bottom = bottom - oy;
+            let color = if inverse {
+                palette.resolve(cell.fg)
+            } else {
+                palette.resolve(cell.bg)
+            };
+            let packed = gpu::pack_unorm8x4(color);
+            if let Some(prev) = out.last_mut()
+                && prev.color == packed
+                && prev.rect[1] == local_top
+                && prev.rect[3] == local_bottom
+                && prev.rect[2] == local_left
+            {
+                prev.rect[2] = local_right;
+            } else {
+                out.push(ColoredInstance {
+                    rect: [local_left, local_top, local_right, local_bottom],
+                    color: packed,
+                });
+            }
+        }
+    }
+
+    fn rebuild_all_spans(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+        staging: &mut Vec<ColoredInstance>,
+    ) {
+        self.row_spans.resize_with(snap.rows, Vec::new);
+        self.row_spans.truncate(snap.rows);
+        self.row_offsets.clear();
+        self.row_offsets.reserve(snap.rows);
+        let mut total_spans = 0usize;
+        for row in 0..snap.rows {
+            self.row_offsets.push(total_spans);
+            Self::build_row_rle_spans(row, snap, viewport, &self.palette, &mut self.row_spans[row]);
+            total_spans += self.row_spans[row].len();
+        }
+        self.non_default_span_count = total_spans;
+        self.pack_and_upload_all(gpu, viewport, staging);
+        self.last_allocation_size = viewport.allocation_size;
+        self.last_cell_metrics = cell_metrics_key(viewport);
+        self.rows = snap.rows;
+        self.cols = snap.cols;
+    }
+
+    fn pack_and_upload_all(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        viewport: &RenderViewport,
+        staging: &mut Vec<ColoredInstance>,
+    ) {
+        let total = 1 + self.non_default_span_count;
+        self.ensure_instance_capacity(gpu.device(), total);
+        staging.clear();
+        staging.reserve(total);
+        staging.push(self.full_rect_instance(viewport));
+        for spans in &self.row_spans {
+            staging.extend_from_slice(spans);
+        }
+        gpu.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(staging));
+        self.drawn_instances = total as u32;
     }
 
     /// Builds background vertices using the built-in palette.
@@ -220,59 +344,6 @@ impl Background {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn append_background_range_instances(
-        row: usize,
-        start_col: usize,
-        end_col: usize,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        palette: &Palette,
-        instances: &mut Vec<ColoredInstance>,
-    ) {
-        instances.reserve(end_col - start_col);
-        let (surf_w, surf_h) = viewport.surface_dimensions();
-        let row_cells = snap.row(row);
-        for (col, cell) in (start_col..end_col).zip(&row_cells[start_col..end_col]) {
-            let inverse = cell.attrs.contains(CellAttrs::INVERSE);
-            if cell.bg != Color::Default || inverse {
-                let (left, top, right, bottom) = viewport.cell_bounds(row, col);
-                let color = if inverse {
-                    palette.resolve(cell.fg)
-                } else {
-                    palette.resolve(cell.bg)
-                };
-                instances.push(ColoredInstance::from_pixel_rect(
-                    left, top, right, bottom, color, surf_w, surf_h,
-                ));
-            } else {
-                // Default background → degenerate instance; the full-rect tint
-                // quad supplies the tint exactly once.
-                instances.push(ColoredInstance::default());
-            }
-        }
-    }
-
-    fn append_all_instances(
-        &self,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        instances: &mut Vec<ColoredInstance>,
-    ) {
-        instances.reserve(snap.rows * snap.cols);
-        for row in 0..snap.rows {
-            Self::append_background_range_instances(
-                row,
-                0,
-                snap.cols,
-                snap,
-                viewport,
-                &self.palette,
-                instances,
-            );
-        }
-    }
-
     pub fn invalidate_projection(&mut self) {
         self.dirty = true;
     }
@@ -302,78 +373,93 @@ impl Background {
         dirty_ranges: &[DirtyRange],
         viewport: &RenderViewport,
         tint: [f32; 4],
-        instances: &mut Vec<ColoredInstance>,
+        staging: &mut Vec<ColoredInstance>,
     ) {
+        self.viewport_uniform.sync(gpu, viewport);
         let resized = snap.rows != self.rows || snap.cols != self.cols;
+        let metrics_key = cell_metrics_key(viewport);
+        let metrics_changed = metrics_key != self.last_cell_metrics;
+        let alloc_size_changed = viewport.allocation_size != self.last_allocation_size;
         let tint_changed = tint != self.tint;
         if tint_changed {
             self.tint = tint;
         }
-        let rebuild_full_rect = resized || self.dirty || tint_changed;
-        let bytes_per_cell = std::mem::size_of::<ColoredInstance>();
-        let plan = gpu.upload_plan(
-            snap.rows,
-            snap.cols,
-            bytes_per_cell,
-            dirty_ranges,
-            resized || self.dirty,
-        );
-        if plan.mode == UploadMode::None {
-            if rebuild_full_rect {
-                self.upload_full_rect(gpu, viewport);
+        let full_rebuild = resized || self.dirty || metrics_changed;
+        let full_rect_dirty = full_rebuild || alloc_size_changed || tint_changed;
+
+        if full_rebuild {
+            tracing::trace!("rebuilding background RLE spans (full)");
+            self.rebuild_all_spans(gpu, snap, viewport, staging);
+            self.dirty = false;
+            return;
+        }
+
+        if dirty_ranges.is_empty() {
+            if full_rect_dirty {
+                let full_rect = self.full_rect_instance(viewport);
+                gpu.write_buffer(&self.instance_buffer, 0, bytemuck::bytes_of(&full_rect));
+                self.last_allocation_size = viewport.allocation_size;
             }
             return;
         }
 
-        if resized {
-            tracing::trace!(
-                rows = snap.rows,
-                cols = snap.cols,
-                "background layer resize"
-            );
-            let new_cap = snap.rows * snap.cols;
-            let old_cap = self.rows * self.cols;
-            if new_cap > old_cap {
-                self.instance_buffer =
-                    gpu::create_sized_instance_buffer::<ColoredInstance>(gpu.device(), new_cap);
+        // Collect unique dirty rows in ascending order.
+        let mut dirty_rows: Vec<usize> = dirty_ranges
+            .iter()
+            .filter(|r| r.row < snap.rows && r.start_col < r.end_col)
+            .map(|r| r.row)
+            .collect();
+        dirty_rows.sort_unstable();
+        dirty_rows.dedup();
+
+        let mut any_changed = false;
+        let mut any_len_changed = false;
+        let mut changed_rows: Vec<usize> = Vec::new();
+        for &row in &dirty_rows {
+            staging.clear();
+            Self::build_row_rle_spans(row, snap, viewport, &self.palette, staging);
+            let old = &mut self.row_spans[row];
+            if old.as_slice() != staging.as_slice() {
+                any_changed = true;
+                if old.len() != staging.len() {
+                    any_len_changed = true;
+                }
+                old.clear();
+                old.extend_from_slice(staging);
+                changed_rows.push(row);
             }
         }
 
-        instances.clear();
-
-        if plan.mode == UploadMode::Full {
-            tracing::trace!("rebuilding background draw batch (full)");
-            self.append_all_instances(snap, viewport, instances);
-            gpu.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+        if any_len_changed {
+            let mut offset = 0usize;
+            for row in 0..self.row_spans.len() {
+                self.row_offsets[row] = offset;
+                offset += self.row_spans[row].len();
+            }
+            self.non_default_span_count = offset;
+            self.pack_and_upload_all(gpu, viewport, staging);
+            self.last_allocation_size = viewport.allocation_size;
         } else {
-            tracing::trace!("rebuilding background draw batch (incremental)");
-            for range in dirty_ranges {
-                instances.clear();
-                Self::append_background_range_instances(
-                    range.row,
-                    range.start_col,
-                    range.end_col,
-                    snap,
-                    viewport,
-                    &self.palette,
-                    instances,
-                );
-                let offset = (range.row * snap.cols + range.start_col)
-                    * std::mem::size_of::<ColoredInstance>();
-                gpu.write_buffer(
-                    &self.instance_buffer,
-                    offset as u64,
-                    bytemuck::cast_slice(instances),
-                );
+            if full_rect_dirty {
+                let full_rect = self.full_rect_instance(viewport);
+                gpu.write_buffer(&self.instance_buffer, 0, bytemuck::bytes_of(&full_rect));
+                self.last_allocation_size = viewport.allocation_size;
+            }
+            if any_changed {
+                let stride = std::mem::size_of::<ColoredInstance>();
+                for row in changed_rows {
+                    let spans = &self.row_spans[row];
+                    if !spans.is_empty() {
+                        let byte_offset = ((1 + self.row_offsets[row]) * stride) as u64;
+                        gpu.write_buffer(
+                            &self.instance_buffer,
+                            byte_offset,
+                            bytemuck::cast_slice(spans),
+                        );
+                    }
+                }
             }
         }
-
-        if rebuild_full_rect {
-            self.upload_full_rect(gpu, viewport);
-        }
-
-        self.rows = snap.rows;
-        self.cols = snap.cols;
         self.dirty = false;
     }
 
@@ -390,16 +476,13 @@ impl Background {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.full_rect_buffer.slice(..));
-        pass.draw(0..6, 0..1);
-
-        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-
-        let instance_count = (self.rows * self.cols) as u32;
-        if instance_count > 0 {
-            pass.draw(0..6, 0..instance_count);
+        if self.drawn_instances == 0 {
+            return;
         }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, self.viewport_uniform.bind_group(), &[]);
+        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+        pass.draw(0..4, 0..self.drawn_instances);
     }
 }
 
@@ -650,5 +733,27 @@ mod tests {
             verts[0].color, expected,
             "inverse named-default bg rect uses default foreground"
         );
+    }
+
+    #[test]
+    fn rle_spans_merge_adjacent_same_color_and_skip_default_cells() {
+        let mut terminal = Terminal::new_headless(2, 8);
+        // Row 0: 3 red cells, 1 default cell, 2 blue cells, 2 default cells => 2 spans.
+        terminal.put_str("\x1b[41mAAA\x1b[0m \x1b[44mBB\x1b[0m  ");
+        // Row 1: all default => 0 spans.
+        let snap = terminal.screen().terminal_snapshot();
+        let viewport = RenderViewport::with_surface(10.0, 20.0, (200, 100), (400, 200));
+        let mut out = Vec::new();
+        let palette = Palette::default();
+
+        Background::build_row_rle_spans(0, &snap, &viewport, &palette, &mut out);
+        assert_eq!(out.len(), 2, "3 red + 2 blue merge into 2 spans");
+        assert!((out[0].rect[2] - out[0].rect[0] - 30.0).abs() < 1e-4);
+        assert!((out[1].rect[2] - out[1].rect[0] - 20.0).abs() < 1e-4);
+        assert_eq!(out[0].color, gpu::pack_unorm8x4(Color::Named(1).to_rgba()));
+        assert_eq!(out[1].color, gpu::pack_unorm8x4(Color::Named(4).to_rgba()));
+
+        Background::build_row_rle_spans(1, &snap, &viewport, &palette, &mut out);
+        assert!(out.is_empty(), "default row emits 0 spans");
     }
 }

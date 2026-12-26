@@ -58,6 +58,7 @@ pub(super) fn contains(ch: char) -> bool {
 /// Preserve the full native ink rectangle, including negative bearings and UVs.
 /// Cell/row bounds and neighboring occupancy do not constrain icon artwork;
 /// the host's overall viewport clipping still applies when this quad is drawn.
+#[cfg(test)]
 pub(super) fn natural_quad(
     bounds: harbor_text::TileBounds,
     uv: [f32; 4],

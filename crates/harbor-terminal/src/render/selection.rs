@@ -2,7 +2,7 @@ use crate::model::{DirtyRange, SelectionBounds, TerminalSnapshot};
 use harbor_config::Rgba;
 use std::sync::Arc;
 
-use super::gpu::{ColoredVertex, TerminalGpuAccess, VertexBuffer};
+use super::gpu::{ColoredVertex, PackedColoredVertex, TerminalGpuAccess, VertexBuffer};
 use crate::render::RenderViewport;
 
 /// Display-space selection clamped to the visible rows and columns of a snapshot.
@@ -129,7 +129,7 @@ impl VisibleSelection {
 
 pub struct Selection {
     pipeline: Arc<wgpu::RenderPipeline>,
-    quads: VertexBuffer<ColoredVertex>,
+    quads: VertexBuffer<PackedColoredVertex>,
     /// Current terminal-owned selection bounds.
     bounds: Option<SelectionBounds>,
     /// Last projection inputs used for the vertex upload.
@@ -232,7 +232,11 @@ impl Selection {
         self.dirty = false;
 
         if let Some(visible) = visible {
-            let verts = self.build_vertices_from_visible(visible, viewport);
+            let verts: Vec<PackedColoredVertex> = self
+                .build_vertices_from_visible(visible, viewport)
+                .into_iter()
+                .map(PackedColoredVertex::from_colored_vertex)
+                .collect();
             self.quads.write(gpu, &verts);
         } else {
             self.quads.clear();

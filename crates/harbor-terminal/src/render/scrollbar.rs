@@ -4,7 +4,7 @@ use wgpu::util::DeviceExt;
 
 use harbor_config::{SCROLLBAR_BORDER_RADIUS, SCROLLBAR_COLOR};
 
-use super::gpu::{self, ColoredVertex, TerminalGpuAccess};
+use super::gpu::{self, PackedColoredVertex, TerminalGpuAccess};
 use crate::render::RenderViewport;
 
 // ── Scrollbar uniform ─────────────────────────────────────────────────────────
@@ -87,10 +87,10 @@ fn fs_main_srgb(in: Varyings) -> @location(0) vec4<f32> {
 pub use crate::scrollbar_geometry::compute_thumb_rect;
 
 /// Builds quad vertices for the scrollbar thumb.
-fn build_vertices(rect: Option<[f32; 4]>, viewport: &RenderViewport) -> [ColoredVertex; 6] {
+fn build_vertices(rect: Option<[f32; 4]>, viewport: &RenderViewport) -> [PackedColoredVertex; 6] {
     let (surf_w, surf_h) = viewport.surface_dimensions();
     match rect {
-        Some([left, top, right, bottom]) => ColoredVertex::from_pixel_rect(
+        Some([left, top, right, bottom]) => PackedColoredVertex::from_pixel_rect(
             left,
             top,
             right,
@@ -99,7 +99,7 @@ fn build_vertices(rect: Option<[f32; 4]>, viewport: &RenderViewport) -> [Colored
             surf_w,
             surf_h,
         ),
-        None => [ColoredVertex::default(); 6],
+        None => [PackedColoredVertex::default(); 6],
     }
 }
 
@@ -198,7 +198,8 @@ impl Scrollbar {
     ) -> Self {
         let rect = compute_thumb_rect(snap, viewport);
         let initial_vertices = build_vertices(rect, viewport);
-        let vertex_buffer = gpu::create_colored_vertex_buffer(gpu.device(), &initial_vertices);
+        let vertex_buffer =
+            gpu::create_packed_colored_vertex_buffer(gpu.device(), &initial_vertices);
 
         let initial_uniform = compute_uniform(rect);
         let uniform_buffer = gpu
@@ -254,7 +255,7 @@ impl Scrollbar {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(ColoredVertex::layout())],
+                buffers: &[Some(PackedColoredVertex::layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,

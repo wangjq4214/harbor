@@ -1,12 +1,12 @@
 //! Sparse colored geometry retained by row, used only by boxes and decorations.
 //! Empty rows hold no vertex allocation (M = 0). Row descriptors are metadata;
 //! all heap-resident vertex payload is accounted for below.
-use super::{ColoredVertex, TerminalGpuAccess, create_sized_vertex_buffer};
+use super::{ColoredVertex, PackedColoredVertex, TerminalGpuAccess, create_sized_vertex_buffer};
 use crate::snapshot::DirtyRange;
 
 #[derive(Default)]
 struct Row {
-    vertices: Vec<ColoredVertex>,
+    vertices: Vec<PackedColoredVertex>,
     buffer: Option<wgpu::Buffer>,
     changed: bool,
 }
@@ -25,7 +25,7 @@ impl ColoredRows {
         row_count: usize,
         ranges: &[DirtyRange],
         full: bool,
-        mut build: impl FnMut(usize, &mut Vec<ColoredVertex>),
+        mut build: impl FnMut(usize, &mut Vec<PackedColoredVertex>),
     ) {
         if !full && ranges.is_empty() {
             return;
@@ -53,7 +53,8 @@ impl ColoredRows {
 
         let (demand, _, cpu_capacity) = self.vertex_storage();
         let max_vertices = (gpu.device().limits().max_buffer_size
-            / std::mem::size_of::<ColoredVertex>() as u64) as usize;
+            / std::mem::size_of::<PackedColoredVertex>() as u64)
+            as usize;
         let projected_gpu: usize = self
             .rows
             .iter()
@@ -84,7 +85,7 @@ impl ColoredRows {
             }
             let capacity = buffer_vertices(row.buffer.as_ref());
             if count > capacity || (trim_gpu && capacity > count.saturating_mul(2)) {
-                row.buffer = Some(create_sized_vertex_buffer::<ColoredVertex>(
+                row.buffer = Some(create_sized_vertex_buffer::<PackedColoredVertex>(
                     gpu.device(),
                     count.saturating_mul(2).min(max_vertices),
                 ));
@@ -103,12 +104,17 @@ impl ColoredRows {
 
     /// Discard only exactly zero-area padding, never thin visible triangles.
     /// f64 arithmetic avoids overflow/underflow while testing f32 positions.
-    pub(crate) fn append(vertices: &mut Vec<ColoredVertex>, cell: &[ColoredVertex]) {
+    pub(crate) fn append(vertices: &mut Vec<PackedColoredVertex>, cell: &[ColoredVertex]) {
         for triangle in cell.as_chunks::<3>().0 {
             let [a, b, c] = triangle.map(|v| v.position.map(f64::from));
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             if area != 0.0 {
-                vertices.extend_from_slice(triangle);
+                vertices.extend(
+                    triangle
+                        .iter()
+                        .copied()
+                        .map(PackedColoredVertex::from_colored_vertex),
+                );
             }
         }
     }
@@ -138,7 +144,7 @@ impl ColoredRows {
     #[cfg(test)]
     pub(crate) fn storage_bytes(&self) -> (usize, usize, usize) {
         let (d, g, c) = self.vertex_storage();
-        let size = std::mem::size_of::<ColoredVertex>();
+        let size = std::mem::size_of::<PackedColoredVertex>();
         (d * size, g * size, c * size)
     }
 
@@ -150,7 +156,7 @@ impl ColoredRows {
 
 fn buffer_vertices(buffer: Option<&wgpu::Buffer>) -> usize {
     buffer.map_or(0, |b| {
-        b.size() as usize / std::mem::size_of::<ColoredVertex>()
+        b.size() as usize / std::mem::size_of::<PackedColoredVertex>()
     })
 }
 

@@ -1,7 +1,7 @@
 //! Retained projections with distinct cell-content and IME lifecycles.
 use std::collections::{BTreeSet, HashSet};
 
-use super::gpu::ColoredVertex;
+use super::gpu::PackedColoredVertex;
 use super::*;
 use crate::layout::{PreeditSpan, preedit_spans_cover_cell};
 use crate::render::selection::VisibleSelection;
@@ -317,8 +317,8 @@ pub(super) struct ImeOverlay {
     text: String,
     spans: Vec<PreeditSpan>,
     glyphs: Vec<GlyphDependency>,
-    underline: Batch<ColoredVertex>,
-    underline_scratch: Vec<ColoredVertex>,
+    underline: Batch<PackedColoredVertex>,
+    underline_scratch: Vec<PackedColoredVertex>,
     batch: Batch,
     scratch: Vec<TexturedVertex>,
 }
@@ -381,7 +381,7 @@ impl ImeOverlay {
                 .clamp(1.0, 2.0)
                 .min((bottom - top).max(0.0));
             self.underline_scratch
-                .extend_from_slice(&ColoredVertex::from_pixel_rect(
+                .extend_from_slice(&PackedColoredVertex::from_pixel_rect(
                     left,
                     bottom - thickness,
                     right,

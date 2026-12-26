@@ -563,7 +563,7 @@ pub(super) fn slot_count(snap: &TerminalSnapshot, max_buffer_size: u64) -> Optio
         return None;
     }
     let vertices = cells.checked_mul(BOX_VERTICES_PER_CELL)?;
-    let bytes = vertices.checked_mul(std::mem::size_of::<ColoredVertex>())?;
+    let bytes = vertices.checked_mul(std::mem::size_of::<gpu::PackedColoredVertex>())?;
     (vertices <= u32::MAX as usize && bytes as u64 <= max_buffer_size).then_some(vertices)
 }
 

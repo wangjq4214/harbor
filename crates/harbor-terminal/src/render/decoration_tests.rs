@@ -584,7 +584,7 @@ fn t0002_degenerate_extreme_projection_and_capacity_are_bounded() {
         }
     }
     let mut snap = snapshot("X", 2, 2);
-    let bytes = (4 * 96 * std::mem::size_of::<ColoredVertex>()) as u64;
+    let bytes = (4 * 96 * std::mem::size_of::<crate::render::gpu::PackedColoredVertex>()) as u64;
     assert_eq!(slot_count(&snap, bytes), Some(4));
     assert_eq!(slot_count(&snap, bytes - 1), None);
     for (rows, cols) in [
