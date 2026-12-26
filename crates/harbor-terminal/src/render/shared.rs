@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
 
-use super::gpu::{self, ColoredVertex, TerminalGpuAccess, TexturedVertex};
+use super::gpu::{self, ColoredInstance, TerminalGpuAccess, TexturedInstance};
 use super::image::{MAX_GPU_IMAGE_VRAM_BYTES, SharedImageCache};
 use super::scrollbar::Scrollbar;
 use super::sequence::SharedColorAtlas;
@@ -26,12 +26,14 @@ pub(super) struct SharedRenderState {
     pub scalar_gpu: GpuGlyphAtlas,
     pub color: Rc<RefCell<SharedColorAtlas>>,
     pub colored_quad_pipeline: Arc<wgpu::RenderPipeline>,
+    pub colored_instance_pipeline: Arc<wgpu::RenderPipeline>,
     pub text_bind_group_layout: wgpu::BindGroupLayout,
     pub text_pipeline: Arc<wgpu::RenderPipeline>,
+    pub text_instance_pipeline: Arc<wgpu::RenderPipeline>,
     pub scrollbar_pipeline: Arc<wgpu::RenderPipeline>,
     pub image_cache: Rc<RefCell<SharedImageCache>>,
-    pub colored_staging: Vec<ColoredVertex>,
-    pub textured_staging: Vec<TexturedVertex>,
+    pub colored_instance_staging: Vec<ColoredInstance>,
+    pub textured_instance_staging: Vec<TexturedInstance>,
     pub requested_chars: Vec<char>,
 }
 
@@ -57,10 +59,20 @@ impl SharedTerminalRenderResources {
             gpu.format(),
             &text_bind_group_layout,
         ));
+        let text_instance_pipeline = Arc::new(gpu::create_glyph_instance_pipeline(
+            gpu.device(),
+            gpu.format(),
+            &text_bind_group_layout,
+        ));
         let colored_quad_pipeline = Arc::new(gpu::create_colored_quad_pipeline(
             gpu.device(),
             gpu.format(),
             "terminal colored-quad pipeline",
+        ));
+        let colored_instance_pipeline = Arc::new(gpu::create_colored_instance_pipeline(
+            gpu.device(),
+            gpu.format(),
+            "terminal colored-instance pipeline",
         ));
         let scrollbar_pipeline = Scrollbar::create_shared_pipeline(gpu.device(), gpu.format());
         let scalar_atlas = GlyphAtlas::new();
@@ -86,12 +98,14 @@ impl SharedTerminalRenderResources {
                 scalar_gpu,
                 color,
                 colored_quad_pipeline,
+                colored_instance_pipeline,
                 text_bind_group_layout,
                 text_pipeline,
+                text_instance_pipeline,
                 scrollbar_pipeline,
                 image_cache,
-                colored_staging: Vec::new(),
-                textured_staging: Vec::new(),
+                colored_instance_staging: Vec::new(),
+                textured_instance_staging: Vec::new(),
                 requested_chars: Vec::new(),
             })),
         })
@@ -123,6 +137,15 @@ impl SharedTerminalRenderResources {
 
     pub fn image_vram_bytes(&self) -> usize {
         self.inner.borrow().image_cache.borrow().vram_bytes()
+    }
+
+    /// Trims shared Kitty image GPU textures via LRU until resident bytes fit `max_bytes`.
+    pub fn trim_image_cache(&self, max_bytes: usize) -> usize {
+        self.inner
+            .borrow()
+            .image_cache
+            .borrow_mut()
+            .trim_to_budget(max_bytes)
     }
 
     pub fn invalidate_presentations(&self) {

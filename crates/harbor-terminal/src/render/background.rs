@@ -2,7 +2,7 @@ use crate::model::TerminalSnapshot;
 use harbor_config::Palette;
 use std::sync::Arc;
 
-use super::gpu::{self, ColoredVertex, TerminalGpuAccess, UploadMode};
+use super::gpu::{self, ColoredInstance, ColoredVertex, TerminalGpuAccess, UploadMode};
 use crate::render::RenderViewport;
 use crate::snapshot::{CellAttrs, Color, DirtyRange};
 
@@ -12,14 +12,14 @@ use crate::snapshot::{CellAttrs, Color, DirtyRange};
 /// Rendered before the text layer so glyphs appear on top.
 pub struct Background {
     pipeline: Arc<wgpu::RenderPipeline>,
-    vertex_buffer: wgpu::Buffer,
+    instance_buffer: wgpu::Buffer,
     full_rect_buffer: wgpu::Buffer,
     dirty: bool,
     rows: usize,
     cols: usize,
     tint: [f32; 4],
     palette: Palette,
-    staging: Vec<ColoredVertex>,
+    staging: Vec<ColoredInstance>,
 }
 
 impl Background {
@@ -79,21 +79,21 @@ impl Background {
         snap: &TerminalSnapshot,
         tint: [f32; 4],
         palette: Palette,
-        staging: &mut Vec<ColoredVertex>,
+        staging: &mut Vec<ColoredInstance>,
     ) -> Self {
         let rows = snap.rows;
         let cols = snap.cols;
-        let max_vertices = rows * cols * 6;
-        let vertex_buffer = gpu::create_colored_vertex_buffer(
+        let max_instances = rows * cols;
+        let instance_buffer = gpu::create_colored_instance_buffer(
             gpu.device(),
-            &vec![ColoredVertex::default(); max_vertices.max(1)],
+            &vec![ColoredInstance::default(); max_instances.max(1)],
         );
         let full_rect_buffer =
-            gpu::create_colored_vertex_buffer(gpu.device(), &[ColoredVertex::default(); 6]);
+            gpu::create_colored_instance_buffer(gpu.device(), &[ColoredInstance::default(); 1]);
 
         let mut layer = Self {
             pipeline,
-            vertex_buffer,
+            instance_buffer,
             full_rect_buffer,
             dirty: true,
             rows,
@@ -104,8 +104,8 @@ impl Background {
         };
 
         staging.clear();
-        layer.append_all_vertices(snap, viewport, staging);
-        gpu.write_buffer(&layer.vertex_buffer, 0, bytemuck::cast_slice(staging));
+        layer.append_all_instances(snap, viewport, staging);
+        gpu.write_buffer(&layer.instance_buffer, 0, bytemuck::cast_slice(staging));
         layer.upload_full_rect(gpu, viewport);
         layer.dirty = false;
         layer
@@ -132,8 +132,18 @@ impl Background {
     }
 
     fn upload_full_rect(&self, gpu: TerminalGpuAccess<'_>, viewport: &RenderViewport) {
-        let full_rect = Self::build_full_rect_vertices(viewport, self.tint);
-        gpu.write_buffer(&self.full_rect_buffer, 0, bytemuck::cast_slice(&full_rect));
+        let (origin_x, origin_y) = viewport.allocation_origin;
+        let (surf_w, surf_h) = viewport.surface_dimensions();
+        let full_rect = ColoredInstance::from_pixel_rect(
+            origin_x,
+            origin_y,
+            origin_x + viewport.allocation_size.0 as f32,
+            origin_y + viewport.allocation_size.1 as f32,
+            self.tint,
+            surf_w,
+            surf_h,
+        );
+        gpu.write_buffer(&self.full_rect_buffer, 0, bytemuck::bytes_of(&full_rect));
     }
 
     /// Builds background vertices using the built-in palette.
@@ -210,23 +220,55 @@ impl Background {
         }
     }
 
-    /// Builds vertices for every row in the full grid.
-    fn append_all_vertices(
+    #[allow(clippy::too_many_arguments)]
+    fn append_background_range_instances(
+        row: usize,
+        start_col: usize,
+        end_col: usize,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+        palette: &Palette,
+        instances: &mut Vec<ColoredInstance>,
+    ) {
+        instances.reserve(end_col - start_col);
+        let (surf_w, surf_h) = viewport.surface_dimensions();
+        let row_cells = snap.row(row);
+        for (col, cell) in (start_col..end_col).zip(&row_cells[start_col..end_col]) {
+            let inverse = cell.attrs.contains(CellAttrs::INVERSE);
+            if cell.bg != Color::Default || inverse {
+                let (left, top, right, bottom) = viewport.cell_bounds(row, col);
+                let color = if inverse {
+                    palette.resolve(cell.fg)
+                } else {
+                    palette.resolve(cell.bg)
+                };
+                instances.push(ColoredInstance::from_pixel_rect(
+                    left, top, right, bottom, color, surf_w, surf_h,
+                ));
+            } else {
+                // Default background → degenerate instance; the full-rect tint
+                // quad supplies the tint exactly once.
+                instances.push(ColoredInstance::default());
+            }
+        }
+    }
+
+    fn append_all_instances(
         &self,
         snap: &TerminalSnapshot,
         viewport: &RenderViewport,
-        verts: &mut Vec<ColoredVertex>,
+        instances: &mut Vec<ColoredInstance>,
     ) {
-        verts.reserve(snap.rows * snap.cols * 6);
+        instances.reserve(snap.rows * snap.cols);
         for row in 0..snap.rows {
-            Self::append_background_range_vertices(
+            Self::append_background_range_instances(
                 row,
                 0,
                 snap.cols,
                 snap,
                 viewport,
                 &self.palette,
-                verts,
+                instances,
             );
         }
     }
@@ -260,7 +302,7 @@ impl Background {
         dirty_ranges: &[DirtyRange],
         viewport: &RenderViewport,
         tint: [f32; 4],
-        verts: &mut Vec<ColoredVertex>,
+        instances: &mut Vec<ColoredInstance>,
     ) {
         let resized = snap.rows != self.rows || snap.cols != self.cols;
         let tint_changed = tint != self.tint;
@@ -268,7 +310,7 @@ impl Background {
             self.tint = tint;
         }
         let rebuild_full_rect = resized || self.dirty || tint_changed;
-        let bytes_per_cell = 6 * std::mem::size_of::<ColoredVertex>();
+        let bytes_per_cell = std::mem::size_of::<ColoredInstance>();
         let plan = gpu.upload_plan(
             snap.rows,
             snap.cols,
@@ -289,40 +331,39 @@ impl Background {
                 cols = snap.cols,
                 "background layer resize"
             );
-            let new_cap = snap.rows * snap.cols * 6;
-            let old_cap = self.rows * self.cols * 6;
+            let new_cap = snap.rows * snap.cols;
+            let old_cap = self.rows * self.cols;
             if new_cap > old_cap {
-                self.vertex_buffer =
-                    gpu::create_sized_vertex_buffer::<ColoredVertex>(gpu.device(), new_cap);
+                self.instance_buffer =
+                    gpu::create_sized_instance_buffer::<ColoredInstance>(gpu.device(), new_cap);
             }
         }
 
-        verts.clear();
+        instances.clear();
 
         if plan.mode == UploadMode::Full {
             tracing::trace!("rebuilding background draw batch (full)");
-            self.append_all_vertices(snap, viewport, verts);
-            gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(verts));
+            self.append_all_instances(snap, viewport, instances);
+            gpu.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
         } else {
             tracing::trace!("rebuilding background draw batch (incremental)");
             for range in dirty_ranges {
-                verts.clear();
-                Self::append_background_range_vertices(
+                instances.clear();
+                Self::append_background_range_instances(
                     range.row,
                     range.start_col,
                     range.end_col,
                     snap,
                     viewport,
                     &self.palette,
-                    verts,
+                    instances,
                 );
                 let offset = (range.row * snap.cols + range.start_col)
-                    * 6
-                    * std::mem::size_of::<ColoredVertex>();
+                    * std::mem::size_of::<ColoredInstance>();
                 gpu.write_buffer(
-                    &self.vertex_buffer,
+                    &self.instance_buffer,
                     offset as u64,
-                    bytemuck::cast_slice(verts),
+                    bytemuck::cast_slice(instances),
                 );
             }
         }
@@ -353,11 +394,11 @@ impl Background {
         pass.set_vertex_buffer(0, self.full_rect_buffer.slice(..));
         pass.draw(0..6, 0..1);
 
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
 
-        let vertex_count = (self.rows * self.cols * 6) as u32;
-        if vertex_count > 0 {
-            pass.draw(0..vertex_count, 0..1);
+        let instance_count = (self.rows * self.cols) as u32;
+        if instance_count > 0 {
+            pass.draw(0..6, 0..instance_count);
         }
     }
 }

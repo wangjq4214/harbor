@@ -524,6 +524,9 @@ impl ActiveSession {
         }
 
         let outcome = self.main_host.handle_window_event(&event);
+        if matches!(&event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
+            self.remote.trim_image_cache(0);
+        }
         if !self.show_pending && matches!(&event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             if let Some(rect) =
                 crate::window_state::capture_normal_window_rect(self.main_host.window())

@@ -534,6 +534,7 @@ fn encode_and_wait(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     runtime: &mut Runtime,
+    target: &wgpu::Texture,
     view: &wgpu::TextureView,
     viewport: &Viewport,
 ) {
@@ -546,6 +547,7 @@ fn encode_and_wait(
         FrameTarget {
             view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(target),
         },
         viewport.clone(),
         true,
@@ -631,7 +633,7 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &view, &viewport);
+                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
                 }
                 let mut samples_ms = Vec::with_capacity(args.frames);
                 for i in 0..args.frames {
@@ -640,7 +642,7 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, args.warmup + i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &view, &viewport);
+                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
                     samples_ms.push(start.elapsed().as_secs_f64() * 1000.0);
                 }
                 samples_ms.sort_by(|a, b| a.total_cmp(b));
@@ -716,6 +718,7 @@ fn main() {
         FrameTarget {
             view: &view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(&target),
         },
         viewport.clone(),
         true,
@@ -766,6 +769,7 @@ fn main() {
         FrameTarget {
             view: &view,
             clear_color: wgpu::Color::BLACK,
+            copy_source: Some(&target),
         },
         viewport,
         true,

@@ -204,10 +204,10 @@ fn gpu_snapped_output_uploads_follow_engine_damage() {
             ];
             // Fixed slot layouts; use production geometry builders where constants are private.
             let cell_bytes = [
-                6 * std::mem::size_of::<ColoredVertex>(),
+                std::mem::size_of::<crate::render::gpu::ColoredInstance>(),
                 crate::render::box_drawing::BOX_VERTICES_PER_CELL
                     * std::mem::size_of::<ColoredVertex>(),
-                6 * std::mem::size_of::<TexturedVertex>(),
+                std::mem::size_of::<crate::render::gpu::TexturedInstance>(),
                 crate::render::decoration::build_underline_vertices(
                     &metrics,
                     snap,

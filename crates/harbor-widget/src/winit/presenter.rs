@@ -343,6 +343,7 @@ pub(super) fn execute_wgpu_frame(
         frame_clear_rgba(runtime.has_external_draws()),
         target.alpha_mode(),
     );
+    let supports_copy_src = target.supports_copy_src();
     let viewport = runtime
         .current_viewport()
         .cloned()
@@ -350,11 +351,13 @@ pub(super) fn execute_wgpu_frame(
     execute_presented_frame(
         || Ok(output),
         |output| {
-            output
+            let texture = supports_copy_src.then(|| output.texture.clone());
+            let view = output
                 .texture
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
         },
-        |view| {
+        |(texture, view)| {
             let mut encoder =
                 target
                     .device()
@@ -367,6 +370,7 @@ pub(super) fn execute_wgpu_frame(
                 crate::renderer::FrameTarget {
                     view: &view,
                     clear_color,
+                    copy_source: texture.as_ref(),
                 },
                 viewport,
                 commit,
@@ -468,6 +472,10 @@ impl<'frame> WinitFrameTarget<'frame> {
 
     pub(crate) fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
         self.surface.alpha_mode()
+    }
+
+    pub(crate) fn supports_copy_src(&self) -> bool {
+        self.surface.supports_copy_src()
     }
 }
 

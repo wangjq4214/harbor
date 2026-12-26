@@ -1668,6 +1668,7 @@ mod gpu {
                 FrameTarget {
                     view: &view,
                     clear_color: wgpu::Color::BLACK,
+                    copy_source: None,
                 },
                 viewport.clone(),
                 false,
@@ -1795,6 +1796,7 @@ mod gpu {
                 FrameTarget {
                     view: &view,
                     clear_color: wgpu::Color::BLACK,
+                    copy_source: None,
                 },
                 viewport.clone(),
                 false,

@@ -393,6 +393,7 @@ fn encode_filter_frame_format(
         harbor_widget::renderer::FrameTarget {
             view: &view,
             clear_color: wgpu::Color::TRANSPARENT,
+            copy_source: None,
         },
         viewport,
         false,

@@ -810,6 +810,7 @@ mod gpu {
                     b: 0.12,
                     a: 1.0,
                 },
+                copy_source: None,
             },
             viewport,
             false,

@@ -494,6 +494,17 @@ impl RemoteSessionCoordinator {
         self.ipc.detach_and_close();
     }
 
+    pub(crate) fn trim_image_cache(&self, max_bytes: usize) {
+        let freed = self.panes.trim_image_cache(max_bytes);
+        if freed > 0 {
+            tracing::debug!(
+                freed_bytes = freed,
+                max_bytes,
+                "trimmed kitty GPU image cache"
+            );
+        }
+    }
+
     fn apply_workspace_snapshot(
         &mut self,
         topology: WorkspaceTopologyDto,

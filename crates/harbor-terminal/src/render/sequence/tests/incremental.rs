@@ -162,7 +162,10 @@ fn bounded_text_edits_retain_sequence_rows_and_local_scalar_writes() {
             );
             assert_eq!(
                 text_uploads(),
-                vec![(0, 12 * std::mem::size_of::<TexturedVertex>())]
+                vec![(
+                    0,
+                    2 * std::mem::size_of::<crate::render::gpu::TexturedInstance>()
+                )]
             );
             assert_eq!(
                 text.presentation_stats().native.shape_calls,

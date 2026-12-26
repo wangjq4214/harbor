@@ -350,8 +350,12 @@ impl WindowSurface {
                 .copied()
                 .context("surface reports no supported alpha modes")?
         };
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.0.max(1),
@@ -409,6 +413,10 @@ impl WindowSurface {
 
     pub fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
         self.config.alpha_mode
+    }
+
+    pub fn supports_copy_src(&self) -> bool {
+        self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
     }
 }
 

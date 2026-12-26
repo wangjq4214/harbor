@@ -52,6 +52,9 @@ fn rounded_clip_coverage(
 pub struct FrameTarget<'a> {
     pub view: &'a wgpu::TextureView,
     pub clear_color: wgpu::Color,
+    /// Optional backing texture with `COPY_SRC` usage so local backdrop filters
+    /// can copy directly from the target and skip an offscreen full-frame copy/blit.
+    pub copy_source: Option<&'a wgpu::Texture>,
 }
 pub mod quad;
 pub mod text_renderer;

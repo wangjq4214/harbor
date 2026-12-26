@@ -448,7 +448,13 @@ impl FrameEncoder {
             self.backdrop = Some(BackdropRenderer::new(gpu.device(), gpu.target_format()));
         }
         if let Some(backdrop) = &mut self.backdrop {
-            backdrop.prepare(gpu.device(), gpu.queue(), &viewport, items);
+            backdrop.prepare(
+                gpu.device(),
+                gpu.queue(),
+                &viewport,
+                items,
+                target.copy_source.is_some(),
+            );
         }
         let view = self
             .backdrop
@@ -472,7 +478,7 @@ impl FrameEncoder {
                     &mut pending_composite,
                 );
                 if let Some(backdrop) = &self.backdrop {
-                    backdrop.filter(encoder, item.id);
+                    backdrop.filter(encoder, item.id, target.copy_source, target.view);
                 }
                 start = index + 1;
             } else if let Primitive::External { draw, .. } = &item.primitive

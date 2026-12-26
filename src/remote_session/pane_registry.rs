@@ -821,6 +821,10 @@ impl RemotePaneRegistry {
         }
     }
 
+    pub(super) fn trim_image_cache(&self, max_bytes: usize) -> usize {
+        self.fonts.shared_resources.trim_image_cache(max_bytes)
+    }
+
     pub(super) fn collect_missing_image_requests(&self) -> Vec<(SessionIdDto, u32, u64)> {
         let mut requests = Vec::new();
         for (&session_id, entry) in &self.panes {

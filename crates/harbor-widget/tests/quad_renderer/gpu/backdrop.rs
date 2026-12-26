@@ -1018,3 +1018,87 @@ fn backdrop_pool_shares_textures_across_filters_and_releases_when_empty() {
     let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport);
     assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&runtime), 0);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn backdrop_direct_copy_source_matches_offscreen_frame_target_and_saves_frame_vram() {
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+    let scene = || {
+        Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::GREEN)
+                    .expect("valid color"),
+            )
+            .push_child(
+                Padding::new(harbor_widget::Insets {
+                    top: 0.0,
+                    left: 32.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .unwrap()
+                .child(
+                    SizedBox::new(Size::new(32.0, 64.0))
+                        .unwrap()
+                        .background(Color::BLUE)
+                        .expect("valid color"),
+                ),
+            )
+            .push_child(
+                Padding::all(12.0).unwrap().child(
+                    harbor_widget::BackdropFilter::new(4.0)
+                        .unwrap()
+                        .border_radius(BorderRadius::all(6.0).unwrap())
+                        .child(SizedBox::new(Size::new(40.0, 40.0)).unwrap()),
+                ),
+            )
+            .push_child(
+                Padding::all(28.0).unwrap().child(
+                    SizedBox::new(Size::new(8.0, 8.0))
+                        .unwrap()
+                        .background(Color::RED)
+                        .expect("valid color"),
+                ),
+            )
+    };
+
+    let mut offscreen_rt = Runtime::new();
+    offscreen_rt.init_renderer(&device, format);
+    offscreen_rt.set_viewport(viewport.clone());
+    offscreen_rt.set_root(scene());
+    offscreen_rt.update(Instant::now());
+    let offscreen_pixels =
+        encode_filter_frame(&device, &queue, &mut offscreen_rt, viewport.clone());
+    let offscreen_vram = harbor_widget::__bench::offscreen_vram_bytes(&offscreen_rt);
+
+    let mut direct_rt = Runtime::new();
+    direct_rt.init_renderer(&device, format);
+    direct_rt.set_viewport(viewport.clone());
+    direct_rt.set_root(scene());
+    direct_rt.update(Instant::now());
+    let target = test_gpu::readback::target(&device, "direct copy_source backdrop", 64, 64, format);
+    let view = target.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    direct_rt.encode_frame(
+        ExternalDrawGpu::new(&device, &queue, format),
+        &mut encoder,
+        harbor_widget::renderer::FrameTarget {
+            view: &view,
+            clear_color: wgpu::Color::TRANSPARENT,
+            copy_source: Some(&target),
+        },
+        viewport,
+        false,
+    );
+    queue.submit(Some(encoder.finish()));
+    let direct_pixels = read_texture_sized(&device, &queue, &target, 64);
+    let direct_vram = harbor_widget::__bench::offscreen_vram_bytes(&direct_rt);
+
+    assert_eq!(direct_pixels, offscreen_pixels);
+    let expected_frame_bytes = 64 * 64 * 4;
+    assert_eq!(offscreen_vram - direct_vram, expected_frame_bytes);
+}

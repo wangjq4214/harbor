@@ -38,9 +38,9 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
     layer.prepare_with_dirty(gpu, &first.snapshot, &[], &viewport, Some(&preedit));
     let pixels = layer.with_scalar_atlas(|a| a.pixels().to_vec());
     let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
-    let bytes_per_cell = 6 * std::mem::size_of::<TexturedVertex>();
+    let bytes_per_cell = std::mem::size_of::<TexturedInstance>();
     let mut previous_cells = layer.rows * layer.cols;
-    let mut previous_buffer = layer.vertex_buffer.clone();
+    let mut previous_buffer = layer.instance_buffer.clone();
     for (rows, cols, capacity) in [
         (8, 8, 64),
         (3, 12, 64),
@@ -57,16 +57,16 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
         );
         assert_eq!((layer.rows, layer.cols), (rows, cols));
         assert_eq!(
-            layer.vertex_buffer.size(),
+            layer.instance_buffer.size(),
             (capacity * bytes_per_cell) as u64
         );
         if rows * cols > previous_cells {
-            assert_ne!(layer.vertex_buffer, previous_buffer);
+            assert_ne!(layer.instance_buffer, previous_buffer);
         } else {
-            assert_eq!(layer.vertex_buffer, previous_buffer);
+            assert_eq!(layer.instance_buffer, previous_buffer);
         }
         previous_cells = rows * cols;
-        previous_buffer = layer.vertex_buffer.clone();
+        previous_buffer = layer.instance_buffer.clone();
         assert!(!layer.is_dirty());
         layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
         assert!(layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()));
@@ -133,7 +133,7 @@ fn scalar_uploads_preserve_incremental_full_and_noop_plans() {
     engine.put_str("AB\r\nAB\r\nAB");
     let mut snap = (*engine.read_update(Instant::now()).snapshot).clone();
     let (mut layer, viewport) = text(gpu, &snap);
-    let bytes_per_cell = 6 * std::mem::size_of::<TexturedVertex>();
+    let bytes_per_cell = std::mem::size_of::<TexturedInstance>();
     let assert_fresh = |layer: &Text, snap: &TerminalSnapshot| {
         let (fresh, _) = text(gpu, snap);
         assert_eq!(
@@ -259,7 +259,7 @@ fn scalar_repack_invalidates_all_vertex_uvs_even_for_local_damage() {
     );
     assert_eq!(
         crate::render::observations::text_uploads(),
-        [(0, 4 * 16 * 6 * std::mem::size_of::<TexturedVertex>())]
+        [(0, 4 * 16 * std::mem::size_of::<TexturedInstance>())]
     );
     assert!(!layer.is_dirty());
     assert_eq!(read_draw(&device, &queue, |p| layer.draw(p)), before);
@@ -323,11 +323,13 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
     assert_eq!(count as usize, expected.len());
     let reference_buffer = crate::render::gpu::create_vertex_buffer(&device, &expected);
     let reference = read_draw(&device, &queue, |pass| {
-        layer.draw_text_pipeline_with_buffer(
-            pass,
-            &layer.vertex_buffer,
-            (snap.rows * snap.cols * 6) as u32,
-        );
+        {
+            let state = layer.shared.inner.borrow();
+            pass.set_pipeline(&state.text_instance_pipeline);
+            pass.set_bind_group(0, state.scalar_gpu.bind_group(), &[]);
+            pass.set_vertex_buffer(0, layer.instance_buffer.slice(..));
+            pass.draw(0..6, 0..(snap.rows * snap.cols) as u32);
+        }
         layer.sequences.draw(pass);
         layer.draw_text_pipeline_with_buffer(pass, &reference_buffer, expected.len() as u32);
     });
@@ -409,7 +411,7 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
         .build_all_vertices(&update.snapshot, &viewport);
     let scalar_pipeline = pipeline.text_for_test().pipeline_for_test();
     let scalar_texture = pipeline.text_for_test().scalar_texture();
-    let scalar_buffer = pipeline.text_for_test().vertex_buffer.clone();
+    let scalar_buffer = pipeline.text_for_test().instance_buffer.clone();
     assert!(engine.acknowledge_update(&update));
     let update = engine.read_update(Instant::now());
     for scale in [1.25, 1.5, 2.0, 1.5, 1.0] {
@@ -422,7 +424,7 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
             scalar_pipeline
         );
         assert_eq!(pipeline.text_for_test().scalar_texture(), scalar_texture);
-        assert_eq!(pipeline.text_for_test().vertex_buffer, scalar_buffer);
+        assert_eq!(pipeline.text_for_test().instance_buffer, scalar_buffer);
         pipeline.prepare(gpu, &update, false);
         assert_eq!(metric_values(pipeline.metrics()), metric_values(&metrics));
         assert_eq!(pipeline.viewport(), viewport);
@@ -677,7 +679,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         before_all
     );
     let atlas = pipeline.text_for_test().scalar_texture();
-    let buffer = pipeline.text_for_test().vertex_buffer.clone();
+    let buffer = pipeline.text_for_test().instance_buffer.clone();
     let scalar_pipeline = pipeline.text_for_test().pipeline_for_test();
     // Even extremely small/large accepted DPI identities leave physical pixels alone.
     for scale in [f32::from_bits(1), 1.25, 1.5, 2.0, f32::MAX / 192.0, 1.0] {
@@ -685,7 +687,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert_eq!(pipeline.viewport(), view);
         assert_eq!(metric_values(pipeline.metrics()), metric_values(&m));
         assert_eq!(pipeline.text_for_test().scalar_texture(), atlas);
-        assert_eq!(pipeline.text_for_test().vertex_buffer, buffer);
+        assert_eq!(pipeline.text_for_test().instance_buffer, buffer);
         assert_eq!(
             pipeline.text_for_test().pipeline_for_test(),
             scalar_pipeline
@@ -752,7 +754,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     assert_eq!(pipeline.viewport().cell_width, changed_metrics.cell_width);
     assert_eq!(pipeline.viewport().line_height, changed_metrics.line_height);
     assert_ne!(pipeline.text_for_test().scalar_texture(), atlas);
-    assert_ne!(pipeline.text_for_test().vertex_buffer, buffer);
+    assert_ne!(pipeline.text_for_test().instance_buffer, buffer);
     assert_ne!(
         pipeline.text_for_test().pipeline_for_test(),
         scalar_pipeline
@@ -794,7 +796,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     let valid_metrics = metric_values(pipeline.metrics());
     let valid_atlas = pipeline.text_for_test().scalar_texture();
     let valid_pipeline = pipeline.text_for_test().pipeline_for_test();
-    let valid_buffer = pipeline.text_for_test().vertex_buffer.clone();
+    let valid_buffer = pipeline.text_for_test().instance_buffer.clone();
     let valid_generation = pipeline
         .text_for_test()
         .with_fonts(|f| f.presentation_generation());
@@ -809,7 +811,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert_eq!(metric_values(pipeline.metrics()), valid_metrics);
         assert_eq!(pipeline.text_for_test().scalar_texture(), valid_atlas);
         assert_eq!(pipeline.text_for_test().pipeline_for_test(), valid_pipeline);
-        assert_eq!(pipeline.text_for_test().vertex_buffer, valid_buffer);
+        assert_eq!(pipeline.text_for_test().instance_buffer, valid_buffer);
         assert_eq!(
             pipeline
                 .text_for_test()
@@ -841,7 +843,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     assert_eq!(metric_values(pipeline.metrics()), valid_metrics);
     assert_eq!(pipeline.text_for_test().scalar_texture(), valid_atlas);
     assert_eq!(pipeline.text_for_test().pipeline_for_test(), valid_pipeline);
-    assert_eq!(pipeline.text_for_test().vertex_buffer, valid_buffer);
+    assert_eq!(pipeline.text_for_test().instance_buffer, valid_buffer);
     assert_eq!(
         pipeline
             .text_for_test()

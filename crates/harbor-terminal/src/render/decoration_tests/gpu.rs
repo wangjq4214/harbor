@@ -681,7 +681,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
 
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let pipeline = Arc::new(crate::render::gpu::create_colored_quad_pipeline(
+    let pipeline = Arc::new(crate::render::gpu::create_colored_instance_pipeline(
         &device,
         gpu.format(),
         "background initialized reference",
@@ -691,21 +691,47 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
     let mut palette = Palette::default();
     palette.normal[1] = harbor_config::Rgba::from_rgb8(255, 0, 0);
     let reference = |snap: &TerminalSnapshot, palette: &Palette| {
-        let vertices: Vec<_> = (0..snap.rows)
-            .flat_map(|row| {
-                Background::build_background_row_vertices_with_palette(row, snap, &view, palette)
-            })
-            .collect();
-        let full_rect = Background::build_full_rect_vertices(&view, tint);
-        let cell_buffer = crate::render::gpu::create_colored_vertex_buffer(&device, &vertices);
-        let rect_buffer = crate::render::gpu::create_colored_vertex_buffer(&device, &full_rect);
+        let mut instances = Vec::new();
+        for row in 0..snap.rows {
+            let row_cells = snap.row(row);
+            for (col, cell) in row_cells.iter().enumerate() {
+                let inverse = cell.attrs.contains(crate::snapshot::CellAttrs::INVERSE);
+                if cell.bg != crate::snapshot::Color::Default || inverse {
+                    let (left, top, right, bottom) = view.cell_bounds(row, col);
+                    let color = if inverse {
+                        palette.resolve(cell.fg)
+                    } else {
+                        palette.resolve(cell.bg)
+                    };
+                    let (sw, sh) = view.surface_dimensions();
+                    instances.push(crate::render::gpu::ColoredInstance::from_pixel_rect(
+                        left, top, right, bottom, color, sw, sh,
+                    ));
+                } else {
+                    instances.push(crate::render::gpu::ColoredInstance::default());
+                }
+            }
+        }
+        let (ox, oy) = view.allocation_origin;
+        let (sw, sh) = view.surface_dimensions();
+        let full_rect = crate::render::gpu::ColoredInstance::from_pixel_rect(
+            ox,
+            oy,
+            ox + view.allocation_size.0 as f32,
+            oy + view.allocation_size.1 as f32,
+            tint,
+            sw,
+            sh,
+        );
+        let cell_buffer = crate::render::gpu::create_colored_instance_buffer(&device, &instances);
+        let rect_buffer = crate::render::gpu::create_colored_instance_buffer(&device, &[full_rect]);
         raster_draw(&device, &queue, |pass| {
             pass.set_pipeline(&pipeline);
             pass.set_vertex_buffer(0, rect_buffer.slice(..));
             pass.draw(0..6, 0..1);
             pass.set_vertex_buffer(0, cell_buffer.slice(..));
-            if !vertices.is_empty() {
-                pass.draw(0..vertices.len() as u32, 0..1);
+            if !instances.is_empty() {
+                pass.draw(0..6, 0..instances.len() as u32);
             }
         })
     };
@@ -809,13 +835,14 @@ fn gpu_background_oversize_initialized_buffer_has_distinct_scoped_failure() {
     }))
     .expect("explicit GPU test requires a usable device");
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let pipeline = Arc::new(crate::render::gpu::create_colored_quad_pipeline(
+    let pipeline = Arc::new(crate::render::gpu::create_colored_instance_pipeline(
         &device,
         gpu.format(),
         "background scoped size failure",
     ));
-    let snap = snapshot("\x1b[41mA", 1, 32);
-    let size = (snap.rows * snap.cols * 6 * std::mem::size_of::<ColoredVertex>()) as u64;
+    let snap = snapshot("\x1b[41mA", 1, 160);
+    let size =
+        (snap.rows * snap.cols * std::mem::size_of::<crate::render::gpu::ColoredInstance>()) as u64;
     assert!(size > device.limits().max_buffer_size);
 
     // Background's public constructor does not preflight this limit. The old

@@ -562,6 +562,7 @@ impl BackdropRenderer {
         queue: &wgpu::Queue,
         viewport: &Viewport,
         items: &[SceneItem],
+        has_direct_copy_source: bool,
     ) {
         let mut prepared = Vec::new();
         let mut max_snapshot = (0u32, 0u32);
@@ -638,7 +639,9 @@ impl BackdropRenderer {
             return;
         }
 
-        if self
+        if has_direct_copy_source {
+            self.frame = None;
+        } else if self
             .frame
             .as_ref()
             .is_none_or(|f| f.size != viewport.physical_size)
@@ -820,16 +823,27 @@ impl BackdropRenderer {
         self.frame.as_ref().map(|f| &f.view)
     }
 
-    pub(crate) fn filter(&self, encoder: &mut wgpu::CommandEncoder, id: u64) {
-        let (Some(frame), Some(pool), Some(entry)) =
-            (&self.frame, &self.pool, self.filters.get(&id))
-        else {
+    pub(crate) fn filter(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        id: u64,
+        target_texture: Option<&wgpu::Texture>,
+        target_view: &wgpu::TextureView,
+    ) {
+        let (Some(pool), Some(entry)) = (&self.pool, self.filters.get(&id)) else {
             return;
+        };
+        let (src_texture, dst_view) = match &self.frame {
+            Some(frame) => (&frame.texture, &frame.view),
+            None => match target_texture {
+                Some(texture) => (texture, target_view),
+                None => return,
+            },
         };
         let crop = entry.region.crop;
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &frame.texture,
+                texture: src_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: crop.x,
@@ -933,7 +947,7 @@ impl BackdropRenderer {
                 }
             }
         }
-        let mut pass = begin_pass(encoder, &frame.view, wgpu::LoadOp::Load);
+        let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
         let scissor = entry.region.destination;
         pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
         pass.set_pipeline(&self.composite);
