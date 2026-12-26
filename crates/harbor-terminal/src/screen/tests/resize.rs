@@ -1094,7 +1094,7 @@ fn height_only_primary_resize_matches_full_reflow_and_bypasses_repack() {
         *probe_screen.active.normal = (*screen.active.normal).clone();
         *probe_screen.active.cursor = (*screen.active.cursor).clone();
         probe_screen.active.review_anchor = screen.active.review_anchor;
-        probe_screen.active.command_tracker = screen.active.command_tracker.clone();
+        *probe_screen.active.command_tracker = (*screen.active.command_tracker).clone();
         probe_screen.active.anchor_mutations = screen.active.anchor_mutations.clone();
         probe_screen.commit_resize(fast);
 
@@ -1153,10 +1153,10 @@ fn height_only_primary_resize_matches_full_reflow_and_bypasses_repack() {
         );
         assert_eq!(probe_screen.active.review_anchor, ref_review_anchor);
         assert_eq!(
-            format!("{:?}", probe_screen.active.command_tracker),
+            format!("{:?}", *probe_screen.active.command_tracker),
             format!(
                 "{:?}",
-                ref_command_tracker.unwrap_or_else(|| screen.active.command_tracker.clone())
+                ref_command_tracker.unwrap_or_else(|| (*screen.active.command_tracker).clone())
             )
         );
     }

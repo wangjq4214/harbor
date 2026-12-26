@@ -13,7 +13,7 @@ use crate::layout::RenderViewport;
 use crate::model::AltScreenAction;
 use crate::screen::PreparedScreenResize;
 use crate::scrollbar_geometry::{
-    ScrollbarHit, ScrollbarMetrics, hit_test_metrics, offset_for_thumb_metrics,
+    ScrollbarHit, ScrollbarMetrics, hit_test_metrics_with_marks, offset_for_thumb_metrics,
 };
 use crate::selection_model::{AutoScroll, GenPos, SelectionModel, SelectionOutcome};
 use crate::snapshot::SelectionBounds;
@@ -525,7 +525,13 @@ impl PointerInteraction {
         match event.phase {
             TerminalPointerPhase::Down if event.button == TerminalPointerButton::Left => {
                 let sb_metrics = ScrollbarMetrics::from_screen(screen);
-                match hit_test_metrics(sb_metrics, &viewport, physical_position) {
+                let sb_marks = screen.scrollbar_mark_targets();
+                match hit_test_metrics_with_marks(
+                    sb_metrics,
+                    &viewport,
+                    &sb_marks,
+                    physical_position,
+                ) {
                     ScrollbarHit::Thumb { grab_offset } => {
                         self.capture.active = Some(ActivePointer::Scrollbar {
                             pointer_id: event.pointer_id,
@@ -534,6 +540,13 @@ impl PointerInteraction {
                         return TerminalEventOutcome {
                             redraw: true,
                             capture_pointer: Some(event.pointer_id),
+                            ..TerminalEventOutcome::default()
+                        };
+                    }
+                    ScrollbarHit::CommandMark { command_id } => {
+                        let changed = screen.focus_and_scroll_to_command(command_id);
+                        return TerminalEventOutcome {
+                            redraw: changed,
                             ..TerminalEventOutcome::default()
                         };
                     }

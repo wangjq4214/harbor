@@ -263,6 +263,30 @@ impl ServerWorkspace {
             .then(|| session.capture_terminal_update(now, false))
     }
 
+    pub fn previous_failed_command(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .previous_failed_command()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
+    pub fn next_failed_command(
+        &mut self,
+        session_id: SessionIdDto,
+        now: Instant,
+    ) -> Option<ServerMessage> {
+        let session = self.sessions.get_mut(&session_id)?;
+        session
+            .terminal
+            .next_failed_command()
+            .then(|| session.capture_terminal_update(now, false))
+    }
+
     pub fn clear_scrollback(
         &mut self,
         session_id: SessionIdDto,

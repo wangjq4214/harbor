@@ -1466,7 +1466,7 @@ pub(in crate::screen) struct BufferState {
     pub(in crate::screen) normal: Revisioned<NormalBuf>,
     pub(in crate::screen) anchor_mutations: AnchorMutationBatch,
     pub(in crate::screen) review_anchor: Option<ContentAnchor>,
-    pub(in crate::screen) command_tracker: CommandTracker,
+    pub(in crate::screen) command_tracker: Revisioned<CommandTracker>,
     pub(in crate::screen) external_anchor_interest: bool,
     pub(in crate::screen) cursor: Revisioned<CursorEngine>,
     pub(in crate::screen) pen_state: PenState,
@@ -1511,7 +1511,7 @@ impl BufferState {
             normal: NormalBuf::with_history_limits(rows, cols, limits).into(),
             anchor_mutations: AnchorMutationBatch::default(),
             review_anchor: None,
-            command_tracker: CommandTracker::default(),
+            command_tracker: CommandTracker::default().into(),
             external_anchor_interest: false,
             cursor: CursorEngine::with_default_cursor(
                 rows,
@@ -1546,7 +1546,7 @@ impl BufferState {
         self.hyperlinks = prepared.hyperlinks;
         self.review_anchor = prepared.review_anchor;
         if let Some(command_tracker) = prepared.command_tracker {
-            self.command_tracker = command_tracker;
+            self.command_tracker = command_tracker.into();
         }
         self.anchor_mutations = AnchorMutationBatch::default();
         if self.is_alternate {

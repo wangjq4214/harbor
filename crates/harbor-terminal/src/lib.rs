@@ -505,9 +505,11 @@ impl Terminal {
     ) -> R {
         let was_eligible = self.screen.ordinary_present_eligible();
         let before_graphics = self.screen.graphics_revisions();
+        let before_command_tracker = self.screen.command_tracker_revision();
         let result = ingest(&mut self.io, &mut self.screen, &mut self.pointer);
         if (!was_eligible && self.screen.ordinary_present_eligible())
             || self.screen.graphics_revisions() != before_graphics
+            || self.screen.command_tracker_revision() != before_command_tracker
         {
             self.presentation.mark_ordinary_present();
         }
@@ -824,6 +826,8 @@ impl Terminal {
         let image_placements: Arc<[graphics::ImagePlacementDescriptor]> =
             self.screen.image_placement_descriptors().into();
         let image_inventory_revision = self.screen.image_inventory_revision();
+        let scrollbar_marks: Arc<[snapshot::ScrollbarCommandMark]> =
+            self.screen.scrollbar_marks().into();
         TerminalUpdate {
             acknowledgement: update::Acknowledgement {
                 snapshot: snapshot.clone(),
@@ -842,6 +846,7 @@ impl Terminal {
                 frame_demand: self.current_frame_demand(now),
                 image_placements,
                 image_inventory_revision,
+                scrollbar_marks,
             },
             projection_epoch: self.presentation.projection_epoch(),
         }
@@ -876,6 +881,7 @@ impl Terminal {
         update::MutationRevisions {
             screen: self.screen.mutation_revisions(),
             graphics: self.screen.graphics_revisions(),
+            command_tracker: self.screen.command_tracker_revision(),
             selection: self.pointer.mutation_revision(),
             blink: self.blink.stamp(),
         }
@@ -996,6 +1002,26 @@ impl Terminal {
     /// Navigates focus to the next retained primary-buffer prompt and scrolls to reveal it.
     pub fn next_prompt(&mut self) -> bool {
         let changed = self.screen.next_prompt();
+        if changed {
+            self.io
+                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        }
+        changed
+    }
+
+    /// Navigates focus to the previous failed primary-buffer command and scrolls to reveal it.
+    pub fn previous_failed_command(&mut self) -> bool {
+        let changed = self.screen.previous_failed_command();
+        if changed {
+            self.io
+                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        }
+        changed
+    }
+
+    /// Navigates focus to the next failed primary-buffer command and scrolls to reveal it.
+    pub fn next_failed_command(&mut self) -> bool {
+        let changed = self.screen.next_failed_command();
         if changed {
             self.io
                 .set_suppress_scroll_snap(self.screen.view_offset() > 0);
@@ -1374,5 +1400,136 @@ mod retain_geometry_tests {
             terminal.command_scroll_down(2),
             TerminalEventOutcome::default()
         );
+    }
+
+    #[test]
+    fn scrollbar_mark_click_jumps_focuses_and_suppresses_scroll_snap() {
+        let mut terminal = Terminal::new_headless(4, 20);
+        for i in 0..30 {
+            let code = if i == 4 { 1 } else { 0 };
+            terminal.put_str(&format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07c{i}\x1b]133;C\x07\r\nout-{i}\r\n\x1b]133;D;{code}\x07"
+            ));
+        }
+        let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 600), (400, 600));
+        terminal.pointer.set_viewport(viewport);
+
+        let snap = terminal.snapshot();
+        let marks = terminal.screen.scrollbar_mark_targets();
+        let (_, fail_mark) = marks
+            .iter()
+            .copied()
+            .find(|(_, m)| m.kind == snapshot::CommandMarkKind::Fail)
+            .expect("fail mark must exist");
+        let rect = scrollbar_geometry::compute_mark_rect_metrics(
+            scrollbar_geometry::ScrollbarMetrics::from_snapshot(&snap),
+            &viewport,
+            fail_mark.generation,
+        )
+        .expect("fail mark rect must exist");
+        let click_pos = ((rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5);
+
+        terminal
+            .handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+                click_pos,
+                input::TerminalPointerPhase::Down,
+                input::TerminalPointerButton::Left,
+                42,
+            )))
+            .unwrap();
+        assert!(terminal.screen().view_offset() > 0);
+        assert_eq!(
+            terminal.select_and_extract_command_output().as_deref(),
+            Some("out-4")
+        );
+
+        // OSC 133;D arriving with no visible cell change still marks ordinary_present.
+        let now = Instant::now();
+        let first = terminal.read_update(now);
+        assert!(terminal.acknowledge_update(&first));
+        terminal.put_bytes(b"\x1b]133;D;0\x07");
+        let after = terminal.read_update(now);
+        assert!(after.frame_demand.redraw_now);
+    }
+
+    #[test]
+    fn scrollbar_marks_respect_alt_screen_reflow_clear_ris_and_vt_mouse() {
+        let mut terminal = Terminal::new_headless(4, 20);
+        for i in 0..20 {
+            let code = if i == 3 { 2 } else { 0 };
+            terminal.put_str(&format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd-{i}\x1b]133;C\x07\r\nout-{i}\r\n\x1b]133;D;{code}\x07"
+            ));
+        }
+        let initial_marks = terminal.screen.scrollbar_marks();
+        assert!(!initial_marks.is_empty());
+        assert!(
+            initial_marks
+                .iter()
+                .any(|m| m.kind == snapshot::CommandMarkKind::Fail)
+        );
+
+        // Alternate screen hides marks and blocks failed navigation; exiting restores them.
+        terminal.put_bytes(b"\x1b[?1049h");
+        assert!(terminal.is_alt_screen());
+        assert!(terminal.screen.scrollbar_marks().is_empty());
+        assert!(!terminal.previous_failed_command());
+        assert!(!terminal.next_failed_command());
+        terminal.put_bytes(b"\x1b[?1049l");
+        assert!(!terminal.is_alt_screen());
+        assert_eq!(terminal.screen.scrollbar_marks(), initial_marks);
+
+        // Resize / reflow keeps valid projected marks.
+        terminal.resize_if_changed(TerminalSize { rows: 6, cols: 12 });
+        let reflowed_marks = terminal.screen.scrollbar_marks();
+        assert!(!reflowed_marks.is_empty());
+        assert!(
+            reflowed_marks
+                .iter()
+                .any(|m| m.kind == snapshot::CommandMarkKind::Fail)
+        );
+
+        // VT mouse tracking forwards pointer events rather than jumping on mark clicks.
+        let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 600), (400, 600));
+        terminal.pointer.set_viewport(viewport);
+        terminal.put_bytes(b"\x1b[?1000h");
+        let snap = terminal.snapshot();
+        let fail_mark = reflowed_marks
+            .iter()
+            .find(|m| m.kind == snapshot::CommandMarkKind::Fail)
+            .copied()
+            .unwrap();
+        let rect = scrollbar_geometry::compute_mark_rect_metrics(
+            scrollbar_geometry::ScrollbarMetrics::from_snapshot(&snap),
+            &viewport,
+            fail_mark.generation,
+        )
+        .unwrap();
+        let click_pos = ((rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5);
+        let mouse_res = terminal.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+            click_pos,
+            input::TerminalPointerPhase::Down,
+            input::TerminalPointerButton::Left,
+            99,
+        )));
+        // Headless terminal has no PTY: returning Err proves the click was forwarded to VT mouse reporting.
+        assert!(mouse_res.is_err());
+        assert_eq!(terminal.screen().view_offset(), 0);
+        terminal.put_bytes(b"\x1b[?1000l");
+
+        // ClearScrollback clears stale marks cleanly.
+        assert!(terminal.clear_scrollback());
+        assert!(terminal.screen.scrollbar_marks().is_empty());
+
+        // Rebuild marks, then verify hard_reset (RIS) clears them.
+        for i in 0..12 {
+            terminal.put_str(&format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07r{i}\x1b]133;C\x07\r\no{i}\r\n\x1b]133;D;1\x07"
+            ));
+        }
+        assert!(!terminal.screen.scrollbar_marks().is_empty());
+        terminal.hard_reset();
+        assert!(terminal.screen.scrollbar_marks().is_empty());
+        assert!(!terminal.previous_failed_command());
     }
 }

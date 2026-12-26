@@ -264,6 +264,16 @@ impl RemoteSessionCoordinator {
                 from_palette,
                 |session_id| ClientMessage::NextPrompt { session_id },
             ),
+            AppCommand::PreviousFailedCommand => self.dispatch_shell_integration_command(
+                request.command,
+                from_palette,
+                |session_id| ClientMessage::PreviousFailedCommand { session_id },
+            ),
+            AppCommand::NextFailedCommand => self.dispatch_shell_integration_command(
+                request.command,
+                from_palette,
+                |session_id| ClientMessage::NextFailedCommand { session_id },
+            ),
             AppCommand::CopyCommandOutput => self.dispatch_shell_integration_command(
                 request.command,
                 from_palette,

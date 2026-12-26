@@ -84,6 +84,8 @@
 | `terminal.search-close` | 无全局绑定 | 关闭并取消搜索，恢复终端焦点 |
 | `shell.previous-prompt` | Ctrl+Shift+Up | 滚动主缓冲区至上一条已追踪的 OSC 133 提示符；备用屏幕透传 |
 | `shell.next-prompt` | Ctrl+Shift+Down | 滚动主缓冲区至下一条已追踪的 OSC 133 提示符；备用屏幕透传 |
+| `shell.previous-failed-command` | 无默认绑定 | 滚动主缓冲区至上一条失败的 OSC 133 命令（`D;<nonzero>`）；备用屏幕透传 |
+| `shell.next-failed-command` | 无默认绑定 | 滚动主缓冲区至下一条失败的 OSC 133 命令（`D;<nonzero>`）；备用屏幕透传 |
 | `shell.copy-command-output` | Ctrl+Shift+O | 选中并复制定位到的或最近一条 OSC 133 命令的未折行输出；备用屏幕透传 |
 | `shell.open-output-in-editor` | 无默认绑定 | 在外部编辑器中打开定位到的、选区命中的或最近一条 OSC 133 命令的未折行输出；无可用输出或处于备用屏幕时回退为当前可见视口（只读；按 `[editor]` → `$VISUAL` → `$EDITOR` → `notepad.exe` 解析） |
 
@@ -102,7 +104,7 @@
 
 ## 命令面板
 
-按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/方向聚焦（`app.focus-pane-*`）/分隔线缩放（`app.resize-pane-*`）/广播输入开关（`app.toggle-broadcast-input`）/顺序导航、窗格最大化/恢复、浮动临时终端控制（`app.toggle-scratchpad`、`app.promote-scratchpad-to-tab`、`app.close-scratchpad`）、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、运行时终端字体缩放（`terminal.zoom-in`、`terminal.zoom-out`、`terminal.zoom-reset`）、清空历史回滚（`terminal.clear-scrollback`）与安全硬重置（`terminal.reset`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航、命令输出复制与外部编辑器查看（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`、`shell.open-output-in-editor`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动、快速保存（Quick Save）以及中断会话恢复审核（`app.resume-sessions`）工作流也可从面板进入。外观命令与终端字体缩放均应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除会话覆盖并恢复配置文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
+按 **Ctrl+Shift+P** 打开或聚焦命令面板。内置命令目录涵盖：配置重载、诊断包导出（`app.export-diagnostics`）、标签页、垂直标签组（`app.tab-group-*`）与窗格的创建/关闭/方向聚焦（`app.focus-pane-*`）/分隔线缩放（`app.resize-pane-*`）/广播输入开关（`app.toggle-broadcast-input`）/顺序导航、窗格最大化/恢复、浮动临时终端控制（`app.toggle-scratchpad`、`app.promote-scratchpad-to-tab`、`app.close-scratchpad`）、数字键切标签（1–9）、应用外观即时切换（`app.appearance-*`）、运行时终端字体缩放（`terminal.zoom-in`、`terminal.zoom-out`、`terminal.zoom-reset`）、清空历史回滚（`terminal.clear-scrollback`）与安全硬重置（`terminal.reset`）、终端复制/粘贴与主缓冲区滚动、OSC 133 提示符导航、命令输出复制与外部编辑器查看（`shell.previous-prompt`、`shell.next-prompt`、`shell.previous-failed-command`、`shell.next-failed-command`、`shell.copy-command-output`、`shell.open-output-in-editor`）以及当前会话搜索控制。其中 `terminal.copy-or-interrupt` 刻意不列入面板：从面板触发复制始终执行复制语义（即使无选区）。命名配置启动、快速保存（Quick Save）以及中断会话恢复审核（`app.resume-sessions`）工作流也可从面板进入。外观命令与终端字体缩放均应用即时的**会话级内存覆盖**，不会改写 `config.toml`；重载配置（`app.reload-configuration` 或保存 `config.toml`）会清除会话覆盖并恢复配置文件基准。请参阅[配置参考](configuration.md#应用外观)与[分屏工作区](panes.md)。
 
 输入显示名称或命令 ID 的**不区分大小写子序列**即可进行模糊匹配过滤。结果按确定性评分排序，优先匹配前缀、连续字符及词首边界，并优先于仅命中 ID 的结果。结果行会高亮标签中的匹配字符；若查询仅命中命令 ID，该命令仍会被纳入并排序，但不会在标签上高亮无关字符。空查询会按默认目录顺序展示全部命令；无匹配时显示空状态且不可执行。使用上下方向键选中行，按 Enter 触发一次。每行会显示当前实际**生效的**快捷键（包含多个备选绑定或 `Unbound`），而非被覆盖前的默认值。热重载成功后会即时更新显示；重载失败则保持原有绑定。打开面板的命令 ID 为 `app.command-palette`，同样支持自定义绑定。
 
@@ -120,7 +122,7 @@
 
 ## 快捷键作用域
 
-- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End`、`terminal.clear-scrollback`（若绑定快捷键）与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序；`terminal.reset` 与字体缩放快捷键在主屏和备用屏幕下均可用；`shell.open-output-in-editor` 在主屏和备用屏幕下均可用，在主屏优先提取 OSC 133 命令输出，在无可用输出、输出为空/被淘汰或处于备用屏幕时回退为当前可见视口。
+- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End`、`terminal.clear-scrollback`（若绑定快捷键）与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.previous-failed-command`、`shell.next-failed-command`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序；`terminal.reset` 与字体缩放快捷键在主屏和备用屏幕下均可用；`shell.open-output-in-editor` 在主屏和备用屏幕下均可用，在主屏优先提取 OSC 133 命令输出，在无可用输出、输出为空/被淘汰或处于备用屏幕时回退为当前可见视口。
 - 聚焦的搜索框或命令面板会接管自身的编辑快捷键（如 Ctrl+A/C/X/V/Z/Y），只修改查询文本。确认浮层打开期间，所有终端输入均会被门控阻塞。
 
 ## 自定义绑定语法

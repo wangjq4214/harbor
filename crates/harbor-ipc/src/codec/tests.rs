@@ -549,7 +549,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 24);
+    assert_eq!(crate::PROTOCOL_VERSION, 25);
 
     for progress in [
         ProgressState::Hidden,
@@ -703,6 +703,39 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         roundtripped.image_inventory_revision,
         update.image_inventory_revision
     );
+
+    // Verify scrollbar_marks round-trip and >256 decode bound rejection.
+    use harbor_terminal::snapshot::{CommandMarkKind, ScrollbarCommandMark};
+    let mut marked_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    marked_dto.scrollbar_marks = vec![
+        ScrollbarCommandMark {
+            generation: 0,
+            kind: CommandMarkKind::Pass,
+        },
+        ScrollbarCommandMark {
+            generation: 2,
+            kind: CommandMarkKind::Fail,
+        },
+    ];
+    let mut mbuf = Vec::new();
+    write_message(&mut mbuf, &marked_dto).unwrap();
+    let decoded_dto: TerminalProjectionDto = read_message(&mut &mbuf[..]).unwrap();
+    let (marked_proj, _) = decoded_dto.into_projection(None, now).unwrap();
+    assert_eq!(marked_proj.scrollbar_marks.len(), 2);
+    assert_eq!(marked_proj.scrollbar_marks[0].kind, CommandMarkKind::Pass);
+    assert_eq!(marked_proj.scrollbar_marks[1].kind, CommandMarkKind::Fail);
+
+    let mut oversized_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    oversized_dto.scrollbar_marks = (0..257)
+        .map(|g| ScrollbarCommandMark {
+            generation: g,
+            kind: CommandMarkKind::Fail,
+        })
+        .collect();
+    let mut obuf = Vec::new();
+    write_message(&mut obuf, &oversized_dto).unwrap();
+    let decoded_oversized: TerminalProjectionDto = read_message(&mut &obuf[..]).unwrap();
+    assert!(decoded_oversized.into_projection(None, now).is_err());
 
     // 16 MiB TerminalImageData stays safely under MAX_FRAME_BYTES (64 MiB).
     let max_blob = ServerMessage::TerminalImageData {
