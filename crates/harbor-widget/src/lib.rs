@@ -84,8 +84,8 @@ pub mod glass;
 pub use glass::{
     AUTO_TONE_MAX_SHORTEST_SIDE_DP, AUTO_TONE_TRANSITION_SECS, ColorMatrix3x4,
     DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassAppearanceMode, GlassGlow, GlassMaterial, GlassOutset,
-    GlassRecipe, GlassRecipeCache, GlassShape, GlassSpec, GlassTone, MAX_GLASS_SHAPES, mix_recipes,
-    outset, reach, tint_matrix, tone_matrix, union_shape_bounds,
+    GlassRecipe, GlassRecipeCache, GlassShape, GlassSpec, GlassTone, LensContentSpec,
+    MAX_GLASS_SHAPES, mix_recipes, outset, reach, tint_matrix, tone_matrix, union_shape_bounds,
 };
 pub mod input;
 pub use input::event::Modifiers;
@@ -95,6 +95,7 @@ pub mod prelude;
 pub mod renderer;
 pub mod runtime;
 pub mod scene;
+pub use scene::VisualTransform;
 pub use scene::primitive::Color;
 pub mod state;
 pub mod store;
@@ -126,12 +127,12 @@ pub use widgets::{
     ConstrainedBox, DEFAULT_DRAG_THRESHOLD_DP, DEFAULT_SCROLL_LINE_STEP, Disclosure,
     DragRecognizer, Expanded, ExternalSurface, Flex, FlexOptions, Flexible, Focus, FocusHandle,
     FocusScope, FormField, GlassGroup, Icon, IconButton, InteractionState, InteractiveRegion,
-    KeyChord, Keycap, LayoutChangedCallback, LayoutObserver, LineNumberedTextView,
-    MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay, MouseRegion,
-    NotificationCard, OverlayAnchor, PointerListener, Portal, ProgressiveBlur, Row,
+    KeyChord, Keycap, LayoutChangedCallback, LayoutObserver, LensContentCapture,
+    LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay,
+    MouseRegion, NotificationCard, OverlayAnchor, PointerListener, Portal, ProgressiveBlur, Row,
     ScrollController, ScrollMetrics, ScrollView, SelectableText, Separator, ShortcutBadge,
     ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack, TextLabel, ThemeProvider,
-    Tooltip, VirtualList,
+    Tooltip, Transform, VirtualList,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};

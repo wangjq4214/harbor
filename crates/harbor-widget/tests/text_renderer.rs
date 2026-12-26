@@ -147,6 +147,8 @@ fn text_item(clips: Vec<RoundedClip>) -> SceneItem {
         primitive: Primitive::text("X", Point::ZERO, Color::RED),
         clips,
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 

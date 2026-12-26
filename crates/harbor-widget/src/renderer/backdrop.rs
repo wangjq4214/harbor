@@ -43,7 +43,7 @@ struct GlassParams {
     clip_radii0: [f32; 4],
     clip_rect1: [f32; 4],
     clip_radii1: [f32; 4],
-    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (1=dark, 2=sRGB)
+    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content)
     blur_refract: [f32; 4],
     refract_rays: [f32; 4],
     bleed_params: [f32; 4],
@@ -52,6 +52,8 @@ struct GlassParams {
     shadow_params: [f32; 4],
     glow_params: [f32; 4],
     glow_levels: [f32; 4],
+    lens_params: [f32; 4],
+    content_viewport: [f32; 4],
     tone_row0: [f32; 4],
     tone_row1: [f32; 4],
     tone_row2: [f32; 4],
@@ -215,7 +217,7 @@ struct Region {
 
 impl Region {
     fn new(item: &SceneItem, viewport: &Viewport) -> Option<Self> {
-        let (rect, sigma, corner_radii, refraction, material) = match item.primitive {
+        let (raw_rect, sigma, raw_radii, refraction, material) = match item.primitive {
             Primitive::Backdrop {
                 rect,
                 sigma,
@@ -224,6 +226,12 @@ impl Region {
                 material,
             } => (rect, sigma, corner_radii, refraction, material),
             _ => return None,
+        };
+        let t = item.transform;
+        let (rect, corner_radii) = if t.is_identity() {
+            (raw_rect, raw_radii)
+        } else {
+            (t.transform_rect(raw_rect), t.transform_radii(raw_radii))
         };
         if !viewport.is_drawable()
             || !viewport.scale_factor.is_finite()
@@ -354,6 +362,7 @@ struct GlassRegion {
     destination: ScissorRect,
     shape_scissor: ScissorRect,
     meter: bool,
+    has_lens_content: bool,
     params: GlassParams,
 }
 
@@ -364,16 +373,39 @@ impl GlassRegion {
         cache: &mut crate::glass::GlassRecipeCache,
         darkness_override: Option<f32>,
     ) -> Option<Self> {
-        let (rect, corner_radii, raw_shapes, melt, soft, spec) = match &item.primitive {
-            Primitive::Glass {
-                rect,
-                corner_radii,
-                shapes,
-                melt,
-                soft,
-                spec,
-            } => (*rect, *corner_radii, shapes.as_slice(), *melt, *soft, *spec),
-            _ => return None,
+        let (raw_rect, raw_corner_radii, raw_shapes, raw_melt, raw_soft, spec) =
+            match &item.primitive {
+                Primitive::Glass {
+                    rect,
+                    corner_radii,
+                    shapes,
+                    melt,
+                    soft,
+                    spec,
+                } => (*rect, *corner_radii, shapes.as_slice(), *melt, *soft, *spec),
+                _ => return None,
+            };
+        let t = item.transform;
+        let is_identity = t.is_identity();
+        let rect = if is_identity {
+            raw_rect
+        } else {
+            t.transform_rect(raw_rect)
+        };
+        let corner_radii = if is_identity {
+            raw_corner_radii
+        } else {
+            t.transform_radii(raw_corner_radii)
+        };
+        let melt = if is_identity {
+            raw_melt
+        } else {
+            raw_melt * t.min_scale()
+        };
+        let soft = if is_identity {
+            raw_soft
+        } else {
+            raw_soft * t.min_scale()
         };
         if !viewport.is_drawable()
             || !viewport.scale_factor.is_finite()
@@ -409,7 +441,17 @@ impl GlassRegion {
             valid_shapes.push(crate::glass::GlassShape::new(rect, packed_radii[0]));
         } else {
             for candidate in raw_shapes.iter().take(crate::glass::MAX_GLASS_SHAPES) {
-                let s = candidate.rect.size();
+                let cand_rect = if is_identity {
+                    candidate.rect
+                } else {
+                    t.transform_rect(candidate.rect)
+                };
+                let cand_radii = if is_identity {
+                    candidate.corner_radii
+                } else {
+                    t.transform_radii(candidate.corner_radii)
+                };
+                let s = cand_rect.size();
                 if !s.width.is_finite()
                     || !s.height.is_finite()
                     || s.width <= 0.0
@@ -417,31 +459,23 @@ impl GlassRegion {
                 {
                     continue;
                 }
-                let Ok(radius) = BorderRadius::only(
-                    candidate.corner_radii[0],
-                    candidate.corner_radii[1],
-                    candidate.corner_radii[2],
-                    candidate.corner_radii[3],
-                ) else {
+                let Ok(radius) =
+                    BorderRadius::only(cand_radii[0], cand_radii[1], cand_radii[2], cand_radii[3])
+                else {
                     continue;
                 };
                 let Ok(clipped) = crate::scene::clip::RoundedClip::new(
-                    candidate.rect,
+                    cand_rect,
                     radius,
                     ClipBehavior::AntiAlias,
                 ) else {
                     continue;
                 };
                 let r_arr = clipped.radii().as_array();
-                packed_shapes[shape_count] = [
-                    candidate.rect.min.x,
-                    candidate.rect.min.y,
-                    s.width,
-                    s.height,
-                ];
+                packed_shapes[shape_count] = [cand_rect.min.x, cand_rect.min.y, s.width, s.height];
                 packed_radii[shape_count] = r_arr;
                 shape_count += 1;
-                valid_shapes.push(crate::glass::GlassShape::new(candidate.rect, r_arr));
+                valid_shapes.push(crate::glass::GlassShape::new(cand_rect, r_arr));
             }
             if shape_count == 0 {
                 return None;
@@ -577,11 +611,26 @@ impl GlassRegion {
             Point::ZERO
         };
 
+        let validated_lens_content = spec.lens_content.and_then(|lc| lc.validate().ok());
+        let has_lens_content = validated_lens_content.is_some();
+        let lens_params = validated_lens_content.map_or([0.0, 1.0, 0.0, 0.0], |lc| {
+            [
+                lc.content_refract,
+                lc.content_scale,
+                lc.fringe,
+                lc.fringe_width,
+            ]
+        });
+        let vp_w = viewport.physical_size.0.max(1) as f32;
+        let vp_h = viewport.physical_size.1.max(1) as f32;
+        let content_viewport = [vp_w, vp_h, 0.5 / vp_w, 0.5 / vp_h];
+
         Some(Self {
             crop,
             destination,
             shape_scissor,
             meter,
+            has_lens_content,
             params: GlassParams {
                 crop: [x as f32, y as f32, crop.width as f32, crop.height as f32],
                 shape: [
@@ -601,7 +650,7 @@ impl GlassRegion {
                     clips.clip_meta[0],
                     clips.clip_meta[1],
                     clips.clip_meta[2],
-                    u32::from(effective_dark),
+                    u32::from(effective_dark) | (u32::from(has_lens_content) << 2),
                 ],
                 blur_refract: [
                     recipe.blur_center,
@@ -641,6 +690,8 @@ impl GlassRegion {
                 ],
                 glow_params: [glow_pos.x, glow_pos.y, glow_intensity, recipe.glow_radius],
                 glow_levels: [recipe.glow_lift, recipe.glow_spot, 0.0, 0.0],
+                lens_params,
+                content_viewport,
                 tone_row0: tone[0],
                 tone_row1: tone[1],
                 tone_row2: tone[2],
@@ -666,7 +717,7 @@ struct ProgressiveBlurRegion {
 
 impl ProgressiveBlurRegion {
     fn new(item: &SceneItem, viewport: &Viewport) -> Option<Self> {
-        let (rect, corner_radii, edges, max_blur) = match item.primitive {
+        let (raw_rect, raw_radii, raw_edges, max_blur) = match item.primitive {
             Primitive::ProgressiveBlur {
                 rect,
                 corner_radii,
@@ -674,6 +725,21 @@ impl ProgressiveBlurRegion {
                 max_blur,
             } => (rect, corner_radii, edges, max_blur),
             _ => return None,
+        };
+        let t = item.transform;
+        let (rect, corner_radii, edges) = if t.is_identity() {
+            (raw_rect, raw_radii, raw_edges)
+        } else {
+            (
+                t.transform_rect(raw_rect),
+                t.transform_radii(raw_radii),
+                [
+                    raw_edges[0] * t.scale_y,
+                    raw_edges[1] * t.scale_x,
+                    raw_edges[2] * t.scale_y,
+                    raw_edges[3] * t.scale_x,
+                ],
+            )
         };
         if !viewport.is_drawable()
             || !viewport.scale_factor.is_finite()
@@ -803,6 +869,7 @@ struct MipDownsampleStep {
 struct GlassFilterEntry {
     params: wgpu::Buffer,
     pyramid_generation: u64,
+    lens_content_generation: u64,
     mip_steps: Vec<MipDownsampleStep>,
     composite_group: wgpu::BindGroup,
     cached_output: Option<CachedFilterOutput>,
@@ -1201,6 +1268,8 @@ pub(crate) struct BackdropRenderer {
     frame: Option<FrameTarget>,
     pool: Option<BackdropPool>,
     pyramid: Option<PyramidPool>,
+    lens_content: Option<SizedView>,
+    lens_content_generation: u64,
     pool_generation: u64,
     recipe_cache: crate::glass::GlassRecipeCache,
     luma_meter: RefCell<LumaMeter>,
@@ -1301,6 +1370,7 @@ impl BackdropRenderer {
                     },
                     count: None,
                 },
+                texture_entry(8),
             ],
         });
         let progressive_blur_layout =
@@ -1435,6 +1505,8 @@ impl BackdropRenderer {
             frame: None,
             pool: None,
             pyramid: None,
+            lens_content: None,
+            lens_content_generation: 0,
             pool_generation: 0,
             recipe_cache: crate::glass::GlassRecipeCache::new(),
             luma_meter: RefCell::new(LumaMeter::new(format)),
@@ -1646,6 +1718,7 @@ impl BackdropRenderer {
         device: &wgpu::Device,
         pyramid_view: &wgpu::TextureView,
         original_view: &wgpu::TextureView,
+        content_view: &wgpu::TextureView,
         params: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1667,6 +1740,10 @@ impl BackdropRenderer {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(content_view),
                 },
             ],
         })
@@ -1757,10 +1834,21 @@ impl BackdropRenderer {
         self.frame = None;
         self.pool = None;
         self.pyramid = None;
+        self.lens_content = None;
         self.luma_meter.borrow_mut().clear();
         self.filters.clear();
         self.glass_filters.clear();
         self.progressive_filters.clear();
+    }
+
+    pub(crate) fn lens_content_view(&self) -> Option<&wgpu::TextureView> {
+        self.lens_content.as_ref().map(|v| &v.view)
+    }
+
+    pub(crate) fn has_lens_content(&self, id: u64) -> bool {
+        self.glass_filters
+            .get(&id)
+            .is_some_and(|entry| entry.region.has_lens_content)
     }
 
     pub(crate) fn begin_luminance_readbacks(&self) {
@@ -1794,6 +1882,7 @@ impl BackdropRenderer {
         self.frame.as_ref().map_or(0, FrameTarget::vram_bytes)
             + self.pool.as_ref().map_or(0, BackdropPool::vram_bytes)
             + self.pyramid.as_ref().map_or(0, PyramidPool::vram_bytes)
+            + self.lens_content.as_ref().map_or(0, SizedView::vram_bytes)
             + cached
     }
 
@@ -1931,6 +2020,7 @@ impl BackdropRenderer {
             self.frame = None;
             self.pool = None;
             self.pyramid = None;
+            self.lens_content = None;
             self.luma_meter.borrow_mut().clear();
             return;
         }
@@ -1974,6 +2064,20 @@ impl BackdropRenderer {
             self.pyramid = None;
         } else {
             self.ensure_pyramid(device, max_pyramid);
+        }
+
+        let needs_lens_content = prepared_glass.iter().any(|(_, r)| r.has_lens_content);
+        if needs_lens_content {
+            if self
+                .lens_content
+                .as_ref()
+                .is_none_or(|c| c.size != viewport.physical_size)
+            {
+                self.lens_content = Some(self.sized_view(device, viewport.physical_size));
+                self.lens_content_generation = self.next_generation();
+            }
+        } else {
+            self.lens_content = None;
         }
 
         if !prepared.is_empty() {
@@ -2248,6 +2352,7 @@ impl BackdropRenderer {
             let pyr_size = pyramid.size;
             let pyr_mips = pyramid.mip_count;
             let pyr_gen = pyramid.generation;
+            let content_gen = self.lens_content_generation;
 
             for (id, mut region) in prepared_glass {
                 let crop_size = (region.crop.width, region.crop.height);
@@ -2255,18 +2360,27 @@ impl BackdropRenderer {
                 let active_mips =
                     crate::glass::pyramid_mip_levels(crop_size.0, crop_size.1).min(pyr_mips);
                 region.params.viewport_meta[1] = active_mips.saturating_sub(1) as f32;
+                let expected_content_gen = if region.has_lens_content {
+                    content_gen
+                } else {
+                    0
+                };
 
                 let existing_unchanged = self.glass_filters.get(&id).is_some_and(|f| {
                     f.pyramid_generation == pyr_gen
+                        && f.lens_content_generation == expected_content_gen
                         && f.region.crop == region.crop
                         && f.region.destination == region.destination
                         && bytemuck::bytes_of(&f.region.params)
                             == bytemuck::bytes_of(&region.params)
                 });
-                let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
+                let crop_damaged = !existing_unchanged
+                    || region.has_lens_content
+                    || is_crop_damaged(id, region.crop);
 
                 let rebuild_groups = self.glass_filters.get(&id).is_none_or(|f| {
                     f.pyramid_generation != pyr_gen
+                        || f.lens_content_generation != expected_content_gen
                         || f.mip_steps.len() != active_mips.saturating_sub(1) as usize
                 });
 
@@ -2303,10 +2417,20 @@ impl BackdropRenderer {
                             dst_active_size: mip_size_at(crop_size, level),
                         });
                     }
+                    let content_view = if region.has_lens_content {
+                        &self
+                            .lens_content
+                            .as_ref()
+                            .expect("lens content target exists")
+                            .view
+                    } else {
+                        &pyramid.mip_views[0]
+                    };
                     let composite_group = self.glass_group(
                         device,
                         &pyramid.full_view,
                         &pyramid.mip_views[0],
+                        content_view,
                         &params,
                     );
                     self.glass_filters.insert(
@@ -2314,6 +2438,7 @@ impl BackdropRenderer {
                         GlassFilterEntry {
                             params,
                             pyramid_generation: pyr_gen,
+                            lens_content_generation: expected_content_gen,
                             mip_steps,
                             composite_group,
                             cached_output: None,
@@ -2381,7 +2506,7 @@ impl BackdropRenderer {
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                     );
                     let view = texture.create_view(&Default::default());
-                    let blit_group = self.glass_group(device, &view, &view, &params);
+                    let blit_group = self.glass_group(device, &view, &view, &view, &params);
                     CachedFilterOutput {
                         size: dest_size,
                         view,
@@ -2811,6 +2936,70 @@ impl BackdropRenderer {
         }
     }
 
+    /// Captures and downsamples the backdrop Mipmap pyramid for a glass filter before
+    /// foreground `uContent` items are drawn to the main target (preventing ghost labels).
+    pub(crate) fn capture_glass_pyramid(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        id: u64,
+        target_texture: Option<&wgpu::Texture>,
+    ) -> bool {
+        let src_texture = match &self.frame {
+            Some(frame) => &frame.texture,
+            None => match target_texture {
+                Some(texture) => texture,
+                None => return false,
+            },
+        };
+        let (Some(pyramid), Some(entry)) = (&self.pyramid, self.glass_filters.get(&id)) else {
+            return false;
+        };
+        self.run_pyramid_downsample_crop(
+            encoder,
+            pyramid,
+            entry.region.crop,
+            &entry.mip_steps,
+            src_texture,
+        );
+        true
+    }
+
+    /// Composites a glass filter whose backdrop Mipmap pyramid was already captured via
+    /// [`Self::capture_glass_pyramid`] and whose foreground `uContent` was rasterized.
+    pub(crate) fn composite_glass_with_prepared_pyramid(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        id: u64,
+        target_view: &wgpu::TextureView,
+    ) {
+        let dst_view = match &self.frame {
+            Some(frame) => &frame.view,
+            None => target_view,
+        };
+        let (Some(pyramid), Some(entry)) = (&self.pyramid, self.glass_filters.get(&id)) else {
+            return;
+        };
+        if entry.region.meter {
+            let lowest_mip = entry.mip_steps.len() as u32;
+            self.luma_meter.borrow_mut().record_copy(
+                device,
+                encoder,
+                id,
+                pyramid,
+                lowest_mip,
+                entry.region.crop,
+                entry.region.shape_scissor,
+            );
+        }
+        let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
+        let scissor = entry.region.destination;
+        pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+        pass.set_pipeline(&self.glass_composite);
+        pass.set_bind_group(0, &entry.composite_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub(crate) fn filter(
         &self,
         device: &wgpu::Device,
@@ -3027,6 +3216,8 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
             primitive: Primitive::backdrop_material(
                 Rect::from_min_size(Point::new(100.0, 100.0), Size::new(20.0, 10.0)),
                 2.0,
@@ -3066,6 +3257,8 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
             primitive: Primitive::backdrop_material(
                 Rect::from_min_size(Point::new(200.0, 200.0), Size::new(200.0, 200.0)),
                 64.0,
@@ -3103,6 +3296,8 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
             primitive: Primitive::backdrop_refract(
                 Rect::from_min_size(Point::new(30.0, 30.0), Size::new(20.0, 10.0)),
                 2.0,
@@ -3124,6 +3319,8 @@ mod tests {
             id: 1,
             paint_order: 0,
             clips: vec![],
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
             primitive: Primitive::backdrop_blur(
                 Rect::from_min_size(Point::new(2.0, 4.0), Size::new(20.0, 10.0)),
                 3.0,
@@ -3171,6 +3368,8 @@ mod tests {
                 id: 1,
                 paint_order: 0,
                 clips: vec![],
+                transform: crate::scene::VisualTransform::IDENTITY,
+                lens_capture: None,
                 primitive: Primitive::backdrop_blur(
                     Rect::from_min_size(origin, size),
                     sigma,
@@ -3190,6 +3389,8 @@ mod tests {
             id: 42,
             paint_order: 0,
             clips: vec![],
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
             primitive: Primitive::glass(rect, [16.0; 4], spec),
         };
         for scale in [1.0f32, 1.5, 2.0] {

@@ -1850,3 +1850,228 @@ fn auto_tone_gpu_readback_resolves_dark_then_flips_to_light_without_blocking() {
         );
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn visual_transform_identity_is_pixel_identical_and_scale_translate_moves_glass_and_labels_in_lockstep()
+ {
+    use harbor_widget::{BackdropFilter, GlassSpec, Icon, LucideIcon, Transform};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let make_card = || {
+        BackdropFilter::glass(GlassSpec::regular(true))
+            .border_radius(BorderRadius::all(6.0).unwrap())
+            .child(
+                SizedBox::new(Size::new(24.0, 20.0)).unwrap().child(
+                    Stack::new()
+                        .push_child(
+                            Padding::trbl(6.0, 0.0, 0.0, 8.0).unwrap().child(
+                                SizedBox::new(Size::new(8.0, 8.0))
+                                    .unwrap()
+                                    .background(Color::RED)
+                                    .unwrap(),
+                            ),
+                        )
+                        .push_child(
+                            Padding::trbl(2.0, 0.0, 0.0, 2.0).unwrap().child(
+                                Icon::new(LucideIcon::Plus)
+                                    .size(12.0)
+                                    .unwrap()
+                                    .foreground(Color::WHITE)
+                                    .unwrap(),
+                            ),
+                        ),
+                ),
+            )
+    };
+
+    let bg = || {
+        SizedBox::new(Size::new(64.0, 64.0))
+            .unwrap()
+            .background(Color::from_srgb_u8(40, 80, 140, 255))
+            .unwrap()
+    };
+
+    // 1. Untransformed baseline at (8, 8), size 24x20 (center = (20, 18)).
+    rt.set_root(
+        Stack::new().push_child(bg()).push_child(
+            Padding::trbl(8.0, 0.0, 0.0, 8.0)
+                .unwrap()
+                .child(make_card()),
+        ),
+    );
+    rt.update(Instant::now());
+    let baseline = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+    // 2. Wrapped in Transform::identity(): must be bit-for-bit pixel-identical!
+    rt.set_root(
+        Stack::new().push_child(bg()).push_child(
+            Padding::trbl(8.0, 0.0, 0.0, 8.0)
+                .unwrap()
+                .child(Transform::identity().child(make_card())),
+        ),
+    );
+    rt.update(Instant::now());
+    let identity = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    assert_eq!(
+        baseline, identity,
+        "identity VisualTransform must produce bit-for-bit identical output to untransformed glass/quads/icons"
+    );
+
+    // 3. Non-identity scale (1.5x) + translate (+18, +18):
+    // Card center moves from (20, 18) -> (38, 36).
+    // Card size scales from 24x20 -> 36x30 -> bounds (20..56, 21..51).
+    // Inner red 8x8 quad centered at (20, 18) scales to 12x12 centered at (38, 36) -> (32..44, 30..42).
+    rt.set_root(
+        Stack::new().push_child(bg()).push_child(
+            Padding::trbl(8.0, 0.0, 0.0, 8.0).unwrap().child(
+                Transform::scale(1.5)
+                    .unwrap()
+                    .with_translate(18.0, 18.0)
+                    .unwrap()
+                    .child(make_card()),
+            ),
+        ),
+    );
+    rt.update(Instant::now());
+    let transformed = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+
+    // Red foreground square moved to (38, 36) and expanded to 12x12 (32..44, 30..42):
+    // (42, 36) is inside the scaled 12x12 red square (outside an unscaled 8x8 square at 34..42).
+    let moved_red = bgra(&transformed, 42, 39);
+    assert_eq!(
+        moved_red,
+        [0, 0, 255, 255],
+        "foreground quad must scale and translate in lockstep without clipping: {moved_red:?}"
+    );
+    // Original center (20, 18) is no longer red.
+    assert_ne!(bgra(&transformed, 20, 18), [0, 0, 255, 255]);
+    // Transformed glass card top rim (38, 22) differs from untouched background.
+    let raw_bg = bgra(&baseline, 62, 2);
+    assert_ne!(bgra(&transformed, 38, 22), raw_bg);
+    // Far-away untouched background (62, 2) stays exact background color.
+    assert_eq!(bgra(&transformed, 62, 2), raw_bg);
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn lifted_lens_ucontent_refracts_foreground_independently_and_renders_chromatic_edge_fringe() {
+    use harbor_widget::{BackdropFilter, GlassSpec, LensContentCapture, LensContentSpec};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    // Uniform neutral dark gray backdrop behind the control, plus a pure-white vertical
+    // foreground stripe (x=28..36, y=6..58) inside LensContentCapture.
+    // A lifted 40x36 Lens sits centered at (12..52, 14..50), straddling the white stripe
+    // so the stripe crosses both the lens interior and the top/bottom outer fringe bands.
+    let render_lens = |rt: &mut Runtime, lens_spec: LensContentSpec| {
+        let root = Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(48, 48, 48, 255))
+                    .unwrap(),
+            )
+            .push_child(
+                LensContentCapture::new().child(
+                    Stack::new()
+                        .push_child(
+                            Padding::trbl(0.0, 0.0, 0.0, 28.0).unwrap().child(
+                                SizedBox::new(Size::new(8.0, 64.0))
+                                    .unwrap()
+                                    .background(Color::WHITE)
+                                    .unwrap(),
+                            ),
+                        )
+                        .push_child(
+                            Padding::trbl(14.0, 0.0, 0.0, 12.0).unwrap().child(
+                                BackdropFilter::glass(
+                                    GlassSpec::lens(true).lens_content(Some(lens_spec)),
+                                )
+                                .border_radius(BorderRadius::all(14.0).unwrap())
+                                .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
+                            ),
+                        ),
+                ),
+            );
+        rt.set_root(root);
+        rt.update(Instant::now());
+        encode_filter_frame_format(&device, &queue, rt, viewport.clone(), format)
+    };
+
+    // 1. No magnification/refraction/fringe baseline.
+    let neutral = render_lens(&mut rt, LensContentSpec::new(0.0, 1.0, 0.0, 10.0).unwrap());
+    // 2. Magnified + refracted uContent without fringe.
+    let magnified = render_lens(
+        &mut rt,
+        LensContentSpec::new(10.0, 1.35, 0.0, 10.0).unwrap(),
+    );
+    // 3. Magnified + refracted uContent WITH 7-tap RGB chromatic edge fringe.
+    let fringed = render_lens(
+        &mut rt,
+        LensContentSpec::new(10.0, 1.35, 0.95, 10.0).unwrap(),
+    );
+
+    // Independent magnification check: x=37 is outside the original 28..36 white stripe
+    // (1px past right edge). At 1.35x magnification around center x=32, the stripe widens
+    // to ~32 +/- 5.4 -> x=26.6..37.4, so (37, 32) must brighten substantially!
+    let neutral_edge = bgra(&neutral, 37, 32);
+    let mag_edge = bgra(&magnified, 37, 32);
+    assert!(
+        mag_edge[1] > neutral_edge[1] + 50,
+        "lifted Lens uContent must magnify/bend foreground independently of uniform backdrop: neutral={neutral_edge:?}, magnified={mag_edge:?}"
+    );
+
+    // Outside the lens (y=1, x=32), the foreground white stripe stays crisp and neutral!
+    let out_px = bgra(&fringed, 32, 1);
+    assert!(
+        out_px[0] >= 250 && out_px[0] == out_px[1] && out_px[1] == out_px[2],
+        "outside foreground stripe must stay crisp white: {out_px:?}"
+    );
+
+    // 7-tap RGB chromatic edge fringe check: scan the top outer fringe band (y=15..23, x=26..38)
+    // where the neutral white stripe meets the neutral gray backdrop.
+    let max_rb_diff = |buf: &[u8]| -> u8 {
+        let mut max_diff = 0u8;
+        for y in 15..23 {
+            for x in 26..39 {
+                let px = bgra(buf, x, y);
+                let diff = px[2].abs_diff(px[0]);
+                max_diff = max_diff.max(diff);
+            }
+        }
+        max_diff
+    };
+    let diff_no_fringe = max_rb_diff(&magnified);
+    let diff_with_fringe = max_rb_diff(&fringed);
+    assert!(
+        diff_with_fringe > diff_no_fringe + 15,
+        "7-tap RGB chromatic edge fringe must separate R/B channels along outer lens band: no_fringe={diff_no_fringe}, with_fringe={diff_with_fringe}"
+    );
+
+    // Removing the lens and glass releases the uContent scratch target (0 VRAM).
+    rt.set_root(
+        SizedBox::new(Size::new(64.0, 64.0))
+            .unwrap()
+            .background(Color::BLACK)
+            .unwrap(),
+    );
+    rt.update(Instant::now());
+    let _ = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&rt),
+        0,
+        "removing lens glass must release pooled uContent scratch VRAM"
+    );
+}

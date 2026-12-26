@@ -100,6 +100,8 @@ fn should_keep_unclipped_wrapper_pixels_in_cutout_when_child_clip_is_active() {
         ),
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let mut child = make_quad_item(2, 1, 0.0, 0.0, 32.0, 32.0);
     child.clips.push(

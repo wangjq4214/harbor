@@ -417,7 +417,7 @@ struct GlassParams {
     clip_radii0: vec4<f32>,
     clip_rect1: vec4<f32>,
     clip_radii1: vec4<f32>,
-    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (1=dark, 2=sRGB)
+    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content)
     blur_refract: vec4<f32>,  // blur_center, blur_edge, blur_depth, ovalization
     refract_rays: vec4<f32>,  // inner_width, inner_strength, outer_width, outer_strength
     bleed_params: vec4<f32>,  // bleed_amount, bleed_width, bleed_offset, squircle_n
@@ -426,6 +426,8 @@ struct GlassParams {
     shadow_params: vec4<f32>, // ring_width, shadow_opacity, shadow_blur, shadow_offset_y
     glow_params: vec4<f32>,   // glow_x, glow_y, glow_intensity, glow_radius
     glow_levels: vec4<f32>,   // glow_lift, glow_spot, 0, 0
+    lens_params: vec4<f32>,   // content_refract_dp, content_scale, fringe_strength, fringe_width_dp
+    content_viewport: vec4<f32>, // viewport_w_px, viewport_h_px, 0.5/viewport_w_px, 0.5/viewport_h_px
     tone_row0: vec4<f32>,
     tone_row1: vec4<f32>,
     tone_row2: vec4<f32>,
@@ -441,6 +443,7 @@ struct GlassParams {
 };
 
 @group(0) @binding(6) var<uniform> glass: GlassParams;
+@group(0) @binding(8) var content_tex: texture_2d<f32>;
 
 struct GlassFieldSample {
     d: f32,
@@ -453,6 +456,82 @@ fn clamp_pyramid_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
     let half_texel = glass.pool_bounds.zw * exp2(lod);
     let max_uv = max(glass.pool_bounds.xy - half_texel, half_texel);
     return clamp(uv * glass.pool_bounds.xy, half_texel, max_uv);
+}
+
+fn sample_content_clamped(uv: vec2<f32>) -> vec4<f32> {
+    let half_texel = glass.content_viewport.zw;
+    let max_uv = max(vec2<f32>(1.0) - half_texel, half_texel);
+    return textureSampleLevel(content_tex, linear_sampler, clamp(uv, half_texel, max_uv), 0.0);
+}
+
+fn lens_refr_normal(logical: vec2<f32>, sample: GlassFieldSample) -> vec2<f32> {
+    let center_vec = logical - sample.center;
+    let center_len = length(center_vec);
+    let center_dir = select(sample.n, center_vec / max(center_len, 0.0001), center_len > 0.001);
+    return normalize(mix(sample.n, center_dir, clamp(glass.blur_refract.w, 0.0, 1.0)));
+}
+
+fn lens_content_uv_at(logical: vec2<f32>, sample: GlassFieldSample, refr_n: vec2<f32>, scale: f32) -> vec2<f32> {
+    let depth = max(-sample.d, 0.0);
+    let content_refract = glass.lens_params.x;
+    let content_scale = max(glass.lens_params.y, 0.01);
+    let mag_pos = sample.center + (logical - sample.center) / content_scale;
+    let t_c = clamp(depth / max(sample.half_min, 1.0), 0.0, 1.0);
+    let bend_c = (1.0 - sqrt(max((2.0 - t_c) * t_c, 0.0))) * content_refract;
+    let refr_pos = mag_pos - refr_n * bend_c;
+    return (refr_pos * scale) / max(glass.content_viewport.xy, vec2<f32>(1.0));
+}
+
+fn composite_content_over_srgb(base_srgb: vec3<f32>, content_sample: vec4<f32>, srgb_attachment: bool) -> vec3<f32> {
+    if content_sample.a <= 0.0001 {
+        return base_srgb;
+    }
+    var fg = straight(content_sample);
+    if srgb_attachment {
+        fg = to_srgb(fg);
+    }
+    return mix(base_srgb, fg, clamp(content_sample.a, 0.0, 1.0));
+}
+
+// 7-tap RGB spectral dispersion along the outer lens edge band.
+// Each RGB channel's weights sum to 1.0 so uniform colors stay neutral while
+// high-contrast edges and captured labels exhibit rainbow chromatic edge fringe.
+fn sample_lens_fringed(
+    refract_uv: vec2<f32>,
+    content_uv: vec2<f32>,
+    lod: f32,
+    refr_n: vec2<f32>,
+    band: f32,
+    scale: f32,
+    srgb_attachment: bool,
+) -> vec3<f32> {
+    let rw = array<f32, 7>(0.00, 0.02, 0.08, 0.16, 0.24, 0.28, 0.22);
+    let gw = array<f32, 7>(0.04, 0.12, 0.22, 0.24, 0.22, 0.12, 0.04);
+    let bw = array<f32, 7>(0.22, 0.28, 0.24, 0.16, 0.08, 0.02, 0.00);
+    let disp_dp = band * 2.75;
+    let bg_scale = scale / max(glass.crop.zw, vec2<f32>(1.0));
+    let fg_scale = scale / max(glass.content_viewport.xy, vec2<f32>(1.0));
+    var acc = vec3<f32>(0.0);
+    for (var k = 0u; k < 7u; k += 1u) {
+        let s = (f32(k) - 3.0) / 3.0;
+        let offset_dp = refr_n * (s * disp_dp);
+        let bg_s = textureSampleLevel(
+            source,
+            linear_sampler,
+            clamp_pyramid_uv(refract_uv + offset_dp * bg_scale, lod),
+            lod,
+        );
+        var tap_rgb = straight(bg_s);
+        if srgb_attachment {
+            tap_rgb = to_srgb(tap_rgb);
+        }
+        tap_rgb = apply_matrix_3x4(tap_rgb, glass.tone_row0, glass.tone_row1, glass.tone_row2);
+        tap_rgb = apply_matrix_3x4(tap_rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
+        let fg_s = sample_content_clamped(content_uv + offset_dp * fg_scale);
+        tap_rgb = composite_content_over_srgb(tap_rgb, fg_s, srgb_attachment);
+        acc += tap_rgb * vec3<f32>(rw[k], gw[k], bw[k]);
+    }
+    return clamp(acc, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Apple continuous-curvature Squircle SDF + outward unit normal in logical dp.
@@ -620,7 +699,17 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         clip_mask *= coverage(logical, glass.clip_rect1, glass.clip_radii1, glass.clip_meta.z);
     }
 
-    let before = textureSampleLevel(original, linear_sampler, clamp_pyramid_uv(uv, 0.0), 0.0);
+    let srgb_attachment = (glass.clip_meta.w & 2u) != 0u;
+    let is_dark = (glass.clip_meta.w & 1u) != 0u;
+    let has_content = (glass.clip_meta.w & 4u) != 0u;
+
+    let raw_before = textureSampleLevel(original, linear_sampler, clamp_pyramid_uv(uv, 0.0), 0.0);
+    var before = raw_before;
+    if has_content {
+        let content_uv_raw = abs_pos / max(glass.content_viewport.xy, vec2<f32>(1.0));
+        let fg_raw = sample_content_clamped(content_uv_raw);
+        before = fg_raw + raw_before * (1.0 - fg_raw.a);
+    }
     if clip_mask <= 0.0001 {
         return before;
     }
@@ -635,9 +724,6 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         1.0 / (1.0 + exp(clamp(d * 2.2 / max(soft, 0.001), -12.0, 12.0))),
         soft > aa,
     );
-
-    let srgb_attachment = (glass.clip_meta.w & 2u) != 0u;
-    let is_dark = (glass.clip_meta.w & 1u) != 0u;
 
     // 1. Exterior layer (within outset bounds): soft drop shadow + outward hairline.
     var exterior = before;
@@ -711,6 +797,29 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
     // Luminance-adaptive tint matrix.
     rgb = apply_matrix_3x4(rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
+
+    // Lifted Lens foreground content (`uContent`) independent refraction + 7-tap RGB chromatic edge fringe.
+    if has_content {
+        let refr_n = lens_refr_normal(logical, sample);
+        let content_uv = lens_content_uv_at(logical, sample, refr_n, scale);
+        let fringe_strength = glass.lens_params.z;
+        let fringe_width = max(glass.lens_params.w, 1.0);
+        let fringe_band = (1.0 - smoothstep(0.0, fringe_width, depth)) * fringe_strength;
+        if fringe_band > 0.001 {
+            rgb = sample_lens_fringed(
+                refract_uv,
+                content_uv,
+                lod,
+                refr_n,
+                fringe_band,
+                scale,
+                srgb_attachment,
+            );
+        } else {
+            let fg_sample = sample_content_clamped(content_uv);
+            rgb = composite_content_over_srgb(rgb, fg_sample, srgb_attachment);
+        }
+    }
 
     // Vivid saturation/gain directional rim highlights (top lobe + bottom bounce + soft diffuse).
     let n = sample.n;

@@ -1,14 +1,17 @@
 use super::{DirtyFlags, FiberArena, FiberId};
-use crate::scene::SceneItem;
 use crate::scene::clip::RoundedClip;
+use crate::scene::{LensCaptureMarker, SceneItem, VisualTransform};
 use crate::text::TextMetrics;
 use crate::view::PaintPhase;
 
 // ── Paint cache & scratch ────────────────────────────────────────────────────
 
-/// Cached painted output for a clean fiber subtree under a specific clip chain.
+/// Cached painted output for a clean fiber subtree under a specific clip chain,
+/// visual transform, and lens capture scope.
 pub(crate) struct CachedPaint {
     clips: Vec<RoundedClip>,
+    transform: VisualTransform,
+    lens_scope: Option<u64>,
     items: Vec<SceneItem>,
     glass_owners: Vec<(u64, FiberId)>,
 }
@@ -106,6 +109,8 @@ pub(crate) fn paint_fiber_with_scratch(
         metrics,
         use_cache,
         clip_stack: &mut scratch.clip_stack,
+        current_transform: VisualTransform::IDENTITY,
+        current_lens_scope: None,
         grouped_glass_ids: &mut scratch.grouped_glass_ids,
         glass_owners: &mut scratch.glass_owners,
         out: &mut scratch.items,
@@ -148,6 +153,8 @@ struct PaintPass<'a> {
     metrics: &'a TextMetrics,
     use_cache: bool,
     clip_stack: &'a mut Vec<RoundedClip>,
+    current_transform: VisualTransform,
+    current_lens_scope: Option<u64>,
     grouped_glass_ids: &'a mut hashbrown::HashSet<u64>,
     glass_owners: &'a mut Vec<(u64, FiberId)>,
     out: &'a mut Vec<SceneItem>,
@@ -161,6 +168,8 @@ impl PaintPass<'_> {
             && !fiber.flags.contains(DirtyFlags::PAINT_DIRTY)
             && let Some(cached) = fiber.cached_paint.as_ref()
             && cached.clips.as_slice() == self.clip_stack.as_slice()
+            && cached.transform == self.current_transform
+            && cached.lens_scope == self.current_lens_scope
         {
             let is_glass_group = fiber
                 .view
@@ -188,7 +197,15 @@ impl PaintPass<'_> {
         let start_len = self.out.len();
         let start_owners_len = self.glass_owners.len();
         let start_order = self.order;
-        let (before_primitives, after_primitives, descendant_clip, glass_group_cfg, child_count) = {
+        let (
+            before_primitives,
+            after_primitives,
+            descendant_clip,
+            glass_group_cfg,
+            local_transform,
+            starts_lens_capture,
+            child_count,
+        ) = {
             let Some(fiber) = self.arena.get(id) else {
                 return;
             };
@@ -207,11 +224,45 @@ impl PaintPass<'_> {
                     ),
                     view.descendant_clip(rect),
                     view.glass_group_config(),
+                    view.visual_transform(rect),
+                    view.is_lens_content_capture(),
                     count,
                 ),
-                _ => (Vec::new(), Vec::new(), None, None, count),
+                _ => (Vec::new(), Vec::new(), None, None, None, false, count),
             }
         };
+
+        let prev_transform = self.current_transform;
+        if let Some(t) = local_transform {
+            self.current_transform = self.current_transform.compose(t);
+        }
+
+        let prev_lens_scope = self.current_lens_scope;
+        if starts_lens_capture {
+            // Allocate or reuse a stable scope ID on this LensContentCapture fiber.
+            let scope_id = {
+                let fiber = self
+                    .arena
+                    .get_mut(id)
+                    .expect("fiber was present during paint");
+                if let Some((_, existing)) = fiber
+                    .scene_item_slots
+                    .iter()
+                    .find(|(slot, _)| *slot == u32::MAX)
+                {
+                    *existing
+                } else {
+                    let allocated = *self.next_scene_id;
+                    *self.next_scene_id = self
+                        .next_scene_id
+                        .checked_add(1)
+                        .expect("scene item ID allocator exhausted");
+                    fiber.scene_item_slots.push((u32::MAX, allocated));
+                    allocated
+                }
+            };
+            self.current_lens_scope = Some(scope_id);
+        }
 
         if !before_primitives.is_empty() {
             let before_start = self.out.len();
@@ -224,6 +275,8 @@ impl PaintPass<'_> {
                     .scene_item_slots,
                 before_primitives,
                 self.clip_stack,
+                self.current_transform,
+                self.current_lens_scope,
                 &mut self.order,
                 self.next_scene_id,
             );
@@ -237,7 +290,20 @@ impl PaintPass<'_> {
             }
         }
 
-        let pushed_clip = if let Some(clip) = descendant_clip {
+        let transformed_clip = descendant_clip.and_then(|clip| {
+            if self.current_transform.is_identity() {
+                Some(clip)
+            } else {
+                let tr_rect = self.current_transform.transform_rect(clip.rect());
+                let tr_radii = self
+                    .current_transform
+                    .transform_radii(clip.radii().as_array());
+                crate::BorderRadius::only(tr_radii[0], tr_radii[1], tr_radii[2], tr_radii[3])
+                    .ok()
+                    .and_then(|r| RoundedClip::new(tr_rect, r, clip.behavior()).ok())
+            }
+        });
+        let pushed_clip = if let Some(clip) = transformed_clip {
             self.clip_stack.push(clip);
             true
         } else {
@@ -275,6 +341,8 @@ impl PaintPass<'_> {
                     .after_scene_item_slots,
                 after_primitives,
                 self.clip_stack,
+                self.current_transform,
+                self.current_lens_scope,
                 &mut self.order,
                 self.next_scene_id,
             );
@@ -338,6 +406,8 @@ impl PaintPass<'_> {
                         .scene_item_slots,
                     vec![(0, merged_primitive)],
                     self.clip_stack,
+                    self.current_transform,
+                    self.current_lens_scope,
                     &mut tmp_order,
                     self.next_scene_id,
                 );
@@ -355,11 +425,16 @@ impl PaintPass<'_> {
             }
         }
 
+        self.current_transform = prev_transform;
+        self.current_lens_scope = prev_lens_scope;
+
         if self.use_cache
             && let Some(fiber) = self.arena.get_mut(id)
         {
             fiber.cached_paint = Some(CachedPaint {
                 clips: self.clip_stack.clone(),
+                transform: self.current_transform,
+                lens_scope: self.current_lens_scope,
                 items: self.out[start_len..].to_vec(),
                 glass_owners: self.glass_owners[start_owners_len..].to_vec(),
             });
@@ -368,11 +443,14 @@ impl PaintPass<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_scene_items(
     items: &mut Vec<SceneItem>,
     slots: &mut Vec<(u32, u64)>,
     primitives: Vec<(u32, crate::scene::primitive::Primitive)>,
     clips: &[RoundedClip],
+    transform: VisualTransform,
+    lens_scope: Option<u64>,
     order: &mut u32,
     next_scene_id: &mut u64,
 ) {
@@ -390,6 +468,30 @@ fn append_scene_items(
             slots.push((slot, id));
             id
         };
+        // Invariant: ExternalSurface (terminal) primitives must never be visually
+        // transformed or captured into a lens uContent scratch target.
+        let is_external = matches!(
+            primitive,
+            crate::scene::primitive::Primitive::External { .. }
+        );
+        let item_transform = if is_external {
+            VisualTransform::IDENTITY
+        } else {
+            transform
+        };
+        let lens_capture = if is_external {
+            None
+        } else {
+            lens_scope.and_then(|scope_id| match &primitive {
+                crate::scene::primitive::Primitive::Glass { spec, .. }
+                    if spec.lens_content.is_some() =>
+                {
+                    Some(LensCaptureMarker::Lens { scope_id })
+                }
+                p if p.is_backdrop() => None,
+                _ => Some(LensCaptureMarker::Content { scope_id }),
+            })
+        };
         items.push(SceneItem {
             id,
             primitive,
@@ -399,6 +501,8 @@ fn append_scene_items(
                 clips.to_vec()
             },
             paint_order: *order,
+            transform: item_transform,
+            lens_capture,
         });
         *order += 1;
     }
@@ -433,6 +537,8 @@ mod tests {
                     .map(|key| (key, primitive.clone()))
                     .collect(),
                 &[],
+                VisualTransform::IDENTITY,
+                None,
                 &mut order,
                 &mut next_id,
             );

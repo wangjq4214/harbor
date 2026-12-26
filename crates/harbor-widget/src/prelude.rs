@@ -24,8 +24,9 @@ pub use crate::style::{
     BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ColorMatrix3x4,
     ControlBackdrop, ControlColors, ControlStyle, ControlVisualState, DecorationError,
     EdgeRefraction, GlassAppearanceMode, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe,
-    GlassShape, GlassSpec, GlassTone, GradientError, GradientStop, LinearGradient, LucideIcon,
-    MAX_GLASS_SHAPES, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
+    GlassShape, GlassSpec, GlassTone, GradientError, GradientStop, LensContentSpec, LinearGradient,
+    LucideIcon, MAX_GLASS_SHAPES, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
+    VisualTransform,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{
@@ -33,11 +34,11 @@ pub use crate::widgets::{
     Checkbox, Column, ConstrainedBox, DecoratedBox, Disclosure, DragRecognizer, EditableText,
     Expanded, Flex, FlexOptions, Flexible, Focus, FocusHandle, FocusScope, FormField, GlassGroup,
     Icon, IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback,
-    LayoutObserver, LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem,
-    ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, Padding,
+    LayoutObserver, LensContentCapture, LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry,
+    MenuItem, ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, Padding,
     PointerListener, Portal, ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView,
     SegmentedControl, SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer,
     SplitAxis, SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip,
-    VerticalDirection, VirtualList,
+    Transform, VerticalDirection, VirtualList,
 };
 pub use harbor_widget_macros::view;

@@ -351,6 +351,7 @@ impl TextRenderer {
                     origin,
                     color,
                     clip_index,
+                    item.transform,
                     viewport,
                 );
                 self.id_to_offset.insert(item.id, (start, count));
@@ -428,22 +429,45 @@ impl TextRenderer {
         origin: Point,
         color: Color,
         clip_index: u32,
+        transform: crate::scene::VisualTransform,
         viewport: &Viewport,
     ) {
         let color_arr = color.to_array();
+        if transform.is_identity() {
+            // Identity fast path: zero transform math, pixel-snapped glyph origins.
+            for g in glyphs {
+                let glyph_origin = snap_origin_to_physical_pixel_grid(
+                    Point::new(origin.x + g.origin.x, origin.y + g.origin.y),
+                    viewport.scale_factor,
+                );
+                let dp_rect = Rect::from_min_size(glyph_origin, Size::new(g.width, g.height));
+                let ndc = viewport.dp_rect_to_ndc(&dp_rect);
+                self.staging.push(GlyphInstance {
+                    rect: ndc,
+                    uv: [g.uv_left, g.uv_top, g.uv_right, g.uv_bottom],
+                    color: color_arr,
+                    logical_origin: [glyph_origin.x, glyph_origin.y],
+                    logical_size: [g.width, g.height],
+                    clip_index,
+                    _pad: [0; 3],
+                });
+            }
+            return;
+        }
         for g in glyphs {
-            let glyph_origin = snap_origin_to_physical_pixel_grid(
+            let raw_rect = Rect::from_min_size(
                 Point::new(origin.x + g.origin.x, origin.y + g.origin.y),
-                viewport.scale_factor,
+                Size::new(g.width, g.height),
             );
-            let dp_rect = Rect::from_min_size(glyph_origin, Size::new(g.width, g.height));
+            let dp_rect = transform.transform_rect(raw_rect);
+            let dp_size = dp_rect.size();
             let ndc = viewport.dp_rect_to_ndc(&dp_rect);
             self.staging.push(GlyphInstance {
                 rect: ndc,
                 uv: [g.uv_left, g.uv_top, g.uv_right, g.uv_bottom],
                 color: color_arr,
-                logical_origin: [glyph_origin.x, glyph_origin.y],
-                logical_size: [g.width, g.height],
+                logical_origin: [dp_rect.min.x, dp_rect.min.y],
+                logical_size: [dp_size.width, dp_size.height],
                 clip_index,
                 _pad: [0; 3],
             });
@@ -652,12 +676,16 @@ mod tests {
                 primitive: Primitive::text("AB", Point::new(0.0, 0.0), Color::RED),
                 clips: vec![shared_clip.clone()],
                 paint_order: 0,
+                transform: crate::scene::VisualTransform::IDENTITY,
+                lens_capture: None,
             },
             SceneItem {
                 id: 2,
                 primitive: Primitive::text("C", Point::new(0.0, 16.0), Color::BLUE),
                 clips: vec![shared_clip],
                 paint_order: 1,
+                transform: crate::scene::VisualTransform::IDENTITY,
+                lens_capture: None,
             },
         ];
         let mut cache = TextRunCache::new();

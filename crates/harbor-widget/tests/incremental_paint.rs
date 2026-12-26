@@ -108,6 +108,8 @@ fn scene_graph_diff_fast_path_and_coalesce_large_delta() {
             ),
             clips: Vec::new(),
             paint_order: i as u32,
+            transform: harbor_widget::VisualTransform::IDENTITY,
+            lens_capture: None,
         })
         .collect();
 

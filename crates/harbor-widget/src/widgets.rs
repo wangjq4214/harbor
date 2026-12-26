@@ -5,6 +5,8 @@ pub mod glass_group;
 pub use glass_group::GlassGroup;
 pub mod progressive_blur;
 pub use progressive_blur::ProgressiveBlur;
+pub mod transform;
+pub use transform::{LensContentCapture, Transform};
 pub mod align;
 pub mod anchored_overlay;
 pub mod badge;
@@ -131,6 +133,7 @@ pub mod display {
     pub use super::separator::Separator;
     pub use super::text_label::TextLabel;
     pub use super::theme::ThemeProvider;
+    pub use super::transform::{LensContentCapture, Transform};
 }
 
 /// Interactive controls, text inputs, menus, and form composition.

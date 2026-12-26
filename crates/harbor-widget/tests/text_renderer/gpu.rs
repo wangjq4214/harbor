@@ -81,3 +81,32 @@ fn should_keep_straight_edge_glyph_pixels_when_clip_is_rounded_not_aabb() {
         bgra(&pixels, 16, 0)
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn visual_transform_identity_is_pixel_identical_and_scale_translate_shifts_glyphs() {
+    use harbor_widget::VisualTransform;
+    let (device, queue) = gpu_device();
+
+    let mut base_item = text_item(Vec::new());
+    base_item.primitive = Primitive::text("X", Point::new(4.0, 4.0), Color::RED);
+    // Shrink glyph size via transform test: text_item uses a 32x32 glyph in tests/text_renderer.rs;
+    // scale down to 0.25x (8x8) and translate (+12, +10) around (4, 4) -> (16..24, 14..22).
+    let untransformed = render_text_item(&device, &queue, base_item.clone());
+
+    let mut id_item = base_item.clone();
+    id_item.transform = VisualTransform::new(Point::new(16.0, 16.0), 1.0, 1.0, 0.0, 0.0).unwrap();
+    let identity = render_text_item(&device, &queue, id_item);
+    assert_eq!(
+        untransformed, identity,
+        "identity VisualTransform must produce bit-for-bit identical text output"
+    );
+
+    let mut moved_item = base_item;
+    moved_item.transform =
+        VisualTransform::new(Point::new(4.0, 4.0), 0.25, 0.25, 12.0, 10.0).unwrap();
+    let moved = render_text_item(&device, &queue, moved_item);
+    // Inside transformed 8x8 glyph (16..24, 14..22) -> red pixel; outside (6, 6) -> transparent.
+    assert_eq!(bgra(&moved, 20, 18), [0, 0, 255, 255]);
+    assert_eq!(bgra(&moved, 6, 6), [0, 0, 0, 0]);
+}

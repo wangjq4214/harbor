@@ -16,6 +16,8 @@ fn quad_item(id: u64, clips: Vec<RoundedClip>) -> SceneItem {
         ),
         clips,
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 

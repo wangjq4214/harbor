@@ -489,6 +489,16 @@ pub(crate) trait AnyView: 'static {
         None
     }
 
+    /// Optional layout-neutral 2D visual transform applied to this view's subtree.
+    fn visual_transform(&self, _rect: Rect) -> Option<crate::scene::VisualTransform> {
+        None
+    }
+
+    /// Whether this view establishes a scoped foreground `uContent` capture for lifted `Lens` glass.
+    fn is_lens_content_capture(&self) -> bool {
+        false
+    }
+
     /// Optional glass appearance mode and base-dark flag for surfaces that establish
     /// a descendant [`crate::glass::GlassTone`] context.
     fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {

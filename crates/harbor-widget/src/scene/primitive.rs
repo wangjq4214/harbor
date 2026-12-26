@@ -1,6 +1,172 @@
+use crate::DecorationError;
 use crate::layout::{Point, Rect};
 use crate::renderer::Viewport;
 use std::sync::Arc;
+
+// ── VisualTransform & LensCaptureMarker ─────────────────────────────────────
+
+/// Layout-neutral 2D visual transform applied during GPU encoding without
+/// altering layout geometry or triggering relayout.
+///
+/// Transforms points around `origin` in logical window coordinates:
+/// `x' = origin.x + (x - origin.x) * scale_x + translate_x`
+/// `y' = origin.y + (y - origin.y) * scale_y + translate_y`
+///
+/// When [`Self::is_identity`] is true, renderers bypass all transform math so
+/// resting UI text, icons, and glass stay pixel-exact with zero resampling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualTransform {
+    pub origin: Point,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub translate_x: f32,
+    pub translate_y: f32,
+}
+
+impl Default for VisualTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl VisualTransform {
+    /// Identity visual transform (`scale = (1, 1)`, `translate = (0, 0)`).
+    pub const IDENTITY: Self = Self {
+        origin: Point::ZERO,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        translate_x: 0.0,
+        translate_y: 0.0,
+    };
+
+    /// Creates a validated 2D visual transform.
+    ///
+    /// Rejects non-finite components and non-positive scales (`<= 0.0`).
+    pub fn new(
+        origin: Point,
+        scale_x: f32,
+        scale_y: f32,
+        translate_x: f32,
+        translate_y: f32,
+    ) -> Result<Self, DecorationError> {
+        let candidate = Self {
+            origin,
+            scale_x,
+            scale_y,
+            translate_x,
+            translate_y,
+        };
+        candidate.validate()
+    }
+
+    /// Validates that all components are finite and `scale_x > 0`, `scale_y > 0`.
+    pub fn validate(self) -> Result<Self, DecorationError> {
+        for (field, value) in [
+            ("transform.origin.x", self.origin.x),
+            ("transform.origin.y", self.origin.y),
+            ("transform.scale_x", self.scale_x),
+            ("transform.scale_y", self.scale_y),
+            ("transform.translate_x", self.translate_x),
+            ("transform.translate_y", self.translate_y),
+        ] {
+            if !value.is_finite() {
+                return Err(DecorationError::NonFinite { field });
+            }
+        }
+        if self.scale_x <= 0.0 {
+            return Err(DecorationError::Negative {
+                field: "transform.scale_x",
+            });
+        }
+        if self.scale_y <= 0.0 {
+            return Err(DecorationError::Negative {
+                field: "transform.scale_y",
+            });
+        }
+        Ok(self)
+    }
+
+    /// Returns `true` when this transform is a no-op (`scale == (1, 1)` and `translate == (0, 0)`),
+    /// enabling the zero-resampling fast path in `QuadRenderer` and `TextRenderer`.
+    #[inline]
+    pub fn is_identity(&self) -> bool {
+        self.scale_x == 1.0
+            && self.scale_y == 1.0
+            && self.translate_x == 0.0
+            && self.translate_y == 0.0
+    }
+
+    /// Transforms a logical point. Returns `p` unchanged on the identity fast path.
+    #[inline]
+    pub fn transform_point(&self, p: Point) -> Point {
+        if self.is_identity() {
+            return p;
+        }
+        Point::new(
+            self.origin.x + (p.x - self.origin.x) * self.scale_x + self.translate_x,
+            self.origin.y + (p.y - self.origin.y) * self.scale_y + self.translate_y,
+        )
+    }
+
+    /// Transforms a logical rectangle. Returns `rect` unchanged on the identity fast path.
+    #[inline]
+    pub fn transform_rect(&self, rect: Rect) -> Rect {
+        if self.is_identity() {
+            return rect;
+        }
+        Rect {
+            min: self.transform_point(rect.min),
+            max: self.transform_point(rect.max),
+        }
+    }
+
+    /// Scales corner radii by the minimum axis scale so rounded corners stay valid
+    /// inside non-uniformly scaled shapes. Returns `radii` unchanged at identity.
+    #[inline]
+    pub fn transform_radii(&self, radii: [f32; 4]) -> [f32; 4] {
+        if self.is_identity() {
+            return radii;
+        }
+        let s = self.scale_x.min(self.scale_y);
+        [radii[0] * s, radii[1] * s, radii[2] * s, radii[3] * s]
+    }
+
+    /// Conservative scalar scale factor (`min(scale_x, scale_y)`) for scalar stroke/blur radii.
+    #[inline]
+    pub fn min_scale(&self) -> f32 {
+        self.scale_x.min(self.scale_y)
+    }
+
+    /// Composes `self` (outer) with `inner` so `composed.transform_point(p) == self.transform_point(inner.transform_point(p))`.
+    pub fn compose(&self, inner: VisualTransform) -> VisualTransform {
+        if self.is_identity() {
+            return inner;
+        }
+        if inner.is_identity() {
+            return *self;
+        }
+        let inner_tx = inner.origin.x * (1.0 - inner.scale_x) + inner.translate_x;
+        let inner_ty = inner.origin.y * (1.0 - inner.scale_y) + inner.translate_y;
+        let outer_tx = self.origin.x * (1.0 - self.scale_x) + self.translate_x;
+        let outer_ty = self.origin.y * (1.0 - self.scale_y) + self.translate_y;
+        VisualTransform {
+            origin: Point::ZERO,
+            scale_x: self.scale_x * inner.scale_x,
+            scale_y: self.scale_y * inner.scale_y,
+            translate_x: self.scale_x * inner_tx + outer_tx,
+            translate_y: self.scale_y * inner_ty + outer_ty,
+        }
+    }
+}
+
+/// Marks a scene item as participating in a scoped foreground lens content capture (`uContent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LensCaptureMarker {
+    /// Foreground content item (label, icon, quad) rasterized into `uContent` for `scope_id`.
+    Content { scope_id: u64 },
+    /// Lifted `Lens` glass primitive that binds and refracts `uContent` from `scope_id`.
+    Lens { scope_id: u64 },
+}
 
 // ── Color ───────────────────────────────────────────────────────────────────
 

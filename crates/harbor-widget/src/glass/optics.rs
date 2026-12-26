@@ -1124,6 +1124,87 @@ impl GlassGlow {
     }
 }
 
+/// Foreground content refraction & 7-tap RGB chromatic edge fringe parameters
+/// for a lifted `Lens` primitive backed by a scoped `uContent` scratch texture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensContentSpec {
+    /// Independent edge refraction displacement applied to captured `uContent` (in logical dp).
+    pub content_refract: f32,
+    /// Magnification scale applied around the lens center to captured `uContent` (`> 0.0`, e.g. `1.12`).
+    pub content_scale: f32,
+    /// 7-tap RGB chromatic edge fringe intensity (`0.0..=1.0`).
+    pub fringe: f32,
+    /// Width of the outer chromatic fringe band from the lens boundary (in logical dp).
+    pub fringe_width: f32,
+}
+
+impl Default for LensContentSpec {
+    fn default() -> Self {
+        Self {
+            content_refract: 8.5,
+            content_scale: 1.12,
+            fringe: 0.78,
+            fringe_width: 10.0,
+        }
+    }
+}
+
+impl LensContentSpec {
+    pub fn new(
+        content_refract: f32,
+        content_scale: f32,
+        fringe: f32,
+        fringe_width: f32,
+    ) -> Result<Self, DecorationError> {
+        let spec = Self {
+            content_refract,
+            content_scale,
+            fringe,
+            fringe_width,
+        };
+        spec.validate()
+    }
+
+    pub fn validate(self) -> Result<Self, DecorationError> {
+        for (field, value) in [
+            ("lens.content_refract", self.content_refract),
+            ("lens.content_scale", self.content_scale),
+            ("lens.fringe", self.fringe),
+            ("lens.fringe_width", self.fringe_width),
+        ] {
+            if !value.is_finite() {
+                return Err(DecorationError::NonFinite { field });
+            }
+        }
+        if self.content_refract < 0.0 {
+            return Err(DecorationError::Negative {
+                field: "lens.content_refract",
+            });
+        }
+        if self.content_scale <= 0.0 {
+            return Err(DecorationError::Negative {
+                field: "lens.content_scale",
+            });
+        }
+        if self.fringe < 0.0 {
+            return Err(DecorationError::Negative {
+                field: "lens.fringe",
+            });
+        }
+        if self.fringe_width < 0.0 {
+            return Err(DecorationError::Negative {
+                field: "lens.fringe_width",
+            });
+        }
+        Ok(Self {
+            content_refract: self.content_refract.min(64.0),
+            content_scale: self.content_scale.clamp(0.25, 4.0),
+            fringe: self.fringe.clamp(0.0, 1.0),
+            fringe_width: self.fringe_width.min(64.0),
+        })
+    }
+}
+
 /// High-level specification for a native iOS 27 Liquid Glass surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassSpec {
@@ -1141,6 +1222,9 @@ pub struct GlassSpec {
     pub recipe_override: Option<GlassRecipe>,
     /// Interactive pointer glow (uniform lift + radial Gaussian spot).
     pub glow: GlassGlow,
+    /// Optional foreground `uContent` refraction and 7-tap RGB chromatic edge fringe
+    /// for a lifted `Lens` inside a [`crate::LensContentCapture`] scope.
+    pub lens_content: Option<LensContentSpec>,
 }
 
 impl Default for GlassSpec {
@@ -1163,6 +1247,7 @@ impl GlassSpec {
             tint: None,
             recipe_override: None,
             glow: GlassGlow::NONE,
+            lens_content: None,
         }
     }
 
@@ -1172,6 +1257,10 @@ impl GlassSpec {
 
     pub const fn clear(dark: bool) -> Self {
         Self::new(GlassMaterial::Clear, dark)
+    }
+
+    pub const fn lens(dark: bool) -> Self {
+        Self::new(GlassMaterial::Lens, dark)
     }
 
     /// Sets the appearance mode (`Auto`, `Light`, or `Dark`).
@@ -1213,6 +1302,12 @@ impl GlassSpec {
 
     pub const fn glow(mut self, glow: GlassGlow) -> Self {
         self.glow = glow;
+        self
+    }
+
+    /// Configures scoped foreground `uContent` refraction and 7-tap RGB chromatic edge fringe.
+    pub const fn lens_content(mut self, spec: Option<LensContentSpec>) -> Self {
+        self.lens_content = spec;
         self
     }
 

@@ -22,16 +22,23 @@ enum GallerySection {
     Optics,
     GroupAndBlur,
     AutoTone,
+    TransformAndLens,
 }
 
 impl GallerySection {
-    const ALL: &'static [Self] = &[Self::Optics, Self::GroupAndBlur, Self::AutoTone];
+    const ALL: &'static [Self] = &[
+        Self::Optics,
+        Self::GroupAndBlur,
+        Self::AutoTone,
+        Self::TransformAndLens,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Optics => "Optics",
             Self::GroupAndBlur => "Group & ProgressiveBlur",
             Self::AutoTone => "Auto Tone",
+            Self::TransformAndLens => "Transform & Lens",
         }
     }
 }
@@ -91,6 +98,9 @@ struct GalleryState {
     soft: f32,
     prog_edge: f32,
     auto_tone_bright_backdrop: bool,
+    transform_preset: u8,
+    lens_segment: usize,
+    lens_fringe_enabled: bool,
 }
 
 impl Default for GalleryState {
@@ -107,6 +117,9 @@ impl Default for GalleryState {
             soft: 0.0,
             prog_edge: 44.0,
             auto_tone_bright_backdrop: false,
+            transform_preset: 0,
+            lens_segment: 1,
+            lens_fringe_enabled: true,
         }
     }
 }
@@ -150,6 +163,9 @@ impl Component for GlassGalleryApp {
             ),
             GallerySection::AutoTone => {
                 build_auto_tone_section(state.clone(), cur, opaque, dark, fg, muted)
+            }
+            GallerySection::TransformAndLens => {
+                build_transform_and_lens_section(state.clone(), cur, opaque, dark, fg, muted)
             }
         };
 
@@ -1067,6 +1083,206 @@ fn build_auto_tone_section(
                 .push_child(bright_well)
                 .push_child(ineligible_tinted),
         )
+        .into_child_view()
+}
+
+fn build_transform_and_lens_section(
+    state: Signal<GalleryState>,
+    cur: GalleryState,
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+) -> View {
+    let presets: &[(u8, &str, (f32, f32), (f32, f32))] = &[
+        (0, "Identity (1.0x)", (1.0, 1.0), (0.0, 0.0)),
+        (1, "Scale 1.12x", (1.12, 1.12), (0.0, 0.0)),
+        (2, "Flex (1.16x, 0.94x)", (1.16, 0.94), (0.0, -4.0)),
+        (3, "Translate (+18, -8)", (1.0, 1.0), (18.0, -8.0)),
+    ];
+    let mut transform_controls = Row::new().gap(8.0).unwrap();
+    for &(idx, label, _, _) in presets {
+        let text = if cur.transform_preset == idx {
+            format!("[{label}]")
+        } else {
+            label.to_string()
+        };
+        let st = state.clone();
+        transform_controls =
+            transform_controls.push_child(Button::text(text).on_click(move |_| {
+                let mut next = *st.read();
+                next.transform_preset = idx;
+                st.set(next);
+            }));
+    }
+
+    let (_, active_label, (sx, sy), (tx, ty)) = presets
+        .iter()
+        .copied()
+        .find(|p| p.0 == cur.transform_preset)
+        .unwrap_or(presets[0]);
+
+    let make_transform_card = |title: &'static str, subtitle: &str, tf: Transform| {
+        let card_body = SizedBox::new(Size::new(260.0, 96.0)).unwrap().child(
+            Padding::symmetric(18.0, 16.0).unwrap().child(
+                Column::new()
+                    .gap(6.0)
+                    .unwrap()
+                    .push_child(TextLabel::new(title).foreground(fg).unwrap())
+                    .push_child(TextLabel::new(subtitle).foreground(muted).unwrap()),
+            ),
+        );
+        let glass_card: View = if opaque {
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .try_paint(Paint::Solid(if dark {
+                        Color::from_srgb_u8(34, 39, 50, 255)
+                    } else {
+                        Color::from_srgb_u8(236, 240, 248, 255)
+                    }))
+                    .unwrap()
+                    .border_radius(BorderRadius::all(22.0).unwrap()),
+            )
+            .child(card_body)
+            .into_child_view()
+        } else {
+            BackdropFilter::glass(GlassSpec::regular(dark))
+                .border_radius(BorderRadius::all(22.0).unwrap())
+                .child(card_body)
+                .into_child_view()
+        };
+        tf.child(glass_card)
+    };
+
+    let identity_card = make_transform_card(
+        "Identity Transform (Fast Path)",
+        "Pixel-exact resting glyphs & icons",
+        Transform::identity(),
+    );
+    let active_transform = Transform::scale_xy(sx, sy)
+        .unwrap()
+        .with_translate(tx, ty)
+        .unwrap();
+    let transformed_card =
+        make_transform_card("Layout-Neutral Transform", active_label, active_transform);
+
+    let segments = ["Day", "Week", "Month", "Year"];
+    let seg_w = 104.0f32;
+    let seg_h = 46.0f32;
+    let mut lens_controls = Row::new().gap(8.0).unwrap();
+    for (i, &seg) in segments.iter().enumerate() {
+        let label = if cur.lens_segment == i {
+            format!("[Lens: {seg}]")
+        } else {
+            format!("Lens: {seg}")
+        };
+        let st = state.clone();
+        lens_controls = lens_controls.push_child(Button::text(label).on_click(move |_| {
+            let mut next = *st.read();
+            next.lens_segment = i;
+            st.set(next);
+        }));
+    }
+    let st_fringe = state;
+    lens_controls = lens_controls.push_child(
+        Button::text(if cur.lens_fringe_enabled {
+            "* 7-Tap RGB Fringe: ON"
+        } else {
+            "7-Tap RGB Fringe: OFF"
+        })
+        .on_click(move |_| {
+            let mut next = *st_fringe.read();
+            next.lens_fringe_enabled = !next.lens_fringe_enabled;
+            st_fringe.set(next);
+        }),
+    );
+
+    let mut labels_row = Row::new();
+    for &seg in &segments {
+        labels_row = labels_row.push_child(
+            SizedBox::new(Size::new(seg_w, seg_h)).unwrap().child(
+                Padding::symmetric(24.0, 14.0)
+                    .unwrap()
+                    .child(TextLabel::new(seg).foreground(fg).unwrap()),
+            ),
+        );
+    }
+
+    let lens_offset_x = (cur.lens_segment.min(segments.len() - 1) as f32) * seg_w;
+    let mut lens_content = LensContentSpec::default();
+    if !cur.lens_fringe_enabled {
+        lens_content.fringe = 0.0;
+    }
+    let lens_spec = GlassSpec::lens(dark).lens_content(Some(lens_content));
+    let lifted_lens: View = if opaque {
+        Padding::trbl(0.0, 0.0, 0.0, lens_offset_x)
+            .unwrap()
+            .child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(Color::from_srgb_u8(90, 140, 255, 80)))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(22.0).unwrap()),
+                )
+                .child(SizedBox::new(Size::new(seg_w, seg_h)).unwrap()),
+            )
+            .into_child_view()
+    } else {
+        Padding::trbl(0.0, 0.0, 0.0, lens_offset_x)
+            .unwrap()
+            .child(
+                Transform::scale_xy(1.06, 1.12).unwrap().child(
+                    BackdropFilter::glass(lens_spec)
+                        .border_radius(BorderRadius::all(22.0).unwrap())
+                        .child(SizedBox::new(Size::new(seg_w, seg_h)).unwrap()),
+                ),
+            )
+            .into_child_view()
+    };
+
+    let track_w = seg_w * segments.len() as f32;
+    let track_bg = DecoratedBox::new(
+        BoxDecoration::new()
+            .try_paint(Paint::Solid(if dark {
+                Color::from_srgb_u8(24, 28, 38, 170)
+            } else {
+                Color::from_srgb_u8(230, 236, 246, 190)
+            }))
+            .unwrap()
+            .border_radius(BorderRadius::all(24.0).unwrap()),
+    )
+    .child(SizedBox::new(Size::new(track_w, seg_h)).unwrap());
+
+    let lens_demo = Stack::new().push_child(track_bg).push_child(
+        LensContentCapture::new()
+            .child(Stack::new().push_child(labels_row).push_child(lifted_lens)),
+    );
+
+    Column::new()
+        .gap(18.0)
+        .unwrap()
+        .push_child(
+            TextLabel::new("1. Layout-Neutral 2D Visual Transform (Zero-Resampling at Identity)")
+                .foreground(fg)
+                .unwrap(),
+        )
+        .push_child(transform_controls)
+        .push_child(
+            Row::new()
+                .gap(28.0)
+                .unwrap()
+                .push_child(identity_card)
+                .push_child(transformed_card),
+        )
+        .push_child(
+            TextLabel::new(
+                "2. Lifted Lens with Scoped uContent Foreground Capture & 7-Tap RGB Edge Fringe",
+            )
+            .foreground(fg)
+            .unwrap(),
+        )
+        .push_child(lens_controls)
+        .push_child(Padding::symmetric(8.0, 12.0).unwrap().child(lens_demo))
         .into_child_view()
 }
 

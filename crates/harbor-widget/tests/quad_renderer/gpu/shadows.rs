@@ -99,6 +99,8 @@ fn should_compose_overlapping_shadows_in_source_order() {
         },
         clips: Vec::new(),
         paint_order: id as u32,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let pixels = render_quad_items(
         &device,
@@ -138,6 +140,8 @@ fn should_encode_raw_shadow_order_when_it_differs_from_slot_order() {
         },
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let pixels = render_quad_items(
         &device,
