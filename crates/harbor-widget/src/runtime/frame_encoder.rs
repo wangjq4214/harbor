@@ -174,6 +174,7 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) external_draws: &'a HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     pub(crate) external_damage: &'a HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     pub(crate) external_eligible: &'a HashMap<ExternalDrawId, bool>,
+    pub(crate) auto_tone_darkness: &'a HashMap<u64, f32>,
     pub(crate) commit: bool,
 }
 
@@ -538,6 +539,28 @@ impl FrameEncoder {
         self.prev_item_bounds.clear();
     }
 
+    /// Initiates non-blocking `map_async` on any staged lowest-mip luminance readbacks
+    /// recorded during the most recent [`Self::encode_frame`] call.
+    pub(crate) fn begin_luminance_readbacks(&self) {
+        if let Some(backdrop) = &self.backdrop {
+            backdrop.begin_luminance_readbacks();
+        }
+    }
+
+    /// Polls completed asynchronous luminance readbacks without blocking (`PollType::Poll`).
+    pub(crate) fn poll_luminance_readings(&self, device: &wgpu::Device) -> Vec<(u64, f32)> {
+        self.backdrop.as_ref().map_or_else(Vec::new, |backdrop| {
+            backdrop.poll_luminance_readings(device)
+        })
+    }
+
+    /// Returns `true` when at least one lowest-mip luminance readback is still in flight.
+    pub(crate) fn has_pending_luminance_readbacks(&self) -> bool {
+        self.backdrop
+            .as_ref()
+            .is_some_and(BackdropRenderer::has_pending_luminance_readbacks)
+    }
+
     pub(crate) fn encode<'a>(
         &'a mut self,
         gpu: ExternalDrawGpu<'a>,
@@ -655,6 +678,7 @@ impl FrameEncoder {
                 &viewport,
                 items,
                 target.copy_source.is_some(),
+                scene.auto_tone_darkness,
                 |filter_id, crop| {
                     if full_invalidate {
                         return true;
@@ -765,7 +789,13 @@ impl FrameEncoder {
                             {
                                 break;
                             }
-                            backdrop.filter(encoder, cand.id, target.copy_source, target.view);
+                            backdrop.filter(
+                                gpu.device(),
+                                encoder,
+                                cand.id,
+                                target.copy_source,
+                                target.view,
+                            );
                             if backdrop.wants_cache_populate(cand.id) {
                                 backdrop.mark_cache_populated(cand.id);
                             }

@@ -95,6 +95,7 @@ pub struct BuildCx {
     pub(crate) hook_index: usize,
     pub(crate) externals: ExternalRegistrations,
     pub(crate) theme: Arc<Theme>,
+    pub(crate) glass_tone: Option<crate::glass::GlassTone>,
 }
 
 impl BuildCx {
@@ -109,6 +110,7 @@ impl BuildCx {
             hook_index: 0,
             externals: ExternalRegistrations::default(),
             theme: Arc::new(Theme::default()),
+            glass_tone: None,
         }
     }
 
@@ -186,6 +188,15 @@ impl BuildCx {
     /// Reads the effective theme inherited from the nearest ThemeProvider.
     pub fn theme(&self) -> &Theme {
         &self.theme
+    }
+
+    /// Reads the resolved [`crate::glass::GlassTone`] inherited from the nearest
+    /// enclosing glass surface (`BackdropFilter::glass` or `GlassGroup`), if any.
+    ///
+    /// Descendant labels and icons can inspect this value to adapt foreground contrast
+    /// automatically when an `Auto Tone` glass surface flips between light and dark.
+    pub fn glass_tone(&self) -> Option<crate::glass::GlassTone> {
+        self.glass_tone
     }
 
     /// Subscribes the current component fiber to an external signal.
@@ -475,6 +486,12 @@ pub(crate) trait AnyView: 'static {
 
     /// Optional `GlassGroup` melting configuration for this container.
     fn glass_group_config(&self) -> Option<GlassGroupConfig> {
+        None
+    }
+
+    /// Optional glass appearance mode and base-dark flag for surfaces that establish
+    /// a descendant [`crate::glass::GlassTone`] context.
+    fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {
         None
     }
 

@@ -344,6 +344,29 @@ impl GlassRecipe {
         };
         mix_recipes(&small, &large, t)
     }
+
+    /// Resolves a linearly blended [`GlassRecipe`] between the light (`darkness == 0.0`)
+    /// and dark (`darkness == 1.0`) recipes for a surface of `shortest_side_dp`.
+    pub fn for_surface_with_darkness(
+        material: GlassMaterial,
+        shortest_side_dp: f32,
+        darkness: f32,
+    ) -> Self {
+        let d = if darkness.is_finite() {
+            darkness.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if d <= 0.0 {
+            return Self::for_surface(material, shortest_side_dp, false);
+        }
+        if d >= 1.0 {
+            return Self::for_surface(material, shortest_side_dp, true);
+        }
+        let light = Self::for_surface(material, shortest_side_dp, false);
+        let dark = Self::for_surface(material, shortest_side_dp, true);
+        mix_recipes(&light, &dark, d)
+    }
 }
 
 /// Linearly interpolates every parameter between two [`GlassRecipe`] values.
@@ -800,8 +823,18 @@ pub fn tone_matrix(recipe: &GlassRecipe, _dark: bool) -> ColorMatrix3x4 {
 
 /// Computes the 3×4 sRGB matrix applied to outside-boundary color bleed samples.
 pub fn bleed_matrix(recipe: &GlassRecipe, dark: bool) -> ColorMatrix3x4 {
-    let lift = if dark { 0.02 } else { 0.05 };
-    let gain = if dark { 0.96 } else { 0.94 };
+    bleed_matrix_for_darkness(recipe, if dark { 1.0 } else { 0.0 })
+}
+
+/// Computes the 3×4 sRGB bleed matrix interpolated continuously for `darkness` in `0.0..=1.0`.
+pub fn bleed_matrix_for_darkness(recipe: &GlassRecipe, darkness: f32) -> ColorMatrix3x4 {
+    let d = if darkness.is_finite() {
+        darkness.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let lift = 0.05 + (0.02 - 0.05) * d;
+    let gain = 0.94 + (0.96 - 0.94) * d;
     saturation_gain_lift_matrix(recipe.bleed_saturation, gain, lift)
 }
 
@@ -1095,7 +1128,14 @@ impl GlassGlow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassSpec {
     pub material: GlassMaterial,
+    /// Base scheme (`true` = dark, `false` = light). For [`GlassAppearanceMode::Auto`],
+    /// selects the hysteresis threshold band (`[0.7, 0.9]` when dark, `[0.1, 0.3]` when light)
+    /// and the fallback tone for ineligible surfaces.
     pub dark: bool,
+    /// Controls fixed `Light`/`Dark` tone vs. asynchronous local luminance `Auto` adaptation.
+    pub appearance: crate::glass::GlassAppearanceMode,
+    /// Optional continuous darkness blend factor (`0.0` = light, `1.0` = dark).
+    pub darkness: Option<f32>,
     pub tint: Option<Color>,
     /// Optional explicit recipe override (e.g. interpolated `Lens` or `Auto Tone` blend).
     pub recipe_override: Option<GlassRecipe>,
@@ -1114,6 +1154,12 @@ impl GlassSpec {
         Self {
             material,
             dark,
+            appearance: if dark {
+                crate::glass::GlassAppearanceMode::Dark
+            } else {
+                crate::glass::GlassAppearanceMode::Light
+            },
+            darkness: None,
             tint: None,
             recipe_override: None,
             glow: GlassGlow::NONE,
@@ -1126,6 +1172,33 @@ impl GlassSpec {
 
     pub const fn clear(dark: bool) -> Self {
         Self::new(GlassMaterial::Clear, dark)
+    }
+
+    /// Sets the appearance mode (`Auto`, `Light`, or `Dark`).
+    ///
+    /// For `Light` and `Dark`, updates `dark` accordingly. For `Auto`, preserves `dark`
+    /// as the base scheme for hysteresis thresholds.
+    pub const fn appearance(mut self, mode: crate::glass::GlassAppearanceMode) -> Self {
+        self.appearance = mode;
+        match mode {
+            crate::glass::GlassAppearanceMode::Light => self.dark = false,
+            crate::glass::GlassAppearanceMode::Dark => self.dark = true,
+            crate::glass::GlassAppearanceMode::Auto => {}
+        }
+        self
+    }
+
+    /// Opts into asynchronous local background luminance adaptation (`Auto Tone`),
+    /// using `self.dark` as the base scheme for hysteresis thresholds.
+    pub const fn auto_tone(mut self) -> Self {
+        self.appearance = crate::glass::GlassAppearanceMode::Auto;
+        self
+    }
+
+    /// Sets an explicit continuous `darkness` blend factor (`0.0` = light, `1.0` = dark).
+    pub const fn darkness(mut self, darkness: Option<f32>) -> Self {
+        self.darkness = darkness;
+        self
     }
 
     pub const fn tint(mut self, tint: Option<Color>) -> Self {
@@ -1143,10 +1216,29 @@ impl GlassSpec {
         self
     }
 
+    /// Effective continuous darkness factor (`0.0..=1.0`).
+    pub fn effective_darkness(&self) -> f32 {
+        match self.darkness {
+            Some(d) if d.is_finite() => d.clamp(0.0, 1.0),
+            _ => {
+                if self.dark {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
     /// Resolves the effective [`GlassRecipe`] for a surface of `shortest_side_dp`.
     pub fn resolve_recipe(&self, shortest_side_dp: f32) -> GlassRecipe {
-        self.recipe_override
-            .unwrap_or_else(|| GlassRecipe::for_surface(self.material, shortest_side_dp, self.dark))
+        self.recipe_override.unwrap_or_else(|| {
+            GlassRecipe::for_surface_with_darkness(
+                self.material,
+                shortest_side_dp,
+                self.effective_darkness(),
+            )
+        })
     }
 }
 

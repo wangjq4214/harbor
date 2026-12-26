@@ -23,9 +23,9 @@ pub use crate::style::{
     AppearanceError, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
     BoxDecoration, BoxShadow, ClipBehavior, Color, ColorConfigError, ColorMatrix3x4,
     ControlBackdrop, ControlColors, ControlStyle, ControlVisualState, DecorationError,
-    EdgeRefraction, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe, GlassShape, GlassSpec,
-    GradientError, GradientStop, LinearGradient, LucideIcon, MAX_GLASS_SHAPES,
-    NormalizedBorderRadius, Paint, Theme, TooltipStyle,
+    EdgeRefraction, GlassAppearanceMode, GlassGlow, GlassMaterial, GlassOutset, GlassRecipe,
+    GlassShape, GlassSpec, GlassTone, GradientError, GradientStop, LinearGradient, LucideIcon,
+    MAX_GLASS_SHAPES, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{

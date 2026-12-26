@@ -21,15 +21,17 @@ use winit::window::{Window, WindowId};
 enum GallerySection {
     Optics,
     GroupAndBlur,
+    AutoTone,
 }
 
 impl GallerySection {
-    const ALL: &'static [Self] = &[Self::Optics, Self::GroupAndBlur];
+    const ALL: &'static [Self] = &[Self::Optics, Self::GroupAndBlur, Self::AutoTone];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Optics => "Optics",
             Self::GroupAndBlur => "Group & ProgressiveBlur",
+            Self::AutoTone => "Auto Tone",
         }
     }
 }
@@ -88,6 +90,7 @@ struct GalleryState {
     melt: f32,
     soft: f32,
     prog_edge: f32,
+    auto_tone_bright_backdrop: bool,
 }
 
 impl Default for GalleryState {
@@ -103,6 +106,7 @@ impl Default for GalleryState {
             melt: 16.0,
             soft: 0.0,
             prog_edge: 44.0,
+            auto_tone_bright_backdrop: false,
         }
     }
 }
@@ -144,6 +148,9 @@ impl Component for GlassGalleryApp {
                 fg,
                 muted,
             ),
+            GallerySection::AutoTone => {
+                build_auto_tone_section(state.clone(), cur, opaque, dark, fg, muted)
+            }
         };
 
         let state_move = state;
@@ -820,6 +827,245 @@ fn build_group_and_blur_section(
                         )
                         .push_child(blurred_list),
                 ),
+        )
+        .into_child_view()
+}
+
+#[derive(Clone, Copy)]
+struct AutoToneAdaptiveLabel {
+    title: &'static str,
+    fallback_dark: bool,
+}
+
+impl Component for AutoToneAdaptiveLabel {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let tone = cx
+            .glass_tone()
+            .unwrap_or_else(|| GlassTone::from_dark(self.fallback_dark));
+        let (ink, sub_ink, tone_name) = match tone {
+            GlassTone::Dark => (
+                Color::from_srgb_u8(246, 249, 255, 255),
+                Color::from_srgb_u8(205, 214, 232, 235),
+                "GlassTone::Dark (light ink)",
+            ),
+            GlassTone::Light => (
+                Color::from_srgb_u8(16, 20, 30, 255),
+                Color::from_srgb_u8(54, 62, 80, 235),
+                "GlassTone::Light (dark ink)",
+            ),
+        };
+        Padding::symmetric(18.0, 10.0)
+            .unwrap()
+            .child(
+                Column::new()
+                    .gap(2.0)
+                    .unwrap()
+                    .push_child(TextLabel::new(self.title).foreground(ink).unwrap())
+                    .push_child(TextLabel::new(tone_name).foreground(sub_ink).unwrap()),
+            )
+            .build(cx)
+    }
+}
+
+fn build_auto_tone_badge(
+    title: &'static str,
+    spec: GlassSpec,
+    opaque: bool,
+    dark: bool,
+    size: Size,
+) -> View {
+    let content = View::deferred(AutoToneAdaptiveLabel {
+        title,
+        fallback_dark: dark,
+    });
+    if opaque {
+        SizedBox::new(size)
+            .unwrap()
+            .child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(if dark {
+                            Color::from_srgb_u8(32, 37, 48, 255)
+                        } else {
+                            Color::from_srgb_u8(236, 240, 248, 255)
+                        }))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(22.0).unwrap()),
+                )
+                .child(content),
+            )
+            .into_child_view()
+    } else {
+        SizedBox::new(size)
+            .unwrap()
+            .child(
+                BackdropFilter::glass(spec)
+                    .border_radius(BorderRadius::all(22.0).unwrap())
+                    .child(content),
+            )
+            .into_child_view()
+    }
+}
+
+fn build_auto_tone_section(
+    state: Signal<GalleryState>,
+    cur: GalleryState,
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+) -> View {
+    let toggle_label = if cur.auto_tone_bright_backdrop {
+        "Backdrop: Bright (Click to Switch to Dark)"
+    } else {
+        "Backdrop: Dark (Click to Switch to Bright)"
+    };
+    let st = state;
+    let controls = Row::new()
+        .gap(12.0)
+        .unwrap()
+        .push_child(Button::text(toggle_label).on_click(move |_| {
+            let mut next = *st.read();
+            next.auto_tone_bright_backdrop = !next.auto_tone_bright_backdrop;
+            st.set(next);
+        }))
+        .push_child(
+            TextLabel::new(if cur.reduced_motion {
+                "Reduced Motion ON: tone snaps immediately"
+            } else {
+                "Smooth 0.3 s darkness transition + descendant BuildCx::glass_tone()"
+            })
+            .foreground(muted)
+            .unwrap(),
+        );
+
+    let auto_spec = GlassSpec::regular(dark).auto_tone();
+    let live_bg = if cur.auto_tone_bright_backdrop {
+        Color::from_srgb_u8(248, 250, 255, 255)
+    } else {
+        Color::from_srgb_u8(12, 15, 24, 255)
+    };
+    let live_card = SizedBox::new(Size::new(360.0, 140.0)).unwrap().child(
+        Stack::new()
+            .push_child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(live_bg))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(20.0).unwrap()),
+                )
+                .child(SizedBox::new(Size::new(360.0, 140.0)).unwrap()),
+            )
+            .push_child(
+                Padding::symmetric(50.0, 38.0)
+                    .unwrap()
+                    .child(build_auto_tone_badge(
+                        "Live Auto Tone (64 dp)",
+                        auto_spec,
+                        opaque,
+                        dark,
+                        Size::new(260.0, 64.0),
+                    )),
+            ),
+    );
+
+    let dark_well = SizedBox::new(Size::new(280.0, 128.0)).unwrap().child(
+        Stack::new()
+            .push_child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(Color::from_srgb_u8(10, 12, 20, 255)))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(20.0).unwrap()),
+                )
+                .child(SizedBox::new(Size::new(280.0, 128.0)).unwrap()),
+            )
+            .push_child(
+                Padding::symmetric(20.0, 32.0)
+                    .unwrap()
+                    .child(build_auto_tone_badge(
+                        "Over Dark Backdrop",
+                        auto_spec,
+                        opaque,
+                        dark,
+                        Size::new(240.0, 64.0),
+                    )),
+            ),
+    );
+
+    let bright_well = SizedBox::new(Size::new(280.0, 128.0)).unwrap().child(
+        Stack::new()
+            .push_child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(Color::from_srgb_u8(250, 252, 255, 255)))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(20.0).unwrap()),
+                )
+                .child(SizedBox::new(Size::new(280.0, 128.0)).unwrap()),
+            )
+            .push_child(
+                Padding::symmetric(20.0, 32.0)
+                    .unwrap()
+                    .child(build_auto_tone_badge(
+                        "Over Bright Backdrop",
+                        auto_spec,
+                        opaque,
+                        dark,
+                        Size::new(240.0, 64.0),
+                    )),
+            ),
+    );
+
+    let tinted_spec = GlassSpec::regular(dark)
+        .auto_tone()
+        .tint(Some(Color::from_srgb(0.18, 0.48, 0.96, 0.35)));
+    let ineligible_tinted = SizedBox::new(Size::new(280.0, 128.0)).unwrap().child(
+        Stack::new()
+            .push_child(
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(Color::from_srgb_u8(250, 252, 255, 255)))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(20.0).unwrap()),
+                )
+                .child(SizedBox::new(Size::new(280.0, 128.0)).unwrap()),
+            )
+            .push_child(
+                Padding::symmetric(20.0, 32.0)
+                    .unwrap()
+                    .child(build_auto_tone_badge(
+                        "Tinted (Ineligible -> Base)",
+                        tinted_spec,
+                        opaque,
+                        dark,
+                        Size::new(240.0, 64.0),
+                    )),
+            ),
+    );
+
+    Column::new()
+        .gap(18.0)
+        .unwrap()
+        .push_child(controls)
+        .push_child(
+            TextLabel::new("Interactive Auto Tone Surface (Toggle Backdrop Dark <-> Bright)")
+                .foreground(fg)
+                .unwrap(),
+        )
+        .push_child(live_card)
+        .push_child(
+            TextLabel::new("Side-by-Side Local Luminance Adaptation & Tinted Exclusion")
+                .foreground(fg)
+                .unwrap(),
+        )
+        .push_child(
+            Row::new()
+                .gap(20.0)
+                .unwrap()
+                .push_child(dark_well)
+                .push_child(bright_well)
+                .push_child(ineligible_tinted),
         )
         .into_child_view()
 }

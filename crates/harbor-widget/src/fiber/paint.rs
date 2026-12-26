@@ -10,6 +10,7 @@ use crate::view::PaintPhase;
 pub(crate) struct CachedPaint {
     clips: Vec<RoundedClip>,
     items: Vec<SceneItem>,
+    glass_owners: Vec<(u64, FiberId)>,
 }
 
 /// Reusable scratch buffers shared across paint passes inside a `Runtime`.
@@ -18,6 +19,7 @@ pub(crate) struct PaintScratch {
     items: Vec<SceneItem>,
     clip_stack: Vec<RoundedClip>,
     grouped_glass_ids: hashbrown::HashSet<u64>,
+    glass_owners: Vec<(u64, FiberId)>,
 }
 
 impl PaintScratch {
@@ -25,6 +27,11 @@ impl PaintScratch {
         self.items.clear();
         self.clip_stack.clear();
         self.grouped_glass_ids.clear();
+        self.glass_owners.clear();
+    }
+
+    pub(crate) fn glass_owners(&self) -> &[(u64, FiberId)] {
+        &self.glass_owners
     }
 
     pub(crate) fn take_items(&mut self) -> Vec<SceneItem> {
@@ -91,6 +98,7 @@ pub(crate) fn paint_fiber_with_scratch(
     scratch.items.clear();
     scratch.clip_stack.clear();
     scratch.grouped_glass_ids.clear();
+    scratch.glass_owners.clear();
     let mut pass = PaintPass {
         arena,
         order: base_order,
@@ -99,6 +107,7 @@ pub(crate) fn paint_fiber_with_scratch(
         use_cache,
         clip_stack: &mut scratch.clip_stack,
         grouped_glass_ids: &mut scratch.grouped_glass_ids,
+        glass_owners: &mut scratch.glass_owners,
         out: &mut scratch.items,
     };
 
@@ -140,6 +149,7 @@ struct PaintPass<'a> {
     use_cache: bool,
     clip_stack: &'a mut Vec<RoundedClip>,
     grouped_glass_ids: &'a mut hashbrown::HashSet<u64>,
+    glass_owners: &'a mut Vec<(u64, FiberId)>,
     out: &'a mut Vec<SceneItem>,
 }
 
@@ -171,10 +181,12 @@ impl PaintPass<'_> {
                 self.order += 1;
                 self.out.push(rebased);
             }
+            self.glass_owners.extend_from_slice(&cached.glass_owners);
             return;
         }
 
         let start_len = self.out.len();
+        let start_owners_len = self.glass_owners.len();
         let start_order = self.order;
         let (before_primitives, after_primitives, descendant_clip, glass_group_cfg, child_count) = {
             let Some(fiber) = self.arena.get(id) else {
@@ -202,6 +214,7 @@ impl PaintPass<'_> {
         };
 
         if !before_primitives.is_empty() {
+            let before_start = self.out.len();
             append_scene_items(
                 self.out,
                 &mut self
@@ -214,6 +227,14 @@ impl PaintPass<'_> {
                 &mut self.order,
                 self.next_scene_id,
             );
+            for item in &self.out[before_start..] {
+                if matches!(
+                    item.primitive,
+                    crate::scene::primitive::Primitive::Glass { .. }
+                ) {
+                    self.glass_owners.push((item.id, id));
+                }
+            }
         }
 
         let pushed_clip = if let Some(clip) = descendant_clip {
@@ -322,6 +343,7 @@ impl PaintPass<'_> {
                 );
                 if let Some(merged_item) = merged_items.pop() {
                     self.grouped_glass_ids.insert(merged_item.id);
+                    self.glass_owners.push((merged_item.id, id));
                     self.out.insert(start_len, merged_item);
                 }
                 let mut next_order = start_order;
@@ -339,6 +361,7 @@ impl PaintPass<'_> {
             fiber.cached_paint = Some(CachedPaint {
                 clips: self.clip_stack.clone(),
                 items: self.out[start_len..].to_vec(),
+                glass_owners: self.glass_owners[start_owners_len..].to_vec(),
             });
             fiber.flags.remove(DirtyFlags::PAINT_DIRTY);
         }

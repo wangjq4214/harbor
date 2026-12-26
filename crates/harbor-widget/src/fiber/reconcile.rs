@@ -101,6 +101,7 @@ pub(crate) fn create_fiber_from_view(
         view,
         &mut ReconcileChanges::default(),
         Arc::new(Theme::default()),
+        None,
     )
 }
 
@@ -110,6 +111,7 @@ fn create_fiber_from_view_with_externals(
     view: View,
     changes: &mut ReconcileChanges,
     inherited_theme: Arc<Theme>,
+    inherited_glass_tone: Option<crate::glass::GlassTone>,
 ) -> FiberId {
     let key = view.key().cloned();
     let widget_type = view.widget_type();
@@ -117,6 +119,7 @@ fn create_fiber_from_view_with_externals(
     let mut fiber = Fiber::new(key, widget_type, None);
     fiber.parent = parent_id;
     fiber.theme = inherited_theme;
+    fiber.glass_tone = inherited_glass_tone;
     fiber.flags.insert(DirtyFlags::BUILD_DIRTY);
     fiber.flags.insert(DirtyFlags::LAYOUT_DIRTY);
     fiber.flags.insert(DirtyFlags::PAINT_DIRTY);
@@ -144,6 +147,7 @@ pub(crate) fn rebuild_root_fiber(
         fiber.widget_type = widget_type;
         fiber.component = component;
         fiber.theme = Arc::new(Theme::default());
+        fiber.glass_tone = None;
     }
     reconcile_deferred_fiber(arena, id, changes, |cx| materialize_for_fiber(view, cx));
 }
@@ -198,10 +202,11 @@ fn reconcile_deferred_fiber(
     changes: &mut ReconcileChanges,
     materialize: impl FnOnce(&mut BuildCx) -> (Arc<dyn crate::view::AnyView>, Vec<View>, Option<Key>),
 ) {
-    let (theme, had_externals, had_animations, hooks, subscriptions) = {
+    let (theme, glass_tone, had_externals, had_animations, hooks, subscriptions) = {
         let fiber = arena.get_mut(id).unwrap();
         (
             fiber.theme.clone(),
+            fiber.glass_tone,
             fiber.has_externals,
             fiber.has_animations,
             std::mem::take(&mut fiber.hooks),
@@ -218,6 +223,7 @@ fn reconcile_deferred_fiber(
         hook_index: 0,
         externals: ExternalRegistrations::default(),
         theme,
+        glass_tone,
     };
     let (inner, materialized_children, _key) = materialize(&mut cx);
     let hooks = cx.hooks;
@@ -261,18 +267,41 @@ fn reconcile_concrete_fiber(
     hooks: Option<Vec<Box<dyn crate::signal::Hook>>>,
     changes: &mut ReconcileChanges,
 ) {
-    let (old_children, inherited_theme) = arena
+    let (old_children, inherited_theme, inherited_glass_tone, existing_auto_tone) = arena
         .get_mut(id)
-        .map(|fiber| (std::mem::take(&mut fiber.children), fiber.theme.clone()))
-        .unwrap_or_else(|| (Vec::new(), Arc::new(Theme::default())));
+        .map(|fiber| {
+            (
+                std::mem::take(&mut fiber.children),
+                fiber.theme.clone(),
+                fiber.glass_tone,
+                fiber.resolved_auto_tone,
+            )
+        })
+        .unwrap_or_else(|| (Vec::new(), Arc::new(Theme::default()), None, None));
 
     let effective_theme = inner
         .as_themed()
         .and_then(|t| t.theme_override())
         .unwrap_or(inherited_theme);
+    let (effective_glass_tone, next_auto_tone) = match inner.glass_appearance() {
+        Some((crate::glass::GlassAppearanceMode::Light, _)) => {
+            (Some(crate::glass::GlassTone::Light), None)
+        }
+        Some((crate::glass::GlassAppearanceMode::Dark, _)) => {
+            (Some(crate::glass::GlassTone::Dark), None)
+        }
+        Some((crate::glass::GlassAppearanceMode::Auto, base_dark)) => {
+            let resolved =
+                existing_auto_tone.unwrap_or_else(|| crate::glass::GlassTone::from_dark(base_dark));
+            (Some(resolved), Some(resolved))
+        }
+        None => (inherited_glass_tone, None),
+    };
     if let Some(fiber) = arena.get_mut(id) {
         fiber.view = Some(inner);
         fiber.theme = effective_theme;
+        fiber.glass_tone = effective_glass_tone;
+        fiber.resolved_auto_tone = next_auto_tone;
         fiber.cached_layout = None;
         if let Some(hooks) = hooks {
             fiber.hooks = hooks;
@@ -363,10 +392,10 @@ pub(crate) fn reconcile_children_with_externals(
     new_views: Vec<View>,
     changes: &mut ReconcileChanges,
 ) -> Vec<FiberId> {
-    let parent_theme = arena
+    let (parent_theme, parent_glass_tone) = arena
         .get(parent_id)
-        .map(|fiber| fiber.theme.clone())
-        .unwrap_or_else(|| Arc::new(Theme::default()));
+        .map(|fiber| (fiber.theme.clone(), fiber.glass_tone))
+        .unwrap_or_else(|| (Arc::new(Theme::default()), None));
 
     let any_keyed = new_views.iter().any(|view| view.key().is_some())
         || old_children
@@ -384,6 +413,7 @@ pub(crate) fn reconcile_children_with_externals(
             if let Some(old_id) = reusable {
                 if let Some(fiber) = arena.get_mut(old_id) {
                     fiber.theme = parent_theme.clone();
+                    fiber.glass_tone = parent_glass_tone;
                 }
                 reconcile_fiber(arena, old_id, view, changes);
                 new_child_ids.push(old_id);
@@ -394,6 +424,7 @@ pub(crate) fn reconcile_children_with_externals(
                     view,
                     changes,
                     parent_theme.clone(),
+                    parent_glass_tone,
                 ));
             }
         }
@@ -459,6 +490,7 @@ pub(crate) fn reconcile_children_with_externals(
             consumed.insert(old_id);
             if let Some(fiber) = arena.get_mut(old_id) {
                 fiber.theme = parent_theme.clone();
+                fiber.glass_tone = parent_glass_tone;
             }
             reconcile_fiber(arena, old_id, view, changes);
             new_child_ids.push(old_id);
@@ -469,6 +501,7 @@ pub(crate) fn reconcile_children_with_externals(
                 view,
                 changes,
                 parent_theme.clone(),
+                parent_glass_tone,
             ));
         }
     }

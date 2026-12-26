@@ -11,11 +11,18 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use hashbrown::HashMap;
+use std::cell::RefCell;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use wgpu::util::DeviceExt;
 
 const BYTES_PER_PIXEL: u64 = 4;
 const BLUR_EPSILON: f32 = 0.001;
 const MAX_PRECOMPUTED_TAPS: usize = 48;
+const LUMA_RING_SLOTS: usize = 8;
+const LUMA_MIN_SLOT_BYTES: u64 = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -345,6 +352,8 @@ impl Region {
 struct GlassRegion {
     crop: ScissorRect,
     destination: ScissorRect,
+    shape_scissor: ScissorRect,
+    meter: bool,
     params: GlassParams,
 }
 
@@ -353,6 +362,7 @@ impl GlassRegion {
         item: &SceneItem,
         viewport: &Viewport,
         cache: &mut crate::glass::GlassRecipeCache,
+        darkness_override: Option<f32>,
     ) -> Option<Self> {
         let (rect, corner_radii, raw_shapes, melt, soft, spec) = match &item.primitive {
             Primitive::Glass {
@@ -451,25 +461,47 @@ impl GlassRegion {
         } else {
             0.0
         };
+        let effective_darkness = darkness_override
+            .filter(|d| d.is_finite())
+            .map(|d| d.clamp(0.0, 1.0))
+            .unwrap_or_else(|| spec.effective_darkness());
+        let effective_dark = effective_darkness >= 0.5;
+        let meter = crate::glass::is_auto_tone_eligible(spec.appearance, shortest_side, spec.tint);
+
         let (recipe, tone, bleed, mut out, mut reach_dp) = match spec.recipe_override {
             Some(override_recipe) => {
                 let valid = override_recipe.validate().ok()?;
                 (
                     valid,
-                    crate::glass::tone_matrix(&valid, spec.dark),
-                    crate::glass::bleed_matrix(&valid, spec.dark),
+                    crate::glass::tone_matrix(&valid, effective_dark),
+                    crate::glass::bleed_matrix_for_darkness(&valid, effective_darkness),
                     crate::glass::outset(&valid, scale),
                     crate::glass::reach(&valid, scale),
                 )
             }
-            None => {
-                let cached = cache.get_or_compute(spec.material, shortest_side, spec.dark, scale);
+            None if effective_darkness <= 0.0 || effective_darkness >= 1.0 => {
+                let cached =
+                    cache.get_or_compute(spec.material, shortest_side, effective_dark, scale);
                 (
                     cached.recipe,
                     cached.tone,
                     cached.bleed,
                     cached.outset,
                     cached.reach,
+                )
+            }
+            None => {
+                let blended = crate::glass::GlassRecipe::for_surface_with_darkness(
+                    spec.material,
+                    shortest_side,
+                    effective_darkness,
+                );
+                (
+                    blended,
+                    crate::glass::tone_matrix(&blended, effective_dark),
+                    crate::glass::bleed_matrix_for_darkness(&blended, effective_darkness),
+                    crate::glass::outset(&blended, scale),
+                    crate::glass::reach(&blended, scale),
                 )
             }
         };
@@ -481,8 +513,8 @@ impl GlassRegion {
             out.left += extra_outset;
             reach_dp = (reach_dp + extra_outset).min(128.0);
         }
-        let default_luma = if spec.dark { 0.2 } else { 0.8 };
-        let tint = crate::glass::tint_matrix(spec.tint, spec.dark, default_luma);
+        let default_luma = 0.8 - 0.6 * effective_darkness;
+        let tint = crate::glass::tint_matrix(spec.tint, effective_dark, default_luma);
 
         // Expand destination scissor by layout-neutral outset (drop shadow + outward hairline),
         // then intersect with ancestor clips and clamp to viewport.
@@ -548,6 +580,8 @@ impl GlassRegion {
         Some(Self {
             crop,
             destination,
+            shape_scissor,
+            meter,
             params: GlassParams {
                 crop: [x as f32, y as f32, crop.width as f32, crop.height as f32],
                 shape: [
@@ -567,7 +601,7 @@ impl GlassRegion {
                     clips.clip_meta[0],
                     clips.clip_meta[1],
                     clips.clip_meta[2],
-                    u32::from(spec.dark),
+                    u32::from(effective_dark),
                 ],
                 blur_refract: [
                     recipe.blur_center,
@@ -866,6 +900,278 @@ struct FilterEntry {
     region: Region,
 }
 
+const LUMA_READY_PENDING: u8 = 0;
+const LUMA_READY_OK: u8 = 1;
+const LUMA_READY_ERR: u8 = 2;
+
+enum LumaSlotState {
+    Idle,
+    Recorded {
+        surface_id: u64,
+        width: u32,
+        height: u32,
+        padded_bytes_per_row: u32,
+        byte_len: u64,
+    },
+    Mapping {
+        surface_id: u64,
+        width: u32,
+        height: u32,
+        padded_bytes_per_row: u32,
+        byte_len: u64,
+        ready: Arc<AtomicU8>,
+    },
+}
+
+struct LumaSlot {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    state: LumaSlotState,
+}
+
+/// Ring-buffered non-blocking lowest-mip luminance readback helper owned by [`BackdropRenderer`].
+///
+/// Copies the projected footprint of eligible `Auto Tone` glass surfaces from the lowest
+/// Mipmap pyramid level into `COPY_DST | MAP_READ` staging buffers, starts `map_async`
+/// after queue submission, and polls completions with `wgpu::PollType::Poll` (never blocking).
+struct LumaMeter {
+    is_bgra: bool,
+    slots: Vec<LumaSlot>,
+}
+
+impl LumaMeter {
+    fn new(format: wgpu::TextureFormat) -> Self {
+        let is_bgra = matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        Self {
+            is_bgra,
+            slots: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    fn has_pending(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| !matches!(slot.state, LumaSlotState::Idle))
+    }
+
+    fn has_in_flight_for(&self, surface_id: u64) -> bool {
+        self.slots.iter().any(|slot| match slot.state {
+            LumaSlotState::Idle => false,
+            LumaSlotState::Recorded { surface_id: id, .. }
+            | LumaSlotState::Mapping { surface_id: id, .. } => id == surface_id,
+        })
+    }
+
+    fn acquire_slot(&mut self, device: &wgpu::Device, needed_bytes: u64) -> Option<&mut LumaSlot> {
+        let target_cap = needed_bytes.max(LUMA_MIN_SLOT_BYTES);
+        if let Some(idx) = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot.state, LumaSlotState::Idle))
+        {
+            if self.slots[idx].capacity < target_cap {
+                self.slots[idx].buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("liquid glass luma staging buffer"),
+                    size: target_cap,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                self.slots[idx].capacity = target_cap;
+            }
+            return Some(&mut self.slots[idx]);
+        }
+        if self.slots.len() >= LUMA_RING_SLOTS {
+            return None;
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("liquid glass luma staging buffer"),
+            size: target_cap,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.slots.push(LumaSlot {
+            buffer,
+            capacity: target_cap,
+            state: LumaSlotState::Idle,
+        });
+        self.slots.last_mut()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_copy(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        surface_id: u64,
+        pyramid: &PyramidPool,
+        lowest_mip: u32,
+        crop: ScissorRect,
+        shape_scissor: ScissorRect,
+    ) {
+        if self.has_in_flight_for(surface_id) || crop.is_empty() || shape_scissor.is_empty() {
+            return;
+        }
+        let lowest_mip = lowest_mip.min(pyramid.mip_count.saturating_sub(1));
+        let (lw, lh) = mip_size_at((crop.width, crop.height), lowest_mip);
+        let (tex_lw, tex_lh) = mip_size_at(pyramid.size, lowest_mip);
+        let max_w = lw.min(tex_lw).max(1);
+        let max_h = lh.min(tex_lh).max(1);
+
+        let rel_x = shape_scissor.x.saturating_sub(crop.x);
+        let rel_y = shape_scissor.y.saturating_sub(crop.y);
+        let shift = lowest_mip.min(31);
+        let denom = 1u32 << shift;
+        let mip_x = (rel_x >> shift).min(max_w.saturating_sub(1));
+        let mip_y = (rel_y >> shift).min(max_h.saturating_sub(1));
+        let mip_right = rel_x
+            .saturating_add(shape_scissor.width)
+            .div_ceil(denom)
+            .clamp(mip_x + 1, max_w);
+        let mip_bottom = rel_y
+            .saturating_add(shape_scissor.height)
+            .div_ceil(denom)
+            .clamp(mip_y + 1, max_h);
+        let copy_w = mip_right.saturating_sub(mip_x).max(1);
+        let copy_h = mip_bottom.saturating_sub(mip_y).max(1);
+
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let unpadded = copy_w.saturating_mul(BYTES_PER_PIXEL as u32);
+        let padded_bytes_per_row = unpadded.div_ceil(align).saturating_mul(align);
+        let byte_len = u64::from(padded_bytes_per_row).saturating_mul(u64::from(copy_h));
+        let Some(slot) = self.acquire_slot(device, byte_len) else {
+            return;
+        };
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &pyramid.texture,
+                mip_level: lowest_mip,
+                origin: wgpu::Origin3d {
+                    x: mip_x,
+                    y: mip_y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &slot.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(copy_h),
+                },
+            },
+            wgpu::Extent3d {
+                width: copy_w,
+                height: copy_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        slot.state = LumaSlotState::Recorded {
+            surface_id,
+            width: copy_w,
+            height: copy_h,
+            padded_bytes_per_row,
+            byte_len,
+        };
+    }
+
+    fn begin_pending_maps(&mut self) {
+        for slot in &mut self.slots {
+            if let LumaSlotState::Recorded {
+                surface_id,
+                width,
+                height,
+                padded_bytes_per_row,
+                byte_len,
+            } = slot.state
+            {
+                let ready = Arc::new(AtomicU8::new(LUMA_READY_PENDING));
+                let ready_cb = Arc::clone(&ready);
+                slot.buffer
+                    .slice(..byte_len)
+                    .map_async(wgpu::MapMode::Read, move |res| {
+                        let code = if res.is_ok() {
+                            LUMA_READY_OK
+                        } else {
+                            LUMA_READY_ERR
+                        };
+                        ready_cb.store(code, Ordering::Release);
+                    });
+                slot.state = LumaSlotState::Mapping {
+                    surface_id,
+                    width,
+                    height,
+                    padded_bytes_per_row,
+                    byte_len,
+                    ready,
+                };
+            }
+        }
+    }
+
+    fn poll_readings(&mut self, device: &wgpu::Device) -> Vec<(u64, f32)> {
+        self.begin_pending_maps();
+        if !self.has_pending() {
+            return Vec::new();
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mut readings = Vec::new();
+        for slot in &mut self.slots {
+            let status = match &slot.state {
+                LumaSlotState::Mapping { ready, .. } => ready.load(Ordering::Acquire),
+                _ => continue,
+            };
+            match status {
+                LUMA_READY_OK => {
+                    let LumaSlotState::Mapping {
+                        surface_id,
+                        width,
+                        height,
+                        padded_bytes_per_row,
+                        byte_len,
+                        ..
+                    } = slot.state
+                    else {
+                        continue;
+                    };
+                    let luma = slot
+                        .buffer
+                        .slice(..byte_len)
+                        .get_mapped_range()
+                        .ok()
+                        .and_then(|view| {
+                            crate::glass::compute_premultiplied_luma(
+                                &view,
+                                width,
+                                height,
+                                padded_bytes_per_row,
+                                self.is_bgra,
+                            )
+                        });
+                    slot.buffer.unmap();
+                    slot.state = LumaSlotState::Idle;
+                    if let Some(luma) = luma {
+                        readings.push((surface_id, luma));
+                    }
+                }
+                LUMA_READY_ERR => {
+                    slot.state = LumaSlotState::Idle;
+                }
+                _ => {}
+            }
+        }
+        readings
+    }
+}
+
 pub(crate) struct BackdropRenderer {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
@@ -897,6 +1203,7 @@ pub(crate) struct BackdropRenderer {
     pyramid: Option<PyramidPool>,
     pool_generation: u64,
     recipe_cache: crate::glass::GlassRecipeCache,
+    luma_meter: RefCell<LumaMeter>,
     filters: HashMap<u64, FilterEntry>,
     glass_filters: HashMap<u64, GlassFilterEntry>,
     progressive_filters: HashMap<u64, ProgressiveBlurEntry>,
@@ -1130,6 +1437,7 @@ impl BackdropRenderer {
             pyramid: None,
             pool_generation: 0,
             recipe_cache: crate::glass::GlassRecipeCache::new(),
+            luma_meter: RefCell::new(LumaMeter::new(format)),
             filters: HashMap::new(),
             glass_filters: HashMap::new(),
             progressive_filters: HashMap::new(),
@@ -1449,9 +1757,22 @@ impl BackdropRenderer {
         self.frame = None;
         self.pool = None;
         self.pyramid = None;
+        self.luma_meter.borrow_mut().clear();
         self.filters.clear();
         self.glass_filters.clear();
         self.progressive_filters.clear();
+    }
+
+    pub(crate) fn begin_luminance_readbacks(&self) {
+        self.luma_meter.borrow_mut().begin_pending_maps();
+    }
+
+    pub(crate) fn poll_luminance_readings(&self, device: &wgpu::Device) -> Vec<(u64, f32)> {
+        self.luma_meter.borrow_mut().poll_readings(device)
+    }
+
+    pub(crate) fn has_pending_luminance_readbacks(&self) -> bool {
+        self.luma_meter.borrow().has_pending()
     }
 
     pub(crate) fn vram_bytes(&self) -> u64 {
@@ -1488,6 +1809,7 @@ impl BackdropRenderer {
             .map(|f| (f.region.crop, f.region.destination, f.cache_valid.get()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -1495,6 +1817,7 @@ impl BackdropRenderer {
         viewport: &Viewport,
         items: &[SceneItem],
         has_direct_copy_source: bool,
+        auto_tone_darkness: &HashMap<u64, f32>,
         is_crop_damaged: impl Fn(u64, ScissorRect) -> bool,
     ) {
         let mut prepared = Vec::new();
@@ -1506,7 +1829,10 @@ impl BackdropRenderer {
         let mut max_frost: Option<(u32, u32)> = None;
 
         for item in items {
-            if let Some(mut region) = GlassRegion::new(item, viewport, &mut self.recipe_cache) {
+            let darkness_override = auto_tone_darkness.get(&item.id).copied();
+            if let Some(mut region) =
+                GlassRegion::new(item, viewport, &mut self.recipe_cache, darkness_override)
+            {
                 if self.format.is_srgb() {
                     region.params.clip_meta[3] |= 2;
                 }
@@ -1605,6 +1931,7 @@ impl BackdropRenderer {
             self.frame = None;
             self.pool = None;
             self.pyramid = None;
+            self.luma_meter.borrow_mut().clear();
             return;
         }
 
@@ -2486,6 +2813,7 @@ impl BackdropRenderer {
 
     pub(crate) fn filter(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         id: u64,
         target_texture: Option<&wgpu::Texture>,
@@ -2506,6 +2834,18 @@ impl BackdropRenderer {
                 &entry.mip_steps,
                 src_texture,
             );
+            if entry.region.meter {
+                let lowest_mip = entry.mip_steps.len() as u32;
+                self.luma_meter.borrow_mut().record_copy(
+                    device,
+                    encoder,
+                    id,
+                    pyramid,
+                    lowest_mip,
+                    entry.region.crop,
+                    entry.region.shape_scissor,
+                );
+            }
             if let Some(cached) = &entry.cached_output {
                 let (_, (px, py), (cw, ch)) = cached_output_geometry(entry.region.destination);
                 let mut pass = begin_pass(
@@ -2854,7 +3194,7 @@ mod tests {
         };
         for scale in [1.0f32, 1.5, 2.0] {
             let viewport = Viewport::new(600, 600, scale);
-            let region = GlassRegion::new(&item, &viewport, &mut cache).unwrap();
+            let region = GlassRegion::new(&item, &viewport, &mut cache, None).unwrap();
             let shape_scissor =
                 ExternalDrawContext::compute_scissor(rect, scale, viewport.physical_size);
             assert!(

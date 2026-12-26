@@ -184,7 +184,10 @@ impl WindowPresenter {
         mut target: WinitFrameTarget<'frame>,
         prepare: impl FnOnce(&mut Runtime),
     ) -> FrameOutcome {
-        let effects = self.redraw_requested(runtime, Instant::now());
+        let mut luma_effects = runtime.poll_luminance_readings(target.device());
+        let mut effects = self.redraw_requested(runtime, Instant::now());
+        luma_effects.merge(effects);
+        effects = luma_effects;
         prepare(runtime);
 
         if !self.surface_state.can_acquire() {
@@ -349,7 +352,7 @@ pub(super) fn execute_wgpu_frame(
         .current_viewport()
         .cloned()
         .unwrap_or_else(|| Viewport::new(1, 1, 1.0));
-    execute_presented_frame(
+    let res = execute_presented_frame(
         || Ok(output),
         |output| {
             let texture = supports_copy_src.then(|| output.texture.clone());
@@ -383,7 +386,11 @@ pub(super) fn execute_wgpu_frame(
         },
         || target.window().pre_present_notify(),
         |output| target.queue().present(output),
-    )
+    );
+    if res.is_ok() {
+        runtime.on_frame_submitted();
+    }
+    res
 }
 
 /// Selects the frame clear color for a runtime.

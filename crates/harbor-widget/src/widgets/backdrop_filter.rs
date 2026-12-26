@@ -266,6 +266,10 @@ impl AnyView for BackdropFilter {
         false
     }
 
+    fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {
+        self.glass.map(|spec| (spec.appearance, spec.dark))
+    }
+
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
         if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
             return Vec::new();

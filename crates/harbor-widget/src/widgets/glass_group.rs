@@ -153,6 +153,10 @@ impl AnyView for GlassGroup {
             soft: self.soft,
         })
     }
+
+    fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {
+        Some((self.spec.appearance, self.spec.dark))
+    }
 }
 
 #[cfg(test)]

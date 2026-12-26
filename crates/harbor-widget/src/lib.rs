@@ -82,9 +82,10 @@ pub mod ext;
 pub mod fiber;
 pub mod glass;
 pub use glass::{
-    ColorMatrix3x4, DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassGlow, GlassMaterial, GlassOutset,
-    GlassRecipe, GlassRecipeCache, GlassShape, GlassSpec, MAX_GLASS_SHAPES, mix_recipes, outset,
-    reach, tint_matrix, tone_matrix, union_shape_bounds,
+    AUTO_TONE_MAX_SHORTEST_SIDE_DP, AUTO_TONE_TRANSITION_SECS, ColorMatrix3x4,
+    DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassAppearanceMode, GlassGlow, GlassMaterial, GlassOutset,
+    GlassRecipe, GlassRecipeCache, GlassShape, GlassSpec, GlassTone, MAX_GLASS_SHAPES, mix_recipes,
+    outset, reach, tint_matrix, tone_matrix, union_shape_bounds,
 };
 pub mod input;
 pub use input::event::Modifiers;

@@ -52,6 +52,57 @@ struct PendingLayoutNotification {
     callback: Arc<dyn Fn(Rect) + 'static>,
 }
 
+struct AutoToneEntry {
+    fiber_id: FiberId,
+    state: crate::glass::AutoToneState,
+}
+
+/// Tracks eligible `Auto Tone` glass surfaces across frames so `Runtime` can feed
+/// asynchronous GPU luminance readings into hysteresis state machines, tick `0.3 s`
+/// `darkness` transitions, and propagate resolved `GlassTone` to descendants.
+#[derive(Default)]
+struct AutoToneRegistry {
+    entries: HashMap<u64, AutoToneEntry>,
+    darkness_map: HashMap<u64, f32>,
+    was_polling: bool,
+}
+
+impl AutoToneRegistry {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.darkness_map.clear();
+        self.was_polling = false;
+    }
+
+    fn any_transitioning(&self) -> bool {
+        self.entries.values().any(|e| e.state.is_transitioning())
+    }
+
+    fn tick(&mut self, arena: &FiberArena, now: Instant) -> (bool, bool) {
+        let mut changed = false;
+        let mut any_active = false;
+        for (&surface_id, entry) in &mut self.entries {
+            let reduced_motion = arena
+                .get(entry.fiber_id)
+                .is_some_and(|fiber| fiber.theme.reduced_motion);
+            if entry.state.tick(now, reduced_motion) {
+                changed = true;
+                self.darkness_map.insert(surface_id, entry.state.darkness());
+            }
+            if entry.state.is_transitioning() {
+                any_active = true;
+            }
+        }
+        (changed, any_active)
+    }
+
+    fn update_poll_state(&mut self, active: bool) -> bool {
+        let settled_edge = self.was_polling && !active;
+        self.was_polling = active;
+        settled_edge
+    }
+}
+
 /// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
 #[derive(Default)]
 struct ExternalRegistry {
@@ -222,6 +273,7 @@ pub struct Runtime {
     current_viewport: Option<Viewport>,
     externals: ExternalRegistry,
     animations: AnimationRegistry,
+    auto_tones: AutoToneRegistry,
     events: EventRouter,
     encoder: FrameEncoder,
     pending_effects: RuntimeEffects,
@@ -261,6 +313,7 @@ impl Runtime {
             current_viewport: None,
             externals: ExternalRegistry::default(),
             animations: AnimationRegistry::default(),
+            auto_tones: AutoToneRegistry::default(),
             events: EventRouter::new(),
             encoder: FrameEncoder::new(),
             pending_effects: RuntimeEffects::default(),
@@ -314,6 +367,7 @@ impl Runtime {
         let mut old_arena = std::mem::take(&mut self.arena);
         let old_externals = std::mem::take(&mut self.externals);
         self.animations.clear();
+        self.auto_tones.clear();
         let old_layout_notifications = std::mem::take(&mut self.pending_layout_notifications);
         self.layout_scratch.clear();
         self.paint_scratch.clear();
@@ -407,6 +461,10 @@ impl Runtime {
     pub fn update(&mut self, now: Instant) -> RuntimeEffects {
         let mut effects = std::mem::take(&mut self.pending_effects);
         let _ = self.animations.advance(self.runtime_id, now);
+        let (darkness_changed, _) = self.auto_tones.tick(&self.arena, now);
+        if darkness_changed {
+            effects.request_redraw = true;
+        }
         effects.merge(self.flush_pending_work());
         if let Some(cursor) = self.events.take_cursor() {
             effects.cursor = Some(cursor);
@@ -420,10 +478,13 @@ impl Runtime {
         effects.merge(animation);
         effects.control_flow = control_flow;
         let anim_active = self.animations.anchor_and_check_active(now);
-        let settled_edge = self.animations.update_control_flow_state(anim_active);
-        if anim_active {
+        let anim_settled_edge = self.animations.update_control_flow_state(anim_active);
+        let auto_tone_polling =
+            self.auto_tones.any_transitioning() || self.encoder.has_pending_luminance_readbacks();
+        let auto_tone_settled_edge = self.auto_tones.update_poll_state(auto_tone_polling);
+        if anim_active || auto_tone_polling {
             effects.control_flow = Some(ControlFlowEffect::Poll);
-        } else if settled_edge {
+        } else if anim_settled_edge || auto_tone_settled_edge {
             effects.control_flow.get_or_insert(ControlFlowEffect::Wait);
         }
         effects.merge(self.externals.collect_focused_ime(
@@ -432,6 +493,167 @@ impl Runtime {
             self.current_viewport.as_ref(),
         ));
         effects
+    }
+
+    /// Initiates non-blocking `map_async` on any lowest-mip luminance staging copies
+    /// recorded during the last [`Self::encode_frame`] call. Call immediately after
+    /// submitting the frame command buffer to the GPU queue.
+    pub fn on_frame_submitted(&mut self) {
+        self.encoder.begin_luminance_readbacks();
+    }
+
+    /// Returns `true` when at least one asynchronous GPU luminance readback is still in flight.
+    pub fn has_pending_luminance_readbacks(&self) -> bool {
+        self.encoder.has_pending_luminance_readbacks()
+    }
+
+    /// Polls completed asynchronous lowest-mip luminance readbacks without blocking
+    /// (`wgpu::PollType::Poll`), updates `Auto Tone` hysteresis state machines, marks
+    /// descendant components dirty on tone flips, and returns any resulting effects.
+    pub fn poll_luminance_readings(&mut self, device: &wgpu::Device) -> RuntimeEffects {
+        let readings = self.encoder.poll_luminance_readings(device);
+        self.apply_luminance_readings(&readings)
+    }
+
+    /// Feeds a single measured backdrop luminance (`0.0..=1.0`) for `surface_id` into
+    /// the `Auto Tone` hysteresis state machine, returning resulting effects.
+    pub fn apply_luminance_reading(&mut self, surface_id: u64, luma: f32) -> RuntimeEffects {
+        self.apply_luminance_readings(&[(surface_id, luma)])
+    }
+
+    /// Returns the currently resolved [`crate::glass::GlassTone`] and `darkness` (`0.0..=1.0`)
+    /// for a metered `Auto Tone` glass surface, if tracked.
+    pub fn auto_tone_state(&self, surface_id: u64) -> Option<(crate::glass::GlassTone, f32)> {
+        self.auto_tones
+            .entries
+            .get(&surface_id)
+            .map(|entry| (entry.state.tone(), entry.state.darkness()))
+    }
+
+    /// Returns all currently tracked eligible `Auto Tone` glass surface IDs.
+    pub fn metered_glass_surface_ids(&self) -> Vec<u64> {
+        self.auto_tones.entries.keys().copied().collect()
+    }
+
+    fn apply_luminance_readings(&mut self, readings: &[(u64, f32)]) -> RuntimeEffects {
+        let mut effects = RuntimeEffects::default();
+        if readings.is_empty() {
+            return effects;
+        }
+        let mut flipped_fibers: Vec<(FiberId, crate::glass::GlassTone)> = Vec::new();
+        for &(surface_id, luma) in readings {
+            let Some(entry) = self.auto_tones.entries.get_mut(&surface_id) else {
+                continue;
+            };
+            let reduced_motion = self
+                .arena
+                .get(entry.fiber_id)
+                .is_some_and(|fiber| fiber.theme.reduced_motion);
+            let flipped = entry.state.apply_luma(luma, reduced_motion);
+            self.auto_tones
+                .darkness_map
+                .insert(surface_id, entry.state.darkness());
+            if flipped {
+                flipped_fibers.push((entry.fiber_id, entry.state.tone()));
+                effects.request_redraw = true;
+            }
+        }
+        for (fiber_id, new_tone) in flipped_fibers {
+            self.propagate_glass_tone(fiber_id, new_tone);
+        }
+        if self.auto_tones.any_transitioning() {
+            effects.request_redraw = true;
+            effects.control_flow = Some(ControlFlowEffect::Poll);
+        }
+        effects
+    }
+
+    fn propagate_glass_tone(
+        &mut self,
+        root_glass_fiber: FiberId,
+        new_tone: crate::glass::GlassTone,
+    ) {
+        if let Some(fiber) = self.arena.get_mut(root_glass_fiber) {
+            fiber.resolved_auto_tone = Some(new_tone);
+            fiber.glass_tone = Some(new_tone);
+        } else {
+            return;
+        }
+        self.traverse_scratch.clear();
+        if let Some(fiber) = self.arena.get(root_glass_fiber) {
+            self.traverse_scratch.extend_from_slice(&fiber.children);
+        }
+        while let Some(child_id) = self.traverse_scratch.pop() {
+            let Some(child) = self.arena.get_mut(child_id) else {
+                continue;
+            };
+            // Stop at nested glass surfaces that establish their own GlassTone.
+            if child
+                .view
+                .as_ref()
+                .is_some_and(|v| v.glass_appearance().is_some())
+            {
+                continue;
+            }
+            if child.glass_tone != Some(new_tone) {
+                child.glass_tone = Some(new_tone);
+                if child.component.is_some() {
+                    mark_dirty_for(self.runtime_id, child_id);
+                }
+            }
+            self.traverse_scratch.extend_from_slice(&child.children);
+        }
+    }
+
+    fn sync_auto_tones(&mut self) {
+        let mut owner_by_item: HashMap<u64, FiberId> = HashMap::new();
+        for &(item_id, fiber_id) in self.paint_scratch.glass_owners() {
+            owner_by_item.insert(item_id, fiber_id);
+        }
+        let mut live_ids: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
+        let mut flipped_fibers: Vec<(FiberId, crate::glass::GlassTone)> = Vec::new();
+        for item in self.scene_graph.items() {
+            let crate::scene::primitive::Primitive::Glass { rect, spec, .. } = &item.primitive
+            else {
+                continue;
+            };
+            let shortest_side = rect.size().width.min(rect.size().height);
+            if !crate::glass::is_auto_tone_eligible(spec.appearance, shortest_side, spec.tint) {
+                continue;
+            }
+            let Some(&fiber_id) = owner_by_item.get(&item.id) else {
+                continue;
+            };
+            live_ids.insert(item.id);
+            let (reduced_motion, fiber_tone) = self
+                .arena
+                .get(fiber_id)
+                .map(|f| (f.theme.reduced_motion, f.resolved_auto_tone))
+                .unwrap_or((false, None));
+            let entry = self.auto_tones.entries.entry(item.id).or_insert_with(|| {
+                let mut state = crate::glass::AutoToneState::new(spec.dark);
+                if let Some(existing_tone) = fiber_tone {
+                    state.force_tone(existing_tone, true);
+                }
+                AutoToneEntry { fiber_id, state }
+            });
+            entry.fiber_id = fiber_id;
+            if entry.state.set_base_dark(spec.dark, reduced_motion) {
+                flipped_fibers.push((fiber_id, entry.state.tone()));
+            }
+            self.auto_tones
+                .darkness_map
+                .insert(item.id, entry.state.darkness());
+        }
+        self.auto_tones
+            .entries
+            .retain(|id, _| live_ids.contains(id));
+        self.auto_tones
+            .darkness_map
+            .retain(|id, _| live_ids.contains(id));
+        for (fiber_id, new_tone) in flipped_fibers {
+            self.propagate_glass_tone(fiber_id, new_tone);
+        }
     }
     #[cfg(test)]
     pub(crate) fn external_schedule_ids(&self) -> Vec<ExternalDrawId> {
@@ -912,6 +1134,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                auto_tone_darkness: &self.auto_tones.darkness_map,
                 commit,
             },
         );
@@ -939,6 +1162,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                auto_tone_darkness: &self.auto_tones.darkness_map,
                 commit,
             },
         );
@@ -1102,6 +1326,7 @@ impl Runtime {
         );
         let (delta, recycled) = self.scene_graph.diff_reuse(items);
         self.paint_scratch.return_items(recycled);
+        self.sync_auto_tones();
 
         let text_dirty = delta
             .added

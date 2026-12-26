@@ -754,9 +754,11 @@ impl WinitWindowHost {
                 wait: None,
             };
         }
-        let effects = self
+        let luma_effects = self.runtime.poll_luminance_readings(self.gpu.device());
+        let mut effects = self
             .presenter
             .about_to_wait(&mut self.runtime, now, host_deadline);
+        effects.merge(self.presenter.fold_effects(luma_effects));
         let wait = self.apply_folded_effects(effects);
         self.idle_outcome(wait)
     }

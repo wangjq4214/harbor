@@ -1678,3 +1678,175 @@ fn progressive_blur_smoothly_blurs_configured_edges_and_leaves_interior_sharp() 
         );
     }
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn auto_tone_gpu_readback_resolves_dark_then_flips_to_light_without_blocking() {
+    use harbor_widget::{BackdropFilter, BuildCx, Component, GlassSpec, GlassTone, Signal, View};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct AutoToneScene {
+        bright_bg: Signal<bool>,
+        observed: Rc<RefCell<Vec<Option<GlassTone>>>>,
+    }
+
+    #[derive(Clone)]
+    struct DescendantToneReader {
+        observed: Rc<RefCell<Vec<Option<GlassTone>>>>,
+    }
+
+    impl Component for DescendantToneReader {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            let tone = cx.glass_tone();
+            self.observed.borrow_mut().push(tone);
+            SizedBox::new(Size::new(48.0, 48.0))
+                .unwrap()
+                .background(match tone {
+                    Some(GlassTone::Light) => Color::BLACK,
+                    _ => Color::WHITE,
+                })
+                .unwrap()
+                .build(cx)
+        }
+    }
+
+    impl Component for AutoToneScene {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            cx.track(&self.bright_bg);
+            let bg = if *self.bright_bg.read() {
+                Color::WHITE
+            } else {
+                Color::from_srgb_u8(8, 10, 16, 255)
+            };
+            Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(96.0, 96.0))
+                        .unwrap()
+                        .background(bg)
+                        .unwrap(),
+                )
+                .push_child(
+                    Padding::all(24.0).unwrap().child(
+                        BackdropFilter::glass(GlassSpec::regular(true).auto_tone())
+                            .border_radius(BorderRadius::all(12.0).unwrap())
+                            .child(View::deferred(DescendantToneReader {
+                                observed: Rc::clone(&self.observed),
+                            })),
+                    ),
+                )
+                .build(cx)
+        }
+    }
+
+    let (device, queue) = gpu_device();
+    for format in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let viewport = Viewport::new(96, 96, 1.0);
+        let bright_bg = Signal::new(false);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let mut rt = Runtime::new();
+        rt.init_renderer(&device, format);
+        rt.set_viewport(viewport.clone());
+        rt.set_root(AutoToneScene {
+            bright_bg: bright_bg.clone(),
+            observed: Rc::clone(&observed),
+        });
+
+        let mut now = Instant::now();
+        rt.update(now);
+        let surface_id = rt.metered_glass_surface_ids()[0];
+
+        let target = test_gpu::readback::target(&device, "auto tone target", 96, 96, format);
+        let view = target.create_view(&Default::default());
+
+        let submit_frame = |rt: &mut Runtime| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            rt.encode_frame(
+                ExternalDrawGpu::new(&device, &queue, format),
+                &mut encoder,
+                harbor_widget::renderer::FrameTarget {
+                    view: &view,
+                    clear_color: wgpu::Color::BLACK,
+                    copy_source: Some(&target),
+                },
+                viewport.clone(),
+                false,
+            );
+            queue.submit(Some(encoder.finish()));
+            rt.on_frame_submitted();
+        };
+
+        // 1. Dark backdrop: submit frame and poll asynchronously (non-blocking) until complete.
+        submit_frame(&mut rt);
+        let mut completed = false;
+        for _ in 0..200 {
+            rt.poll_luminance_readings(&device);
+            now += Duration::from_millis(5);
+            rt.update(now);
+            if !rt.has_pending_luminance_readbacks() {
+                completed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            completed,
+            "{format:?}: dark backdrop readback must complete without deadlock"
+        );
+        assert_eq!(
+            rt.auto_tone_state(surface_id).map(|(t, _)| t),
+            Some(GlassTone::Dark),
+            "{format:?}: dark backdrop must resolve GlassTone::Dark"
+        );
+        assert_eq!(
+            observed.borrow().last().copied(),
+            Some(Some(GlassTone::Dark))
+        );
+
+        // 2. Switch backdrop to bright white: async readback must flip tone to GlassTone::Light.
+        bright_bg.set(true);
+        now += Duration::from_millis(16);
+        rt.update(now);
+        submit_frame(&mut rt);
+
+        let mut flipped = false;
+        for _ in 0..200 {
+            rt.poll_luminance_readings(&device);
+            now += Duration::from_millis(5);
+            rt.update(now);
+            if rt.auto_tone_state(surface_id).map(|(t, _)| t) == Some(GlassTone::Light) {
+                flipped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            flipped,
+            "{format:?}: bright backdrop must flip Auto Tone to GlassTone::Light"
+        );
+        assert_eq!(
+            observed.borrow().last().copied(),
+            Some(Some(GlassTone::Light)),
+            "{format:?}: descendant must observe flipped GlassTone::Light"
+        );
+
+        // 3. Advance >= 0.3s to verify smooth darkness settles to 0.0 and stops polling.
+        now += Duration::from_millis(350);
+        let settled = rt.update(now);
+        assert_eq!(
+            rt.auto_tone_state(surface_id),
+            Some((GlassTone::Light, 0.0)),
+            "{format:?}: darkness must settle to 0.0 after 0.3s"
+        );
+        assert_ne!(
+            settled.control_flow,
+            Some(harbor_widget::ControlFlowEffect::Poll),
+            "{format:?}: settled Auto Tone must stop polling"
+        );
+    }
+}
