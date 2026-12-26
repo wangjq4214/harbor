@@ -1,7 +1,8 @@
 # Native Liquid Glass Material Port
 
-**Status:** Active
+**Status:** Superseded
 **Date:** 2026-10-22
+**Superseded by:** [0146-full-native-liquid-glass-engine-and-compositing](./0146-full-native-liquid-glass-engine-and-compositing.md)
 **Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-widget/src/widgets/backdrop_filter.rs`
 **Enforced by:** `crates/harbor-widget/tests/backdrop_material.rs`, `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs`
 **Revisit when:** Liquid glass material switches away from native wgpu in-window BackdropFilter sampling.

@@ -1,7 +1,8 @@
 # Whole-Chrome Liquid-Glass Gate and Degradation Policy
 
-**Status:** Active
+**Status:** Superseded
 **Date:** 2026-12-21
+**Superseded by:** [0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget](./0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
 **Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
 **Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
 **Revisit when:** BackdropRenderer adopts a shared downsampled blur pyramid meeting <=1.0 ms p95 and <=32 MiB VRAM at 2560x1440@2.0x in bench_liquid_glass.ps1.
