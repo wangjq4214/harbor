@@ -38,9 +38,11 @@ Project-specific domain concepts, ownership boundaries, and terminology. Code-ob
   - belongs to Harbor Widget Runtime
 
 ### Native Glass Material
-- **Definition:** Native Rust/wgpu adaptation of Glass-HQ/liquid-glass over in-window content (`BackdropFilter`), combining edge refraction, outline-normal rim highlights/shading, and blur/tone processing while keeping foreground text and hit testing sharp. Application presets (`GlassAppearance`) and per-panel overrides stay code-level in `harbor-app-ui`, not in `config.toml` ([ADR 0070](./adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0076](./adr/0076-native-liquid-glass-material-port.md)).
+- **Definition:** Native Rust/wgpu adaptation of Glass-HQ/liquid-glass over in-window content (`BackdropFilter` / Liquid Glass engine), evolving from the initial static blur/refraction/rim port to a full QuartzCore-modeled shared Mipmap blur pyramid, continuous-curvature corners (Squircle), interpolable `GlassRecipe`s (`Regular`, `Clear`, `Lens`, `Knob`, `Thumb`), multi-shape SDF melting (`GlassGroup`), directional `ProgressiveBlur`, async local luminance `Auto Tone`, layout-neutral 2D visual `Transform` / `uContent` lens capture, and spring/gesture physics (`Flex`, `Drift`, `Lens`, `Morph`), spanning persistent floating-island chrome and overlays on hardware GPUs while degrading to zero-pass opaque solid surfaces under WARP, `reduced_transparency`, or `HighContrast` and keeping foreground terminal glyphs sharp. Application presets (`GlassAppearance`) and overrides stay code-level in `harbor-app-ui`, not in `config.toml` ([ADR 0070](./adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0146](./adr/0146-full-native-liquid-glass-engine-and-compositing.md), [ADR 0147](./adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)).
 - **Relationships:**
   - references Windows Acrylic Backdrop
+  - references Widget Animation
+  - references Application Appearance Mode
 
 ### Portal
 - **Definition:** Root-composable `harbor-widget` escape presenting declared content in a root-level overlay outside its parent's layout and clipping without consuming terminal space ([ADR 0063](./adr/0063-root-composable-escape-and-quiet-configuration-notices.md)).

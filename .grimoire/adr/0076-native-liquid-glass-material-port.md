@@ -1,7 +1,8 @@
 # Native Liquid Glass Material Port
 
-**Status:** Accepted
+**Status:** Superseded
 **Date:** 2026-10-22
+**Superseded by:** [0146-full-native-liquid-glass-engine-and-compositing](./0146-full-native-liquid-glass-engine-and-compositing.md)
 **Related:** [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md).
 
 ## Context

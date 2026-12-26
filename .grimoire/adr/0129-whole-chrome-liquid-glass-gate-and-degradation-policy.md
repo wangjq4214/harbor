@@ -1,7 +1,8 @@
 # Whole-Chrome Liquid-Glass Gate and Degradation Policy
 
-**Status:** Accepted
+**Status:** Superseded
 **Date:** 2026-12-21
+**Superseded by:** [0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget](./0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
 **Related:** [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0076](./0076-native-liquid-glass-material-port.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md), [Issue #248](https://github.com/wangjq4214/harbor/issues/248).
 **Evidence (local verification record, gitignored):** `docs/verification/0248-whole-chrome-liquid-glass-gate.md` (key numbers summarized below).
 
