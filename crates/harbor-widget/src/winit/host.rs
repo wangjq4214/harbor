@@ -543,6 +543,12 @@ impl WinitWindowHost {
         self.backdrop_available
     }
 
+    /// Reconfigures the swapchain alpha mode to match active backdrop translucency.
+    /// When `compositing` is false, selects `Opaque` (if supported) to enable MPO scanout.
+    pub fn set_surface_compositing(&mut self, compositing: bool) -> wgpu::CompositeAlphaMode {
+        self.surface.set_compositing(&self.gpu, compositing)
+    }
+
     /// Records a pointer activation rejected by an application-owned modal gate.
     pub fn quarantine_blocked_pointer_event(&mut self, event: &WindowEvent) {
         self.adapter.quarantine_blocked_pointer_event(event);

@@ -70,6 +70,37 @@ impl AcrylicState {
         self.controller.SetFallbackColor(fallback)?;
         Ok(())
     }
+
+    pub(crate) fn teardown(self, window: &Window) {
+        let _ = self.controller.RemoveAllSystemBackdropTargets();
+        let _ = self.controller.Close();
+        let _ = self._target.SetRoot(None);
+        if let Ok(hwnd) = hwnd_of(window) {
+            let _ = set_host_backdrop_brush(hwnd, false);
+        }
+    }
+}
+
+fn set_host_backdrop_brush(hwnd: HWND, enabled: bool) -> i32 {
+    const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    let host_backdrop = i32::from(enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0 as isize,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&host_backdrop as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -164,25 +195,7 @@ pub(crate) fn apply_controller(
 
     // Win32 hosts must opt into the host backdrop brush before attaching a
     // system backdrop controller, or DWM may not composite the material.
-    const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
-    #[link(name = "dwmapi")]
-    unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: isize,
-            attribute: u32,
-            value: *const core::ffi::c_void,
-            size: u32,
-        ) -> i32;
-    }
-    let host_backdrop: i32 = 1; // TRUE
-    let brush_result = unsafe {
-        DwmSetWindowAttribute(
-            hwnd.0 as isize,
-            DWMWA_USE_HOSTBACKDROPBRUSH,
-            (&host_backdrop as *const i32).cast(),
-            std::mem::size_of::<i32>() as u32,
-        )
-    };
+    let brush_result = set_host_backdrop_brush(hwnd, true);
     if brush_result != 0 {
         return Err(WasdkError::HostBackdropBrush(brush_result));
     }

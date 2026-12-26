@@ -264,6 +264,7 @@ impl ActiveSession {
         let effective_backdrop = self
             .backdrop_controller
             .reconcile_appearance(self.main_host.window(), resolved);
+        self.main_host.set_surface_compositing(effective_backdrop);
         self.remote.set_backdrop_available(effective_backdrop);
         self.last_reconciled_appearance = Some(resolved);
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]

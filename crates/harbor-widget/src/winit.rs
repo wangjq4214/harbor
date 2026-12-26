@@ -39,7 +39,7 @@ use winit::window::Window;
 #[cfg(target_os = "windows")]
 pub use gpu::RENDER_TARGET_IS_TOPMOST;
 pub(crate) use gpu::WindowSurface;
-pub use gpu::{SharedGpu, select_compositing_alpha_mode};
+pub use gpu::{SharedGpu, select_compositing_alpha_mode, select_surface_alpha_mode};
 pub use gpu_fault::{GpuFault, GpuFaultKind, GpuWake, GpuWakeEvent};
 #[cfg(feature = "hmr")]
 pub use hmr::{WidgetHmrConfig, WidgetHmrWork};
