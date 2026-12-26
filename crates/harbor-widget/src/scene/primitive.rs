@@ -283,6 +283,35 @@ impl ScissorRect {
         }
     }
 
+    pub fn intersects(&self, other: &Self) -> bool {
+        !self.intersect(other).is_empty()
+    }
+
+    pub fn union(&self, other: &Self) -> Self {
+        if self.is_empty() {
+            return *other;
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        let left = self.x.min(other.x);
+        let top = self.y.min(other.y);
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self {
+            x: left,
+            y: top,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        }
+    }
+
     pub const fn as_tuple(&self) -> (u32, u32, u32, u32) {
         (self.x, self.y, self.width, self.height)
     }
@@ -381,6 +410,11 @@ pub type ExternalDrawFn<'a> = dyn Fn(
 /// Focused external widget provider for host-neutral IME allowance and candidate geometry.
 pub type ExternalImeFn =
     dyn Fn(ExternalDrawId, &ExternalDrawContext) -> Option<crate::effects::ImeEffect>;
+
+/// Reports the physical pixel rectangle that will change when an external surface draws
+/// this frame, or `None` when the prior committed pixels remain valid (allowing cached
+/// backdrop filters above the surface to stay warm).
+pub type ExternalDamageFn = dyn Fn(ExternalDrawId, &ExternalDrawContext) -> Option<ScissorRect>;
 
 /// Widget-neutral scheduling snapshot from one external schedule provider.
 ///

@@ -17,8 +17,14 @@ struct Params {
     pool_bounds: vec4<f32>,  // active_w/pool_w, active_h/pool_h, 0.5/pool_w, 0.5/pool_h
     blur_bounds: vec4<f32>,  // blur_w/blur_pool_w, blur_h/blur_pool_h, 0.5/blur_pool_w, 0.5/blur_pool_h
     frost_bounds: vec4<f32>, // frost_w/frost_pool_w, frost_h/frost_pool_h, 0.5/frost_pool_w, 0.5/frost_pool_h
+    blur_h_bounds: vec4<f32>,  // blur_w/shared_h_w, blur_h/shared_h_h, 0.5/shared_h_w, 0.5/shared_h_h
+    frost_h_bounds: vec4<f32>, // frost_w/shared_h_w, frost_h/shared_h_h, 0.5/shared_h_w, 0.5/shared_h_h
     blur_params: vec4<f32>,  // blur_sigma_texels, frost_sigma_texels, blur_w, blur_h
-    frost_dims: vec4<f32>,   // frost_w, frost_h, 0.0, 0.0
+    frost_dims: vec4<f32>,   // frost_w, frost_h, dest_origin_x, dest_origin_y
+    tap_counts: vec4<u32>,   // blur_tap_count, frost_tap_count, 0, 0
+    center_weights: vec4<f32>, // blur_center_weight, frost_center_weight, 0, 0
+    blur_taps: array<vec4<f32>, 24>,  // packed (offset0, weight0, offset1, weight1) in texels
+    frost_taps: array<vec4<f32>, 24>, // packed (offset0, weight0, offset1, weight1) in texels
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var original: texture_2d<f32>;
@@ -78,17 +84,81 @@ fn coverage(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, mode: u32) -> f32 {
     return select(1.0 - smoothstep(-aa * 0.5, aa * 0.5, distance), select(0.0, 1.0, distance <= 0.0), mode == 1u);
 }
 
+fn gaussian_precomputed_blur(
+    uv: vec2<f32>,
+    axis: vec2<f32>,
+    requested_sigma: f32,
+    active_size: vec2<f32>,
+    bounds: vec4<f32>,
+    tap_count: u32,
+    center_weight: f32,
+) -> vec4<f32> {
+    if tap_count == 0u {
+        return gaussian_bounded(uv, axis, requested_sigma, active_size, bounds);
+    }
+    let step = axis / active_size;
+    var sum = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv, bounds), 0.0) * center_weight;
+    for (var i = 0u; i < tap_count; i += 1u) {
+        let pair = params.blur_taps[i >> 1u];
+        let entry = select(pair.xy, pair.zw, (i & 1u) != 0u);
+        let offset = step * entry.x;
+        sum += (textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + offset, bounds), 0.0)
+            + textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv - offset, bounds), 0.0)) * entry.y;
+    }
+    return sum;
+}
+
+fn gaussian_precomputed_frost(
+    uv: vec2<f32>,
+    axis: vec2<f32>,
+    requested_sigma: f32,
+    active_size: vec2<f32>,
+    bounds: vec4<f32>,
+    tap_count: u32,
+    center_weight: f32,
+) -> vec4<f32> {
+    if tap_count == 0u {
+        return gaussian_bounded(uv, axis, requested_sigma, active_size, bounds);
+    }
+    let step = axis / active_size;
+    var sum = textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv, bounds), 0.0) * center_weight;
+    for (var i = 0u; i < tap_count; i += 1u) {
+        let pair = params.frost_taps[i >> 1u];
+        let entry = select(pair.xy, pair.zw, (i & 1u) != 0u);
+        let offset = step * entry.x;
+        sum += (textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv + offset, bounds), 0.0)
+            + textureSampleLevel(source, linear_sampler, clamp_pool_uv(uv - offset, bounds), 0.0)) * entry.y;
+    }
+    return sum;
+}
+
 @fragment
 fn fs_horizontal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let pass_size = params.blur_params.zw;
     let src_bounds = select(params.pool_bounds, params.blur_bounds, (params.clip_meta.w & 8u) != 0u);
-    return gaussian_bounded(p.xy / pass_size, vec2<f32>(1.0, 0.0), params.blur_params.x, pass_size, src_bounds);
+    return gaussian_precomputed_blur(
+        p.xy / pass_size,
+        vec2<f32>(1.0, 0.0),
+        params.blur_params.x,
+        pass_size,
+        src_bounds,
+        params.tap_counts.x,
+        params.center_weights.x,
+    );
 }
 
 @fragment
 fn fs_vertical(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let pass_size = params.blur_params.zw;
-    return gaussian_bounded(p.xy / pass_size, vec2<f32>(0.0, 1.0), params.blur_params.x, pass_size, params.blur_bounds);
+    return gaussian_precomputed_blur(
+        p.xy / pass_size,
+        vec2<f32>(0.0, 1.0),
+        params.blur_params.x,
+        pass_size,
+        params.blur_h_bounds,
+        params.tap_counts.x,
+        params.center_weights.x,
+    );
 }
 
 @fragment
@@ -118,13 +188,29 @@ fn fs_downsample4(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_fill_horizontal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let pass_size = params.frost_dims.xy;
     let src_bounds = select(params.pool_bounds, params.frost_bounds, (params.clip_meta.w & 4u) != 0u);
-    return gaussian_bounded(p.xy / pass_size, vec2<f32>(1.0, 0.0), params.blur_params.y, pass_size, src_bounds);
+    return gaussian_precomputed_frost(
+        p.xy / pass_size,
+        vec2<f32>(1.0, 0.0),
+        params.blur_params.y,
+        pass_size,
+        src_bounds,
+        params.tap_counts.y,
+        params.center_weights.y,
+    );
 }
 
 @fragment
 fn fs_fill_vertical(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let pass_size = params.frost_dims.xy;
-    return gaussian_bounded(p.xy / pass_size, vec2<f32>(0.0, 1.0), params.blur_params.y, pass_size, params.frost_bounds);
+    return gaussian_precomputed_frost(
+        p.xy / pass_size,
+        vec2<f32>(0.0, 1.0),
+        params.blur_params.y,
+        pass_size,
+        params.frost_h_bounds,
+        params.tap_counts.y,
+        params.center_weights.y,
+    );
 }
 
 // Signed rounded-rectangle distance + outward normal in logical coordinates.
@@ -207,10 +293,9 @@ fn rim_color(field: vec3<f32>, aa: f32) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(highlight), highlight + shade * (1.0 - highlight));
 }
 
-@fragment
-fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let uv = (p.xy - params.crop.xy) / params.crop.zw;
-    let logical = p.xy / params.settings.y;
+fn composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
+    let uv = (abs_pos - params.crop.xy) / params.crop.zw;
+    let logical = abs_pos / params.settings.y;
     let field = edge_field(logical);
     let aa = max(fwidth(field.x), 1.0 / params.settings.y);
     var mask = coverage(logical, params.shape, params.radii, 2u);
@@ -234,6 +319,21 @@ fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return composite_at(p.xy);
+}
+
+@fragment
+fn fs_composite_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return composite_at(p.xy + params.frost_dims.zw);
+}
+
+@fragment
 fn fs_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(source, vec2<i32>(p.xy), 0);
+}
+
+@fragment
+fn fs_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(params.frost_dims.zw), 0);
 }

@@ -153,3 +153,113 @@ fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
     bridge.retire();
     assert!(!bridge.has_renderer());
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn remote_bridge_damage_tracks_idle_ranges_and_conservative_fallbacks() {
+    use harbor_terminal::render::SharedTerminalRenderResources;
+    use harbor_widget::scene::primitive::ExternalDrawGpu;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 14.0,
+        ..harbor_config::FontSettings::default()
+    })
+    .expect("fonts");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).expect("shared");
+
+    let mut term = Terminal::new_headless(8, 24);
+    term.put_str("seed");
+    let update1 = term.read_update(std::time::Instant::now());
+    let proj1 = update1.projection().clone();
+    term.acknowledge_update(&update1);
+
+    let (bridge, remote) = test_remote_bridge(92u64);
+    let pipeline =
+        TerminalRenderPipeline::new_with_shared(gpu, (256, 256), shared, &proj1).expect("pipeline");
+    bridge.attach_renderer(pipeline);
+    remote.apply_projection(1, proj1, true);
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("remote damage target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ctx = context(
+        Rect::from_min_size(Point::ZERO, Size::new(256.0, 256.0)),
+        (256, 256),
+        1.0,
+    );
+    let full = ctx.scissor_rect();
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("remote damage pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        (bridge.handler)(
+            92u64.into(),
+            &ctx,
+            ExternalDrawGpu::new(&device, &queue, format),
+            &mut pass,
+            ExternalDrawMode::Retain,
+        );
+    }
+    queue.submit([encoder.finish()]);
+
+    // Idle frame reports no damage.
+    assert_eq!((bridge.damage)(92u64.into(), &ctx), None);
+
+    // Single-row incremental update reports a tight sub-rect.
+    term.put_str("a");
+    let update2 = term.read_update(std::time::Instant::now());
+    let proj2 = update2.projection().clone();
+    term.acknowledge_update(&update2);
+    remote.apply_projection(2, proj2, true);
+    let single = (bridge.damage)(92u64.into(), &ctx).expect("range damage");
+    assert!(!single.is_empty());
+    assert!(
+        single.height < full.height,
+        "expected tight row damage, got {single:?} vs full {full:?}"
+    );
+
+    // Coalesced second update conservatively falls back to full damage.
+    term.put_str("b");
+    let update3 = term.read_update(std::time::Instant::now());
+    remote.apply_projection(3, update3.projection().clone(), true);
+    assert_eq!((bridge.damage)(92u64.into(), &ctx), Some(full));
+
+    // Auxiliary dirty mark also forces full damage.
+    remote.mark_presented_for_test(3, std::time::Instant::now());
+    remote.mark_dirty();
+    assert_eq!((bridge.damage)(92u64.into(), &ctx), Some(full));
+
+    bridge.retire();
+}

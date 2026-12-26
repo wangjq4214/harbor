@@ -307,14 +307,22 @@ impl ExternalComposite {
     }
 
     fn ensure_scratch(&mut self, size: (u32, u32)) {
-        if self.scratch.as_ref().is_some_and(|s| s.size == size) {
-            return;
+        if let Some(cur) = self.scratch.as_ref().map(|s| s.size) {
+            let cur_area = u64::from(cur.0) * u64::from(cur.1);
+            let req_area = u64::from(size.0) * u64::from(size.1);
+            if size.0 <= cur.0 && size.1 <= cur.1 && cur_area <= req_area.saturating_mul(4) {
+                return;
+            }
         }
+        let target_size = match self.scratch.as_ref().map(|s| s.size) {
+            Some(cur) if size.0 > cur.0 || size.1 > cur.1 => (cur.0.max(size.0), cur.1.max(size.1)),
+            _ => size,
+        };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("widget-external-composite-scratch"),
             size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
+                width: target_size.0,
+                height: target_size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -334,7 +342,7 @@ impl ExternalComposite {
             }],
         });
         self.scratch = Some(ScratchTarget {
-            size,
+            size: target_size,
             _texture: texture,
             view,
             bind_group,
@@ -350,7 +358,24 @@ impl ExternalComposite {
         if masks.is_empty() || !viewport.is_drawable() {
             return;
         }
-        self.ensure_scratch(viewport.physical_size);
+        let mut max_right = 1u32;
+        let mut max_bottom = 1u32;
+        for (_, rect) in masks {
+            let scissor = crate::scene::primitive::ExternalDrawContext::compute_scissor(
+                *rect,
+                viewport.scale_factor,
+                viewport.physical_size,
+            );
+            if !scissor.is_empty() {
+                max_right = max_right.max(scissor.x.saturating_add(scissor.width));
+                max_bottom = max_bottom.max(scissor.y.saturating_add(scissor.height));
+            }
+        }
+        let required_size = (
+            max_right.min(viewport.physical_size.0).max(1),
+            max_bottom.min(viewport.physical_size.1).max(1),
+        );
+        self.ensure_scratch(required_size);
         self.ensure_instance_capacity(masks.len() as u32);
         let flags = u32::from(self.format.is_srgb());
         let instances: Vec<ExternalCompositeInstance> = masks

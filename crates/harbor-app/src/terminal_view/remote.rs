@@ -22,6 +22,11 @@ pub(super) struct RemoteTerminalState {
     pub(super) last_prepared_update_id: Option<u64>,
     pub(super) last_viewport: Option<(RenderViewport, f32)>,
     pub(super) dirty: bool,
+    pub(super) aux_dirty: bool,
+    pub(super) unprepared_updates: u32,
+    pub(super) last_cursor: Option<(usize, usize)>,
+    pub(super) last_selection: Option<harbor_terminal::snapshot::SelectionBounds>,
+    pub(super) last_had_overlay: bool,
     pub(super) focused: bool,
     pub(super) last_focused: Option<bool>,
     pub(super) blink: CursorBlinkState,
@@ -66,6 +71,11 @@ impl RemoteTerminalHandle {
                 last_prepared_update_id: None,
                 last_viewport: None,
                 dirty: false,
+                aux_dirty: false,
+                unprepared_updates: 0,
+                last_cursor: None,
+                last_selection: None,
+                last_had_overlay: false,
                 focused: false,
                 last_focused: None,
                 blink: CursorBlinkState::new(Instant::now()),
@@ -93,6 +103,7 @@ impl RemoteTerminalHandle {
                 state.blink.reset(Instant::now());
             }
             state.projection = Some((update_id, projection, blink_visible));
+            state.unprepared_updates = state.unprepared_updates.saturating_add(1);
             state.dirty = true;
         }
     }
@@ -134,7 +145,18 @@ impl RemoteTerminalHandle {
             state.last_prepared_update_id = Some(update_id);
             state.last_blink_visible = Some(state.blink_visible_at(now));
             state.last_focused = Some(state.focused);
+            state.last_cursor = state
+                .projection
+                .as_ref()
+                .map(|(_, p, _)| (p.snapshot.cursor_x, p.snapshot.cursor_y));
+            state.last_selection = state.projection.as_ref().and_then(|(_, p, _)| p.selection);
+            state.last_had_overlay = state
+                .projection
+                .as_ref()
+                .is_some_and(|(_, p, _)| p.preedit.is_some() || !p.image_placements.is_empty());
             state.blink.take_pending_redraw();
+            state.unprepared_updates = 0;
+            state.aux_dirty = false;
             state.dirty = false;
         }
     }
@@ -160,6 +182,7 @@ impl RemoteTerminalHandle {
     pub fn mark_dirty(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.dirty = true;
+            state.aux_dirty = true;
         }
     }
 
@@ -168,6 +191,7 @@ impl RemoteTerminalHandle {
         if let Ok(mut state) = self.state.lock() {
             state.highlight_spans = spans;
             state.dirty = true;
+            state.aux_dirty = true;
         }
     }
 
@@ -216,6 +240,7 @@ impl RemoteTerminalHandle {
         );
         state.requested_images.remove(&(image_id, image_revision));
         state.dirty = true;
+        state.aux_dirty = true;
         true
     }
 
@@ -234,6 +259,7 @@ impl RemoteTerminalHandle {
         }
         if changed {
             state.dirty = true;
+            state.aux_dirty = true;
         }
         changed
     }
@@ -244,6 +270,7 @@ impl RemoteTerminalHandle {
             state.images.clear();
             state.requested_images.clear();
             state.dirty = true;
+            state.aux_dirty = true;
         }
     }
 

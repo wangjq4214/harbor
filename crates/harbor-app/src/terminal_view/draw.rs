@@ -107,6 +107,10 @@ pub(super) fn draw_remote_projection<'pass>(
         || renderer.has_pending_decoration_update();
 
     let prepared_update_id = if needs_prepare {
+        let prepared_cursor = (projection.snapshot.cursor_x, projection.snapshot.cursor_y);
+        let prepared_selection = projection.selection;
+        let prepared_had_overlay =
+            projection.preedit.is_some() || !projection.image_placements.is_empty();
         if !prepare_projection_and_images(
             renderer,
             gpu,
@@ -136,7 +140,12 @@ pub(super) fn draw_remote_projection<'pass>(
         state.last_viewport = Some((viewport, target.scale_factor));
         state.last_blink_visible = Some(blink_visible);
         state.last_focused = Some(state.focused);
+        state.last_cursor = Some(prepared_cursor);
+        state.last_selection = prepared_selection;
+        state.last_had_overlay = prepared_had_overlay;
         state.blink.take_pending_redraw();
+        state.unprepared_updates = 0;
+        state.aux_dirty = false;
         state.dirty = false;
         update_changed.then_some(update_id)
     } else {
