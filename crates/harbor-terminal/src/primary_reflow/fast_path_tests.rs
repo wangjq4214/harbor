@@ -316,22 +316,22 @@ fn intermediate_projections_borrow_payloads_and_materialize_independent_cells() 
         .filter(|cell| matches!(cell, ProjectedCell::Source(_)))
         .count();
     assert!(source_count > 0);
-    let mut detached = NormalBuf::from_prepared_flat(
-        &rows.cells,
-        &rows.cell_state,
-        &rows.row_offsets,
-        &rows.metadata,
-        rows.len(),
-        3,
-        harbor_config::HistoryLimits {
+    let mut detached = NormalBuf::from_prepared_flat(crate::normal_buf::PreparedFlatBuffer {
+        cells: &rows.cells,
+        cell_state: &rows.cell_state,
+        row_offsets: &rows.row_offsets,
+        metadata: &rows.metadata,
+        visible_rows: rows.len(),
+        cols: 3,
+        limits: harbor_config::HistoryLimits {
             max_rows: 0,
             max_bytes: 0,
         },
-        normal.next_logical_line_id(),
-        normal.newest_generation_exclusive().unwrap(),
-        0,
-        None,
-    )
+        next_logical_line_id: normal.next_logical_line_id(),
+        history_start: normal.newest_generation_exclusive().unwrap(),
+        view_offset: 0,
+        precomputed_history_bytes: None,
+    })
     .unwrap();
     assert_eq!(SOURCE_COPIES.get(), source_count);
     let mut suffixes = 0;
@@ -523,8 +523,7 @@ fn anchor_tracking_only_matches_full_tracking() {
         for cols in [8, 24] {
             let full = PreparedPrimaryResize::prepare_geometry_with_tracking(
                 &normal,
-                8,
-                cols,
+                (8, cols),
                 None,
                 viewport,
                 &cursors,
@@ -543,8 +542,7 @@ fn anchor_tracking_only_matches_full_tracking() {
 
             let only = PreparedPrimaryResize::prepare_geometry_with_tracking(
                 &normal,
-                8,
-                cols,
+                (8, cols),
                 None,
                 viewport,
                 &cursors,
@@ -613,8 +611,10 @@ fn simple_ascii_rows_bypass_glyph_decode_and_pack_compactly() {
         }
         // Add trailing styled blank on live rows to exercise PreserveLiveTop clipping.
         if row_idx == 39 {
-            let mut bg = Cell::default();
-            bg.bg = harbor_config::Color::Named(2);
+            let bg = Cell {
+                bg: harbor_config::Color::Named(2),
+                ..Cell::default()
+            };
             normal.erase_cell(23, 159, bg);
         }
         normal.scroll_up_full_screen(1, Cell::default());
@@ -649,8 +649,7 @@ fn simple_ascii_rows_bypass_glyph_decode_and_pack_compactly() {
             .unwrap();
             let actual = PreparedPrimaryResize::prepare_geometry_with_tracking(
                 &normal,
-                24,
-                target_cols,
+                (24, target_cols),
                 None,
                 viewport,
                 &[],
@@ -748,8 +747,7 @@ fn bounded_pre_eviction_matches_reference_for_row_byte_and_split_head_limits() {
             .unwrap();
             let actual = PreparedPrimaryResize::prepare_geometry_with_tracking(
                 &normal,
-                24,
-                80,
+                (24, 80),
                 None,
                 viewport,
                 &[],
@@ -816,8 +814,7 @@ fn bounded_pre_eviction_matches_reference_for_row_byte_and_split_head_limits() {
     let (_, fast_alloc) = allocation_probe::measure(|| {
         PreparedPrimaryResize::prepare_geometry_with_tracking(
             &normal,
-            24,
-            80,
+            (24, 80),
             None,
             ReflowViewport::PullHistory,
             &[],
@@ -839,8 +836,7 @@ fn bounded_pre_eviction_matches_reference_for_row_byte_and_split_head_limits() {
     corrupt.cell_mut(0, 0).wide_continuation = true;
     let err = PreparedPrimaryResize::prepare_geometry_with_tracking(
         &corrupt,
-        24,
-        80,
+        (24, 80),
         None,
         ReflowViewport::PullHistory,
         &[],

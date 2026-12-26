@@ -743,8 +743,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
         pipeline.clone(),
         (256, 192),
         &initial,
-        16.0,
-        24.0,
+        (16.0, 24.0),
         tint,
         palette,
     );
@@ -778,8 +777,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
             pipeline.clone(),
             (256, 192),
             &snap,
-            16.0,
-            24.0,
+            (16.0, 24.0),
             tint,
             palette,
         );
@@ -801,8 +799,7 @@ fn gpu_background_initial_resize_and_retained_rebuild_match_initialized_referenc
         pipeline.clone(),
         (256, 192),
         &empty,
-        16.0,
-        24.0,
+        (16.0, 24.0),
         tint,
         palette,
     );
@@ -865,8 +862,7 @@ fn gpu_background_oversize_initialized_buffer_has_distinct_scoped_failure() {
         pipeline,
         (256, 192),
         &snap,
-        16.0,
-        24.0,
+        (16.0, 24.0),
         [0.0; 4],
         Palette::default(),
     );

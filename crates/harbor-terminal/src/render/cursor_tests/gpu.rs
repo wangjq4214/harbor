@@ -205,17 +205,10 @@ fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
         };
         let (surf_w, surf_h) = view.surface_dimensions();
         TexturedVertex::from_pixel_rect(
-            left,
-            top,
-            right,
-            bottom,
-            0.0,
-            0.0,
-            1.0,
-            1.0,
+            [left, top, right, bottom],
+            [0.0, 0.0, 1.0, 1.0],
             color.components(),
-            surf_w,
-            surf_h,
+            (surf_w, surf_h),
         )
     }
 

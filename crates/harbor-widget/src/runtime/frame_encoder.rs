@@ -226,6 +226,14 @@ pub(crate) struct FrameEncoder {
     prev_clear_bits: Option<[u64; 4]>,
 }
 
+struct FrameSliceInputs<'a, 'scene> {
+    gpu: ExternalDrawGpu<'a>,
+    view: &'a wgpu::TextureView,
+    viewport: &'a Viewport,
+    scene: &'a EncodeScene<'scene>,
+    plan: &'a HashMap<u64, ExternalDrawInvocation>,
+}
+
 impl FrameEncoder {
     pub(crate) fn new() -> Self {
         Self {
@@ -672,6 +680,13 @@ impl FrameEncoder {
         let mut dirty_backdrop_dests: Vec<ScissorRect> = Vec::new();
         let mut completed_batched_filters: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
         let mut index = 0usize;
+        let slice_inputs = FrameSliceInputs {
+            gpu,
+            view,
+            viewport: &viewport,
+            scene: &scene,
+            plan: &plan,
+        };
         while index < items.len() {
             let item = &items[index];
             if item.primitive.is_backdrop() {
@@ -699,14 +714,10 @@ impl FrameEncoder {
                 // Cache miss or damaged: flush the open main pass once, then batch any following
                 // independent dirty backdrop filters before resuming the main pass.
                 self.flush_frame_slice(
-                    gpu,
+                    &slice_inputs,
                     encoder,
-                    view,
                     &mut load,
-                    &viewport,
-                    &scene,
                     &items[start..index],
-                    &plan,
                     &mut pending_composites,
                 );
                 let mut deferred_items_bounds: Vec<ScissorRect> = Vec::new();
@@ -764,14 +775,10 @@ impl FrameEncoder {
                     .any(|(prev_s, _)| prev_s.intersects(&invocation.scissor));
                 if start < index || overlaps_pending {
                     self.flush_frame_slice(
-                        gpu,
+                        &slice_inputs,
                         encoder,
-                        view,
                         &mut load,
-                        &viewport,
-                        &scene,
                         &items[start..index],
-                        &plan,
                         &mut pending_composites,
                     );
                 }
@@ -802,14 +809,10 @@ impl FrameEncoder {
             index += 1;
         }
         self.flush_frame_slice(
-            gpu,
+            &slice_inputs,
             encoder,
-            view,
             &mut load,
-            &viewport,
-            &scene,
             &items[start..],
-            &plan,
             &mut pending_composites,
         );
         if let Some(backdrop) = &self.backdrop {
@@ -817,17 +820,12 @@ impl FrameEncoder {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn flush_frame_slice(
         &self,
-        gpu: ExternalDrawGpu<'_>,
+        inputs: &FrameSliceInputs<'_, '_>,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
         load: &mut wgpu::LoadOp<wgpu::Color>,
-        viewport: &Viewport,
-        scene: &EncodeScene<'_>,
         items: &[crate::scene::SceneItem],
-        plan: &HashMap<u64, ExternalDrawInvocation>,
         pending_composites: &mut Vec<(ScissorRect, u32)>,
     ) {
         if !matches!(*load, wgpu::LoadOp::Clear(_))
@@ -836,7 +834,7 @@ impl FrameEncoder {
         {
             return;
         }
-        let mut pass = begin_pass(encoder, view, *load);
+        let mut pass = begin_pass(encoder, inputs.view, *load);
         *load = wgpu::LoadOp::Load;
         if !pending_composites.is_empty()
             && let Some(external_composite) = &self.external_composite
@@ -845,10 +843,22 @@ impl FrameEncoder {
                 pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
                 external_composite.encode(&mut pass, mask_slot);
             }
-            pass.set_scissor_rect(0, 0, viewport.physical_size.0, viewport.physical_size.1);
+            pass.set_scissor_rect(
+                0,
+                0,
+                inputs.viewport.physical_size.0,
+                inputs.viewport.physical_size.1,
+            );
         }
         if !items.is_empty() {
-            self.encode_items(gpu, &mut pass, viewport, scene, items, plan);
+            self.encode_items(
+                inputs.gpu,
+                &mut pass,
+                inputs.viewport,
+                inputs.scene,
+                items,
+                inputs.plan,
+            );
         }
     }
 

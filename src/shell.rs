@@ -731,11 +731,13 @@ impl Shell {
                 let (remote, keybindings) = RemoteSessionCoordinator::from_initial_connection(
                     pending,
                     endpoint,
-                    std::sync::Arc::clone(context.shared_gpu()),
-                    surface.format,
-                    surface.physical_size,
-                    context.backdrop_available(),
-                    logical_window_width(context.window()),
+                    crate::remote_session::RemoteSurfaceInit {
+                        gpu: std::sync::Arc::clone(context.shared_gpu()),
+                        format: surface.format,
+                        surface_size: surface.physical_size,
+                        backdrop_available: context.backdrop_available(),
+                        logical_width: logical_window_width(context.window()),
+                    },
                     event_proxy,
                 )?;
                 remote

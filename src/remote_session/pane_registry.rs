@@ -615,15 +615,15 @@ impl RemotePaneRegistry {
             .map(convert::rail_item_from_dto)
             .collect();
 
-        workspace_ui.sync_remote_panes(
+        workspace_ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
             snapshots,
             groups,
             rail_order,
             active_bridge,
-            active_layout,
-            &live_sessions,
+            layout: active_layout,
+            live_sessions: &live_sessions,
             logical_width,
-        );
+        });
 
         if let Some(sp) = &self.topology.scratchpad {
             let meta = harbor_app::scratchpad::ScratchpadMetadata {

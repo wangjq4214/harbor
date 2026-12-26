@@ -23,7 +23,7 @@ mod draw;
 mod input_map;
 mod remote;
 
-use draw::draw_remote_projection;
+use draw::{RemoteDrawInput, draw_remote_projection};
 use input_map::wakes_redraw_for_routed_input;
 pub(crate) use input_map::{gate_suppresses_event, terminal_event_from_ui_event};
 pub use remote::RemoteTerminalHandle;
@@ -411,10 +411,12 @@ impl TerminalWidgetBridge {
                         external_gpu.target_format(),
                     );
                     draw_remote_projection(
-                        &draw_backend.handle,
-                        &hover_underline,
-                        draw_backend.on_ack.as_ref(),
-                        draw_backend.on_request_sync.as_ref(),
+                        RemoteDrawInput {
+                            remote: &draw_backend.handle,
+                            hover_underline: &hover_underline,
+                            on_ack: draw_backend.on_ack.as_ref(),
+                            on_request_sync: draw_backend.on_request_sync.as_ref(),
+                        },
                         renderer,
                         gpu,
                         target,
@@ -502,15 +504,11 @@ impl TerminalWidgetBridge {
             let Ok(renderer_guard) = damage_renderer.try_lock() else {
                 return Some(full);
             };
-            let Some(renderer) = renderer_guard.as_ref() else {
-                return None;
-            };
+            let renderer = renderer_guard.as_ref()?;
             let Ok(state) = damage_handle.state.try_lock() else {
                 return Some(full);
             };
-            let Some((update_id, ref projection, _)) = state.projection else {
-                return None;
-            };
+            let &(update_id, ref projection, _) = state.projection.as_ref()?;
             let blink_visible = state.blink_visible_at(std::time::Instant::now());
             let metrics = *renderer.metrics();
             let viewport = RenderViewport::from_target(target, &metrics);

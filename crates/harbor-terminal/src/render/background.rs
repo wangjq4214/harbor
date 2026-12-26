@@ -58,20 +58,18 @@ impl Background {
     }
 
     /// Creates the background layer with its own viewport uniform layout.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: TerminalGpuAccess<'_>,
         pipeline: Arc<wgpu::RenderPipeline>,
         initial_surface_size: (u32, u32),
         snap: &TerminalSnapshot,
-        cell_width: f32,
-        line_height: f32,
+        cell_size: (f32, f32),
         tint: [f32; 4],
         palette: Palette,
     ) -> Self {
         let viewport = RenderViewport::with_surface(
-            cell_width,
-            line_height,
+            cell_size.0,
+            cell_size.1,
             initial_surface_size,
             initial_surface_size,
         );
@@ -91,8 +89,7 @@ impl Background {
         let mut layer = Self::new_with_viewport_and_staging(
             gpu,
             pipeline,
-            &viewport_layout,
-            viewport,
+            (&viewport_layout, viewport),
             snap,
             tint,
             palette,
@@ -102,12 +99,10 @@ impl Background {
         layer
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_viewport_and_staging(
         gpu: TerminalGpuAccess<'_>,
         pipeline: Arc<wgpu::RenderPipeline>,
-        viewport_layout: &wgpu::BindGroupLayout,
-        viewport: &RenderViewport,
+        (viewport_layout, viewport): (&wgpu::BindGroupLayout, &RenderViewport),
         snap: &TerminalSnapshot,
         tint: [f32; 4],
         palette: Palette,
@@ -309,7 +304,6 @@ impl Background {
         verts
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_background_range_vertices(
         row: usize,
         start_col: usize,

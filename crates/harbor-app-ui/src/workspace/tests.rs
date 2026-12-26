@@ -454,20 +454,20 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     };
 
     let ui = WorkspaceUiController::new(vec![snap], Some(b1.clone()), 1000.0);
-    ui.sync_remote_panes(
-        vec![{
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![{
             let mut s = snapshot(1, true, false);
             s.pane_count = 2;
             s.broadcast_input = true;
             s
         }],
-        Vec::new(),
-        vec![harbor_app::tab_manager::RailItem::Tab(TabId(1))],
-        Some(b1),
-        Some(layout),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+        groups: Vec::new(),
+        rail_order: vec![harbor_app::tab_manager::RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
 
     let mut rt = mount(ui.clone(), 1000, 700);
 
@@ -645,15 +645,15 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
         bridge: b1.clone(),
     };
     let ui = WorkspaceUiController::new(vec![single_snap.clone()], Some(b1.clone()), 1000.0);
-    ui.sync_remote_panes(
-        vec![single_snap],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1.clone()),
-        Some(single_layout),
-        &[SessionId(1)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![single_snap],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1.clone()),
+        layout: Some(single_layout),
+        live_sessions: &[SessionId(1)],
+        logical_width: 1000.0,
+    });
     let rt = mount(ui.clone(), 1000, 700);
     assert!(!has_keyed(&rt, "pane-indicator-bar-1"));
     assert!(!has_keyed(&rt, "pane-hover-pill-1"));
@@ -716,15 +716,15 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
         reduced_transparency: AccessibilityOverride::System,
         reduced_motion: AccessibilityOverride::Enabled,
     });
-    ui.sync_remote_panes(
-        vec![multi_snap.clone()],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1.clone()),
-        Some(multi_layout.clone()),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![multi_snap.clone()],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1.clone()),
+        layout: Some(multi_layout.clone()),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     let mut rt = mount(ui.clone(), 1000, 700);
     assert!(has_keyed(&rt, "pane-indicator-bar-1"));
     assert!(has_keyed(&rt, "pane-indicator-bar-2"));
@@ -826,15 +826,15 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
 
     // 4. Maximized tab renders persistent status pill, tab-rail badge, and hides per-pane hover pills.
     multi_snap.maximized = true;
-    ui.sync_remote_panes(
-        vec![multi_snap.clone()],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1.clone()),
-        Some(multi_layout.clone()),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![multi_snap.clone()],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1.clone()),
+        layout: Some(multi_layout.clone()),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     rt.update(Instant::now());
     assert!(has_keyed(&rt, "maximized-status-pill"));
     assert!(has_keyed(&rt, "maximized-restore-button"));
@@ -942,15 +942,15 @@ fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_an
         }),
     };
     let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
-    ui.sync_remote_panes(
-        vec![tab1.clone(), tab2.clone()],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
-        Some(b1.clone()),
-        Some(layout.clone()),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab1.clone(), tab2.clone()],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        active_bridge: Some(b1.clone()),
+        layout: Some(layout.clone()),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     let mut rt = mount(ui.clone(), 1000, 700);
     assert!(has_keyed(&rt, "pane-drag-handle-1"));
     assert!(has_keyed(&rt, "pane-drag-handle-2"));
@@ -1077,15 +1077,15 @@ fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_an
 
     // Maximized tab disables pane drag handles.
     tab1.maximized = true;
-    ui.sync_remote_panes(
-        vec![tab1, tab2],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
-        Some(b1),
-        Some(layout),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab1, tab2],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     rt.update(Instant::now());
     assert!(!has_keyed(&rt, "pane-drag-handle-1"));
     assert!(!has_keyed(&rt, "pane-drag-handle-2"));
@@ -1151,15 +1151,15 @@ fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
         reduced_transparency: AccessibilityOverride::System,
         reduced_motion: AccessibilityOverride::Enabled,
     });
-    ui.sync_remote_panes(
-        vec![tab1],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1),
-        Some(layout),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab1],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     let mut rt = mount(ui.clone(), 1000, 700);
     let pane_2_key = format!("pane-2-{}", ui.pane_allocations.generation());
     let pane_2_rect = keyed_rect(&rt, &pane_2_key);
@@ -1344,15 +1344,15 @@ fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
         }),
     };
     let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
-    ui.sync_remote_panes(
-        vec![tab1, tab2],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
-        Some(b1),
-        Some(layout),
-        &[SessionId(1), SessionId(2)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab1, tab2],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1)), RailItem::Tab(TabId(2))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
     let mut rt = mount(ui.clone(), 1000, 700);
     assert!(!has_keyed(&rt, "pane-drag-ghost-card"));
     assert!(!has_keyed(&rt, "pane-drag-source-dim-1"));
@@ -1544,15 +1544,15 @@ fn file_drop_highlight_overlay_mounts_on_single_pane_and_clears() {
         bridge: b1.clone(),
     };
     let ui = WorkspaceUiController::new(vec![snap.clone()], Some(b1.clone()), 1000.0);
-    ui.sync_remote_panes(
-        vec![snap],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1),
-        Some(layout),
-        &[SessionId(1)],
-        1000.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![snap],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1)],
+        logical_width: 1000.0,
+    });
     let mut rt = mount(ui.clone(), 1000, 700);
     assert!(!has_keyed(&rt, "pane-file-drop-highlight-1"));
 
@@ -1625,15 +1625,15 @@ mod gpu {
                 reduced_motion: AccessibilityOverride::Enabled,
             });
             ui.set_window_active(true);
-            ui.sync_remote_panes(
-                vec![snap],
-                Vec::new(),
-                vec![RailItem::Tab(TabId(1))],
-                Some(b1),
-                Some(layout),
-                &[SessionId(1), SessionId(2)],
-                1000.0,
-            );
+            ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                snapshots: vec![snap],
+                groups: Vec::new(),
+                rail_order: vec![RailItem::Tab(TabId(1))],
+                active_bridge: Some(b1),
+                layout: Some(layout),
+                live_sessions: &[SessionId(1), SessionId(2)],
+                logical_width: 1000.0,
+            });
 
             let mut rt = Runtime::new();
             rt.set_viewport(viewport.clone());
@@ -1753,15 +1753,15 @@ mod gpu {
                 reduced_motion: AccessibilityOverride::Enabled,
             });
             ui.set_window_active(true);
-            ui.sync_remote_panes(
-                vec![snap],
-                Vec::new(),
-                vec![RailItem::Tab(TabId(1))],
-                Some(b1),
-                Some(layout),
-                &[SessionId(1), SessionId(2)],
-                1000.0,
-            );
+            ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+                snapshots: vec![snap],
+                groups: Vec::new(),
+                rail_order: vec![RailItem::Tab(TabId(1))],
+                active_bridge: Some(b1),
+                layout: Some(layout),
+                live_sessions: &[SessionId(1), SessionId(2)],
+                logical_width: 1000.0,
+            });
 
             let mut rt = Runtime::new();
             rt.set_viewport(viewport.clone());
@@ -1939,15 +1939,15 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
             reduced_transparency: AccessibilityOverride::Enabled,
             reduced_motion: AccessibilityOverride::Enabled,
         });
-        ui.sync_remote_panes(
-            vec![tab1],
-            Vec::new(),
-            vec![RailItem::Tab(TabId(1))],
-            Some(b1),
-            Some(layout),
-            &sessions,
-            1800.0,
-        );
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![tab1],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1),
+            layout: Some(layout),
+            live_sessions: &sessions,
+            logical_width: 1800.0,
+        });
         let mut rt = mount(ui.clone(), 1800, 700);
         hover_pane_1(&mut rt);
         assert!(has_keyed(&rt, "pane-maximize-button-1"));
@@ -1981,15 +1981,15 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
         reduced_transparency: AccessibilityOverride::System,
         reduced_motion: AccessibilityOverride::Enabled,
     });
-    ui.sync_remote_panes(
-        vec![tab4],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1),
-        Some(layout4),
-        &sessions4,
-        1600.0,
-    );
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab4],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1),
+        layout: Some(layout4),
+        live_sessions: &sessions4,
+        logical_width: 1600.0,
+    });
     let mut rt = mount(ui.clone(), 1600, 700);
     let hover2 = keyed_rect(&rt, "pane-hover-region-2");
     rt.dispatch(UiEvent::Pointer(PointerEvent::new(
@@ -2041,15 +2041,15 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
         reduced_transparency: AccessibilityOverride::Enabled,
         reduced_motion: AccessibilityOverride::Enabled,
     });
-    ui_narrow.sync_remote_panes(
-        vec![tab_narrow],
-        Vec::new(),
-        vec![RailItem::Tab(TabId(1))],
-        Some(b1_narrow),
-        Some(layout_narrow),
-        &sessions_narrow,
-        500.0,
-    );
+    ui_narrow.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab_narrow],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1_narrow),
+        layout: Some(layout_narrow),
+        live_sessions: &sessions_narrow,
+        logical_width: 500.0,
+    });
     let mut rt_narrow = mount(ui_narrow.clone(), 500, 700);
     rt_narrow.update(Instant::now());
     hover_pane_1(&mut rt_narrow);

@@ -471,17 +471,10 @@ impl ImageLayer {
 
                 let vertex_start = vertices.len() as u32;
                 vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
-                    quad.left,
-                    quad.top,
-                    quad.right,
-                    quad.bottom,
-                    quad.u0,
-                    quad.v0,
-                    quad.u1,
-                    quad.v1,
+                    [quad.left, quad.top, quad.right, quad.bottom],
+                    [quad.u0, quad.v0, quad.u1, quad.v1],
                     [1.0, 1.0, 1.0, 1.0],
-                    surf_w,
-                    surf_h,
+                    (surf_w, surf_h),
                 ));
                 let call = ImageDrawCall {
                     image_id: desc.image_id,
@@ -888,17 +881,17 @@ mod tests {
         let img1 = Arc::new(DecodedImage {
             width: 2,
             height: 2,
-            rgba: vec![255, 0, 0, 255].repeat(4),
+            rgba: [255, 0, 0, 255].repeat(4),
         });
         let img2 = Arc::new(DecodedImage {
             width: 2,
             height: 2,
-            rgba: vec![0, 255, 0, 255].repeat(4),
+            rgba: [0, 255, 0, 255].repeat(4),
         });
         let img3 = Arc::new(DecodedImage {
             width: 2,
             height: 2,
-            rgba: vec![0, 0, 255, 255].repeat(4),
+            rgba: [0, 0, 255, 255].repeat(4),
         });
         let resolve = |id: u32, _: u64| match id {
             1 => Some(Arc::clone(&img1)),

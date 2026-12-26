@@ -210,8 +210,7 @@ impl PaneDragController {
                 session.active = true;
             }
             let visual = evaluate_pane_drop(
-                session.source_pane,
-                session.source_tab,
+                (session.source_pane, session.source_tab),
                 pos,
                 &inner.pane_rects,
                 inner.rail_rect,
@@ -247,8 +246,7 @@ impl PaneDragController {
                 None
             } else {
                 let eval = evaluate_pane_drop(
-                    session.source_pane,
-                    session.source_tab,
+                    (session.source_pane, session.source_tab),
                     pos,
                     &inner.pane_rects,
                     inner.rail_rect,
@@ -302,10 +300,8 @@ impl PaneDragController {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_pane_drop(
-    source_pane: PaneId,
-    source_tab: TabId,
+    (source_pane, source_tab): (PaneId, TabId),
     pos: Point,
     pane_rects: &HashMap<PaneId, Rect>,
     rail_rect: Option<Rect>,

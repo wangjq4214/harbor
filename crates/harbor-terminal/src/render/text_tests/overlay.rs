@@ -284,10 +284,12 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
                 palette: &palette,
                 viewport: &viewport,
             },
-            &suppressed,
-            &[],
-            &[],
-            false,
+            OverlayDamage {
+                suppressed: &suppressed,
+                preedit_spans: &[],
+                dirty: &[],
+                force_full: false,
+            },
         );
         ime.prepare(
             gpu,
@@ -426,10 +428,12 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
                 palette: &layer.palette,
                 viewport: &viewport,
             },
-            layer.sequences.suppressed_cells(),
-            &[],
-            &[],
-            true,
+            OverlayDamage {
+                suppressed: layer.sequences.suppressed_cells(),
+                preedit_spans: &[],
+                dirty: &[],
+                force_full: true,
+            },
         );
     });
     let actual = read_draw(&device, &queue, |p| layer.draw(p));

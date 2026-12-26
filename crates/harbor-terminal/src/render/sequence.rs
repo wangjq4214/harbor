@@ -124,17 +124,10 @@ pub(super) fn fitted_quad(
     let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
     let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
     Some(TexturedVertex::from_pixel_rect(
-        l,
-        t,
-        r,
-        b,
-        u(l),
-        v(t),
-        u(r),
-        v(b),
+        [l, t, r, b],
+        [u(l), v(t), u(r), v(b)],
         color,
-        surface.0,
-        surface.1,
+        surface,
     ))
 }
 
@@ -344,6 +337,24 @@ fn sequence_request_with_selection(
     Some(request)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SequenceView<'a> {
+    pub(super) fonts: &'a FontBook,
+    pub(super) scalar: &'a GlyphAtlas,
+    pub(super) snap: &'a TerminalSnapshot,
+    pub(super) viewport: &'a RenderViewport,
+    pub(super) palette: &'a Palette,
+    pub(super) scale: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SequenceDamage<'a> {
+    pub(super) dirty: &'a [crate::model::DirtyRange],
+    pub(super) preedit_spans: &'a [crate::layout::PreeditSpan],
+    pub(super) force_full: bool,
+    pub(super) scalar_changed: bool,
+}
+
 impl SequenceLayer {
     #[cfg(test)]
     pub fn atlas_generation_changed(&self, fonts: &FontBook) -> bool {
@@ -352,29 +363,16 @@ impl SequenceLayer {
             .is_none_or(|k| k.generation != fonts.presentation_generation())
     }
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        &mut self,
-        gpu: TerminalGpuAccess<'_>,
-        fonts: &FontBook,
-        scalar: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        palette: &Palette,
-        scale: f32,
-    ) {
+    fn prepare(&mut self, gpu: TerminalGpuAccess<'_>, view: SequenceView<'_>) {
         self.prepare_with_dirty(
             gpu,
-            fonts,
-            scalar,
-            snap,
-            viewport,
-            palette,
-            scale,
-            &[],
-            &[],
-            true,
-            true,
+            view,
+            SequenceDamage {
+                dirty: &[],
+                preedit_spans: &[],
+                force_full: true,
+                scalar_changed: true,
+            },
         );
     }
 
@@ -399,21 +397,26 @@ impl SequenceLayer {
     }
 
     /// Content damage is borrowed, never consumed. Returns extra scalar suppression damage.
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare_with_dirty(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
-        fonts: &FontBook,
-        scalar: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        palette: &Palette,
-        scale: f32,
-        dirty: &[crate::model::DirtyRange],
-        preedit_spans: &[crate::layout::PreeditSpan],
-        force_full: bool,
-        scalar_changed: bool,
+        view: SequenceView<'_>,
+        damage: SequenceDamage<'_>,
     ) -> Vec<crate::model::DirtyRange> {
+        let SequenceView {
+            fonts,
+            scalar,
+            snap,
+            viewport,
+            palette,
+            scale,
+        } = view;
+        let SequenceDamage {
+            dirty,
+            preedit_spans,
+            force_full,
+            scalar_changed,
+        } = damage;
         #[cfg(test)]
         {
             super::observations::reset_sequence();

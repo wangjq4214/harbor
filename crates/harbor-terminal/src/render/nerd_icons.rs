@@ -72,17 +72,15 @@ pub(super) fn natural_quad(
     let left = origin[0] + bounds.left as f32;
     let top = origin[1] + bounds.top as f32;
     Some(super::gpu::TexturedVertex::from_pixel_rect(
-        left,
-        top,
-        left + bounds.width as f32,
-        top + bounds.height as f32,
-        uv[0],
-        uv[1],
-        uv[2],
-        uv[3],
+        [
+            left,
+            top,
+            left + bounds.width as f32,
+            top + bounds.height as f32,
+        ],
+        uv,
         color,
-        surface.0,
-        surface.1,
+        surface,
     ))
 }
 

@@ -439,7 +439,7 @@ fn stage6_dedupes_clips_reuses_paint_slots_and_batches_fragmented_paint_order() 
             id,
             Primitive::painted_quad(
                 Rect::from_min_size(Point::ZERO, Size::new(16.0, 16.0)),
-                grad_paint.clone(),
+                grad_paint,
                 [0.0; 4],
             ),
         );

@@ -120,8 +120,7 @@ impl TerminalRenderPipeline {
             let background = Background::new_with_viewport_and_staging(
                 gpu,
                 colored_instance_pipeline,
-                &state.viewport_bind_group_layout,
-                &viewport,
+                (&state.viewport_bind_group_layout, &viewport),
                 snap,
                 tint,
                 palette,

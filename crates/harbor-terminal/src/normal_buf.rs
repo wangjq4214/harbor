@@ -8,7 +8,7 @@ mod copy;
 mod preparation;
 #[cfg(test)]
 pub(crate) use preparation::DetachedRow;
-pub(crate) use preparation::{CellSource, StorageError};
+pub(crate) use preparation::{CellSource, PreparedFlatBuffer, StorageError};
 
 pub(super) const PAGE_SHIFT: usize = 6;
 pub(super) const PAGE_ROWS: usize = 1 << PAGE_SHIFT;

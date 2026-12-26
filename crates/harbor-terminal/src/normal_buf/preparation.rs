@@ -49,21 +49,37 @@ pub(crate) struct DetachedRow<C = Cell> {
     pub(crate) metadata: RowMetadata,
 }
 
+pub(crate) struct PreparedFlatBuffer<'a, C> {
+    pub(crate) cells: &'a [C],
+    pub(crate) cell_state: &'a [CellState],
+    pub(crate) row_offsets: &'a [usize],
+    pub(crate) metadata: &'a [RowMetadata],
+    pub(crate) visible_rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) limits: HistoryLimits,
+    pub(crate) next_logical_line_id: u64,
+    pub(crate) history_start: u64,
+    pub(crate) view_offset: usize,
+    pub(crate) precomputed_history_bytes: Option<usize>,
+}
+
 impl NormalBuf {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_prepared_flat<C: CellSource>(
-        cells: &[C],
-        cell_state: &[CellState],
-        row_offsets: &[usize],
-        metadata: &[RowMetadata],
-        visible_rows: usize,
-        cols: usize,
-        limits: HistoryLimits,
-        next_logical_line_id: u64,
-        history_start: u64,
-        view_offset: usize,
-        precomputed_history_bytes: Option<usize>,
+        prepared: PreparedFlatBuffer<'_, C>,
     ) -> Result<Self, StorageError> {
+        let PreparedFlatBuffer {
+            cells,
+            cell_state,
+            row_offsets,
+            metadata,
+            visible_rows,
+            cols,
+            limits,
+            next_logical_line_id,
+            history_start,
+            view_offset,
+            precomputed_history_bytes,
+        } = prepared;
         let retained_count = metadata.len();
         if row_offsets.len() != retained_count {
             return Err(StorageError::Invariant("detached row offset mismatch"));

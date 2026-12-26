@@ -16,7 +16,8 @@ use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
 
 #[path = "text_overlay.rs"]
 mod overlay;
-use overlay::{CellOverlays, ImeOverlay, OverlayView};
+use super::sequence::{SequenceDamage, SequenceView};
+use overlay::{CellOverlays, ImeOverlay, OverlayDamage, OverlayView};
 
 const SHADER: &str = r#"
 struct VertexInput {
@@ -193,8 +194,7 @@ impl GpuGlyphAtlas {
             "glyph atlas",
             side,
         );
-        let gpu_atlas = Self { inner };
-        gpu_atlas
+        Self { inner }
     }
 
     pub(super) fn bind_group(&self) -> &wgpu::BindGroup {
@@ -374,7 +374,6 @@ impl Text {
         Self::new_at_scale(gpu, fonts, metrics, snap, viewport, palette, 1.0)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_at_scale(
         gpu: TerminalGpuAccess<'_>,
         fonts: FontBook,
@@ -465,29 +464,36 @@ impl Text {
 
         layer.sequences.prepare_with_dirty(
             gpu,
-            &state.fonts,
-            &state.scalar_atlas,
-            snap,
-            viewport,
-            &layer.palette,
-            layer.raster_scale,
-            &[],
-            &[],
-            true,
-            true,
+            SequenceView {
+                fonts: &state.fonts,
+                scalar: &state.scalar_atlas,
+                snap,
+                viewport,
+                palette: &layer.palette,
+                scale: layer.raster_scale,
+            },
+            SequenceDamage {
+                dirty: &[],
+                preedit_spans: &[],
+                force_full: true,
+                scalar_changed: true,
+            },
         );
         let instances = &mut state.textured_instance_staging;
         instances.clear();
         layer.row_glyph_counts.fill(0);
-        Self::append_all_instances_with_atlas(
-            &layer.metrics,
-            &layer.palette,
-            layer.selection,
-            &layer.sequences,
-            &[],
-            &state.scalar_atlas,
+        let text_ctx = TextPassContext {
+            metrics: &layer.metrics,
+            palette: &layer.palette,
+            selection: layer.selection,
+            sequences: &layer.sequences,
+            preedit_spans: &[],
+            atlas: &state.scalar_atlas,
             snap,
             viewport,
+        };
+        Self::append_all_instances_with_atlas(
+            &text_ctx,
             instances,
             &mut layer.cell_non_empty,
             &mut layer.row_glyph_counts,
@@ -503,10 +509,12 @@ impl Text {
                 palette: &layer.palette,
                 viewport,
             },
-            layer.sequences.suppressed_cells(),
-            &[],
-            &[],
-            true,
+            OverlayDamage {
+                suppressed: layer.sequences.suppressed_cells(),
+                preedit_spans: &[],
+                dirty: &[],
+                force_full: true,
+            },
         );
         drop(state_ref);
 
@@ -591,36 +599,37 @@ impl Text {
     ) -> Vec<TexturedVertex> {
         let state = self.shared.inner.borrow();
         let mut verts = Vec::with_capacity((range.end_col - range.start_col) * 6);
-        Self::append_range_vertices_with_atlas(
-            &self.metrics,
-            &self.palette,
-            self.selection,
-            &self.sequences,
-            &self.preedit_spans,
-            &state.scalar_atlas,
-            range,
+        let ctx = TextPassContext {
+            metrics: &self.metrics,
+            palette: &self.palette,
+            selection: self.selection,
+            sequences: &self.sequences,
+            preedit_spans: &self.preedit_spans,
+            atlas: &state.scalar_atlas,
             snap,
             viewport,
-            &mut verts,
-        );
+        };
+        Self::append_range_vertices_with_atlas(&ctx, range, &mut verts);
         verts
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_range_instances_with_atlas(
-        metrics: &TextMetrics,
-        palette: &Palette,
-        selection: Option<super::selection::VisibleSelection>,
-        sequences: &super::sequence::SequenceLayer,
-        preedit_spans: &[crate::layout::PreeditSpan],
-        atlas: &GlyphAtlas,
+        ctx: &TextPassContext<'_>,
         range: &DirtyRange,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
         instances: &mut Vec<TexturedInstance>,
         cell_non_empty: &mut [bool],
         row_glyph_counts: &mut [u16],
     ) {
+        let TextPassContext {
+            metrics,
+            palette,
+            selection,
+            sequences,
+            preedit_spans,
+            atlas,
+            snap,
+            viewport,
+        } = *ctx;
         let (ox, oy) = viewport.allocation_origin;
         instances.reserve(range.end_col - range.start_col);
         let row_cells = snap.row(range.row);
@@ -733,36 +742,21 @@ impl Text {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_all_instances_with_atlas(
-        metrics: &TextMetrics,
-        palette: &Palette,
-        selection: Option<super::selection::VisibleSelection>,
-        sequences: &super::sequence::SequenceLayer,
-        preedit_spans: &[crate::layout::PreeditSpan],
-        atlas: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
+        ctx: &TextPassContext<'_>,
         instances: &mut Vec<TexturedInstance>,
         cell_non_empty: &mut [bool],
         row_glyph_counts: &mut [u16],
     ) {
-        instances.reserve(snap.rows * snap.cols);
-        for row in 0..snap.rows {
+        instances.reserve(ctx.snap.rows * ctx.snap.cols);
+        for row in 0..ctx.snap.rows {
             Self::append_range_instances_with_atlas(
-                metrics,
-                palette,
-                selection,
-                sequences,
-                preedit_spans,
-                atlas,
+                ctx,
                 &DirtyRange {
                     row,
                     start_col: 0,
-                    end_col: snap.cols,
+                    end_col: ctx.snap.cols,
                 },
-                snap,
-                viewport,
                 instances,
                 cell_non_empty,
                 row_glyph_counts,
@@ -771,19 +765,21 @@ impl Text {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     fn append_range_vertices_with_atlas(
-        metrics: &TextMetrics,
-        palette: &Palette,
-        selection: Option<super::selection::VisibleSelection>,
-        sequences: &super::sequence::SequenceLayer,
-        preedit_spans: &[crate::layout::PreeditSpan],
-        atlas: &GlyphAtlas,
+        ctx: &TextPassContext<'_>,
         range: &DirtyRange,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
         verts: &mut Vec<TexturedVertex>,
     ) {
+        let TextPassContext {
+            metrics,
+            palette,
+            selection,
+            sequences,
+            preedit_spans,
+            atlas,
+            snap,
+            viewport,
+        } = *ctx;
         let (surf_w, surf_h) = viewport.surface_dimensions();
         verts.reserve((range.end_col - range.start_col) * 6);
         let row_cells = snap.row(range.row);
@@ -881,34 +877,16 @@ impl Text {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn append_all_vertices_with_atlas(
-        metrics: &TextMetrics,
-        palette: &Palette,
-        selection: Option<super::selection::VisibleSelection>,
-        sequences: &super::sequence::SequenceLayer,
-        preedit_spans: &[crate::layout::PreeditSpan],
-        atlas: &GlyphAtlas,
-        snap: &TerminalSnapshot,
-        viewport: &RenderViewport,
-        verts: &mut Vec<TexturedVertex>,
-    ) {
-        verts.reserve(snap.rows * snap.cols * 6);
-        for row in 0..snap.rows {
+    fn append_all_vertices_with_atlas(ctx: &TextPassContext<'_>, verts: &mut Vec<TexturedVertex>) {
+        verts.reserve(ctx.snap.rows * ctx.snap.cols * 6);
+        for row in 0..ctx.snap.rows {
             Self::append_range_vertices_with_atlas(
-                metrics,
-                palette,
-                selection,
-                sequences,
-                preedit_spans,
-                atlas,
+                ctx,
                 &DirtyRange {
                     row,
                     start_col: 0,
-                    end_col: snap.cols,
+                    end_col: ctx.snap.cols,
                 },
-                snap,
-                viewport,
                 verts,
             );
         }
@@ -922,17 +900,17 @@ impl Text {
     ) -> Vec<TexturedVertex> {
         let state = self.shared.inner.borrow();
         let mut verts = Vec::with_capacity(snap.rows * snap.cols * 6);
-        Self::append_all_vertices_with_atlas(
-            &self.metrics,
-            &self.palette,
-            self.selection,
-            &self.sequences,
-            &self.preedit_spans,
-            &state.scalar_atlas,
+        let ctx = TextPassContext {
+            metrics: &self.metrics,
+            palette: &self.palette,
+            selection: self.selection,
+            sequences: &self.sequences,
+            preedit_spans: &self.preedit_spans,
+            atlas: &state.scalar_atlas,
             snap,
             viewport,
-            &mut verts,
-        );
+        };
+        Self::append_all_vertices_with_atlas(&ctx, &mut verts);
         verts
     }
 
@@ -1106,20 +1084,24 @@ impl Text {
         }
         let extra = self.sequences.prepare_with_dirty(
             gpu,
-            &state.fonts,
-            &state.scalar_atlas,
-            snap,
-            viewport,
-            &self.palette,
-            self.raster_scale,
-            if has_preedit_delta {
-                self.combined_damage.as_slice()
-            } else {
-                dirty_ranges
+            SequenceView {
+                fonts: &state.fonts,
+                scalar: &state.scalar_atlas,
+                snap,
+                viewport,
+                palette: &self.palette,
+                scale: self.raster_scale,
             },
-            self.preedit_spans.as_slice(),
-            projection_dirty,
-            scalar_changed,
+            SequenceDamage {
+                dirty: if has_preedit_delta {
+                    self.combined_damage.as_slice()
+                } else {
+                    dirty_ranges
+                },
+                preedit_spans: self.preedit_spans.as_slice(),
+                force_full: projection_dirty,
+                scalar_changed,
+            },
         );
         let dirty_ranges = if has_preedit_delta || !extra.is_empty() {
             if !has_preedit_delta {
@@ -1150,10 +1132,12 @@ impl Text {
                 palette: &self.palette,
                 viewport,
             },
-            self.sequences.suppressed_cells(),
-            self.preedit_spans.as_slice(),
-            dirty_ranges,
-            resized || self.dirty,
+            OverlayDamage {
+                suppressed: self.sequences.suppressed_cells(),
+                preedit_spans: self.preedit_spans.as_slice(),
+                dirty: dirty_ranges,
+                force_full: resized || self.dirty,
+            },
         );
 
         if resized {
@@ -1189,6 +1173,16 @@ impl Text {
 
         let instances = &mut state.textured_instance_staging;
         instances.clear();
+        let text_ctx = TextPassContext {
+            metrics: &self.metrics,
+            palette: &self.palette,
+            selection: self.selection,
+            sequences: &self.sequences,
+            preedit_spans: self.preedit_spans.as_slice(),
+            atlas: &state.scalar_atlas,
+            snap,
+            viewport,
+        };
         if resized || plan.mode == UploadMode::Full {
             if !resized {
                 tracing::trace!("rebuilding text draw batch (full)");
@@ -1203,14 +1197,7 @@ impl Text {
             }
             self.row_glyph_counts.fill(0);
             Self::append_all_instances_with_atlas(
-                &self.metrics,
-                &self.palette,
-                self.selection,
-                &self.sequences,
-                self.preedit_spans.as_slice(),
-                &state.scalar_atlas,
-                snap,
-                viewport,
+                &text_ctx,
                 instances,
                 &mut self.cell_non_empty,
                 &mut self.row_glyph_counts,
@@ -1235,15 +1222,8 @@ impl Text {
             for range in dirty_ranges {
                 instances.clear();
                 Self::append_range_instances_with_atlas(
-                    &self.metrics,
-                    &self.palette,
-                    self.selection,
-                    &self.sequences,
-                    self.preedit_spans.as_slice(),
-                    &state.scalar_atlas,
+                    &text_ctx,
                     range,
-                    snap,
-                    viewport,
                     instances,
                     &mut self.cell_non_empty,
                     &mut self.row_glyph_counts,
@@ -1453,17 +1433,10 @@ fn append_overlay_glyph(
     let top = bottom - glyph.height as f32;
     let right = left + glyph.width as f32;
     vertices.extend_from_slice(&TexturedVertex::from_pixel_rect(
-        left,
-        top,
-        right,
-        bottom,
-        glyph.uv.left,
-        glyph.uv.top,
-        glyph.uv.right,
-        glyph.uv.bottom,
+        [left, top, right, bottom],
+        [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
         cell.color,
-        cell.surface.0,
-        cell.surface.1,
+        cell.surface,
     ));
 }
 
@@ -1567,18 +1540,22 @@ fn ordinary_glyph_quad(
     }
 
     TexturedVertex::from_pixel_rect(
-        glyph_left,
-        glyph_top,
-        glyph_right,
-        glyph_bottom,
-        glyph.uv.left,
-        glyph.uv.top,
-        glyph.uv.right,
-        glyph.uv.bottom,
+        [glyph_left, glyph_top, glyph_right, glyph_bottom],
+        [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
         color,
-        surface.0,
-        surface.1,
+        surface,
     )
+}
+
+struct TextPassContext<'a> {
+    metrics: &'a TextMetrics,
+    palette: &'a Palette,
+    selection: Option<super::selection::VisibleSelection>,
+    sequences: &'a super::sequence::SequenceLayer,
+    preedit_spans: &'a [crate::layout::PreeditSpan],
+    atlas: &'a GlyphAtlas,
+    snap: &'a TerminalSnapshot,
+    viewport: &'a RenderViewport,
 }
 
 /// GPU atlas upload decision derived from a CPU [`harbor_text::RasterizeResult`].

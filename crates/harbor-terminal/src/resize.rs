@@ -173,20 +173,20 @@ impl Terminal {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn log_resize_transaction(
-        current: TerminalSize,
-        new_size: TerminalSize,
-        active_history_rows: usize,
-        saved_primary_history_rows: usize,
-        prepare_us: Option<u64>,
-        pty_us: Option<u64>,
-        commit_us: Option<u64>,
-        total_us: u64,
-        failed_stage: Option<&str>,
-        error: Option<&dyn std::fmt::Display>,
-        outcome: &str,
-    ) {
+    fn log_resize_transaction(entry: ResizeTransactionLog<'_>) {
+        let ResizeTransactionLog {
+            current,
+            new_size,
+            active_history_rows,
+            saved_primary_history_rows,
+            prepare_us,
+            pty_us,
+            commit_us,
+            total_us,
+            failed_stage,
+            error,
+            outcome,
+        } = entry;
         tracing::debug!(
             old_rows = current.rows,
             old_cols = current.cols,
@@ -221,19 +221,19 @@ impl Terminal {
         let active_history_rows = screen.scroll_count();
         let saved_primary_history_rows = screen.saved_primary_scroll_count();
         if new_size == current {
-            Self::log_resize_transaction(
+            Self::log_resize_transaction(ResizeTransactionLog {
                 current,
                 new_size,
                 active_history_rows,
                 saved_primary_history_rows,
-                None,
-                None,
-                None,
-                started.elapsed().as_micros() as u64,
-                None,
-                None,
-                "unchanged",
-            );
+                prepare_us: None,
+                pty_us: None,
+                commit_us: None,
+                total_us: started.elapsed().as_micros() as u64,
+                failed_stage: None,
+                error: None,
+                outcome: "unchanged",
+            });
             return Ok(false);
         }
 
@@ -245,19 +245,19 @@ impl Terminal {
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                Self::log_resize_transaction(
+                Self::log_resize_transaction(ResizeTransactionLog {
                     current,
                     new_size,
                     active_history_rows,
                     saved_primary_history_rows,
-                    Some(prepare_started.elapsed().as_micros() as u64),
-                    None,
-                    None,
-                    started.elapsed().as_micros() as u64,
-                    Some("prepare"),
-                    Some(&error),
-                    "error",
-                );
+                    prepare_us: Some(prepare_started.elapsed().as_micros() as u64),
+                    pty_us: None,
+                    commit_us: None,
+                    total_us: started.elapsed().as_micros() as u64,
+                    failed_stage: Some("prepare"),
+                    error: Some(&error),
+                    outcome: "error",
+                });
                 return Err(error.into());
             }
         };
@@ -266,19 +266,19 @@ impl Terminal {
 
         let pty_started = Instant::now();
         if let Err(error) = resize_pty(io, new_size) {
-            Self::log_resize_transaction(
+            Self::log_resize_transaction(ResizeTransactionLog {
                 current,
                 new_size,
                 active_history_rows,
                 saved_primary_history_rows,
-                Some(prepare_us),
-                Some(pty_started.elapsed().as_micros() as u64),
-                None,
-                started.elapsed().as_micros() as u64,
-                Some("pty"),
-                Some(&format_args!("{error:#}")),
-                "error",
-            );
+                prepare_us: Some(prepare_us),
+                pty_us: Some(pty_started.elapsed().as_micros() as u64),
+                commit_us: None,
+                total_us: started.elapsed().as_micros() as u64,
+                failed_stage: Some("pty"),
+                error: Some(&format_args!("{error:#}")),
+                outcome: "error",
+            });
             return Err(error);
         }
         let pty_us = pty_started.elapsed().as_micros() as u64;
@@ -288,21 +288,35 @@ impl Terminal {
         pointer.commit_resize(prepared_pointer);
         io.set_suppress_scroll_snap(false);
         let commit_us = commit_started.elapsed().as_micros() as u64;
-        Self::log_resize_transaction(
+        Self::log_resize_transaction(ResizeTransactionLog {
             current,
             new_size,
             active_history_rows,
             saved_primary_history_rows,
-            Some(prepare_us),
-            Some(pty_us),
-            Some(commit_us),
-            started.elapsed().as_micros() as u64,
-            None,
-            None,
-            "changed",
-        );
+            prepare_us: Some(prepare_us),
+            pty_us: Some(pty_us),
+            commit_us: Some(commit_us),
+            total_us: started.elapsed().as_micros() as u64,
+            failed_stage: None,
+            error: None,
+            outcome: "changed",
+        });
         Ok(true)
     }
+}
+
+struct ResizeTransactionLog<'a> {
+    current: TerminalSize,
+    new_size: TerminalSize,
+    active_history_rows: usize,
+    saved_primary_history_rows: usize,
+    prepare_us: Option<u64>,
+    pty_us: Option<u64>,
+    commit_us: Option<u64>,
+    total_us: u64,
+    failed_stage: Option<&'a str>,
+    error: Option<&'a dyn std::fmt::Display>,
+    outcome: &'a str,
 }
 
 #[cfg(test)]

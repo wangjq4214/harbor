@@ -14,9 +14,10 @@ use crate::effects::{
     RuntimeEffects,
 };
 use crate::fiber::{
-    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutScratch, PaintScratch,
-    ReconcileChanges, layout_fiber_with_scratch, paint_fiber_with_scratch, propagate_dirty,
-    rebuild_deferred_fiber, rebuild_root_fiber, unmount_fiber,
+    DirtyFlags, Fiber, FiberArena, FiberId, LayoutOutcome, LayoutRequest, LayoutScratch,
+    PaintRequest, PaintScratch, ReconcileChanges, layout_fiber_with_scratch,
+    paint_fiber_with_scratch, propagate_dirty, rebuild_deferred_fiber, rebuild_root_fiber,
+    unmount_fiber,
 };
 use crate::input::event::{PointerPhase, UiEvent};
 #[cfg(test)]
@@ -750,12 +751,14 @@ impl Runtime {
         self.geometry_stamp = self.metrics_stamp;
         let outcome = layout_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            constraints,
-            Point::ZERO,
-            &self.text_metrics,
-            self.metrics_stamp,
-            true,
+            LayoutRequest {
+                id: root_id,
+                constraints,
+                origin: Point::ZERO,
+                metrics: &self.text_metrics,
+                metrics_stamp: self.metrics_stamp,
+                use_cache: true,
+            },
             &mut self.layout_scratch,
         );
         if outcome.committed {
@@ -1087,12 +1090,14 @@ impl Runtime {
 
         let items = paint_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            self.layout_scratch.portals(),
-            0,
+            PaintRequest {
+                id: root_id,
+                portals: self.layout_scratch.portals(),
+                base_order: 0,
+                metrics: &self.text_metrics,
+                use_cache: true,
+            },
             &mut self.next_scene_item_id,
-            &self.text_metrics,
-            true,
             &mut self.paint_scratch,
         );
         let (delta, recycled) = self.scene_graph.diff_reuse(items);
@@ -1341,12 +1346,14 @@ impl Runtime {
         let constraints = BoxConstraints::loose(viewport_size);
         let _ = layout_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            constraints,
-            Point::ZERO,
-            &self.text_metrics,
-            self.metrics_stamp,
-            true,
+            LayoutRequest {
+                id: root_id,
+                constraints,
+                origin: Point::ZERO,
+                metrics: &self.text_metrics,
+                metrics_stamp: self.metrics_stamp,
+                use_cache: true,
+            },
             &mut self.layout_scratch,
         );
     }
@@ -1358,12 +1365,14 @@ impl Runtime {
         };
         paint_fiber_with_scratch(
             &mut self.arena,
-            root_id,
-            self.layout_scratch.portals(),
-            0,
+            PaintRequest {
+                id: root_id,
+                portals: self.layout_scratch.portals(),
+                base_order: 0,
+                metrics: &self.text_metrics,
+                use_cache: true,
+            },
             &mut self.next_scene_item_id,
-            &self.text_metrics,
-            true,
             &mut self.paint_scratch,
         )
     }

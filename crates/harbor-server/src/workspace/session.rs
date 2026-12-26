@@ -533,16 +533,17 @@ impl ServerWorkspace {
                             let os_cwd = snapshot
                                 .cwd
                                 .and_then(|path| path.to_str().map(str::to_owned));
-                            self.resume.record_report(
-                                session_id,
-                                pid,
-                                snapshot.parent_pid,
-                                snapshot.start_time_100ns,
-                                time,
-                                argv,
-                                cwd,
-                                os_cwd,
-                            );
+                            self.resume
+                                .record_report(crate::resume_state::ResumeReport {
+                                    session_id: session_id.0,
+                                    pid,
+                                    parent_pid: snapshot.parent_pid,
+                                    process_start_time_100ns: snapshot.start_time_100ns,
+                                    report_time: time,
+                                    argv,
+                                    report_cwd: cwd,
+                                    os_cwd,
+                                });
                         } else {
                             tracing::debug!(
                                 session_id = session_id.0,

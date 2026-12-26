@@ -103,12 +103,14 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
     let mut layer = SequenceLayer::default();
     layer.prepare(
         gpu,
-        &fonts,
-        &GlyphAtlas::new(),
-        &snap,
-        &viewport,
-        &Palette::default(),
-        1.0,
+        SequenceView {
+            fonts: &fonts,
+            scalar: &GlyphAtlas::new(),
+            snap: &snap,
+            viewport: &viewport,
+            palette: &Palette::default(),
+            scale: 1.0,
+        },
     );
     assert!(!layer.color.borrow().atlas.has_placed_tiles());
     assert!(layer.tile_cells.contains(&0));

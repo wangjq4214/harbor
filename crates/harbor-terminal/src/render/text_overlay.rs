@@ -121,22 +121,31 @@ pub(super) struct CellOverlays {
     scratch: Vec<TexturedVertex>,
 }
 
+pub(super) struct OverlayDamage<'a> {
+    pub(super) suppressed: &'a HashSet<usize>,
+    pub(super) preedit_spans: &'a [PreeditSpan],
+    pub(super) dirty: &'a [DirtyRange],
+    pub(super) force_full: bool,
+}
+
 impl CellOverlays {
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
         snap: &TerminalSnapshot,
         view: OverlayView<'_>,
-        suppressed: &HashSet<usize>,
-        preedit_spans: &[PreeditSpan],
-        dirty: &[DirtyRange],
-        force_full: bool,
+        damage: OverlayDamage<'_>,
     ) {
+        let OverlayDamage {
+            suppressed,
+            preedit_spans,
+            dirty,
+            force_full,
+        } = damage;
         #[cfg(test)]
         super::super::observations::reset_cell_overlay();
         let key = ProjectionKey::new(snap, &view);
@@ -406,17 +415,15 @@ impl ImeOverlay {
             let bottom = baseline - glyph.bearing_y as f32;
             self.scratch
                 .extend_from_slice(&TexturedVertex::from_pixel_rect(
-                    left,
-                    bottom - glyph.height as f32,
-                    left + glyph.width as f32,
-                    bottom,
-                    glyph.uv.left,
-                    glyph.uv.top,
-                    glyph.uv.right,
-                    glyph.uv.bottom,
+                    [
+                        left,
+                        bottom - glyph.height as f32,
+                        left + glyph.width as f32,
+                        bottom,
+                    ],
+                    [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
                     color,
-                    surf_w,
-                    surf_h,
+                    (surf_w, surf_h),
                 ));
         }
         let bytes = self.underline.update(gpu, &mut self.underline_scratch)

@@ -64,7 +64,7 @@ fn precompute_gaussian_taps(requested_sigma: f32) -> (u32, f32, [[f32; 4]; 24]) 
         let a = i as f32 / sigma;
         let b = (i + 1) as f32 / sigma;
         let first = (-0.5 * a * a).exp();
-        let second = if i + 1 <= radius {
+        let second = if i < radius {
             (-0.5 * b * b).exp()
         } else {
             0.0

@@ -684,14 +684,11 @@ impl QuadRenderer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn create_quad_pipeline(
         device: &wgpu::Device,
         label: &'static str,
         pipeline_layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
-        vertex_layout: wgpu::VertexBufferLayout<'_>,
-        instance_layout: wgpu::VertexBufferLayout<'_>,
         format: wgpu::TextureFormat,
         blend: wgpu::BlendState,
     ) -> wgpu::RenderPipeline {
@@ -702,7 +699,10 @@ impl QuadRenderer {
                 module: shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout), Some(instance_layout)],
+                buffers: &[
+                    Some(Self::vertex_buffer_layout()),
+                    Some(Self::instance_buffer_layout()),
+                ],
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
@@ -854,8 +854,6 @@ impl QuadRenderer {
             "widget-quad-pipeline",
             &pipeline_layout,
             &shader,
-            Self::vertex_buffer_layout(),
-            Self::instance_buffer_layout(),
             format,
             wgpu::BlendState::ALPHA_BLENDING,
         );
@@ -1155,30 +1153,29 @@ impl QuadRenderer {
         pass.draw_indexed(0..6, 0, slot..slot + 1);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_instance(
-        rect: Rect,
-        viewport: &Viewport,
-        color: [f32; 4],
-        radii: [f32; 4],
-        border_width: f32,
-        shape_rect: [f32; 4],
-        blur_radius: f32,
-        mode: u32,
-        occluder_rect: [f32; 4],
-        occluder_radii: [f32; 4],
-    ) -> QuadInstance {
-        let size = rect.size();
+    fn build_instance(spec: &QuadSpec, viewport: &Viewport) -> QuadInstance {
+        let size = spec.rect.size();
+        let shape_size = spec.shape_rect.size();
         QuadInstance {
-            rect: viewport.dp_rect_to_ndc(&rect),
-            color,
-            radii,
-            shape_rect,
-            occluder_rect,
-            occluder_radii,
-            logical_geom: [rect.min.x, rect.min.y, size.width, size.height],
-            params: [border_width, blur_radius],
-            mode,
+            rect: viewport.dp_rect_to_ndc(&spec.rect),
+            color: spec.color.to_array(),
+            radii: spec.radii,
+            shape_rect: [
+                finite_difference(spec.shape_rect.min.x, spec.rect.min.x),
+                finite_difference(spec.shape_rect.min.y, spec.rect.min.y),
+                shape_size.width,
+                shape_size.height,
+            ],
+            occluder_rect: [
+                finite_difference(spec.occluder_rect.min.x, spec.rect.min.x),
+                finite_difference(spec.occluder_rect.min.y, spec.rect.min.y),
+                finite_difference(spec.occluder_rect.max.x, spec.occluder_rect.min.x),
+                finite_difference(spec.occluder_rect.max.y, spec.occluder_rect.min.y),
+            ],
+            occluder_radii: spec.occluder_radii,
+            logical_geom: [spec.rect.min.x, spec.rect.min.y, size.width, size.height],
+            params: [spec.border_width, spec.blur_radius],
+            mode: spec.mode,
             clip_index: 0,
             paint_slot: 0,
             _pad: [0; 3],
@@ -1186,19 +1183,21 @@ impl QuadRenderer {
     }
 
     fn clip_mask_instance(rect: Rect, clip_index: u32, viewport: &Viewport) -> QuadInstance {
-        let size = rect.size();
-        let mut inst = Self::build_instance(
+        let spec = QuadSpec {
             rect,
-            viewport,
-            [1.0, 1.0, 1.0, 1.0],
-            [0.0; 4],
-            0.0,
-            [0.0, 0.0, size.width, size.height],
-            0.0,
-            MODE_CLIP_MASK,
-            [0.0; 4],
-            [0.0; 4],
-        );
+            shape_rect: rect,
+            occluder_rect: Rect {
+                min: rect.min,
+                max: rect.min,
+            },
+            color: crate::scene::primitive::Color::WHITE,
+            radii: [0.0; 4],
+            occluder_radii: [0.0; 4],
+            border_width: 0.0,
+            blur_radius: 0.0,
+            mode: MODE_CLIP_MASK,
+        };
+        let mut inst = Self::build_instance(&spec, viewport);
         inst.clip_index = clip_index;
         inst
     }
@@ -1215,8 +1214,6 @@ impl QuadRenderer {
                 "widget-quad-clip-mask-pipeline",
                 &pipeline_layout,
                 &shader,
-                Self::vertex_buffer_layout(),
-                Self::instance_buffer_layout(),
                 self.target_format,
                 CLIP_MASK_BLEND,
             );
@@ -1329,30 +1326,8 @@ impl QuadRenderer {
             },
             _ => return None,
         };
-        let shape_size = spec.shape_rect.size();
         Some((
-            Self::build_instance(
-                spec.rect,
-                viewport,
-                spec.color.to_array(),
-                spec.radii,
-                spec.border_width,
-                [
-                    finite_difference(spec.shape_rect.min.x, spec.rect.min.x),
-                    finite_difference(spec.shape_rect.min.y, spec.rect.min.y),
-                    shape_size.width,
-                    shape_size.height,
-                ],
-                spec.blur_radius,
-                spec.mode,
-                [
-                    finite_difference(spec.occluder_rect.min.x, spec.rect.min.x),
-                    finite_difference(spec.occluder_rect.min.y, spec.rect.min.y),
-                    finite_difference(spec.occluder_rect.max.x, spec.occluder_rect.min.x),
-                    finite_difference(spec.occluder_rect.max.y, spec.occluder_rect.min.y),
-                ],
-                spec.occluder_radii,
-            ),
+            Self::build_instance(&spec, viewport),
             GradientPaint::for_primitive(&item.primitive),
         ))
     }

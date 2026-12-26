@@ -452,24 +452,19 @@ impl TexturedVertex {
     /// rect, and tint color, transformed to clip space.
     ///
     /// # Parameters
-    /// - `left/top/right/bottom`: pixel-space rectangle
-    /// - `uv_l/uv_t/uv_r/uv_b`: atlas sub-region UV rectangle
+    /// - `rect`: pixel-space rectangle `[left, top, right, bottom]`
+    /// - `uv`: atlas sub-region UV rectangle `[uv_l, uv_t, uv_r, uv_b]`
     /// - `color`: RGBA tint to apply (shader multiplies alpha, uses rgb as literal)
-    /// - `surf_w/surf_h`: surface dimensions (for pixel→NDC transform)
-    #[allow(clippy::too_many_arguments)]
+    /// - `surface`: surface dimensions `(surf_w, surf_h)` (for pixel→NDC transform)
     pub fn from_pixel_rect(
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        uv_l: f32,
-        uv_t: f32,
-        uv_r: f32,
-        uv_b: f32,
+        rect: [f32; 4],
+        uv: [f32; 4],
         color: [f32; 4],
-        surf_w: f32,
-        surf_h: f32,
+        surface: (f32, f32),
     ) -> [Self; 6] {
+        let [left, top, right, bottom] = rect;
+        let [uv_l, uv_t, uv_r, uv_b] = uv;
+        let (surf_w, surf_h) = surface;
         let positions = pixel_rect_positions(left, top, right, bottom, surf_w, surf_h);
         let tex_coords = [
             [uv_l, uv_t],
@@ -524,7 +519,6 @@ impl ColoredVertex {
 
     /// Builds 6 vertices (two triangles) from a pixel-space rect and a single
     /// color, transformed to clip space.
-    #[allow(clippy::too_many_arguments)]
     pub fn from_pixel_rect(
         left: f32,
         top: f32,

@@ -401,18 +401,28 @@ impl PasteConfirmationState {
     }
 }
 
+pub(crate) struct RemoteSurfaceInit {
+    pub(crate) gpu: Arc<SharedGpu>,
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) surface_size: (u32, u32),
+    pub(crate) backdrop_available: bool,
+    pub(crate) logical_width: f64,
+}
+
 impl RemoteSessionCoordinator {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_initial_connection(
         pending: PendingIpcConnection,
         endpoint: PipeEndpoint,
-        gpu: Arc<SharedGpu>,
-        format: wgpu::TextureFormat,
-        surface_size: (u32, u32),
-        backdrop_available: bool,
-        logical_width: f64,
+        surface: RemoteSurfaceInit,
         event_proxy: EventLoopProxy<AppEvent>,
     ) -> Result<(Self, harbor_app::command::ResolvedKeybindings)> {
+        let RemoteSurfaceInit {
+            gpu,
+            format,
+            surface_size,
+            backdrop_available,
+            logical_width,
+        } = surface;
         let (ipc, initial) =
             IpcSessionSlot::from_initial_connection(pending, endpoint, event_proxy)?;
         let clipboard_images_dir =

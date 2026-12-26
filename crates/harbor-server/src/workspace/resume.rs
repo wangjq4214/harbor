@@ -56,28 +56,8 @@ impl ResumeCoordinator {
         self.store.record_for_session(session_id.0)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_report(
-        &mut self,
-        session_id: SessionIdDto,
-        pid: u32,
-        parent_pid: Option<u32>,
-        start_time_100ns: u64,
-        time: u64,
-        argv: Vec<String>,
-        report_cwd: Option<String>,
-        os_cwd: Option<String>,
-    ) {
-        self.store.record_report(
-            session_id.0,
-            pid,
-            parent_pid,
-            start_time_100ns,
-            time,
-            argv,
-            report_cwd,
-            os_cwd,
-        );
+    pub(super) fn record_report(&mut self, report: crate::resume_state::ResumeReport) {
+        self.store.record_report(report);
     }
 
     pub(super) fn remove_pid(&mut self, session_id: SessionIdDto, pid: u32) {
