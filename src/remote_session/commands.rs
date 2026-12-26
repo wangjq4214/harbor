@@ -98,6 +98,7 @@ impl RemoteSessionCoordinator {
                         focus,
                         invalidate_external: false,
                         request_frame: true,
+                        ..CommandEffect::default()
                     }
                     .apply(host, &mut result.wait);
                     continue;
@@ -133,6 +134,7 @@ impl RemoteSessionCoordinator {
                 focus: Some(self.workspace_ui.terminal_focus()),
                 invalidate_external: true,
                 request_frame: true,
+                ..CommandEffect::default()
             }
             .apply(host, &mut result.wait),
             Err(err) => {
@@ -186,6 +188,7 @@ impl RemoteSessionCoordinator {
                     focus,
                     invalidate_external: false,
                     request_frame: true,
+                    ..CommandEffect::default()
                 }
             }
             AppCommand::ToggleScratchpad
@@ -358,6 +361,7 @@ impl RemoteSessionCoordinator {
                     focus: from_palette.then(|| self.workspace_ui.terminal_focus()),
                     invalidate_external: false,
                     request_frame: true,
+                    ..CommandEffect::default()
                 }
             }
             AppCommand::DismissNotification(revision) => {
@@ -931,6 +935,7 @@ impl RemoteSessionCoordinator {
             focus: from_palette.then(|| self.workspace_ui.terminal_focus()),
             invalidate_external: changed,
             request_frame: changed,
+            ..CommandEffect::default()
         }
     }
 

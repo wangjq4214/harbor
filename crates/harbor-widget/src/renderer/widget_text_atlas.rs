@@ -195,7 +195,6 @@ impl WidgetTextAtlas {
         self.texture_side
     }
 
-    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

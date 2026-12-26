@@ -492,3 +492,137 @@ impl Component for DenseFormListRoot {
             .build(cx)
     }
 }
+
+// ── 5. Workspace Chrome + External Terminal Surface ──────────────────────────
+
+#[derive(Clone)]
+struct WorkspaceExternalRoot {
+    active: Signal<usize>,
+    dirty: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Component for WorkspaceExternalRoot {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let dirty_flag = std::sync::Arc::clone(&self.dirty);
+        let schedule: std::sync::Arc<harbor_widget::scene::primitive::ExternalScheduleFn> =
+            std::sync::Arc::new(move |_id, _now| {
+                let redraw_now = dirty_flag.swap(false, std::sync::atomic::Ordering::Relaxed);
+                harbor_widget::scene::primitive::ExternalScheduleDemand {
+                    redraw_now,
+                    deadline: None,
+                    ordinary_present_eligible: true,
+                }
+            });
+        let ime: std::sync::Arc<harbor_widget::scene::primitive::ExternalImeFn> =
+            std::sync::Arc::new(|_rect, _viewport| None);
+        let terminal = harbor_widget::ExternalSurface::new(1001)
+            .schedule_with(schedule)
+            .ime_with(ime);
+        let header = panel(
+            bg_color(0.11, 0.13, 0.17),
+            0.0,
+            Padding::all(4.0).unwrap().child(
+                Row::new()
+                    .push_child(Button::icon(LucideIcon::Plus, "New Tab"))
+                    .push_child(Button::text("Split H"))
+                    .push_child(Button::text("Split V"))
+                    .push_child(Button::text("Palette")),
+            ),
+        );
+        let panes = Column::new()
+            .push_child(
+                Expanded::new().child(
+                    Row::new()
+                        .push_child(Expanded::new().child(terminal))
+                        .push_child(
+                            SizedBox::new(Size::new(2.0, 400.0))
+                                .unwrap()
+                                .background(bg_color(0.2, 0.22, 0.28))
+                                .unwrap(),
+                        )
+                        .push_child(Expanded::new().child(make_pane(1))),
+                ),
+            )
+            .push_child(
+                SizedBox::new(Size::new(1400.0, 2.0))
+                    .unwrap()
+                    .background(bg_color(0.2, 0.22, 0.28))
+                    .unwrap(),
+            )
+            .push_child(
+                Expanded::new().child(
+                    Row::new()
+                        .push_child(Expanded::new().child(make_pane(2)))
+                        .push_child(
+                            SizedBox::new(Size::new(2.0, 400.0))
+                                .unwrap()
+                                .background(bg_color(0.2, 0.22, 0.28))
+                                .unwrap(),
+                        )
+                        .push_child(Expanded::new().child(make_pane(3))),
+                ),
+            );
+        let footer = panel(
+            bg_color(0.10, 0.12, 0.16),
+            0.0,
+            Padding::new(Insets {
+                top: 4.0,
+                bottom: 4.0,
+                left: 8.0,
+                right: 8.0,
+            })
+            .unwrap()
+            .child(
+                Row::new()
+                    .push_child(PaneStatusCounter {
+                        active: self.active.clone(),
+                    })
+                    .push_child(TextLabel::new("UTF-8 | CRLF | pwsh")),
+            ),
+        );
+        let notice = Portal::new().child(
+            Align::new(Alignment2D::BOTTOM_RIGHT).child(
+                Padding::all(12.0).unwrap().child(panel(
+                    bg_color(0.16, 0.19, 0.25),
+                    8.0,
+                    Padding::all(8.0)
+                        .unwrap()
+                        .child(TextLabel::new("Config reloaded")),
+                )),
+            ),
+        );
+        Stack::new()
+            .push_child(
+                Column::new()
+                    .push_child(header)
+                    .push_child(Expanded::new().child(panes))
+                    .push_child(footer),
+            )
+            .push_child(notice)
+            .build(cx)
+    }
+}
+
+pub struct ExternalBenchHarness {
+    pub runtime: Runtime,
+    pub dirty: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ExternalBenchHarness {
+    pub fn new() -> Self {
+        let signal = Signal::new(0usize);
+        let dirty = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(1440, 900, 1.0));
+        runtime.set_root(WorkspaceExternalRoot {
+            active: signal,
+            dirty: std::sync::Arc::clone(&dirty),
+        });
+        runtime.update(Instant::now());
+        Self { runtime, dirty }
+    }
+
+    pub fn mark_external_dirty(&self) {
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}

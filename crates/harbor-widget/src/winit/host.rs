@@ -697,6 +697,16 @@ impl WinitWindowHost {
         self.idle_outcome(wait)
     }
 
+    /// Schedules a redraw for external-surface content updates (e.g. terminal
+    /// output) without invalidating or rebuilding the widget tree.
+    pub fn notify_external_surface(&mut self) -> HostIdleOutcome {
+        let effects = self
+            .presenter
+            .notify_external_surface(&mut self.runtime, Instant::now());
+        let wait = self.apply_folded_effects(effects);
+        self.idle_outcome(wait)
+    }
+
     pub fn request_frame(&mut self) -> HostIdleOutcome {
         let effects = self.presenter.request_frame();
         let wait = self.apply_folded_effects(effects);

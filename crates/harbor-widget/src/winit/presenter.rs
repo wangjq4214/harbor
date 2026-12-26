@@ -51,6 +51,19 @@ impl WindowPresenter {
         self.fold_effects(runtime.invalidate_external(work))
     }
 
+    /// Schedules a repaint for external-surface content changes without
+    /// rebuilding the widget tree. Uses `schedule` (not `fold_effects`) so
+    /// newly collected `?2026` eligibility replaces prior deferral state.
+    pub fn notify_external_surface(
+        &mut self,
+        runtime: &mut Runtime,
+        now: Instant,
+    ) -> RuntimeEffects {
+        self.surface_state.reset_recovery_budget();
+        self.scheduler
+            .schedule(runtime.notify_external_surface(now))
+    }
+
     pub fn redraw_requested(&mut self, runtime: &mut Runtime, now: Instant) -> RuntimeEffects {
         self.scheduler.frame_started(runtime.update(now))
     }

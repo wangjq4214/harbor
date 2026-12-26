@@ -125,6 +125,9 @@ pub(crate) struct FrameEncoder {
     text_run_cache: TextRunCache,
     text_atlas: Option<Rc<RefCell<WidgetTextAtlas>>>,
     prepared_atlas_revision: Option<u64>,
+    prepared_raster_scale: Option<f32>,
+    prepared_metrics_stamp: Option<u64>,
+    text_scene_dirty: bool,
     text_instances_dirty: bool,
     encoded_viewport: Option<Viewport>,
 }
@@ -139,6 +142,9 @@ impl FrameEncoder {
             text_run_cache: TextRunCache::new(),
             text_atlas: None,
             prepared_atlas_revision: None,
+            prepared_raster_scale: None,
+            prepared_metrics_stamp: None,
+            text_scene_dirty: true,
             text_instances_dirty: false,
             encoded_viewport: None,
         }
@@ -213,17 +219,37 @@ impl FrameEncoder {
             .unwrap_or(fallback)
     }
 
+    pub(crate) fn mark_text_scene_dirty(&mut self) {
+        self.text_scene_dirty = true;
+    }
+
+    pub(crate) fn has_cached_text_run(&self, id: u64) -> bool {
+        self.text_run_cache
+            .get(crate::scene::primitive::TextRunId::new(id))
+            .is_some()
+    }
+
     pub(crate) fn prepare_text(
         &mut self,
         scene_graph: &SceneGraph,
         metrics: &TextMetrics,
         owner: RuntimeId,
         raster_scale: f32,
+        metrics_stamp: u64,
         queue: &wgpu::Queue,
     ) {
         let Some(atlas) = self.text_atlas.as_ref().map(Rc::clone) else {
             return;
         };
+        let norm_scale = crate::text::normalize_raster_scale(raster_scale);
+        let current_revision = atlas.borrow().revision();
+        if !self.text_scene_dirty
+            && self.prepared_atlas_revision == Some(current_revision)
+            && self.prepared_raster_scale == Some(norm_scale)
+            && self.prepared_metrics_stamp == Some(metrics_stamp)
+        {
+            return;
+        }
         let mut atlas = atlas.borrow_mut();
         let revision = atlas.ensure_scene_text(
             owner,
@@ -247,6 +273,9 @@ impl FrameEncoder {
             raster_scale,
             &|ch, text_scale| atlas.glyph(ch, raster_scale * text_scale).copied(),
         );
+        self.text_scene_dirty = false;
+        self.prepared_raster_scale = Some(norm_scale);
+        self.prepared_metrics_stamp = Some(metrics_stamp);
     }
 
     pub(crate) fn release_text_owner(&mut self, owner: RuntimeId) {
@@ -262,6 +291,9 @@ impl FrameEncoder {
             atlas.borrow_mut().replace_fonts(fonts);
         }
         self.prepared_atlas_revision = None;
+        self.prepared_raster_scale = None;
+        self.prepared_metrics_stamp = None;
+        self.text_scene_dirty = true;
         self.text_run_cache.clear();
         self.text_instances_dirty = true;
     }

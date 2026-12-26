@@ -267,6 +267,7 @@ impl RemoteSearchState {
 pub(super) struct HostEffects {
     focus: Option<harbor_widget::FocusHandle>,
     invalidate_external: bool,
+    notify_external_surface: bool,
     request_frame: bool,
 }
 
@@ -274,6 +275,7 @@ pub(super) struct HostEffects {
 enum HostEffectStep {
     RequestFocus(harbor_widget::FocusHandle),
     InvalidateExternal,
+    NotifyExternalSurface,
     RequestFrame,
 }
 
@@ -285,9 +287,9 @@ impl HostEffects {
         }
     }
 
-    fn invalidate() -> Self {
+    fn external_surface() -> Self {
         Self {
-            invalidate_external: true,
+            notify_external_surface: true,
             ..Self::default()
         }
     }
@@ -324,6 +326,9 @@ impl HostEffects {
                         .wait,
                 );
             }
+            HostEffectStep::NotifyExternalSurface => {
+                merge_wait(wait, host.notify_external_surface().wait);
+            }
             HostEffectStep::RequestFrame => {
                 merge_wait(wait, host.request_frame().wait);
             }
@@ -336,6 +341,9 @@ impl HostEffects {
         }
         if self.invalidate_external {
             on_step(HostEffectStep::InvalidateExternal);
+        }
+        if self.notify_external_surface {
+            on_step(HostEffectStep::NotifyExternalSurface);
         }
         if self.request_frame {
             on_step(HostEffectStep::RequestFrame);
@@ -811,6 +819,7 @@ impl RemoteSessionCoordinator {
                         .then(|| self.workspace_ui.terminal_focus()),
                     invalidate_external: true,
                     request_frame: true,
+                    ..HostEffects::default()
                 };
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
@@ -845,6 +854,7 @@ impl RemoteSessionCoordinator {
                     focus,
                     invalidate_external: true,
                     request_frame: true,
+                    ..HostEffects::default()
                 };
             }
             ServerMessage::TerminalUpdate {
@@ -867,7 +877,7 @@ impl RemoteSessionCoordinator {
                                     image_revision,
                                 });
                             }
-                            effects = HostEffects::invalidate();
+                            effects = HostEffects::external_surface();
                         }
                         Err(err) => {
                             tracing::debug!(%err, "delta apply failed; requesting full sync");
@@ -979,7 +989,11 @@ impl RemoteSessionCoordinator {
                     image.height,
                     image.rgba,
                 ) {
-                    effects = HostEffects::invalidate_and_frame();
+                    effects = HostEffects {
+                        notify_external_surface: true,
+                        request_frame: true,
+                        ..HostEffects::default()
+                    };
                 }
             }
             ServerMessage::TerminalImageEvict {
@@ -987,7 +1001,11 @@ impl RemoteSessionCoordinator {
                 image_ids,
             } => {
                 if self.panes.evict_images(session_id, &image_ids) {
-                    effects = HostEffects::invalidate_and_frame();
+                    effects = HostEffects {
+                        notify_external_surface: true,
+                        request_frame: true,
+                        ..HostEffects::default()
+                    };
                 }
             }
             ServerMessage::QuickSaveCaptured { result } => match result {
@@ -1204,6 +1222,7 @@ mod tests {
             focus: Some(focus),
             invalidate_external: true,
             request_frame: true,
+            ..HostEffects::default()
         };
         effects.apply_in_order(|step| steps.push(step));
         assert_eq!(

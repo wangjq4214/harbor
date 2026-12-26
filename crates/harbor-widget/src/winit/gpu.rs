@@ -33,6 +33,16 @@ use windows::core::Interface;
 ))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+const DEFAULT_MAX_FRAME_LATENCY: u32 = 1;
+
+fn select_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if modes.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::Fifo
+    }
+}
+
 /// The desktop composition target layer for the renderer surface is always the upper slot
 /// (ADR 0028). The application-owned backdrop occupies the lower slot.
 #[cfg(target_os = "windows")]
@@ -207,7 +217,9 @@ impl SharedGpu {
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                // Terminal/glass rendering is 2D compositor work; prefer the integrated
+                // GPU so hybrid laptops avoid waking the dGPU and paying cross-adapter copies.
+                power_preference: wgpu::PowerPreference::LowPower,
                 compatible_surface: Some(&surface),
                 ..Default::default()
             })
@@ -344,10 +356,10 @@ impl WindowSurface {
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.0.max(1),
             height: size.1.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: select_present_mode(&capabilities.present_modes),
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
         };
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
@@ -418,6 +430,20 @@ mod tests {
         assert_eq!(select_compositing_alpha_mode(&[Opaque, Auto]), Auto);
         assert_eq!(select_compositing_alpha_mode(&[Opaque]), Opaque);
         assert_eq!(select_compositing_alpha_mode(&[]), Auto);
+    }
+
+    #[test]
+    fn present_mode_prefers_mailbox_with_fifo_fallback() {
+        assert_eq!(
+            select_present_mode(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox]),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            select_present_mode(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(select_present_mode(&[]), wgpu::PresentMode::Fifo);
+        assert_eq!(DEFAULT_MAX_FRAME_LATENCY, 1);
     }
 
     #[cfg(all(

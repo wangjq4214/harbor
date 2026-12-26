@@ -312,6 +312,7 @@ impl Runtime {
         let old_events = std::mem::replace(&mut self.events, next_events);
         remove_runtime(self.runtime_id);
         self.encoder.release_text_owner(self.runtime_id);
+        self.encoder.mark_text_scene_dirty();
 
         let removal = self.scene_graph.diff(Vec::new());
         if let Some(pending_delta) = &mut self.pending_delta {
@@ -619,6 +620,23 @@ impl Runtime {
 
         mark_dirty_for(self.runtime_id, root_id);
         RuntimeEffects::request_redraw()
+    }
+
+    /// Notifies the runtime that external-surface content changed without
+    /// invalidating the widget tree. Collects fresh external schedule demands
+    /// and focused IME metadata while skipping root rebuild, layout, and paint.
+    pub fn notify_external_surface(&mut self, now: Instant) -> RuntimeEffects {
+        if self.root_id.is_none() {
+            return RuntimeEffects::default();
+        }
+
+        let mut effects = self.externals.collect_schedule(now);
+        effects.merge(self.externals.collect_focused_ime(
+            &self.arena,
+            &self.events,
+            self.current_viewport.as_ref(),
+        ));
+        effects
     }
 
     /// Shared rebuild → reconcile → layout → paint sequence.
@@ -1068,6 +1086,21 @@ impl Runtime {
         let (delta, recycled) = self.scene_graph.diff_reuse(items);
         self.paint_scratch.return_items(recycled);
 
+        let text_dirty = delta
+            .added
+            .iter()
+            .any(|item| item.primitive.text_run().is_some())
+            || delta.modified.iter().any(|item| {
+                item.primitive.text_run().is_some() || self.encoder.has_cached_text_run(item.id)
+            })
+            || delta
+                .removed
+                .iter()
+                .any(|id| self.encoder.has_cached_text_run(*id));
+        if text_dirty {
+            self.encoder.mark_text_scene_dirty();
+        }
+
         if let Some(pending_delta) = &mut self.pending_delta {
             pending_delta.coalesce(delta);
         } else {
@@ -1088,6 +1121,7 @@ impl Runtime {
             &self.text_metrics,
             self.runtime_id,
             raster_scale,
+            self.metrics_stamp,
             queue,
         );
     }
