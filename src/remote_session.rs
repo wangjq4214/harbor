@@ -638,6 +638,11 @@ impl RemoteSessionCoordinator {
         }
     }
 
+    pub(crate) fn sync_renderer_visibility(&mut self, host: &WinitWindowHost) {
+        self.panes
+            .sync_renderer_visibility(host.viewport().physical_size, &self.workspace_ui);
+    }
+
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
         self.panes
             .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)

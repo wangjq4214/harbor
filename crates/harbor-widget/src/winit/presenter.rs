@@ -165,6 +165,7 @@ impl WindowPresenter {
             adapter.quarantine_active_pointers();
             let canceled =
                 runtime.cancel_active_input_ownership(adapter.logical_pointer_position());
+            runtime.trim_offscreen_resources();
             effects.merge(self.fold_effects(canceled));
         }
         self.surface_state.reset_recovery_budget();

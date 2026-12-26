@@ -813,6 +813,9 @@ impl WinitWindowHost {
             event,
             Some((size.width, size.height)),
         );
+        if matches!(event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
+            let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        }
         if matches!(
             event,
             WindowEvent::Ime(winit::event::Ime::Enabled)

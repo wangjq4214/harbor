@@ -658,7 +658,6 @@ impl BackdropRenderer {
         pool.generation = next_gen;
     }
 
-    #[allow(dead_code)] // Wired to window minimize lifecycle in Stage 4.
     pub(crate) fn trim(&mut self) {
         self.frame = None;
         self.pool = None;

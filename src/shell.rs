@@ -426,6 +426,9 @@ impl ActiveSession {
 
         let (scratchpad_idle_changed, scratchpad_idle_deadline) =
             self.remote.workspace_ui.scratchpad().advance_idle(now);
+        if scratchpad_idle_changed {
+            self.remote.sync_renderer_visibility(&self.main_host);
+        }
         self.arbitrate_timed_work(
             &mut combined_flow,
             scratchpad_idle_changed,

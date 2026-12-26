@@ -1302,6 +1302,11 @@ impl Runtime {
         EventRouter::tree_has_modal(&self.arena, fiber_id)
     }
 
+    /// Releases transient offscreen targets and cached backdrop outputs (e.g. when minimized).
+    pub fn trim_offscreen_resources(&mut self) {
+        self.encoder.trim_offscreen_resources();
+    }
+
     #[doc(hidden)]
     pub fn bench_offscreen_vram_bytes(&self) -> u64 {
         self.encoder.offscreen_vram_bytes()

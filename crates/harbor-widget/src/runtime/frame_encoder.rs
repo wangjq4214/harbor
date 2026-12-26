@@ -499,6 +499,17 @@ impl FrameEncoder {
                 .map_or(0, ExternalComposite::vram_bytes)
     }
 
+    /// Releases transient offscreen targets and cached backdrop outputs (e.g. on minimize).
+    pub(crate) fn trim_offscreen_resources(&mut self) {
+        if let Some(backdrop) = &mut self.backdrop {
+            backdrop.trim();
+        }
+        if let Some(composite) = &mut self.external_composite {
+            composite.release_scratch();
+        }
+        self.prev_item_bounds.clear();
+    }
+
     pub(crate) fn encode<'a>(
         &'a mut self,
         gpu: ExternalDrawGpu<'a>,
