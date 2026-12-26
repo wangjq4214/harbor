@@ -789,6 +789,14 @@ impl FrameEncoder {
                 };
                 {
                     let mut ext_pass = begin_pass(encoder, scratch_view, scratch_load);
+                    ext_pass.set_viewport(
+                        0.0,
+                        0.0,
+                        viewport.physical_size.0 as f32,
+                        viewport.physical_size.1 as f32,
+                        0.0,
+                        1.0,
+                    );
                     ext_pass.set_scissor_rect(
                         invocation.scissor.x,
                         invocation.scissor.y,

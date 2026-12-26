@@ -358,24 +358,10 @@ impl ExternalComposite {
         if masks.is_empty() || !viewport.is_drawable() {
             return;
         }
-        let mut max_right = 1u32;
-        let mut max_bottom = 1u32;
-        for (_, rect) in masks {
-            let scissor = crate::scene::primitive::ExternalDrawContext::compute_scissor(
-                *rect,
-                viewport.scale_factor,
-                viewport.physical_size,
-            );
-            if !scissor.is_empty() {
-                max_right = max_right.max(scissor.x.saturating_add(scissor.width));
-                max_bottom = max_bottom.max(scissor.y.saturating_add(scissor.height));
-            }
-        }
-        let required_size = (
-            max_right.min(viewport.physical_size.0).max(1),
-            max_bottom.min(viewport.physical_size.1).max(1),
-        );
-        self.ensure_scratch(required_size);
+        // External callbacks project NDC against `viewport.physical_size` and
+        // `FrameEncoder` sets `ext_pass.set_viewport(0, 0, W, H)`, which
+        // requires the scratch attachment to be at least `viewport.physical_size`.
+        self.ensure_scratch(viewport.physical_size);
         self.ensure_instance_capacity(masks.len() as u32);
         let flags = u32::from(self.format.is_srgb());
         let instances: Vec<ExternalCompositeInstance> = masks

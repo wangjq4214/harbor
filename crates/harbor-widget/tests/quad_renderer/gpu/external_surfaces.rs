@@ -1148,3 +1148,211 @@ fn zero_radius_external_clip_skips_offscreen_scratch_and_rounded_releases_on_unm
         "ExternalComposite scratch must be released when no rounded external clips remain"
     );
 }
+
+/// External surface that projects its `logical_rect` to NDC using `context.surface_size()`
+/// (matching `TerminalRenderPipeline`) and colors a 2px vertical strip near the right edge
+/// by testing `@builtin(position).xy` against window-space pixels (matching `Scrollbar`).
+fn pixel_projected_external(device: &wgpu::Device, draw_id: u64) -> ExternalSurface {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pixel-projected external test shader"),
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+            struct Params {
+                rect: vec4<f32>,
+                surface_size: vec2<f32>,
+                marker_x: vec2<f32>,
+            }
+            @group(0) @binding(0) var<uniform> u: Params;
+
+            @vertex
+            fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+                var corners = array<vec2<f32>, 6>(
+                    vec2<f32>(u.rect.x, u.rect.y),
+                    vec2<f32>(u.rect.x, u.rect.w),
+                    vec2<f32>(u.rect.z, u.rect.w),
+                    vec2<f32>(u.rect.x, u.rect.y),
+                    vec2<f32>(u.rect.z, u.rect.w),
+                    vec2<f32>(u.rect.z, u.rect.y),
+                );
+                let px = corners[index];
+                let ndc = vec2<f32>(
+                    px.x / u.surface_size.x * 2.0 - 1.0,
+                    1.0 - px.y / u.surface_size.y * 2.0,
+                );
+                return vec4<f32>(ndc, 0.0, 1.0);
+            }
+
+            @fragment
+            fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+                if pos.x >= u.marker_x.x && pos.x <= u.marker_x.y {
+                    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+                }
+                return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+            }
+            "#
+            .into(),
+        ),
+    });
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("pixel-projected external test layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("pixel-projected external test pipeline layout"),
+        bind_group_layouts: &[Some(&bind_group_layout)],
+        immediate_size: 0,
+    });
+    let pipeline = Arc::new(
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("pixel-projected external test pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        }),
+    );
+    let uniform_buffer = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("pixel-projected external test uniform"),
+        size: 32,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }));
+    let bind_group = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("pixel-projected external test bind group"),
+        layout: &bind_group_layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform_buffer.as_entire_binding(),
+        }],
+    }));
+    let handler: Arc<ExternalDrawFn<'static>> = Arc::new(move |_, context, gpu, pass, _| {
+        let scale = context.scale_factor();
+        let rect = context.logical_rect;
+        let left = rect.min.x * scale;
+        let top = rect.min.y * scale;
+        let right = rect.max.x * scale;
+        let bottom = rect.max.y * scale;
+        let (surf_w, surf_h) = context.surface_size();
+        let data: [f32; 8] = [
+            left,
+            top,
+            right,
+            bottom,
+            surf_w as f32,
+            surf_h as f32,
+            right - 4.0,
+            right - 2.0,
+        ];
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_ne_bytes()).collect();
+        gpu.queue().write_buffer(&uniform_buffer, 0, &bytes);
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &*bind_group, &[]);
+        pass.draw(0..6, 0..1);
+    });
+    ExternalSurface::new(draw_id).on_draw(handler)
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn rounded_external_with_window_margins_aligns_pixel_projection_and_frag_coords() {
+    let (device, queue) = gpu_device();
+    // Inset away from the right and bottom window edges so max_right/max_bottom < viewport size.
+    let pixels = encode_frame_root_to_pixels(
+        &device,
+        &queue,
+        Padding::new(harbor_widget::Insets {
+            top: 4.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 4.0,
+        })
+        .unwrap()
+        .child(
+            DecoratedBox::new(BoxDecoration::new().border_radius(BorderRadius::all(6.0).unwrap()))
+                .clip_behavior(ClipBehavior::HardEdge)
+                .child(pixel_projected_external(&device, 1)),
+        ),
+        Viewport::new(64, 64, 1.0),
+        wgpu::TextureFormat::Bgra8Unorm,
+    );
+
+    // Rect covers x=[4..52), y=[4..52); right-edge marker spans x=[48..50].
+    assert_eq!(bgra(&pixels, 4, 4), [0, 0, 0, 0]);
+    assert_eq!(bgra(&pixels, 51, 51), [0, 0, 0, 0]);
+    assert_eq!(bgra(&pixels, 4, 28), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 51, 28), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 28, 51), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 49, 28), [0, 0, 255, 255]);
+}
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn rounded_external_preserves_pixel_alignment_when_scratch_reused_after_shrink() {
+    let (device, queue) = gpu_device();
+    let mut runtime = Runtime::new();
+    runtime.init_renderer(&device, wgpu::TextureFormat::Bgra8Unorm);
+    runtime.set_root(
+        Padding::all(4.0).unwrap().child(
+            DecoratedBox::new(BoxDecoration::new().border_radius(BorderRadius::all(6.0).unwrap()))
+                .clip_behavior(ClipBehavior::HardEdge)
+                .child(pixel_projected_external(&device, 1)),
+        ),
+    );
+
+    // First frame allocates a 64x64 scratch target.
+    let large = Viewport::new(64, 64, 1.0);
+    runtime.set_viewport(large.clone());
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, large);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+        64 * 64 * 4
+    );
+
+    // Shrink to 48x48 (within 4x hysteresis): scratch stays 64x64 without reallocating,
+    // while the external render pass viewport must match 48x48 so pixels remain 1:1 aligned.
+    let small = Viewport::new(48, 48, 1.0);
+    runtime.set_viewport(small.clone());
+    runtime.update(Instant::now());
+    let pixels = encode_filter_frame(&device, &queue, &mut runtime, small);
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+        64 * 64 * 4,
+        "scratch texture should be reused across modest shrinks without reallocating"
+    );
+
+    // Rect covers x=[4..44), y=[4..44); right-edge marker spans x=[40..42].
+    assert_eq!(bgra(&pixels, 4, 4), [0, 0, 0, 0]);
+    assert_eq!(bgra(&pixels, 43, 43), [0, 0, 0, 0]);
+    assert_eq!(bgra(&pixels, 4, 24), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 43, 24), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 24, 43), [0, 255, 0, 255]);
+    assert_eq!(bgra(&pixels, 41, 24), [0, 0, 255, 255]);
+}
