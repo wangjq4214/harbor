@@ -31,12 +31,13 @@ pub(super) struct CachedPresentation {
 }
 
 /// Keeps only the bounded currently requested set across active pane owners.
-/// Tiles are owned once here, never retained as native Arc results.
+/// Tile RGBA payloads are shared via `Arc<[u8]>` with `SequencePresenter`'s cache,
+/// and no permanent full-atlas CPU shadow buffer is retained.
 pub(super) struct ColorAtlas {
     pub entries: HashMap<SequenceRequest, CachedPresentation>,
-    pub pixels: Vec<u8>,
     pub revision: u64,
     side: u32,
+    used_height: u32,
     generation: Option<PresentationGeneration>,
     x: u32,
     y: u32,
@@ -50,9 +51,9 @@ impl Default for ColorAtlas {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            pixels: Vec::new(),
             revision: 0,
             side: MIN_COLOR_ATLAS_SIDE,
+            used_height: 0,
             generation: None,
             x: 0,
             y: 0,
@@ -75,11 +76,41 @@ impl ColorAtlas {
         self.side
     }
 
+    pub fn used_height(&self) -> u32 {
+        self.used_height.min(self.side)
+    }
+
+    pub fn has_placed_tiles(&self) -> bool {
+        self.placed > 0
+    }
+
+    /// Materializes the placed rows (`side * used_height * 4` bytes) transiently
+    /// for full GPU uploads without retaining a permanent 4 MiB CPU shadow buffer.
+    pub fn materialize_rows(&self) -> Vec<u8> {
+        let height = self.used_height();
+        if height == 0 {
+            return Vec::new();
+        }
+        let side = self.side as usize;
+        let mut pixels = vec![0u8; side * height as usize * 4];
+        for entry in self.entries.values() {
+            let (Some(tile), Some(p)) = (&entry.tile, entry.placement) else {
+                continue;
+            };
+            let width = tile.bounds.width as usize * 4;
+            for row in 0..tile.bounds.height as usize {
+                let dst = ((p.y as usize + row) * side + p.x as usize) * 4;
+                pixels[dst..dst + width]
+                    .copy_from_slice(&tile.rgba[row * width..(row + 1) * width]);
+            }
+        }
+        pixels
+    }
+
     pub fn clear_all(&mut self) {
         self.entries.clear();
         self.owner_active.clear();
         self.union_scratch.clear();
-        self.pixels.clear();
         self.side = MIN_COLOR_ATLAS_SIDE;
         self.generation = None;
         self.reset();
@@ -113,7 +144,6 @@ impl ColorAtlas {
         if self.generation != Some(generation) {
             self.entries.clear();
             self.owner_active.clear();
-            self.pixels.clear();
             self.side = MIN_COLOR_ATLAS_SIDE;
             self.reset();
             self.generation = Some(generation);
@@ -273,10 +303,10 @@ impl ColorAtlas {
     }
 
     fn reset(&mut self) {
-        self.pixels.fill(0);
         self.x = 0;
         self.y = 0;
         self.shelf_height = 0;
+        self.used_height = 0;
         self.placed = 0;
         self.revision = self.revision.wrapping_add(1);
     }
@@ -300,23 +330,13 @@ impl ColorAtlas {
         };
         self.x += w;
         self.shelf_height = self.shelf_height.max(h);
+        self.used_height = self.used_height.max(self.y + self.shelf_height);
         self.placed += 1;
         Some(p)
     }
 
     fn blit(&mut self, request: &SequenceRequest, p: Placement) {
-        let needed = (self.side * self.side * 4) as usize;
-        if self.pixels.len() != needed {
-            self.pixels.resize(needed, 0);
-        }
         let e = self.entries.get_mut(request).unwrap();
-        let tile = e.tile.as_ref().unwrap();
-        let width = tile.bounds.width as usize * 4;
-        for row in 0..tile.bounds.height as usize {
-            let dst = ((p.y as usize + row) * self.side as usize + p.x as usize) * 4;
-            self.pixels[dst..dst + width]
-                .copy_from_slice(&tile.rgba[row * width..(row + 1) * width]);
-        }
         e.placement = Some(p);
         e.attempted = true;
     }
@@ -392,7 +412,7 @@ mod tests {
                         height: size,
                     },
                     image_formats: 0,
-                    rgba: vec![128; (size * size * 4) as usize],
+                    rgba: std::sync::Arc::from(vec![128u8; (size * size * 4) as usize]),
                 },
                 runs: vec![],
             },
@@ -455,13 +475,13 @@ mod tests {
     fn lazy_warm_negative_and_generation_cache() {
         let mut a = ColorAtlas::default();
         a.sync(&[], generation(), |_| panic!("ordinary should not shape"));
-        assert!(a.pixels.is_empty());
+        assert!(!a.has_placed_tiles());
         let negative = || SequencePresentation {
             generation: generation(),
             outcome: SequenceOutcome::Unsupported(UnsupportedReason::MissingGlyph),
         };
         a.sync(&[request(0)], generation(), |_| negative());
-        assert!(a.pixels.is_empty());
+        assert!(!a.has_placed_tiles());
         assert_eq!(
             a.entries[&request(0)].outcome,
             CachedOutcome::Unsupported(UnsupportedReason::MissingGlyph)
@@ -504,10 +524,7 @@ mod tests {
                     .sum::<usize>()
                     <= SEQUENCE_PIXEL_BUDGET
             );
-            assert_eq!(
-                a.pixels.len(),
-                (COLOR_ATLAS_SIDE * COLOR_ATLAS_SIDE * 4) as usize
-            );
+            assert!(a.side() <= COLOR_ATLAS_SIDE);
             assert!(a.entries.values().filter(|e| e.placement.is_some()).count() <= 1);
         }
     }
@@ -541,9 +558,10 @@ mod tests {
         let new = a.entries[&request(127)].placement.unwrap();
         assert_ne!((old.x, old.y), (new.x, new.y));
         let side = a.side();
+        let pixels = a.materialize_rows();
         let pixel = |p: Placement| ((p.y * side + p.x) * 4) as usize;
-        assert_eq!(a.pixels[pixel(new)], 128);
-        assert_eq!(a.pixels[pixel(old)], 0);
+        assert_eq!(pixels[pixel(new)], 128);
+        assert_eq!(pixels.get(pixel(old)).copied().unwrap_or(0), 0);
         assert_eq!(a.entries.len(), 2);
     }
     #[test]
@@ -571,7 +589,7 @@ mod tests {
             let mut result = tile(16);
             if let SequenceOutcome::Complete { kind, tile, .. } = &mut result.outcome {
                 *kind = harbor_text::CompleteKind::Monochrome;
-                tile.rgba.fill(0);
+                tile.rgba = std::sync::Arc::from(vec![0u8; tile.rgba.len()]);
             }
             result
         });
@@ -586,12 +604,13 @@ mod tests {
     fn color_atlas_starts_lazy_and_grows_by_powers_of_two_up_to_max() {
         let mut a = ColorAtlas::default();
         assert_eq!(a.side(), MIN_COLOR_ATLAS_SIDE);
-        assert!(a.pixels.is_empty());
+        assert!(!a.has_placed_tiles());
 
         let first = a.sync(&[request(0)], generation(), |_| tile(64));
         assert!(first.full);
         assert_eq!(a.side(), 256);
-        assert_eq!(a.pixels.len(), 256 * 256 * 4);
+        assert!(a.has_placed_tiles());
+        assert_eq!(a.used_height(), 66);
 
         // Enough 120x120 tiles to overflow 256x256 -> grows to 512x512.
         let reqs_512: Vec<_> = (0..5).map(request).collect();
@@ -600,7 +619,6 @@ mod tests {
         assert!(grown_512.full);
         assert!(a.revision > rev_before);
         assert_eq!(a.side(), 512);
-        assert_eq!(a.pixels.len(), 512 * 512 * 4);
 
         // Request a 512x512 tile (needs 514 with gutter) -> grows to 1024x1024.
         let rev_512 = a.revision;
@@ -608,10 +626,6 @@ mod tests {
         assert!(grown_1024.full);
         assert!(a.revision > rev_512);
         assert_eq!(a.side(), COLOR_ATLAS_SIDE);
-        assert_eq!(
-            a.pixels.len(),
-            (COLOR_ATLAS_SIDE * COLOR_ATLAS_SIDE * 4) as usize
-        );
     }
 
     #[test]

@@ -139,16 +139,9 @@ pub(super) fn fitted_quad(
 }
 
 fn usable_scalar(atlas: &GlyphAtlas, ch: char) -> bool {
-    atlas.glyph_by_char(ch).is_some_and(|g| {
-        g.width > 0
-            && g.height > 0
-            && (0..g.height).any(|row| {
-                let start = ((g.atlas_y + row) * atlas.side() + g.atlas_x) as usize;
-                atlas.pixels()[start..start + g.width as usize]
-                    .iter()
-                    .any(|&a| a != 0)
-            })
-    })
+    atlas
+        .glyph_by_char(ch)
+        .is_some_and(|g| g.width > 0 && g.height > 0 && g.has_ink)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,27 +735,27 @@ fn sync_color_gpu(
     if has_quads && shared_color.gpu.is_none() {
         let gpu_atlas = ColorGpu::new(gpu, &shared_color.atlas);
         // The texture may have accumulated tiles before its first visible quad.
-        if !shared_color.atlas.pixels.is_empty() {
-            gpu_atlas.upload_full(gpu, &shared_color.atlas);
+        if shared_color.atlas.has_placed_tiles() {
+            let uploaded = gpu_atlas.upload_full(gpu, &shared_color.atlas);
             #[cfg(test)]
             {
-                super::observations::record_sequence(|work| {
-                    work.texture_bytes += shared_color.atlas.pixels.len()
-                });
+                super::observations::record_sequence(|work| work.texture_bytes += uploaded);
             }
+            #[cfg(not(test))]
+            let _ = uploaded;
         }
         shared_color.gpu = Some(gpu_atlas);
     } else if let Some(color) = &mut shared_color.gpu {
         if (changes.full || color.side != shared_color.atlas.side())
-            && !shared_color.atlas.pixels.is_empty()
+            && shared_color.atlas.has_placed_tiles()
         {
-            color.sync_full(gpu, &shared_color.atlas);
+            let uploaded = color.sync_full(gpu, &shared_color.atlas);
             #[cfg(test)]
             {
-                super::observations::record_sequence(|work| {
-                    work.texture_bytes += shared_color.atlas.pixels.len()
-                });
+                super::observations::record_sequence(|work| work.texture_bytes += uploaded);
             }
+            #[cfg(not(test))]
+            let _ = uploaded;
         } else {
             for request in &changes.added {
                 color.upload_tile(gpu, &shared_color.atlas, request);
@@ -817,17 +810,24 @@ impl ColorGpu {
         }
     }
 
-    fn sync_full(&mut self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
+    fn sync_full(&mut self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) -> usize {
         let side = atlas.side();
-        self.atlas.ensure_side(gpu.device(), side);
+        // Recreate zero-initialized texture so obsolete rows below `used_height` stay clear.
+        self.atlas.reset_side(gpu.device(), side);
         self.side = side;
-        self.upload_full(gpu, atlas);
+        self.upload_full(gpu, atlas)
     }
 
-    fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) {
+    fn upload_full(&self, gpu: TerminalGpuAccess<'_>, atlas: &ColorAtlas) -> usize {
         let side = atlas.side();
+        let height = atlas.used_height();
+        if height == 0 {
+            return 0;
+        }
+        let rows = atlas.materialize_rows();
         self.atlas
-            .write_rect(gpu.queue(), [0, 0], [side, side], side * 4, &atlas.pixels);
+            .write_rect(gpu.queue(), [0, 0], [side, height], side * 4, &rows);
+        rows.len()
     }
 
     fn upload_tile(

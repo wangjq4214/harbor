@@ -31,13 +31,35 @@ pub struct GlyphBitmapBounds {
     pub advance_width: f32,
 }
 
+/// Transient rasterized glyph bitmap returned by `GlyphAtlas` for direct GPU upload.
+/// Avoids retaining a permanent multi-MiB full-atlas CPU shadow buffer.
+#[derive(Clone, Debug)]
+pub struct GlyphUpload {
+    /// Pixel x position within the atlas texture.
+    pub atlas_x: u32,
+    /// Pixel y position within the atlas texture.
+    pub atlas_y: u32,
+    /// Glyph bitmap width in pixels.
+    pub width: u32,
+    /// Glyph bitmap height in pixels.
+    pub height: u32,
+    /// Tightly packed row-major R8 alpha bitmap (`width * height` bytes).
+    pub pixels: Vec<u8>,
+}
+
 /// Result of an incremental `rasterize_new` call.
 pub struct RasterizeResult {
     /// Glyph keys that were newly rasterized and added to the cache.
     pub new_keys: Vec<GlyphKey>,
-    /// True when the atlas overflowed and was fully rebuilt.
+    /// True when the atlas grew or overflowed and was fully rebuilt.
     /// When true, the caller MUST rebuild all GPU vertices — all UVs changed.
     pub evicted: bool,
+    /// `Some(old_side)` when the atlas grew in place (`512→1024→2048`) without
+    /// moving existing glyphs, allowing GPU `copy_texture_to_texture` instead of
+    /// re-uploading retained bitmaps.
+    pub grew_from: Option<u32>,
+    /// Bitmaps that must be uploaded to the GPU atlas texture.
+    pub uploads: Vec<GlyphUpload>,
 }
 
 /// UV rectangle within the atlas texture.
@@ -74,6 +96,8 @@ pub struct AtlasGlyph {
     pub atlas_x: u32,
     /// Pixel y position within the fixed-size atlas.
     pub atlas_y: u32,
+    /// True when at least one rasterized alpha pixel is non-zero.
+    pub has_ink: bool,
 }
 
 /// One shelf row in the atlas packing layout.
@@ -121,6 +145,7 @@ enum AddOutcome {
 struct AtlasStore {
     side: u32,
     height: u32,
+    #[cfg(test)]
     pixels: Vec<u8>,
     glyphs: HashMap<GlyphKey, AtlasGlyph>,
     shelves: Vec<Shelf>,
@@ -131,6 +156,7 @@ impl AtlasStore {
         Self {
             side: MIN_ATLAS_SIZE,
             height: MIN_ATLAS_SIZE,
+            #[cfg(test)]
             pixels: vec![0; (MIN_ATLAS_SIZE * MIN_ATLAS_SIZE) as usize],
             glyphs: HashMap::new(),
             shelves: Vec::new(),
@@ -145,10 +171,11 @@ impl AtlasStore {
         self.glyphs.get(&key)
     }
 
-    fn rebuild(&mut self, mut glyphs: Vec<RasterizedGlyph>) {
+    fn rebuild(&mut self, mut glyphs: Vec<RasterizedGlyph>) -> Vec<GlyphUpload> {
         glyphs.sort_by_key(|glyph| Reverse(glyph.bounds.height));
         loop {
             self.glyphs.clear();
+            #[cfg(test)]
             self.pixels.fill(0);
             self.shelves.clear();
 
@@ -164,13 +191,29 @@ impl AtlasStore {
             }
             if self.side < MAX_ATLAS_SIZE {
                 self.side = (self.side * 2).min(MAX_ATLAS_SIZE);
-                self.pixels = vec![0; (self.side * self.side) as usize];
+                #[cfg(test)]
+                {
+                    self.pixels = vec![0; (self.side * self.side) as usize];
+                }
                 continue;
             }
             tracing::warn!("atlas full during full rebuild; dropping glyphs");
             break;
         }
         self.height = self.shelves.last().map_or(1, |s| s.y + s.height);
+        glyphs
+            .into_iter()
+            .filter_map(|g| {
+                let placement = self.glyphs.get(&g.key)?;
+                Some(GlyphUpload {
+                    atlas_x: placement.atlas_x,
+                    atlas_y: placement.atlas_y,
+                    width: placement.width,
+                    height: placement.height,
+                    pixels: g.bitmap,
+                })
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -208,21 +251,24 @@ impl AtlasStore {
         }
         let old_side = self.side;
         let new_side = (old_side * 2).min(MAX_ATLAS_SIZE);
-        let mut new_pixels = vec![0u8; (new_side * new_side) as usize];
-        let used_rows = self
-            .shelves
-            .last()
-            .map_or(0, |s| s.y + s.height)
-            .min(old_side) as usize;
-        let old_stride = old_side as usize;
-        let new_stride = new_side as usize;
-        for row in 0..used_rows {
-            let src_start = row * old_stride;
-            let dst_start = row * new_stride;
-            new_pixels[dst_start..dst_start + old_stride]
-                .copy_from_slice(&self.pixels[src_start..src_start + old_stride]);
+        #[cfg(test)]
+        {
+            let mut new_pixels = vec![0u8; (new_side * new_side) as usize];
+            let used_rows = self
+                .shelves
+                .last()
+                .map_or(0, |s| s.y + s.height)
+                .min(old_side) as usize;
+            let old_stride = old_side as usize;
+            let new_stride = new_side as usize;
+            for row in 0..used_rows {
+                let src_start = row * old_stride;
+                let dst_start = row * new_stride;
+                new_pixels[dst_start..dst_start + old_stride]
+                    .copy_from_slice(&self.pixels[src_start..src_start + old_stride]);
+            }
+            self.pixels = new_pixels;
         }
-        self.pixels = new_pixels;
         self.side = new_side;
         let side_f = new_side as f32;
         for glyph in self.glyphs.values_mut() {
@@ -248,6 +294,7 @@ impl AtlasStore {
         self.shelves.len()
     }
 
+    #[cfg(test)]
     fn pixels(&self) -> &[u8] {
         &self.pixels
     }
@@ -302,6 +349,7 @@ impl AtlasStore {
 
     fn insert_placement(&mut self, glyph: &RasterizedGlyph, x: u32, y: u32) {
         let side = self.side as f32;
+        let has_ink = glyph.bitmap.iter().any(|&b| b != 0);
         self.glyphs.insert(
             glyph.key,
             AtlasGlyph {
@@ -319,17 +367,21 @@ impl AtlasStore {
                 advance_width: glyph.bounds.advance_width,
                 atlas_x: x,
                 atlas_y: y,
+                has_ink,
             },
         );
     }
 
     fn blit_glyph(&mut self, glyph: &RasterizedGlyph, x: u32, y: u32) {
+        #[cfg(test)]
         for row in 0..glyph.bounds.height {
             let dst_start = ((y + row as u32) * self.side + x) as usize;
             let src_start = row * glyph.bounds.width;
             self.pixels[dst_start..dst_start + glyph.bounds.width]
                 .copy_from_slice(&glyph.bitmap[src_start..src_start + glyph.bounds.width]);
         }
+        #[cfg(not(test))]
+        let _ = (glyph, x, y);
     }
 }
 
@@ -461,6 +513,8 @@ impl GlyphAtlas {
             return RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
+                grew_from: None,
+                uploads: Vec::new(),
             };
         }
         let mut chars: Vec<char> = chars.to_vec();
@@ -491,10 +545,13 @@ impl GlyphAtlas {
             return RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
+                grew_from: None,
+                uploads: Vec::new(),
             };
         }
 
         let new_keys: Vec<GlyphKey> = new_glyphs.iter().map(|g| g.key).collect();
+        let old_side = self.store.side();
 
         tracing::debug!(
             new_glyphs = new_glyphs.len(),
@@ -507,9 +564,12 @@ impl GlyphAtlas {
                 if size == self.font_size {
                     self.refresh_ascii_cache();
                 }
+                let uploads = self.collect_uploads(new_glyphs);
                 RasterizeResult {
                     new_keys,
                     evicted: false,
+                    grew_from: None,
+                    uploads,
                 }
             }
             AddOutcome::Grew => {
@@ -518,9 +578,12 @@ impl GlyphAtlas {
                     .checked_add(1)
                     .expect("glyph atlas revision overflow");
                 self.refresh_ascii_cache();
+                let uploads = self.collect_uploads(new_glyphs);
                 RasterizeResult {
                     new_keys,
                     evicted: true,
+                    grew_from: Some(old_side),
+                    uploads,
                 }
             }
             AddOutcome::Full => {
@@ -529,20 +592,39 @@ impl GlyphAtlas {
                     .into_iter()
                     .chain(new_keys.iter().copied())
                     .collect();
-                self.rebuild_by_keys(fonts, &all_keys);
+                let uploads = self.rebuild_by_keys(fonts, &all_keys);
                 RasterizeResult {
                     new_keys: all_keys,
                     evicted: true,
+                    grew_from: None,
+                    uploads,
                 }
             }
         }
+    }
+
+    fn collect_uploads(&self, glyphs: Vec<RasterizedGlyph>) -> Vec<GlyphUpload> {
+        glyphs
+            .into_iter()
+            .filter_map(|g| {
+                let placement = self.store.glyph(g.key)?;
+                Some(GlyphUpload {
+                    atlas_x: placement.atlas_x,
+                    atlas_y: placement.atlas_y,
+                    width: placement.width,
+                    height: placement.height,
+                    pixels: g.bitmap,
+                })
+            })
+            .collect()
     }
 
     /// Drops bitmap placement and rebuilds the atlas from scratch.
     ///
     /// Resolution cache is retained. `chars` should be pre-filtered and
     /// deduplicated by the caller. Glyphs are sorted by height descending.
-    pub fn rebuild(&mut self, fonts: &FontBook, chars: &[char]) {
+    /// Returns the packed glyph bitmaps for uploading to the GPU atlas texture.
+    pub fn rebuild(&mut self, fonts: &FontBook, chars: &[char]) -> Vec<GlyphUpload> {
         let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
         self.font_size = size;
         let style = FontStyle::REGULAR;
@@ -560,11 +642,11 @@ impl GlyphAtlas {
                 keys.push(key);
             }
         }
-        self.rebuild_by_keys(fonts, &keys);
+        self.rebuild_by_keys(fonts, &keys)
     }
 
     /// Rebuild the atlas from resolved glyph keys (internal).
-    fn rebuild_by_keys(&mut self, fonts: &FontBook, keys: &[GlyphKey]) {
+    fn rebuild_by_keys(&mut self, fonts: &FontBook, keys: &[GlyphKey]) -> Vec<GlyphUpload> {
         let mut unique_keys: Vec<GlyphKey> = keys.to_vec();
         unique_keys.sort();
         unique_keys.dedup();
@@ -573,7 +655,7 @@ impl GlyphAtlas {
             .into_iter()
             .map(|key| RasterizedGlyph::rasterize(fonts, key))
             .collect();
-        self.store.rebuild(glyphs);
+        let uploads = self.store.rebuild(glyphs);
         self.revision = self
             .revision
             .checked_add(1)
@@ -586,6 +668,7 @@ impl GlyphAtlas {
             shelves = self.store.shelf_count(),
             "glyph atlas full rebuild"
         );
+        uploads
     }
 
     /// Looks up a cached glyph by its stable key. Returns `None` if not cached.
@@ -619,6 +702,7 @@ impl GlyphAtlas {
         self.len() == 0
     }
 
+    #[cfg(test)]
     pub fn pixels(&self) -> &[u8] {
         self.store.pixels()
     }

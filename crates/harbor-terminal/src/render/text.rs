@@ -180,7 +180,7 @@ pub(super) struct GpuGlyphAtlas {
 impl GpuGlyphAtlas {
     pub(super) fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         bind_group_layout: &wgpu::BindGroupLayout,
         atlas: &GlyphAtlas,
     ) -> Self {
@@ -194,8 +194,6 @@ impl GpuGlyphAtlas {
             side,
         );
         let gpu_atlas = Self { inner };
-        // wgpu zero-initializes untouched rows. Only the packed shelves need staging.
-        gpu_atlas.upload_rows(queue, atlas, atlas.height());
         gpu_atlas
     }
 
@@ -203,62 +201,40 @@ impl GpuGlyphAtlas {
         &self.inner.bind_group
     }
 
-    pub(super) fn sync_full(
+    pub(super) fn sync_grow(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        atlas: &GlyphAtlas,
+        side: u32,
+        uploads: &[harbor_text::GlyphUpload],
     ) {
-        let side = atlas.side();
-        self.inner.ensure_side(device, side);
-        self.upload_rows(queue, atlas, side);
+        self.inner.grow_side(device, queue, side);
+        self.upload_tiles(queue, uploads);
     }
 
-    pub(super) fn upload_rows(&self, queue: &wgpu::Queue, atlas: &GlyphAtlas, height: u32) {
-        let side = atlas.side();
-        let height = height.min(side);
-        if height == 0 {
-            return;
-        }
-        self.inner.write_rect(
-            queue,
-            [0, 0],
-            [side, height],
-            side,
-            &atlas.pixels()[..(height * side) as usize],
-        );
-    }
-
-    /// Uploads new glyph tiles into the dynamic glyph atlas texture.
-    fn update_glyphs(
-        &self,
+    pub(super) fn sync_repack(
+        &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
-        atlas: &GlyphAtlas,
-        new_keys: &[harbor_text::GlyphKey],
+        side: u32,
+        uploads: &[harbor_text::GlyphUpload],
     ) {
-        let side = atlas.side();
-        let pixels = atlas.pixels();
-        let mut tile_data = Vec::new();
-        for key in new_keys {
-            let Some(glyph) = atlas.glyph(*key) else {
-                continue;
-            };
+        // Recreate a zero-initialized texture so evicted glyph regions are cleared.
+        self.inner.reset_side(device, side);
+        self.upload_tiles(queue, uploads);
+    }
+
+    fn upload_tiles(&self, queue: &wgpu::Queue, uploads: &[harbor_text::GlyphUpload]) {
+        for glyph in uploads {
             if glyph.width == 0 || glyph.height == 0 {
                 continue;
-            }
-            let row_bytes = glyph.width as usize;
-            tile_data.clear();
-            tile_data.reserve(row_bytes * glyph.height as usize);
-            for row in 0..glyph.height {
-                let src_offset = ((glyph.atlas_y + row) * side + glyph.atlas_x) as usize;
-                tile_data.extend_from_slice(&pixels[src_offset..src_offset + row_bytes]);
             }
             self.inner.write_rect(
                 queue,
                 [glyph.atlas_x, glyph.atlas_y],
                 [glyph.width, glyph.height],
                 glyph.width,
-                &tile_data,
+                &glyph.pixels,
             );
         }
     }
@@ -342,7 +318,7 @@ impl Text {
                 .filter_map(|e| e.tile.as_ref())
                 .map(|t| t.rgba.len())
                 .sum(),
-            color_atlas_bytes: atlas.pixels.len(),
+            color_atlas_bytes: 0,
             color_atlas_revision: atlas.revision,
         }
     }
@@ -367,10 +343,14 @@ impl Text {
         match atlas_gpu_sync(&result) {
             AtlasGpuSync::None => {}
             AtlasGpuSync::Incremental => {
-                gpu_atlas.update_glyphs(gpu.queue(), atlas, &result.new_keys);
+                gpu_atlas.upload_tiles(gpu.queue(), &result.uploads);
             }
             AtlasGpuSync::FullWithVertexRebuild => {
-                gpu_atlas.sync_full(gpu.device(), gpu.queue(), atlas);
+                if result.grew_from.is_some() {
+                    gpu_atlas.sync_grow(gpu.device(), gpu.queue(), atlas.side(), &result.uploads);
+                } else {
+                    gpu_atlas.sync_repack(gpu.device(), gpu.queue(), atlas.side(), &result.uploads);
+                }
                 *dirty = true;
             }
         }
@@ -1345,11 +1325,18 @@ impl Text {
     }
 
     #[cfg(test)]
-    pub(super) fn upload_scalar_rows_for_test(&self, queue: &wgpu::Queue, height: u32) {
-        let state = self.shared.inner.borrow();
+    pub(super) fn reupload_scalar_atlas_for_test(
+        &self,
+        gpu: TerminalGpuAccess<'_>,
+        chars: &[char],
+    ) {
+        let mut state = self.shared.inner.borrow_mut();
+        let state = &mut *state;
+        let mut fresh = GlyphAtlas::new();
+        let result = fresh.rasterize_new(&state.fonts, chars);
         state
             .scalar_gpu
-            .upload_rows(queue, &state.scalar_atlas, height);
+            .sync_repack(gpu.device(), gpu.queue(), fresh.side(), &result.uploads);
     }
 
     #[cfg(test)]
@@ -1863,6 +1850,8 @@ mod tests {
         let result = RasterizeResult {
             new_keys: Vec::new(),
             evicted: true,
+            grew_from: None,
+            uploads: Vec::new(),
         };
 
         // Act
@@ -1883,6 +1872,8 @@ mod tests {
                 FontStyle::REGULAR,
             )],
             evicted: false,
+            grew_from: None,
+            uploads: Vec::new(),
         };
 
         // Act
@@ -1903,6 +1894,8 @@ mod tests {
                 FontStyle::REGULAR,
             )],
             evicted: true,
+            grew_from: None,
+            uploads: Vec::new(),
         };
 
         // Act
@@ -2010,6 +2003,7 @@ mod tests {
             advance_width: 13.0,
             atlas_x: 0,
             atlas_y: 0,
+            has_ink: true,
         };
         let cell_x = 26.0;
         let baseline = 24.0;

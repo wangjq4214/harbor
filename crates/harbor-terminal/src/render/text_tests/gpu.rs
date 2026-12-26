@@ -16,7 +16,16 @@ fn packed_startup_rows_match_a_full_atlas_upload() {
     assert!(layer.with_scalar_atlas(|a| a.height()) < side);
 
     let initial = read_draw(&device, &queue, |pass| layer.draw(pass));
-    layer.upload_scalar_rows_for_test(&queue, side);
+    let mut chars: Vec<char> = update
+        .snapshot
+        .cells
+        .iter()
+        .filter(|c| c.ch != ' ')
+        .map(|c| c.ch)
+        .collect();
+    chars.sort_unstable();
+    chars.dedup();
+    layer.reupload_scalar_atlas_for_test(gpu, &chars);
     let full = read_draw(&device, &queue, |pass| layer.draw(pass));
     assert!(
         full != read_draw(&device, &queue, |_| {}),
@@ -36,7 +45,7 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
     let (mut layer, viewport) = text(gpu, &first.snapshot);
     let preedit = Preedit::new("AB", None);
     layer.prepare_with_dirty(gpu, &first.snapshot, &[], &viewport, Some(&preedit));
-    let pixels = layer.with_scalar_atlas(|a| a.pixels().to_vec());
+    let atlas_rev = layer.with_scalar_atlas(|a| a.revision());
     let glyph = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
     let bytes_per_cell = std::mem::size_of::<TexturedInstance>();
     let mut previous_cells = layer.rows * layer.cols;
@@ -69,7 +78,7 @@ fn cached_resize_preserves_atlas_and_matches_fresh_with_preedit() {
         previous_buffer = layer.instance_buffer.clone();
         assert!(!layer.is_dirty());
         layer.prepare_preedit(gpu, Some(&preedit), &update.snapshot, &viewport);
-        assert!(layer.with_scalar_atlas(|a| a.pixels() == pixels.as_slice()));
+        assert_eq!(layer.with_scalar_atlas(|a| a.revision()), atlas_rev);
         let now = layer.with_scalar_atlas(|a| *a.glyph_by_char('A').unwrap());
         assert_eq!((now.atlas_x, now.atlas_y), (glyph.atlas_x, glyph.atlas_y));
         let (mut fresh, _) = text(gpu, &update.snapshot);
@@ -219,7 +228,7 @@ fn scalar_repack_invalidates_all_vertex_uvs_even_for_local_damage() {
     // Rebuild real atlas placements, then inject the same invalidation result
     // that pressure-driven eviction supplies to the renderer.
     let shared = layer.shared_for_test();
-    {
+    let uploads = {
         let mut state_ref = shared.inner.borrow_mut();
         let state = &mut *state_ref;
         state.scalar_atlas.rebuild(
@@ -227,8 +236,8 @@ fn scalar_repack_invalidates_all_vertex_uvs_even_for_local_damage() {
             &[
                 'A', 'B', 'Á', 'g', 'm', 'Q', 'j', 'M', 'W', 'x', '~', 'Å', 'É', '中',
             ],
-        );
-    }
+        )
+    };
     let new_positions: Vec<_> = ['A', 'B']
         .iter()
         .map(|&ch| {
@@ -243,6 +252,8 @@ fn scalar_repack_invalidates_all_vertex_uvs_even_for_local_damage() {
         harbor_text::RasterizeResult {
             new_keys: vec![key],
             evicted: true,
+            grew_from: None,
+            uploads,
         },
     );
     assert!(layer.is_dirty());
@@ -404,9 +415,7 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
     pipeline.prepare(gpu, &update, false);
     let viewport = pipeline.viewport();
     let pixels = read_draw(&device, &queue, |p| pipeline.draw(p));
-    let atlas_pixels = pipeline
-        .text_for_test()
-        .with_scalar_atlas(|a| a.pixels().to_vec());
+    let atlas_rev = pipeline.text_for_test().with_scalar_atlas(|a| a.revision());
     let vertices = pipeline
         .text_for_test()
         .build_all_vertices(&update.snapshot, &viewport);
@@ -435,11 +444,10 @@ fn dpi_transitions_preserve_physical_metrics_and_scalar_pixels() {
             .with_fonts(|f| f.presentation_generation());
         assert_eq!(current_generation.session, generation.session);
         assert!(current_generation.revision > generation.revision);
-        assert!(
-            pipeline
-                .text_for_test()
-                .with_scalar_atlas(|a| a.pixels() == atlas_pixels.as_slice()),
-            "CPU scalar atlas changed at scale {scale}"
+        assert_eq!(
+            pipeline.text_for_test().with_scalar_atlas(|a| a.revision()),
+            atlas_rev,
+            "CPU scalar atlas revision changed at scale {scale}"
         );
         let current_vertices = pipeline
             .text_for_test()

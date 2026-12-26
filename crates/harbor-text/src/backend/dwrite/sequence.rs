@@ -64,6 +64,7 @@ pub(super) struct SequencePresenter {
     rasters: VecDeque<(SequenceRequest, Arc<SequencePresentation>)>,
     offscreen: Option<Rc<Offscreen>>,
     offscreen_failed: bool,
+    last_used: Option<std::time::Instant>,
     stats: SequenceCacheStats,
 }
 impl SequencePresenter {
@@ -78,8 +79,34 @@ impl SequencePresenter {
             rasters: VecDeque::new(),
             offscreen: None,
             offscreen_failed: false,
+            last_used: None,
             stats: SequenceCacheStats::default(),
         }
+    }
+    pub(super) fn trim_idle_offscreen(
+        &mut self,
+        now: std::time::Instant,
+        max_idle: std::time::Duration,
+    ) -> bool {
+        let Some(last) = self.last_used else {
+            return false;
+        };
+        if self.offscreen.is_some() && now.saturating_duration_since(last) >= max_idle {
+            self.offscreen = None;
+            self.last_used = None;
+            return true;
+        }
+        false
+    }
+    pub(super) fn offscreen_idle_deadline(
+        &self,
+        max_idle: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.offscreen
+            .is_some()
+            .then_some(self.last_used)
+            .flatten()
+            .map(|last| last + max_idle)
     }
     pub(super) fn generation(&self) -> PresentationGeneration {
         self.generation
@@ -125,6 +152,9 @@ impl SequencePresenter {
                 }
                 Err(_) => self.offscreen_failed = true,
             }
+        }
+        if self.offscreen.is_some() {
+            self.last_used = Some(std::time::Instant::now());
         }
     }
     pub(super) fn present(
@@ -1052,7 +1082,7 @@ unsafe fn crop(
                     height: 1,
                 },
                 image_formats,
-                rgba: vec![0; 4],
+                rgba: Arc::from(vec![0u8; 4]),
             })
         } else {
             Err(UnsupportedReason::ImageFormat)
@@ -1080,7 +1110,7 @@ unsafe fn crop(
             height: (bottom - top) as u32,
         },
         image_formats,
-        rgba,
+        rgba: Arc::from(rgba),
     })
 }
 

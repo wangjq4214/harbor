@@ -300,7 +300,7 @@ fn tile(fonts: &FontBook, side: u32) -> SequencePresentation {
                     height: side,
                 },
                 image_formats: 0,
-                rgba: [128, 0, 0, 128].repeat((side * side) as usize),
+                rgba: std::sync::Arc::from([128u8, 0, 0, 128].repeat((side * side) as usize)),
             },
             runs: vec![],
         },
@@ -353,10 +353,9 @@ fn placement_repack_updates_untouched_sequence_without_scalar_damage() {
         !extra.iter().any(|r| r.row == 1),
         "UV movement does not change scalar suppression"
     );
-    assert_eq!(
-        sequence_work().texture_bytes,
-        layer.color.borrow().atlas.pixels.len()
-    );
+    let expected_upload =
+        (layer.color.borrow().atlas.side() * layer.color.borrow().atlas.used_height() * 4) as usize;
+    assert_eq!(sequence_work().texture_bytes, expected_upload);
     assert_reference(gpu, &fonts, &scalar, &snap, &layer);
 }
 

@@ -332,7 +332,7 @@ fn native_bounds_and_crop_reject_overflow_without_clipping() {
             height: 1
         }
     );
-    assert_eq!(tile.rgba, [128, 0, 0, 128]);
+    assert_eq!(&*tile.rgba, &[128, 0, 0, 128]);
     pixels[3] = 255;
     assert_eq!(
         unsafe { crop(map, 1, [0, 0], false) },
@@ -362,7 +362,10 @@ fn byte_budget_evicts_before_entry_limit_and_releases_on_invalidation() {
                             height: SEQUENCE_TILE_SIDE,
                         },
                         image_formats: 0x100,
-                        rgba: vec![0; (SEQUENCE_TILE_SIDE * SEQUENCE_TILE_SIDE * 4) as usize],
+                        rgba: Arc::from(vec![
+                            0u8;
+                            (SEQUENCE_TILE_SIDE * SEQUENCE_TILE_SIDE * 4) as usize
+                        ]),
                     },
                     runs: Vec::new(),
                 },
@@ -422,4 +425,36 @@ fn multiple_font_books_on_same_thread_share_one_offscreen_device() {
     })
     .join()
     .expect("shared offscreen thread should not panic");
+}
+
+#[test]
+fn trim_idle_offscreen_drops_device_but_keeps_caches_warm() {
+    let s = state();
+    let req = request("♥");
+    assert!(matches!(
+        s.present_sequence(&req).outcome,
+        SequenceOutcome::Complete { .. }
+    ));
+    let before = s.sequence_cache_stats();
+    assert!(s.sequence.borrow().offscreen.is_some());
+    let now = std::time::Instant::now();
+    // Not yet idle for 30s.
+    assert!(!s.trim_idle_offscreen(now, std::time::Duration::from_secs(30)));
+    assert!(s.sequence.borrow().offscreen.is_some());
+    // Idle past threshold drops offscreen while keeping shapes/rasters cached.
+    assert!(s.trim_idle_offscreen(
+        now + std::time::Duration::from_secs(31),
+        std::time::Duration::from_secs(30),
+    ));
+    assert!(s.sequence.borrow().offscreen.is_none());
+    let after = s.sequence_cache_stats();
+    assert_eq!(after.shapes, before.shapes);
+    assert_eq!(after.rasters, before.rasters);
+    assert_eq!(after.pixel_bytes, before.pixel_bytes);
+    // Warm cache hit does not recreate the offscreen device.
+    assert!(matches!(
+        s.present_sequence(&req).outcome,
+        SequenceOutcome::Complete { .. }
+    ));
+    assert!(s.sequence.borrow().offscreen.is_none());
 }

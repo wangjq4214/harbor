@@ -378,6 +378,7 @@ mod tests {
             advance_width: 10.0,
             atlas_x: 0,
             atlas_y: 0,
+            has_ink: true,
         })
     }
 
@@ -514,6 +515,7 @@ mod tests {
                 bearing_y: 2,
                 atlas_x: 0,
                 atlas_y: 0,
+                has_ink: false,
             })
         };
         let mut cache = TextRunCache::new();

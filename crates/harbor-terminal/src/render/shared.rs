@@ -157,6 +157,23 @@ impl SharedTerminalRenderResources {
         self.inner.borrow().fonts.invalidate_presentations();
     }
 
+    /// Drops the idle D3D11 WARP offscreen renderer while keeping `shapes`/`rasters` caches warm.
+    pub fn trim_idle_resources(
+        &self,
+        now: std::time::Instant,
+        max_idle: std::time::Duration,
+    ) -> bool {
+        self.inner.borrow().fonts.trim_idle_resources(now, max_idle)
+    }
+
+    /// Returns when the active D3D11 WARP offscreen renderer becomes eligible for idle release.
+    pub fn idle_resource_deadline(
+        &self,
+        max_idle: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.inner.borrow().fonts.idle_resource_deadline(max_idle)
+    }
+
     /// Prepares one replacement font bundle without mutating the active shared resources.
     pub fn prepare_font_swap(
         &self,

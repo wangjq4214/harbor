@@ -249,12 +249,12 @@ impl<'frame> TerminalGpuAccess<'frame> {
 
 #[inline]
 pub fn pack_unorm8x4(color: [f32; 4]) -> [u8; 4] {
-    color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    color.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }
 
 #[inline]
 pub fn pack_unorm16x4(uv: [f32; 4]) -> [u16; 4] {
-    uv.map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+    uv.map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
 }
 
 /// 16-byte GPU uniform shared by terminal instance layers so window/split
@@ -1262,7 +1262,9 @@ impl AtlasTexture {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1319,10 +1321,7 @@ impl AtlasTexture {
         }
     }
 
-    pub(super) fn ensure_side(&mut self, device: &wgpu::Device, side: u32) {
-        if self.side == side {
-            return;
-        }
+    pub(super) fn reset_side(&mut self, device: &wgpu::Device, side: u32) {
         let (texture, bind_group) = Self::create_texture_and_bind_group(
             device,
             &self.bind_group_layout,
@@ -1334,6 +1333,48 @@ impl AtlasTexture {
         self.texture = texture;
         self.bind_group = bind_group;
         self.side = side;
+    }
+
+    /// Grows the texture on the GPU via `copy_texture_to_texture` without a CPU shadow buffer.
+    pub(super) fn grow_side(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, new_side: u32) {
+        if self.side >= new_side {
+            return;
+        }
+        let old_side = self.side;
+        let (new_texture, new_bind_group) = Self::create_texture_and_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.sampler,
+            self.format,
+            self.label,
+            new_side,
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("atlas gpu grow copy"),
+        });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: old_side,
+                height: old_side,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        self.texture = new_texture;
+        self.bind_group = new_bind_group;
+        self.side = new_side;
     }
 
     pub(super) fn write_rect(

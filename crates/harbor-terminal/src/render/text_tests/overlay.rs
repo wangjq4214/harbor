@@ -383,7 +383,7 @@ fn sequence_capacity_release_invalidates_marks_beyond_content_damage() {
                         height: 512,
                     },
                     image_formats: 0,
-                    rgba: [128, 0, 0, 128].repeat(512 * 512),
+                    rgba: std::sync::Arc::from([128u8, 0, 0, 128].repeat(512 * 512)),
                 },
                 runs: vec![],
             },

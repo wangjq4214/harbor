@@ -34,7 +34,7 @@ fn gpu_color_upload_is_untinted_linear_premultiplied_and_cell_bounded() {
                             height: 512,
                         },
                         image_formats: 0,
-                        rgba: [128, 0, 0, 128].repeat(512 * 512),
+                        rgba: std::sync::Arc::from([128u8, 0, 0, 128].repeat(512 * 512)),
                     },
                     runs: vec![],
                 },
@@ -110,7 +110,7 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
         &Palette::default(),
         1.0,
     );
-    assert!(layer.color.borrow().atlas.pixels.is_empty());
+    assert!(!layer.color.borrow().atlas.has_placed_tiles());
     assert!(layer.tile_cells.contains(&0));
     assert_eq!(snap.cells[0].raw_text(), source);
     assert_eq!(snap.cells[0].grid_width(), 2);
@@ -160,8 +160,10 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
                         height: 512,
                     },
                     image_formats: 0,
-                    rgba: harbor_text::linear_premultiplied_rgba([160, 128, 128, 255])
-                        .repeat(512 * 512),
+                    rgba: std::sync::Arc::from(
+                        harbor_text::linear_premultiplied_rgba([160, 128, 128, 255])
+                            .repeat(512 * 512),
+                    ),
                 },
                 runs: vec![],
             },

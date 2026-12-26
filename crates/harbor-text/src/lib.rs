@@ -11,7 +11,7 @@ mod lifecycle;
 pub mod metrics;
 pub mod presentation;
 
-pub use atlas::{AtlasGlyph, AtlasUv, GlyphAtlas, GlyphBitmapBounds, RasterizeResult};
+pub use atlas::{AtlasGlyph, AtlasUv, GlyphAtlas, GlyphBitmapBounds, GlyphUpload, RasterizeResult};
 pub use contracts::{
     FaceId, FontSize, FontStyle, GlyphId, GlyphKey, GlyphResolution, ResolutionKey,
 };

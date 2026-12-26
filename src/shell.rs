@@ -435,6 +435,12 @@ impl ActiveSession {
             scratchpad_idle_deadline,
         );
 
+        const IDLE_WARP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        let _ = self.remote.trim_idle_text_resources(now, IDLE_WARP_TIMEOUT);
+        if let Some(deadline) = self.remote.idle_text_resource_deadline(IDLE_WARP_TIMEOUT) {
+            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
+        }
+
         self.remote.flush_pending_file_drop();
 
         if let Some(deadline) = self.startup_retry_deadline {
@@ -530,6 +536,9 @@ impl ActiveSession {
         let outcome = self.main_host.handle_window_event(&event);
         if matches!(&event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
             self.remote.trim_image_cache(0);
+            let _ = self
+                .remote
+                .trim_idle_text_resources(Instant::now(), std::time::Duration::ZERO);
         }
         if !self.show_pending && matches!(&event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             if let Some(rect) =

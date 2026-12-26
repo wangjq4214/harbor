@@ -505,6 +505,14 @@ impl RemoteSessionCoordinator {
         }
     }
 
+    pub(crate) fn trim_idle_text_resources(&self, now: Instant, max_idle: Duration) -> bool {
+        self.panes.trim_idle_text_resources(now, max_idle)
+    }
+
+    pub(crate) fn idle_text_resource_deadline(&self, max_idle: Duration) -> Option<Instant> {
+        self.panes.idle_text_resource_deadline(max_idle)
+    }
+
     fn apply_workspace_snapshot(
         &mut self,
         topology: WorkspaceTopologyDto,

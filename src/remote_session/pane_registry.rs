@@ -846,6 +846,16 @@ impl RemotePaneRegistry {
         self.fonts.shared_resources.trim_image_cache(max_bytes)
     }
 
+    pub(super) fn trim_idle_text_resources(&self, now: Instant, max_idle: Duration) -> bool {
+        self.fonts
+            .shared_resources
+            .trim_idle_resources(now, max_idle)
+    }
+
+    pub(super) fn idle_text_resource_deadline(&self, max_idle: Duration) -> Option<Instant> {
+        self.fonts.shared_resources.idle_resource_deadline(max_idle)
+    }
+
     pub(super) fn collect_missing_image_requests(&self) -> Vec<(SessionIdDto, u32, u64)> {
         let mut requests = Vec::new();
         for (&session_id, entry) in &self.panes {

@@ -125,6 +125,7 @@ fn solid_glyph() -> AtlasGlyph {
         advance_width: 32.0,
         atlas_x: 0,
         atlas_y: 0,
+        has_ink: true,
     }
 }
 
