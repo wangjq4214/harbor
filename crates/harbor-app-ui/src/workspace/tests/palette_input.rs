@@ -484,11 +484,7 @@ fn palette_outside_click_dismisses_and_preserves_profile_escape_navigation() {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop {
-                rect,
-                material: Some(_),
-                ..
-            } => Some(rect),
+            Primitive::Glass { rect, .. } => Some(rect),
             _ => None,
         })
         .expect("profile chooser panel");

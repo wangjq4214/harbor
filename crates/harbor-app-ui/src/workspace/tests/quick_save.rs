@@ -117,7 +117,7 @@ fn panel_rect(runtime: &Runtime) -> Rect {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop { rect, .. } => Some(rect),
+            Primitive::Glass { rect, .. } | Primitive::Backdrop { rect, .. } => Some(rect),
             _ => None,
         })
         .expect("quick-save panel")
@@ -385,18 +385,20 @@ fn quick_save_review_uses_palette_glass_and_translucent_inputs_without_a_scrim()
     replace(&mut runtime, "Transparent review");
     advance(&ui, &mut runtime);
     edit_location(&mut runtime);
-    let appearance = crate::appearance::GlassAppearance::command_palette();
+    let appearance = crate::appearance::GlassAppearance::for_appearance(
+        harbor_app::workspace::ResolvedAppearance::default(),
+        true,
+    );
     let panel = panel_rect(&runtime);
     let directory = keyed_rect(&runtime, "project-directory");
     let delta = runtime.pending_delta().unwrap();
     let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
     assert!(
         items.iter().any(|item| matches!(item.primitive,
-            Primitive::Backdrop { rect, sigma, refraction, material: Some(material), .. }
-                if rect == panel && sigma == appearance.blur_sigma
-                    && refraction == appearance.refraction && Some(material) == appearance.material
+            Primitive::Glass { rect, spec, .. }
+                if rect == panel && Some(spec) == appearance.glass_spec
         )),
-        "review must keep the palette's full glass material, not just a blur"
+        "review must keep the palette's full liquid glass material, not just a blur"
     );
     assert!(
         items.iter().any(|item| matches!(item.primitive,
@@ -1294,7 +1296,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
             .iter()
             .chain(&delta.modified)
             .any(|item| matches!(
-                item.primitive, Primitive::Backdrop { rect, material: Some(_), .. }
+                item.primitive, Primitive::Glass { rect, .. }
                     if rect.min.y > naming.max.y && notice.contains(rect.min)
             ))
     );

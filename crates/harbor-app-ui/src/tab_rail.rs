@@ -21,10 +21,10 @@ use harbor_app::{
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, BuildCx, Column, ComponentExt as _, ControlStyle, CrossAxisAlignment,
-    Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver, LucideIcon,
-    MouseRegion, Padding, Portal, ScrollController, ScrollView, Separator, Signal, Size, SizedBox,
-    Stack, TransitionSpec, View,
+    Align, Alignment2D, Axis, BuildCx, Column, Component, ComponentExt as _, ControlStyle,
+    CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver,
+    LucideIcon, MouseRegion, Padding, Portal, ScrollController, ScrollView, Separator, Signal,
+    Size, SizedBox, Stack, TransitionSpec, View,
 };
 
 /// Snappy non-linear transition for transient tab rail floating overlays.
@@ -70,7 +70,31 @@ impl<'a> RailCtx<'a> {
     }
 }
 
-pub(crate) fn tab_rail(
+/// Dedicated `Component` fiber isolating Tab Rail hover, flyout/popover animations,
+/// drag visuals, and ghost transitions so rail animations never rebuild the workspace root
+/// or terminal panes.
+#[derive(Clone)]
+pub(crate) struct TabRailView {
+    pub(crate) ui: WorkspaceUiController,
+    pub(crate) dispatcher: Dispatcher<AppCommandRequest>,
+    pub(crate) appearance: ResolvedAppearance,
+}
+
+impl Component for TabRailView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        cx.track(self.ui.tabs().state());
+        let state = self.ui.tabs().state().read().clone();
+        render_tab_rail(
+            cx,
+            &state,
+            &self.ui,
+            self.dispatcher.clone(),
+            self.appearance,
+        )
+    }
+}
+
+fn render_tab_rail(
     cx: &mut BuildCx,
     state: &TabUiState,
     ui: &WorkspaceUiController,

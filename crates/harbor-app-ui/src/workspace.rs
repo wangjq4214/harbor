@@ -8,7 +8,7 @@ use crate::{
         popup_icon_button_style,
     },
     notifications::configuration_notification_with_appearance,
-    tab_rail::tab_rail,
+    tab_rail::TabRailView,
 };
 
 use harbor_app::{
@@ -178,13 +178,11 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                         => actions.clone()
                         => shortcuts.clone()
                         => Row::new() => {
-                            tab_rail(
-                                cx,
-                                &tab_state,
-                                &controller,
-                                dispatcher.clone(),
-                                resolved_appearance,
-                            );
+                            TabRailView {
+                                ui: controller.clone(),
+                                dispatcher: dispatcher.clone(),
+                                appearance: resolved_appearance,
+                            };
                             terminal_panel(
                                 cx,
                                 &controller,

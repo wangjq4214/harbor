@@ -208,7 +208,8 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         let materials: Vec<[f32; 4]> = items
             .iter()
             .filter_map(|item| match item.primitive {
-                Primitive::Backdrop {
+                Primitive::Glass { corner_radii, .. }
+                | Primitive::Backdrop {
                     corner_radii,
                     material: Some(_),
                     ..
@@ -235,5 +236,56 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
                 .all(|item| !matches!(item.primitive, Primitive::Backdrop { material: None, .. })),
             "translucent {mode:?} command palette uses Backdrop material rather than bare blur"
         );
+    }
+}
+
+#[test]
+fn software_renderer_warp_forces_zero_glass_and_zero_backdrop_vram_across_rail_and_overlays() {
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let configured = AppearanceSettings {
+            mode,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        };
+        let (_engine, controller, mut runtime) = appearance_controller(configured, true);
+        controller.set_software_renderer(true);
+        runtime.update(Instant::now());
+
+        let has_any_glass = |rt: &Runtime| {
+            rt.pending_delta()
+                .into_iter()
+                .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+                .any(|item| {
+                    matches!(
+                        item.primitive,
+                        Primitive::Backdrop { .. }
+                            | Primitive::Glass { .. }
+                            | Primitive::ProgressiveBlur { .. }
+                    )
+                })
+        };
+
+        assert!(
+            !has_any_glass(&runtime),
+            "WARP/software renderer ({mode:?}) must emit 0 glass/backdrop/progressive-blur primitives on docked floating island rail"
+        );
+        assert_eq!(
+            harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+            0,
+            "WARP/software renderer ({mode:?}) must allocate 0 offscreen backdrop VRAM"
+        );
+        assert_eq!(
+            controller.appearance_config(),
+            configured,
+            "WARP fallback must never mutate user AppearanceSettings"
+        );
+
+        controller.open_palette();
+        runtime.update(Instant::now());
+        assert!(
+            !has_any_glass(&runtime),
+            "WARP/software renderer ({mode:?}) must emit 0 glass/backdrop primitives on overlays"
+        );
+        assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&runtime), 0);
     }
 }

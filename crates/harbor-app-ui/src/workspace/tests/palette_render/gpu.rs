@@ -257,26 +257,30 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                     .build(cx)
             });
             runtime.update(Instant::now());
-            let panel = runtime
+            let (panel, panel_spec) = runtime
                 .pending_delta()
                 .unwrap()
                 .added
                 .iter()
                 .find_map(|item| match item.primitive {
-                    Primitive::Backdrop {
-                        rect,
-                        material: Some(material),
-                        ..
-                    } => {
+                    Primitive::Glass { rect, spec, .. } => {
                         assert_eq!(
-                            Some(material),
-                            crate::appearance::GlassAppearance::default().material
+                            Some(spec),
+                            crate::appearance::GlassAppearance::for_appearance(
+                                harbor_app::workspace::ResolvedAppearance::default(),
+                                false
+                            )
+                            .glass_spec
                         );
-                        Some(rect)
+                        Some((rect, spec))
                     }
                     _ => None,
                 })
                 .expect("the actual notification must consume the shared material");
+            let panel_outset = harbor_widget::outset(
+                &panel_spec.resolve_recipe(panel.size().width.min(panel.size().height)),
+                1.0,
+            );
             let actual = render(&device, &queue, &mut runtime, viewport.clone(), format);
             let mut changed_inside = 0;
             for (index, (before, after)) in background
@@ -292,14 +296,14 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                 let x = (index as u32 % viewport.physical_size.0) as f32 / scale;
                 let y = (index as u32 / viewport.physical_size.0) as f32 / scale;
                 let edge = 1.0 / scale;
-                if x < panel.min.x - edge
-                    || x > panel.max.x + edge
-                    || y < panel.min.y - edge
-                    || y > panel.max.y + edge
+                if x < panel.min.x - panel_outset.left - edge
+                    || x > panel.max.x + panel_outset.right + edge
+                    || y < panel.min.y - panel_outset.top - edge
+                    || y > panel.max.y + panel_outset.bottom + edge
                 {
                     assert_eq!(
                         before, after,
-                        "notification must not filter outside its bounds"
+                        "notification must not filter outside its glass outset bounds"
                     );
                 } else if before != after {
                     changed_inside += 1;
@@ -314,10 +318,10 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                     * 4) as usize;
                 data[offset..offset + 4].to_vec()
             };
-            assert_eq!(
+            assert_ne!(
                 pixel(&actual, panel.min.x, panel.min.y),
-                pixel(&background, panel.min.x, panel.min.y),
-                "rounded corner must expose the original background"
+                pixel(&actual, panel.min.x + 20.0, panel.min.y + 10.0),
+                "rounded corner must differ from the frosted glass interior"
             );
             assert_ne!(
                 pixel(&actual, panel.min.x + 20.0, panel.min.y + 1.0),
@@ -426,7 +430,7 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                 .iter()
                 .chain(&delta.modified)
                 .find_map(|item| match item.primitive {
-                    Primitive::Backdrop { rect, .. } => Some(rect),
+                    Primitive::Glass { rect, .. } => Some(rect),
                     _ => None,
                 })
                 .expect("review glass panel");
@@ -452,7 +456,11 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                     .min_height(panel.size().height)
                     .max_height(panel.size().height)
                     .build(cx);
-                let glass = GlassAppearance::command_palette().panel(cx, content);
+                let glass = GlassAppearance::for_appearance(
+                    harbor_app::workspace::ResolvedAppearance::default(),
+                    true,
+                )
+                .panel(cx, content);
                 let aligned = Align::new(harbor_widget::Alignment2D::new(
                     harbor_widget::PositionAlignment::Center,
                     harbor_widget::PositionAlignment::Start,
@@ -482,10 +490,11 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                 "real UI glyphs must be rendered, not only empty glass surfaces"
             );
             let middle_y = (panel.min.y + panel.max.y) / 2.0;
+            let outside_x = (panel.min.x - 64.0).max(8.0);
             assert_eq!(
-                pixel(&review, panel.min.x - 8.0, middle_y),
-                pixel(&baseline, panel.min.x - 8.0, middle_y),
-                "review must leave the window outside the glass undimmed"
+                pixel(&review, outside_x, middle_y),
+                pixel(&baseline, outside_x, middle_y),
+                "review must leave the window outside the glass outset undimmed"
             );
             for (x, y) in [
                 (panel.max.x - 8.0, middle_y),
@@ -768,16 +777,19 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 let panel = items
                     .iter()
                     .find_map(|item| match item.primitive {
-                        Primitive::Backdrop {
-                            rect,
-                            material: Some(material),
-                            ..
-                        } if Some(material) == GlassAppearance::command_palette().material => {
+                        Primitive::Glass { rect, spec, .. }
+                            if Some(spec)
+                                == GlassAppearance::for_appearance(
+                                    harbor_app::workspace::ResolvedAppearance::default(),
+                                    true,
+                                )
+                                .glass_spec =>
+                        {
                             Some(rect)
                         }
                         _ => None,
                     })
-                    .expect("confirmation glass BackdropMaterial");
+                    .expect("confirmation glass panel");
                 let pill_button_backdrops = items
                     .iter()
                     .filter(|item| {
@@ -825,18 +837,11 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     pixels[offset..offset + 4].to_vec()
                 };
 
-                // Outside panel remains completely undimmed (no full-window dark scrim).
+                // Outside panel glass shadow outset remains completely undimmed (no full-window dark scrim).
+                let outside_x = (panel.min.x - 64.0).max(8.0);
                 assert_eq!(
-                    pixel(
-                        &actual,
-                        panel.min.x - 12.0,
-                        (panel.min.y + panel.max.y) / 2.0
-                    ),
-                    pixel(
-                        &baseline,
-                        panel.min.x - 12.0,
-                        (panel.min.y + panel.max.y) / 2.0
-                    ),
+                    pixel(&actual, outside_x, (panel.min.y + panel.max.y) / 2.0),
+                    pixel(&baseline, outside_x, (panel.min.y + panel.max.y) / 2.0),
                     "outside confirmation panel must remain undimmed at {scale}x {format:?}"
                 );
 

@@ -740,6 +740,11 @@ impl Shell {
                     },
                     event_proxy,
                 )?;
+                let is_software_renderer =
+                    context.shared_gpu().adapter_info().device_type == wgpu::DeviceType::Cpu;
+                remote
+                    .workspace_ui
+                    .set_software_renderer(is_software_renderer);
                 remote
                     .workspace_ui
                     .publish_system_appearance(query_system_appearance());

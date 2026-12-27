@@ -43,6 +43,9 @@ pub struct ResolvedAppearance {
     pub reduced_transparency: bool,
     pub reduced_motion: bool,
     pub window_active: bool,
+    /// True when the active wgpu adapter is a CPU/software rasterizer (e.g. WARP),
+    /// forcing zero-pass opaque surface fallback without mutating `config.toml`.
+    pub software_renderer: bool,
 }
 
 impl Default for ResolvedAppearance {
@@ -52,13 +55,16 @@ impl Default for ResolvedAppearance {
             reduced_transparency: false,
             reduced_motion: false,
             window_active: true,
+            software_renderer: false,
         }
     }
 }
 
 impl ResolvedAppearance {
     pub fn opaque_surfaces(self) -> bool {
-        self.reduced_transparency || self.preset == ResolvedAppearancePreset::HighContrast
+        self.reduced_transparency
+            || self.software_renderer
+            || self.preset == ResolvedAppearancePreset::HighContrast
     }
 }
 
@@ -113,6 +119,7 @@ pub struct WorkspaceUiState {
     pub terminal_palette: harbor_config::Palette,
     pub system_appearance: SystemAppearanceSignals,
     pub window_active: bool,
+    pub software_renderer: bool,
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
@@ -129,6 +136,7 @@ impl Default for WorkspaceUiState {
             terminal_palette: harbor_config::Palette::default(),
             system_appearance: SystemAppearanceSignals::default(),
             window_active: true,
+            software_renderer: false,
             notices: ConfigurationNotices::default(),
             popups: crate::popups::PopupSlot::default(),
             disconnect_reason: None,
@@ -184,6 +192,7 @@ impl WorkspaceUiState {
                 || preset == ResolvedAppearancePreset::HighContrast,
             reduced_motion,
             window_active: self.window_active,
+            software_renderer: self.software_renderer,
         }
     }
 }
@@ -594,6 +603,20 @@ impl WorkspaceUiController {
         });
     }
 
+    pub fn set_software_renderer(&self, software_renderer: bool) {
+        self.update_state(|state| {
+            if state.software_renderer == software_renderer {
+                return false;
+            }
+            state.software_renderer = software_renderer;
+            true
+        });
+    }
+
+    pub fn software_renderer(&self) -> bool {
+        self.store.state().read().software_renderer
+    }
+
     pub fn advance_tab_drag(&self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
         let state = self.tabs.state().read().clone();
         self.tabs.drag().advance_dwell(now, &state)
@@ -788,6 +811,7 @@ mod tests {
                 reduced_transparency: false,
                 reduced_motion: false,
                 window_active: true,
+                software_renderer: false,
             }
         );
 
@@ -803,6 +827,7 @@ mod tests {
                 reduced_transparency: true,
                 reduced_motion: true,
                 window_active: true,
+                software_renderer: false,
             }
         );
 
@@ -836,6 +861,7 @@ mod tests {
                 reduced_transparency: false,
                 reduced_motion: false,
                 window_active: true,
+                software_renderer: false,
             }
         );
     }
@@ -860,6 +886,7 @@ mod tests {
                 reduced_transparency: true,
                 reduced_motion: true,
                 window_active: true,
+                software_renderer: false,
             }
         );
 
@@ -877,6 +904,7 @@ mod tests {
                 reduced_transparency: true,
                 reduced_motion: false,
                 window_active: true,
+                software_renderer: false,
             }
         );
 
@@ -899,6 +927,7 @@ mod tests {
                 reduced_transparency: false,
                 reduced_motion: false,
                 window_active: true,
+                software_renderer: false,
             }
         );
 
@@ -912,8 +941,35 @@ mod tests {
                 reduced_transparency: true,
                 reduced_motion: false,
                 window_active: true,
+                software_renderer: false,
             }
         );
+    }
+
+    #[test]
+    fn software_renderer_forces_opaque_surfaces_without_mutating_config() {
+        let controller = WorkspaceUiController::new(Vec::new(), None, 1000.0);
+        let configured = AppearanceSettings {
+            mode: AppearanceMode::Dark,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        };
+        controller.publish_appearance_config(configured);
+        assert!(!controller.resolved_appearance().opaque_surfaces());
+
+        controller.set_software_renderer(true);
+        assert!(controller.software_renderer());
+        assert_eq!(controller.appearance_config(), configured);
+        let resolved = controller.resolved_appearance();
+        assert!(resolved.software_renderer);
+        assert!(!resolved.reduced_transparency);
+        assert!(resolved.opaque_surfaces());
+
+        // Switching presets or reloading config keeps software_renderer active.
+        controller.apply_appearance_command(AppearanceCommand::Light);
+        assert!(controller.resolved_appearance().opaque_surfaces());
+        controller.publish_appearance_config(configured);
+        assert!(controller.resolved_appearance().opaque_surfaces());
     }
 
     #[test]

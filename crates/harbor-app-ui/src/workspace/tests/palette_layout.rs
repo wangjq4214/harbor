@@ -93,11 +93,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::Backdrop {
-                    rect,
-                    material: Some(_),
-                    ..
-                } => Some(rect),
+                Primitive::Glass { rect, .. } => Some(rect),
                 _ => None,
             })
             .unwrap();
@@ -212,21 +208,18 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
 
         let delta = runtime.pending_delta().unwrap();
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-        let shared = GlassAppearance::default();
-        let palette = GlassAppearance::command_palette();
+        let shared = GlassAppearance::for_appearance(ResolvedAppearance::default(), false);
+        let palette = GlassAppearance::for_appearance(ResolvedAppearance::default(), true);
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::Backdrop {
+                Primitive::Glass {
                     rect,
-                    sigma,
-                    refraction,
-                    material: Some(material),
+                    spec,
                     corner_radii,
+                    ..
                 } => {
-                    assert_eq!(Some(material), shared.material);
-                    assert_eq!(sigma, shared.blur_sigma);
-                    assert_eq!(refraction, shared.refraction);
+                    assert_eq!(Some(spec), palette.glass_spec);
                     assert_eq!(corner_radii, [12.0; 4]);
                     Some(rect)
                 }
@@ -237,9 +230,9 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
             panel.size().width,
             620.0_f32.min(width as f32 / scale - 24.0)
         );
-        assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::Quad { rect, paint, .. }
-                if rect == panel && paint == shared.panel_fill)));
+        assert!(!items.iter().any(|item| matches!(item.primitive,
+            Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
+                if rect == panel && color.a > 0.0)));
         let editor = items
             .iter()
             .find_map(|item| match item.primitive {

@@ -496,18 +496,14 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
         .join(" ");
     assert!(texts.contains("Broadcast"));
 
-    let has_backdrop_material = delta.added.iter().chain(&delta.modified).any(|item| {
-        matches!(
-            item.primitive,
-            Primitive::Backdrop {
-                material: Some(_),
-                ..
-            }
-        )
-    });
+    let has_backdrop_material = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .any(|item| matches!(item.primitive, Primitive::Glass { .. }));
     assert!(
         has_backdrop_material,
-        "expected BackdropMaterial primitive for glass broadcast pill"
+        "expected Glass primitive for glass broadcast pill"
     );
 
     let has_icon =
@@ -738,13 +734,13 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
             .chain(&rest_delta.modified)
             .any(|item| matches!(
                 item.primitive,
-                Primitive::Backdrop { rect, .. }
+                Primitive::Glass { rect, .. }
                     if rect.min.x >= rest_bar_2.min.x - 1.0
                         && rect.max.x <= rest_bar_2.max.x + 1.0
                         && rect.min.y >= rest_bar_2.min.y - 1.0
                         && rect.max.y <= rest_bar_2.max.y + 1.0
             )),
-        "expected resting indicator bar to emit Primitive::Backdrop inside {rest_bar_2:?}"
+        "expected resting indicator bar to emit Primitive::Glass inside {rest_bar_2:?}"
     );
 
     // Hovering unfocused pane 2's region snaps immediately under reduced_motion and exposes targeted controls.

@@ -294,11 +294,7 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
     let panel = items
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop {
-                rect,
-                material: Some(_),
-                ..
-            } => Some(rect),
+            Primitive::Glass { rect, .. } => Some(rect),
             _ => None,
         })
         .expect("palette panel");

@@ -1781,7 +1781,14 @@ impl BackdropRenderer {
     }
 
     fn ensure_pyramid(&mut self, device: &wgpu::Device, max_crop: (u32, u32)) {
-        let realloc = pool_target_size(self.pyramid.as_ref().map(|p| p.size), max_crop);
+        // Quantize pyramid allocation to 256px buckets so animated glass growth
+        // (e.g. CompactFlyout / HiddenPopover expansion) avoids per-frame GPU texture
+        // and bind-group churn.
+        let bucketed = (
+            max_crop.0.max(1).div_ceil(256) * 256,
+            max_crop.1.max(1).div_ceil(256) * 256,
+        );
+        let realloc = pool_target_size(self.pyramid.as_ref().map(|p| p.size), bucketed);
         let Some(size) = realloc else {
             return;
         };

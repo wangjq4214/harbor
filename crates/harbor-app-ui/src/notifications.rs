@@ -170,28 +170,22 @@ mod tests {
             ));
             runtime.update(Instant::now());
             let items = &runtime.pending_delta().unwrap().added;
-            let appearance = GlassAppearance::default();
+            let appearance = GlassAppearance::for_appearance(ResolvedAppearance::default(), false);
             let (index, panel) = items
                 .iter()
                 .enumerate()
                 .find_map(|(i, item)| match item.primitive {
-                    Primitive::Backdrop {
+                    Primitive::Glass {
                         rect,
-                        sigma,
                         corner_radii,
-                        refraction,
-                        material,
-                    } if material.is_some()
-                        && material == appearance.material
-                        && sigma == appearance.blur_sigma
-                        && refraction == appearance.refraction
-                        && corner_radii == [6.0; 4] =>
-                    {
+                        spec,
+                        ..
+                    } if Some(spec) == appearance.glass_spec && corner_radii == [6.0; 4] => {
                         Some((i, rect))
                     }
                     _ => None,
                 })
-                .expect("real shared backdrop filter, not opacity-only imitation");
+                .expect("real shared liquid glass filter, not opacity-only imitation");
             assert!(
                 items
                     .iter()

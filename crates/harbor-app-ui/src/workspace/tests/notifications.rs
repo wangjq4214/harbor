@@ -122,13 +122,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
             .unwrap()
             .added
             .iter()
-            .any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
-            ))
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. }))
     );
     assert_eq!(
         controller.advance_notifications(deadline - std::time::Duration::from_millis(1)),
@@ -148,7 +142,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
                 Primitive::Backdrop {
                     material: Some(_),
                     ..
-                }
+                } | Primitive::Glass { .. }
             ))
     );
     assert_eq!(terminal_surface_rect(&runtime), allocation);

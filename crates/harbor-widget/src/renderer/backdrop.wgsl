@@ -838,26 +838,65 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     // Integrated inner shadow ring just inside the glass boundary.
     let ring_opacity = glass.rim_extra.w;
     let ring_width = glass.shadow_params.x;
+    var ring_a = 0.0;
     if ring_opacity > 0.0 && ring_width > 0.0 && depth < ring_width * 2.0 {
         let ring_falloff = pow(1.0 - clamp(depth / max(ring_width, 0.5), 0.0, 1.0), 1.5);
         let side_bias = clamp(abs(n.x) * 0.7 + 0.3, 0.0, 1.0);
-        rgb *= 1.0 - ring_opacity * ring_falloff * side_bias;
+        ring_a = clamp(ring_opacity * ring_falloff * side_bias, 0.0, 1.0);
+        rgb *= 1.0 - ring_a;
     }
 
     // Interactive pointer glow (uniform lift + radial Gaussian spot).
     let glow_intensity = glass.glow_params.z;
+    var glow_lift_amount = 0.0;
     if glow_intensity > 0.0 {
         let dist = length(logical - glass.glow_params.xy);
         let radius = max(glass.glow_params.w, 1.0);
         let spot = exp(-0.5 * (dist / radius) * (dist / radius)) * glass.glow_levels.y;
-        let lift = (glass.glow_levels.x + spot) * glow_intensity;
-        rgb = clamp(rgb + vec3<f32>(lift) * (1.0 - rgb * 0.35), vec3<f32>(0.0), vec3<f32>(1.0));
+        glow_lift_amount = (glass.glow_levels.x + spot) * glow_intensity;
+        rgb = clamp(
+            rgb + vec3<f32>(glow_lift_amount) * (1.0 - rgb * 0.35),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
     }
 
     if srgb_attachment {
         rgb = to_linear(rgb);
     }
-    let interior = vec4<f32>(rgb * base_sample.a, base_sample.a);
+    var interior = vec4<f32>(rgb * base_sample.a, base_sample.a);
+
+    // Over transparent host-backdrop regions (e.g. Windows DWM Acrylic where base_sample.a < 1.0),
+    // surface-intrinsic glass optics (subtle body sheen, directional rim highlights, inner shadow
+    // ring, and pointer glow) must composite with their own alpha instead of vanishing.
+    let transparent_weight = 1.0 - base_sample.a;
+    if transparent_weight > 0.001 {
+        let sheen_srgb = select(vec3<f32>(0.96, 0.97, 0.99), vec3<f32>(0.10, 0.12, 0.16), is_dark);
+        let sheen_a = select(0.32, 0.16, is_dark) * transparent_weight;
+        let sheen_lin = select(sheen_srgb, to_linear(sheen_srgb), srgb_attachment);
+        let sheen = vec4<f32>(sheen_lin * sheen_a, sheen_a);
+        interior = interior + sheen * (1.0 - interior.a);
+
+        if rim_weight > 0.0001 {
+            let rim_srgb = select(vec3<f32>(1.0), vec3<f32>(0.90, 0.94, 1.0), is_dark);
+            let rim_lin = select(rim_srgb, to_linear(rim_srgb), srgb_attachment);
+            let rim_a = clamp(rim_weight * select(0.85, 0.70, is_dark), 0.0, 1.0) * transparent_weight;
+            let rim_layer = vec4<f32>(rim_lin * rim_a, rim_a);
+            interior = rim_layer + interior * (1.0 - rim_layer.a);
+        }
+
+        if ring_a > 0.0001 {
+            let r_a = ring_a * transparent_weight;
+            interior = vec4<f32>(0.0, 0.0, 0.0, r_a) + interior * (1.0 - r_a);
+        }
+
+        if glow_lift_amount > 0.0001 {
+            let g_a = clamp(glow_lift_amount * 0.6, 0.0, 0.6) * transparent_weight;
+            let glow_lin = select(vec3<f32>(1.0), to_linear(vec3<f32>(1.0)), srgb_attachment);
+            interior = vec4<f32>(glow_lin * g_a, g_a) + interior * (1.0 - g_a);
+        }
+    }
+
     let combined = mix(exterior, interior, glass_mask);
     return mix(before, combined, clip_mask);
 }

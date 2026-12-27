@@ -1598,8 +1598,8 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-        "translucent compact flyout uses glass backdrop"
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+        "translucent compact flyout uses native liquid glass"
     );
     assert_eq!(
         terminal_surface_rect(&runtime)
@@ -1765,8 +1765,11 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
                     .added
                     .iter()
                     .chain(&delta.modified)
-                    .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-                "opaque mode ({mode:?}) must emit 0 Backdrop primitives on compact flyout at {at}ms"
+                    .any(|item| matches!(
+                        item.primitive,
+                        Primitive::Backdrop { .. } | Primitive::Glass { .. }
+                    )),
+                "opaque mode ({mode:?}) must emit 0 glass/backdrop primitives on compact flyout at {at}ms"
             );
         }
     }
@@ -1802,8 +1805,8 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-        "translucent floating button uses glass backdrop"
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+        "translucent floating button uses native liquid glass"
     );
 
     // 1 tab needing attention -> badge displays "1".
@@ -2218,18 +2221,20 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
-    fn backdrop_sigma(rt: &Runtime) -> Option<f32> {
+    fn glass_material(rt: &Runtime) -> Option<harbor_widget::GlassMaterial> {
         rt.pending_delta()
             .into_iter()
             .flat_map(|delta| delta.added.iter().chain(&delta.modified))
             .find_map(|item| match item.primitive {
-                Primitive::Backdrop { sigma, .. } => Some(sigma),
+                Primitive::Glass { spec, .. } => Some(spec.material),
                 _ => None,
             })
     }
 
-    fn backdrop_sigma_and_icon_alpha(rt: &Runtime) -> (Option<f32>, Option<f32>) {
-        let mut sigma = None;
+    fn glass_material_and_icon_alpha(
+        rt: &Runtime,
+    ) -> (Option<harbor_widget::GlassMaterial>, Option<f32>) {
+        let mut material = None;
         let mut icon_alpha = None;
         for item in rt
             .pending_delta()
@@ -2237,24 +2242,35 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
             .flat_map(|delta| delta.added.iter().chain(&delta.modified))
         {
             match &item.primitive {
-                Primitive::Backdrop { sigma: s, .. } if sigma.is_none() => sigma = Some(*s),
+                Primitive::Glass { spec, .. } if material.is_none() => {
+                    material = Some(spec.material)
+                }
                 Primitive::Icon { color, .. } if icon_alpha.is_none() => icon_alpha = Some(color.a),
                 _ => {}
             }
         }
-        (sigma, icon_alpha)
+        (material, icon_alpha)
     }
 
     fn has_backdrop(rt: &Runtime) -> bool {
-        backdrop_sigma(rt).is_some()
+        rt.pending_delta()
+            .into_iter()
+            .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+            .any(|item| {
+                matches!(
+                    item.primitive,
+                    Primitive::Backdrop { .. } | Primitive::Glass { .. }
+                )
+            })
     }
 
-    // 1. Without attention, button stays active before idle delay, then fades to light frosted ghost.
+    // 1. Without attention, button stays active before idle delay, then fades to light clear ghost.
     let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
     assert!(ctrl.tabs().toggle_hidden());
     let mut rt = mount(ctrl.clone(), 1000, 480);
-    let (active_sigma, active_icon_alpha) = backdrop_sigma_and_icon_alpha(&rt);
-    let active_sigma = active_sigma.expect("active hidden button must emit Backdrop");
+    let (active_material, active_icon_alpha) = glass_material_and_icon_alpha(&rt);
+    let active_material = active_material.expect("active hidden button must emit Glass");
+    assert_eq!(active_material, harbor_widget::GlassMaterial::Regular);
     let active_icon_alpha = active_icon_alpha.expect("active hidden button must emit Icon");
     let t0 = Instant::now();
     assert_eq!(
@@ -2273,18 +2289,15 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
         start_fx.control_flow,
         Some(harbor_widget::ControlFlowEffect::Poll)
     );
-    // Settled ghost state keeps light frosted glass (reduced blur + softened icon alpha).
+    // Settled ghost state keeps light Clear glass + softened icon alpha.
     let settle_fx = rt.update(t0 + HIDDEN_BUTTON_IDLE_DELAY + Duration::from_millis(250));
     assert_eq!(
         settle_fx.control_flow,
         Some(harbor_widget::ControlFlowEffect::Wait)
     );
-    let (ghost_sigma, ghost_icon_alpha) = backdrop_sigma_and_icon_alpha(&rt);
-    let ghost_sigma = ghost_sigma.expect("settled ghost button must retain light Backdrop");
-    assert!(
-        ghost_sigma > 0.0 && ghost_sigma < active_sigma,
-        "expected 0 < ghost_sigma < {active_sigma}, got {ghost_sigma}"
-    );
+    let (ghost_material, ghost_icon_alpha) = glass_material_and_icon_alpha(&rt);
+    let ghost_material = ghost_material.expect("settled ghost button must retain Clear Glass");
+    assert_eq!(ghost_material, harbor_widget::GlassMaterial::Clear);
     let ghost_icon_alpha = ghost_icon_alpha.expect("settled ghost button must emit Icon");
     let ratio = ghost_icon_alpha / active_icon_alpha;
     assert!(
@@ -2298,11 +2311,8 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
     assert!(!ctrl.tabs().hover().is_idle());
     rt.update(t1);
     rt.update(t1 + Duration::from_millis(250));
-    let hovered_sigma = backdrop_sigma(&rt).expect("hovered button must restore active Backdrop");
-    assert!(
-        (hovered_sigma - active_sigma).abs() < 0.01,
-        "expected hovered sigma {active_sigma}, got {hovered_sigma}"
-    );
+    let hovered_material = glass_material(&rt).expect("hovered button must restore active Glass");
+    assert_eq!(hovered_material, active_material);
 
     // 2. With needs_attention > 0, idle timeout never ghosts the floating button.
     let mut attn = snapshot(2, false, true);
@@ -2341,11 +2351,8 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
         rm_fx.control_flow,
         Some(harbor_widget::ControlFlowEffect::Poll)
     );
-    let rm_sigma = backdrop_sigma(&rrt).expect("reduced_motion ghost must retain light Backdrop");
-    assert!(
-        (rm_sigma - ghost_sigma).abs() < 0.01,
-        "expected reduced_motion to snap immediately to ghost sigma {ghost_sigma}, got {rm_sigma}"
-    );
+    let rm_material = glass_material(&rrt).expect("reduced_motion ghost must retain Clear Glass");
+    assert_eq!(rm_material, ghost_material);
 
     // 4. opaque_surfaces() emits 0 Backdrop primitives in both active and ghost states.
     for (mode, rt_mode) in [
