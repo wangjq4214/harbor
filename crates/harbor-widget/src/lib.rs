@@ -14,7 +14,7 @@
 mod test_gpu;
 
 pub mod animation;
-pub use animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
+pub use animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec, band, soft};
 pub mod construction;
 pub use construction::{
     AcceptsChildCount, ChildCardinality, ChildConstructionError, Children, ComponentExt,

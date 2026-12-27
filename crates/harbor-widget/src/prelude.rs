@@ -7,7 +7,9 @@
 //! Note: [`Key`] here is the reconciliation key ([`crate::view::Key`]), not the
 //! keyboard key enum (`crate::input::event::Key` / `crate::ext::Key`).
 
-pub use crate::animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
+pub use crate::animation::{
+    AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec, band, soft,
+};
 pub use crate::construction::{ComponentExt, IntoChildView, Keyed, WithChildren};
 pub use crate::effects::{CursorEffect, CursorShape};
 pub use crate::error::ConfigError;

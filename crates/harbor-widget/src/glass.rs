@@ -3,8 +3,16 @@
 //! Adapted from Glass-HQ/liquid-glass (MIT).
 //! Copyright (c) 2026 Glass HQ.
 
+pub mod motion;
 pub mod optics;
 pub mod tone;
+
+pub use motion::{
+    DESKTOP_MOUSE_ATTENUATION, Drift, DriftConfig, DriftInput, DriftOutput, Flex as GlassFlex,
+    FlexConfig as GlassFlexConfig, FlexInput as GlassFlexInput, FlexOutput as GlassFlexOutput,
+    Lens, LensConfig, LensInput, LensOutput, Morph, MorphConfig, MorphInput, MorphOutput,
+    PointerKind, lowered_recipe,
+};
 
 pub use optics::{
     ColorMatrix3x4, DEFAULT_PROGRESSIVE_BLUR_RADIUS, GLASS_RECIPE_LEN, GlassGlow, GlassMaterial,

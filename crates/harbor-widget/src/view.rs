@@ -220,15 +220,13 @@ impl BuildCx {
         self.use_animated_f32_immediate(target, false, spec)
     }
 
-    /// Like [`Self::use_animated_f32`], but allows forcing an immediate snap
-    /// (for example on `Escape` or mode changes).
-    pub fn use_animated_f32_immediate(
+    /// Allocates or retrieves a fiber-owned [`crate::animation::AnimationTrack`]
+    /// and registers it with the runtime for `Runtime::update(now)` stepping.
+    pub(crate) fn use_animation_track(
         &mut self,
-        target: f32,
-        immediate: bool,
+        initial: f32,
         spec: crate::animation::TransitionSpec,
-    ) -> crate::animation::AnimatedValue {
-        let snap = immediate || self.theme.reduced_motion;
+    ) -> std::rc::Rc<std::cell::RefCell<crate::animation::AnimationTrack>> {
         let handle = if self.hook_index < self.hooks.len() {
             let hook = &self.hooks[self.hook_index];
             if let Some(handle) = hook
@@ -243,19 +241,46 @@ impl BuildCx {
                 );
             }
         } else {
-            let handle = crate::animation::AnimationHandle::new(target, spec, self.current_fiber);
+            let handle = crate::animation::AnimationHandle::new(initial, spec, self.current_fiber);
             self.hooks.push(Box::new(handle.clone()));
             handle
         };
         self.hook_index += 1;
+        self.externals.animations.push(handle.track.clone());
+        handle.track
+    }
 
-        let snapshot = {
-            let mut track = handle.track.borrow_mut();
-            track.set_target(target, spec, snap, self.current_fiber);
-            track.snapshot()
-        };
-        self.externals.animations.push(handle.track);
-        snapshot
+    /// Like [`Self::use_animated_f32`], but allows forcing an immediate snap
+    /// (for example on `Escape` or mode changes).
+    pub fn use_animated_f32_immediate(
+        &mut self,
+        target: f32,
+        immediate: bool,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        let snap = immediate || self.theme.reduced_motion;
+        let track_rc = self.use_animation_track(target, spec);
+        let mut track = track_rc.borrow_mut();
+        track.set_target(target, spec, snap, self.current_fiber);
+        track.snapshot()
+    }
+
+    /// Like [`Self::use_animated_f32`], but also injects a velocity `impulse`
+    /// when non-zero (honoring `Theme.reduced_motion` by suppressing impulses).
+    pub fn use_animated_f32_with_impulse(
+        &mut self,
+        target: f32,
+        impulse: f32,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        let snap = self.theme.reduced_motion;
+        let track_rc = self.use_animation_track(target, spec);
+        let mut track = track_rc.borrow_mut();
+        track.set_target(target, spec, snap, self.current_fiber);
+        if impulse.is_finite() && impulse.abs() > 1e-6 {
+            track.inject_impulse(impulse, snap);
+        }
+        track.snapshot()
     }
 
     /// Tracks enter/exit presence so a closing subtree can stay mounted until

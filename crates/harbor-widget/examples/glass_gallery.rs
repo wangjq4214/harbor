@@ -6,6 +6,10 @@
 //! Organized into modular sections (`GallerySection`) so engine and control tickets
 //! (T0001–T0006, T0009) can register independent showcases without rewriting earlier sections.
 
+use harbor_widget::glass::motion::{
+    DriftConfig, Flex as GlassFlex, FlexConfig, FlexInput, Lens, LensConfig, LensInput, Morph,
+    MorphConfig, MorphInput, PointerKind,
+};
 use harbor_widget::input::event::PointerPhase;
 use harbor_widget::prelude::*;
 use harbor_widget::winit::{
@@ -23,6 +27,7 @@ enum GallerySection {
     GroupAndBlur,
     AutoTone,
     TransformAndLens,
+    Motion,
 }
 
 impl GallerySection {
@@ -31,6 +36,7 @@ impl GallerySection {
         Self::GroupAndBlur,
         Self::AutoTone,
         Self::TransformAndLens,
+        Self::Motion,
     ];
 
     const fn label(self) -> &'static str {
@@ -39,6 +45,7 @@ impl GallerySection {
             Self::GroupAndBlur => "Group & ProgressiveBlur",
             Self::AutoTone => "Auto Tone",
             Self::TransformAndLens => "Transform & Lens",
+            Self::Motion => "Motion Physics",
         }
     }
 }
@@ -167,6 +174,13 @@ impl Component for GlassGalleryApp {
             GallerySection::TransformAndLens => {
                 build_transform_and_lens_section(state.clone(), cur, opaque, dark, fg, muted)
             }
+            GallerySection::Motion => MotionPlayground {
+                opaque,
+                dark,
+                fg,
+                muted,
+            }
+            .build(cx),
         };
 
         let state_move = state;
@@ -1284,6 +1298,487 @@ fn build_transform_and_lens_section(
         .push_child(lens_controls)
         .push_child(Padding::symmetric(8.0, 12.0).unwrap().child(lens_demo))
         .into_child_view()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MotionPlaygroundState {
+    pointer_kind: PointerKind,
+    flex_pressed: bool,
+    flex_hovered: bool,
+    flex_press_origin: Point,
+    flex_pointer_pos: Point,
+    flex_drag_delta: Point,
+    lens_segment: usize,
+    lens_lifted: bool,
+    lens_dragging: bool,
+    morph_open: bool,
+}
+
+impl Default for MotionPlaygroundState {
+    fn default() -> Self {
+        Self {
+            pointer_kind: PointerKind::Mouse,
+            flex_pressed: false,
+            flex_hovered: false,
+            flex_press_origin: Point::ZERO,
+            flex_pointer_pos: Point::ZERO,
+            flex_drag_delta: Point::ZERO,
+            lens_segment: 1,
+            lens_lifted: false,
+            lens_dragging: false,
+            morph_open: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MotionPlayground {
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+}
+
+impl Component for MotionPlayground {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let state = cx.use_state(MotionPlaygroundState::default);
+        let cur = *state.read();
+        let opaque = self.opaque;
+        let dark = self.dark;
+        let fg = self.fg;
+        let muted = self.muted;
+
+        // 1. Flex controller (press growth, drag lean/stretch, pointer glow, 50% mouse attenuation)
+        let flex_out = GlassFlex::use_motion(
+            cx,
+            FlexConfig::default(),
+            FlexInput {
+                pressed: cur.flex_pressed,
+                hovered: cur.flex_hovered,
+                pointer_position: cur.flex_pointer_pos,
+                drag_delta: cur.flex_drag_delta,
+                origin: Point::ZERO,
+                pointer_kind: cur.pointer_kind,
+                release_impulse: None,
+            },
+        );
+
+        let flex_tf = if flex_out.transform.is_identity() {
+            Transform::identity()
+        } else {
+            Transform::scale_xy(flex_out.transform.scale_x, flex_out.transform.scale_y)
+                .unwrap()
+                .with_translate(
+                    flex_out.transform.translate_x,
+                    flex_out.transform.translate_y,
+                )
+                .unwrap()
+        };
+
+        let st_flex = state.clone();
+        let flex_status = format!(
+            "scale=({:.3}, {:.3}) lean=({:.1}, {:.1}) glow={:.2}",
+            flex_out.transform.scale_x,
+            flex_out.transform.scale_y,
+            flex_out.transform.translate_x,
+            flex_out.transform.translate_y,
+            flex_out.glow.intensity,
+        );
+        let flex_inner = SizedBox::new(Size::new(280.0, 112.0)).unwrap().child(
+            Padding::symmetric(18.0, 16.0).unwrap().child(
+                Column::new()
+                    .gap(6.0)
+                    .unwrap()
+                    .push_child(
+                        TextLabel::new("Flex Card (Press & Drag Me)")
+                            .foreground(fg)
+                            .unwrap(),
+                    )
+                    .push_child(TextLabel::new(flex_status).foreground(muted).unwrap()),
+            ),
+        );
+        let flex_surface: View = if opaque {
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .try_paint(Paint::Solid(if dark {
+                        Color::from_srgb_u8(34, 40, 52, 255)
+                    } else {
+                        Color::from_srgb_u8(236, 240, 248, 255)
+                    }))
+                    .unwrap()
+                    .border_radius(BorderRadius::all(22.0).unwrap()),
+            )
+            .child(flex_inner)
+            .into_child_view()
+        } else {
+            BackdropFilter::glass(GlassSpec::regular(dark).glow(flex_out.glow))
+                .border_radius(BorderRadius::all(22.0).unwrap())
+                .child(flex_inner)
+                .into_child_view()
+        };
+        let flex_card = PointerListener::new()
+            .on_pointer(move |event, _ctx, _rect| {
+                let mut next = *st_flex.read();
+                next.flex_pointer_pos = event.position;
+                next.flex_hovered = true;
+                match event.phase {
+                    PointerPhase::Down => {
+                        next.flex_pressed = true;
+                        next.flex_press_origin = event.position;
+                        next.flex_drag_delta = Point::ZERO;
+                        st_flex.set(next);
+                        EventHandled::Handled
+                    }
+                    PointerPhase::Move => {
+                        if next.flex_pressed {
+                            next.flex_drag_delta = Point::new(
+                                event.position.x - next.flex_press_origin.x,
+                                event.position.y - next.flex_press_origin.y,
+                            );
+                        }
+                        st_flex.set(next);
+                        EventHandled::Handled
+                    }
+                    PointerPhase::Up | PointerPhase::Cancel => {
+                        next.flex_pressed = false;
+                        next.flex_drag_delta = Point::ZERO;
+                        st_flex.set(next);
+                        EventHandled::Handled
+                    }
+                    PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
+                        EventHandled::Ignored
+                    }
+                }
+            })
+            .child(flex_tf.child(flex_surface));
+
+        // 2. Lens + Drift controller (rest <-> lifted recipe/size/radius + velocity squash/stretch)
+        let segments = ["Day", "Week", "Month", "Year"];
+        let seg_w = 104.0f32;
+        let seg_h = 46.0f32;
+        let target_center = Point::new(
+            (cur.lens_segment.min(segments.len() - 1) as f32 + 0.5) * seg_w,
+            seg_h * 0.5,
+        );
+        let lens_out = Lens::use_motion(
+            cx,
+            LensConfig {
+                dark,
+                rest_size: Size::new(seg_w - 8.0, seg_h - 6.0),
+                lifted_size: Size::new(seg_w + 4.0, seg_h + 4.0),
+                rest_radius: 18.0,
+                lifted_radius: 23.0,
+                drift: DriftConfig::default(),
+                ..LensConfig::default()
+            },
+            LensInput {
+                lifted: cur.lens_lifted || cur.lens_dragging,
+                target_center,
+                pointer_kind: cur.pointer_kind,
+                acceleration: None,
+            },
+        );
+
+        let lens_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
+        let lens_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
+        let lens_tf = if lens_out.transform.is_identity() {
+            Transform::identity()
+        } else {
+            Transform::scale_xy(lens_out.transform.scale_x, lens_out.transform.scale_y).unwrap()
+        };
+        let lens_pill: View = if opaque {
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .try_paint(Paint::Solid(Color::from_srgb_u8(90, 140, 255, 96)))
+                    .unwrap()
+                    .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap()),
+            )
+            .child(SizedBox::new(lens_out.size).unwrap())
+            .into_child_view()
+        } else {
+            BackdropFilter::glass(lens_out.glass_spec(GlassMaterial::Lens, dark))
+                .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap())
+                .child(SizedBox::new(lens_out.size).unwrap())
+                .into_child_view()
+        };
+
+        let mut labels_row = Row::new();
+        for &seg in &segments {
+            labels_row = labels_row.push_child(
+                SizedBox::new(Size::new(seg_w, seg_h)).unwrap().child(
+                    Padding::symmetric(24.0, 14.0)
+                        .unwrap()
+                        .child(TextLabel::new(seg).foreground(fg).unwrap()),
+                ),
+            );
+        }
+        let track_w = seg_w * segments.len() as f32;
+        let track_bg = DecoratedBox::new(
+            BoxDecoration::new()
+                .try_paint(Paint::Solid(if dark {
+                    Color::from_srgb_u8(24, 28, 38, 170)
+                } else {
+                    Color::from_srgb_u8(230, 236, 246, 190)
+                }))
+                .unwrap()
+                .border_radius(BorderRadius::all(24.0).unwrap()),
+        )
+        .child(SizedBox::new(Size::new(track_w, seg_h)).unwrap());
+
+        let st_lens_drag = state.clone();
+        let lens_track = PointerListener::new()
+            .on_pointer(move |event, _ctx, rect| {
+                let mut next = *st_lens_drag.read();
+                let local_x = (event.position.x - rect.min.x).clamp(0.0, track_w - 1.0);
+                let idx = ((local_x / seg_w) as usize).min(segments.len() - 1);
+                match event.phase {
+                    PointerPhase::Down => {
+                        next.lens_dragging = true;
+                        next.lens_segment = idx;
+                        st_lens_drag.set(next);
+                        EventHandled::Handled
+                    }
+                    PointerPhase::Move if next.lens_dragging => {
+                        if next.lens_segment != idx {
+                            next.lens_segment = idx;
+                            st_lens_drag.set(next);
+                        }
+                        EventHandled::Handled
+                    }
+                    PointerPhase::Up | PointerPhase::Cancel if next.lens_dragging => {
+                        next.lens_dragging = false;
+                        st_lens_drag.set(next);
+                        EventHandled::Handled
+                    }
+                    _ => EventHandled::Ignored,
+                }
+            })
+            .child(
+                Stack::new().push_child(track_bg).push_child(
+                    LensContentCapture::new().child(
+                        Stack::new().push_child(labels_row).push_child(
+                            Padding::trbl(lens_top, 0.0, 0.0, lens_left)
+                                .unwrap()
+                                .child(lens_tf.child(lens_pill)),
+                        ),
+                    ),
+                ),
+            );
+
+        // 3. Morph liquid menu controller (two-shape GlassGroup + soft/melt + content cut)
+        let trigger_rect = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(150.0, 40.0));
+        let menu_rect = Rect::from_min_size(Point::new(0.0, 48.0), Size::new(220.0, 136.0));
+        let morph_out = Morph::use_motion(
+            cx,
+            MorphConfig::default(),
+            MorphInput {
+                open: cur.morph_open,
+                trigger_rect,
+                menu_rect,
+            },
+        );
+        let st_morph = state.clone();
+        let morph_trigger_btn = Button::text(if cur.morph_open {
+            "Close Morph Menu"
+        } else {
+            "Open Morph Menu"
+        })
+        .on_click(move |_| {
+            let mut next = *st_morph.read();
+            next.morph_open = !next.morph_open;
+            st_morph.set(next);
+        });
+
+        let trigger_glass: View = if opaque {
+            DecoratedBox::new(
+                BoxDecoration::new()
+                    .try_paint(Paint::Solid(if dark {
+                        Color::from_srgb_u8(40, 46, 58, 255)
+                    } else {
+                        Color::from_srgb_u8(232, 236, 245, 255)
+                    }))
+                    .unwrap()
+                    .border_radius(BorderRadius::all(14.0).unwrap()),
+            )
+            .child(
+                SizedBox::new(trigger_rect.size())
+                    .unwrap()
+                    .child(Padding::all(4.0).unwrap().child(morph_trigger_btn)),
+            )
+            .into_child_view()
+        } else {
+            BackdropFilter::glass(GlassSpec::regular(dark))
+                .border_radius(BorderRadius::all(14.0).unwrap())
+                .child(
+                    SizedBox::new(trigger_rect.size())
+                        .unwrap()
+                        .child(Padding::all(4.0).unwrap().child(morph_trigger_btn)),
+                )
+                .into_child_view()
+        };
+
+        let menu_layer: View = if morph_out.mounted {
+            let m_rect = morph_out.menu_shape.rect;
+            let m_size = m_rect.size();
+            let m_radius = morph_out.menu_shape.corner_radii[0];
+            let menu_items = Padding::all(12.0).unwrap().child(
+                Column::new()
+                    .gap(8.0)
+                    .unwrap()
+                    .push_child(TextLabel::new("New Terminal Tab").foreground(fg).unwrap())
+                    .push_child(TextLabel::new("Split Pane Right").foreground(fg).unwrap())
+                    .push_child(
+                        TextLabel::new(format!(
+                            "p={:.2} soft={:.1} melt={:.1}",
+                            morph_out.progress, morph_out.soft, morph_out.melt
+                        ))
+                        .foreground(muted)
+                        .unwrap(),
+                    ),
+            );
+            let menu_surface: View = if opaque {
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(if dark {
+                            Color::from_srgb_u8(34, 40, 52, 255)
+                        } else {
+                            Color::from_srgb_u8(236, 240, 248, 255)
+                        }))
+                        .unwrap()
+                        .border_radius(BorderRadius::all(m_radius).unwrap()),
+                )
+                .child(SizedBox::new(m_size).unwrap().child(menu_items))
+                .into_child_view()
+            } else {
+                BackdropFilter::glass(GlassSpec::regular(dark))
+                    .border_radius(BorderRadius::all(m_radius).unwrap())
+                    .child(SizedBox::new(m_size).unwrap().child(menu_items))
+                    .into_child_view()
+            };
+            Padding::trbl(m_rect.min.y.max(0.0), 0.0, 0.0, m_rect.min.x.max(0.0))
+                .unwrap()
+                .child(menu_surface)
+                .into_child_view()
+        } else {
+            SizedBox::new(Size::ZERO).unwrap().into_child_view()
+        };
+
+        // Keep trigger_glass last in the Stack so Padding's bounding box for menu_layer
+        // never occludes hit-testing on the "Open/Close Morph Menu" button, and keep both
+        // child indices stable across open/close transitions.
+        let morph_stack = Stack::new()
+            .push_child(menu_layer)
+            .push_child(trigger_glass);
+
+        let morph_demo: View = if opaque {
+            morph_stack.into_child_view()
+        } else {
+            GlassGroup::new(GlassSpec::regular(dark))
+                .melt(morph_out.melt)
+                .unwrap()
+                .soft(morph_out.soft)
+                .unwrap()
+                .child(morph_stack)
+                .into_child_view()
+        };
+
+        // Top controls for pointer attenuation and lens lift toggle
+        let st_mouse = state.clone();
+        let st_touch = state.clone();
+        let st_lift = state;
+        let controls = Row::new()
+            .gap(8.0)
+            .unwrap()
+            .push_child(
+                Button::text(if cur.pointer_kind == PointerKind::Mouse {
+                    "* Pointer: Mouse (0.5x)"
+                } else {
+                    "Pointer: Mouse (0.5x)"
+                })
+                .on_click(move |_| {
+                    let mut next = *st_mouse.read();
+                    next.pointer_kind = PointerKind::Mouse;
+                    st_mouse.set(next);
+                }),
+            )
+            .push_child(
+                Button::text(if cur.pointer_kind == PointerKind::Touch {
+                    "* Pointer: Touch (1.0x)"
+                } else {
+                    "Pointer: Touch (1.0x)"
+                })
+                .on_click(move |_| {
+                    let mut next = *st_touch.read();
+                    next.pointer_kind = PointerKind::Touch;
+                    st_touch.set(next);
+                }),
+            )
+            .push_child(
+                Button::text(if cur.lens_lifted {
+                    "* Lens Lifted: ON"
+                } else {
+                    "Lens Lifted: OFF"
+                })
+                .on_click(move |_| {
+                    let mut next = *st_lift.read();
+                    next.lens_lifted = !next.lens_lifted;
+                    st_lift.set(next);
+                }),
+            );
+
+        let lens_status = format!(
+            "lift={:.2} uContent={} drift=({:.3}, {:.3})",
+            lens_out.lift,
+            lens_out.u_content_active,
+            lens_out.transform.scale_x,
+            lens_out.transform.scale_y,
+        );
+
+        Column::new()
+            .gap(16.0)
+            .unwrap()
+            .push_child(controls)
+            .push_child(
+                Row::new()
+                    .gap(28.0)
+                    .unwrap()
+                    .push_child(
+                        Column::new()
+                            .gap(8.0)
+                            .unwrap()
+                            .push_child(
+                                TextLabel::new("1. Flex (Press Growth, Drag Lean & Glow)")
+                                    .foreground(fg)
+                                    .unwrap(),
+                            )
+                            .push_child(flex_card),
+                    )
+                    .push_child(
+                        Column::new()
+                            .gap(8.0)
+                            .unwrap()
+                            .push_child(
+                                TextLabel::new("3. Morph (Two-Shape SDF Liquid Menu)")
+                                    .foreground(fg)
+                                    .unwrap(),
+                            )
+                            .push_child(morph_demo),
+                    ),
+            )
+            .push_child(
+                Column::new()
+                    .gap(8.0)
+                    .unwrap()
+                    .push_child(
+                        TextLabel::new("2. Lens + Drift (Drag Across Segments)")
+                            .foreground(fg)
+                            .unwrap(),
+                    )
+                    .push_child(TextLabel::new(lens_status).foreground(muted).unwrap())
+                    .push_child(lens_track),
+            )
+            .into_child_view()
+    }
 }
 
 #[derive(Debug)]
