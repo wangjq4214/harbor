@@ -235,7 +235,7 @@ pub fn offset_for_thumb(
     )
 }
 
-#[cfg(feature = "render-pipeline")]
+#[cfg(any(test, feature = "render-pipeline"))]
 pub fn compute_thumb_rect(snap: &TerminalSnapshot, viewport: &RenderViewport) -> Option<[f32; 4]> {
     ScrollbarGeometry::compute(ScrollbarMetrics::from_snapshot(snap), viewport)
         .map(|geometry| geometry.thumb_rect)
