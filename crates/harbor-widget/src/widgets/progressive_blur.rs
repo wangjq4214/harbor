@@ -21,7 +21,7 @@ pub const MAX_PROGRESSIVE_BLUR_DP: f32 = 64.0;
 /// Applies a 5-band directional progressive blur over configured edge bands
 /// (`top`, `right`, `bottom`, `left`) of its child while leaving interior content sharp.
 ///
-/// Paints in [`PaintPhase::AfterChildren`] so scrolled child content (such as a
+/// Paints in `PaintPhase::AfterChildren` so scrolled child content (such as a
 /// [`crate::ScrollView`]) blurs smoothly as it passes beneath the configured edges.
 /// Layout- and hit-test-neutral [`crate::SingleChild`] wrapper.
 #[derive(Clone)]

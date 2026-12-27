@@ -154,7 +154,7 @@ pub fn compute_premultiplied_luma(
             return None;
         }
         let row = &bytes[row_start..row_end];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             let (r_u8, g_u8, b_u8, a_u8) = if is_bgra {
                 (px[2], px[1], px[0], px[3])
             } else {

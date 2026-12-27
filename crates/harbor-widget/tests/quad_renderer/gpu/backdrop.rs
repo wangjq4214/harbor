@@ -1297,14 +1297,19 @@ fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
     let base = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
 
     // Check integrated drop shadow renders below the card (y=49, outside layout bottom y=46)
-    // within outset bounds, darkening the bright 230 background.
+    // within outset bounds, darkening the bright 230 background (linear ~202 in Bgra8Unorm).
     let shadow_px = bgra(&base, 32, 49);
-    assert!(
-        shadow_px[0] < 225,
-        "integrated drop shadow must darken pixels in bottom outset: {shadow_px:?}"
+    // Sample outside the bottom shadow outset (y=46+15.5=61.5 -> scissor bottom 62) and inside
+    // the 64x64 background quad's full-coverage interior (avoiding the 1px edge AA fringe at y=63).
+    let outside_px = bgra(&base, 32, 62);
+    assert_eq!(
+        outside_px[3], 255,
+        "background inside y=62 must be opaque: {outside_px:?}"
     );
-    // Far outside outset (y=63) remains much closer to untouched bright background.
-    assert!(bgra(&base, 32, 63)[0] > shadow_px[0]);
+    assert!(
+        shadow_px[0] < 225 && shadow_px[0] + 15 < outside_px[0],
+        "integrated drop shadow must darken pixels in bottom outset: shadow={shadow_px:?}, outside={outside_px:?}"
+    );
 
     // Check edge color bleed + refraction near left edge (x=14, y=28): magenta strip has high R & B, low G.
     let left_edge = bgra(&base, 14, 28);

@@ -48,19 +48,16 @@ use crate::widgets::{
 };
 use std::rc::Rc;
 
+type ClickHandler = Rc<dyn Fn(&mut EventCtx)>;
+
 /// Shape variant for [`GlassButton`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum GlassButtonShape {
     /// Full pill/capsule corners (`999.0 dp`, clamped to half shortest side at paint time).
+    #[default]
     Capsule,
     /// Explicit rounded Squircle corner radius in logical dp.
     Rounded(f32),
-}
-
-impl Default for GlassButtonShape {
-    fn default() -> Self {
-        Self::Capsule
-    }
 }
 
 impl GlassButtonShape {
@@ -123,7 +120,7 @@ pub struct GlassButton {
     opaque_border: Option<Border>,
     builtin: Option<BuiltinContent>,
     child: Option<View>,
-    on_click: Option<Rc<dyn Fn(&mut EventCtx)>>,
+    on_click: Option<ClickHandler>,
 }
 
 impl Default for GlassButton {
@@ -472,7 +469,7 @@ struct GlassButtonInteractive {
     state: Signal<GlassButtonState>,
     disabled: bool,
     focus_handle: Option<FocusHandle>,
-    on_click: Option<Rc<dyn Fn(&mut EventCtx)>>,
+    on_click: Option<ClickHandler>,
 }
 
 impl AnyView for GlassButtonInteractive {

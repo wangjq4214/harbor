@@ -1209,7 +1209,7 @@ impl LensContentSpec {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassSpec {
     pub material: GlassMaterial,
-    /// Base scheme (`true` = dark, `false` = light). For [`GlassAppearanceMode::Auto`],
+    /// Base scheme (`true` = dark, `false` = light). For [`crate::glass::GlassAppearanceMode::Auto`],
     /// selects the hysteresis threshold band (`[0.7, 0.9]` when dark, `[0.1, 0.3]` when light)
     /// and the fallback tone for ineligible surfaces.
     pub dark: bool,
