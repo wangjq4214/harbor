@@ -300,6 +300,18 @@ impl FrameEncoder {
         self.external_composite = None;
     }
 
+    #[cfg(feature = "winit")]
+    pub(crate) fn prewarm_backdrop_renderer(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) {
+        let backdrop = self
+            .backdrop
+            .get_or_insert_with(|| BackdropRenderer::new(device, format));
+        backdrop.prewarm_glass(device);
+    }
+
     pub(crate) fn init_text_renderer(
         &mut self,
         device: &wgpu::Device,

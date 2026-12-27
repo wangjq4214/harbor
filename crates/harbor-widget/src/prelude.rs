@@ -40,7 +40,7 @@ pub use crate::widgets::{
     GlassTabItem, GlassToolbar, GlassToolbarSeparator, GlassToolbarSpacer, Icon, IconButton,
     InteractionState, InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback, LayoutObserver,
     LensContentCapture, LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem,
-    ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor, Padding,
+    ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverflowBox, OverlayAnchor, Padding,
     PointerListener, Portal, ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView,
     SegmentedControl, SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer,
     SplitAxis, SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip,

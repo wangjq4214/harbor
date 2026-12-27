@@ -34,7 +34,7 @@ struct Params {
     clip_radii0: vec4<f32>,
     clip_rect1: vec4<f32>,
     clip_radii1: vec4<f32>,
-    clip_meta: vec4<u32>, // count, modes, flags (1 material, 2 sRGB attachment, 4 frost_downsampled, 8 blur_downsampled)
+    clip_meta: vec4<u32>, // count, modes, flags (1 material, 2 sRGB attachment, 4 frost_downsampled, 8 blur_downsampled, 16 cached_output)
     pool_bounds: vec4<f32>,  // active_w/pool_w, active_h/pool_h, 0.5/pool_w, 0.5/pool_h
     blur_bounds: vec4<f32>,  // blur_w/blur_pool_w, blur_h/blur_pool_h, 0.5/blur_pool_w, 0.5/blur_pool_h
     frost_bounds: vec4<f32>, // frost_w/frost_pool_w, frost_h/frost_pool_h, 0.5/frost_pool_w, 0.5/frost_pool_h
@@ -341,12 +341,9 @@ fn composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return composite_at(p.xy);
-}
-
-@fragment
-fn fs_composite_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return composite_at(p.xy + params.frost_dims.zw);
+    let cached = (params.clip_meta.w & 16u) != 0u;
+    let abs_pos = select(p.xy, p.xy + params.frost_dims.zw, cached);
+    return composite_at(abs_pos);
 }
 
 @fragment
@@ -417,7 +414,7 @@ struct GlassParams {
     clip_radii0: vec4<f32>,
     clip_rect1: vec4<f32>,
     clip_radii1: vec4<f32>,
-    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content)
+    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content, 16=cached_output)
     blur_refract: vec4<f32>,  // blur_center, blur_edge, blur_depth, ovalization
     refract_rays: vec4<f32>,  // inner_width, inner_strength, outer_width, outer_strength
     bleed_params: vec4<f32>,  // bleed_amount, bleed_width, bleed_offset, squircle_n
@@ -903,12 +900,9 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_glass(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return glass_composite_at(p.xy);
-}
-
-@fragment
-fn fs_glass_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return glass_composite_at(p.xy + glass.viewport_meta.zw);
+    let cached = (glass.clip_meta.w & 16u) != 0u;
+    let abs_pos = select(p.xy, p.xy + glass.viewport_meta.zw, cached);
+    return glass_composite_at(abs_pos);
 }
 
 @fragment
@@ -930,7 +924,7 @@ struct ProgressiveBlurParams {
     clip_radii0: vec4<f32>,
     clip_rect1: vec4<f32>,
     clip_radii1: vec4<f32>,
-    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (2=sRGB)
+    clip_meta: vec4<u32>,     // clip_count, mode0, mode1, flags (2=sRGB, 16=cached_output)
 };
 
 @group(0) @binding(7) var<uniform> prog: ProgressiveBlurParams;
@@ -1025,12 +1019,9 @@ fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_progressive_blur(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return progressive_blur_at(p.xy);
-}
-
-@fragment
-fn fs_progressive_blur_cached(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return progressive_blur_at(p.xy + prog.viewport_meta.zw);
+    let cached = (prog.clip_meta.w & 16u) != 0u;
+    let abs_pos = select(p.xy, p.xy + prog.viewport_meta.zw, cached);
+    return progressive_blur_at(abs_pos);
 }
 
 @fragment

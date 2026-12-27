@@ -338,6 +338,9 @@ where
             .map_err(|error| HostStartupError::new(HostStartupStage::PlatformSetup, error))?;
         let mut runtime = crate::runtime::Runtime::new();
         runtime.init_renderer(gpu.device(), surface.format());
+        if gpu.adapter_info().device_type != wgpu::DeviceType::Cpu {
+            runtime.prewarm_backdrop_renderer(gpu.device(), surface.format());
+        }
         runtime
             .init_text_renderer(gpu.device(), gpu.queue(), surface.format())
             .context("initialize host text renderer")

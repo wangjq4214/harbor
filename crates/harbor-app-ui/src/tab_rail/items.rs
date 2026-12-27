@@ -85,7 +85,7 @@ pub(super) fn tab_row(
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
-    let write_drag_rects = rctx.write_drag_rects;
+    let write_drag_rects = rctx.write_drag_rects.clone();
     let key_prefix = rctx.surface.key_prefix();
     let dismiss_on_activate = rctx.surface == RailSurface::HiddenPopover;
     let hover_for_activate = controller.hover().clone();
@@ -202,7 +202,7 @@ pub(super) fn tab_row(
     Tooltip::new(tooltip)
         .child(
             LayoutObserver::new(move |rect| {
-                if write_drag_rects {
+                if write_drag_rects.should_write() {
                     drag_for_obs.set_tab_rect(id, rect);
                 }
             })
@@ -319,7 +319,7 @@ fn group_header_row(
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
-    let write_drag_rects = rctx.write_drag_rects;
+    let write_drag_rects = rctx.write_drag_rects.clone();
     let key_prefix = rctx.surface.key_prefix();
     let toggle_dispatcher = dispatcher.clone();
     let menu_dispatcher = dispatcher.clone();
@@ -442,7 +442,7 @@ fn group_header_row(
     Tooltip::new(tooltip)
         .child(
             LayoutObserver::new(move |rect| {
-                if write_drag_rects {
+                if write_drag_rects.should_write() {
                     drag_for_obs.set_group_header_rect(gid, rect);
                 }
             })

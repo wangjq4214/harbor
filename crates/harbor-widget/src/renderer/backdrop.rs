@@ -23,6 +23,18 @@ const BLUR_EPSILON: f32 = 0.001;
 const MAX_PRECOMPUTED_TAPS: usize = 48;
 const LUMA_RING_SLOTS: usize = 8;
 const LUMA_MIN_SLOT_BYTES: u64 = 4096;
+const CACHED_OUTPUT_FLAG: u32 = 16;
+
+fn bytes_match_ignoring_cached<T: Copy + bytemuck::Pod>(
+    prev: &T,
+    prev_clip_meta_w: u32,
+    next: T,
+    clip_meta_w_mut: impl FnOnce(&mut T) -> &mut u32,
+) -> bool {
+    let mut cmp = next;
+    *clip_meta_w_mut(&mut cmp) |= prev_clip_meta_w & CACHED_OUTPUT_FLAG;
+    bytemuck::bytes_of(prev) == bytemuck::bytes_of(&cmp)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -43,7 +55,7 @@ struct GlassParams {
     clip_radii0: [f32; 4],
     clip_rect1: [f32; 4],
     clip_radii1: [f32; 4],
-    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content)
+    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (1=dark, 2=sRGB, 4=lens_content, 16=cached_output)
     blur_refract: [f32; 4],
     refract_rays: [f32; 4],
     bleed_params: [f32; 4],
@@ -82,7 +94,7 @@ struct ProgressiveBlurParams {
     clip_radii0: [f32; 4],
     clip_rect1: [f32; 4],
     clip_radii1: [f32; 4],
-    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (2=sRGB)
+    clip_meta: [u32; 4], // clip_count, mode0, mode1, flags (2=sRGB, 16=cached_output)
 }
 
 #[repr(C)]
@@ -98,7 +110,7 @@ struct Params {
     clip_radii0: [f32; 4],
     clip_rect1: [f32; 4],
     clip_radii1: [f32; 4],
-    clip_meta: [u32; 4], // count, modes, flags (1 material, 2 sRGB, 4 frost_downsampled, 8 blur_downsampled)
+    clip_meta: [u32; 4], // count, modes, flags (1 material, 2 sRGB, 4 frost_downsampled, 8 blur_downsampled, 16 cached_output)
     pool_bounds: [f32; 4],
     blur_bounds: [f32; 4],
     frost_bounds: [f32; 4],
@@ -1239,14 +1251,7 @@ impl LumaMeter {
     }
 }
 
-pub(crate) struct BackdropRenderer {
-    format: wgpu::TextureFormat,
-    layout: wgpu::BindGroupLayout,
-    mip_layout: wgpu::BindGroupLayout,
-    glass_layout: wgpu::BindGroupLayout,
-    progressive_blur_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    mipmap_sampler: wgpu::Sampler,
+struct LegacyBackdropPipelines {
     downsample2_blur: wgpu::RenderPipeline,
     downsample2_frost: wgpu::RenderPipeline,
     horizontal: wgpu::RenderPipeline,
@@ -1255,16 +1260,71 @@ pub(crate) struct BackdropRenderer {
     fill_horizontal: wgpu::RenderPipeline,
     fill_vertical: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
-    composite_cached: wgpu::RenderPipeline,
     cached_blit: wgpu::RenderPipeline,
+}
+
+struct GlassBackdropPipelines {
+    composite: wgpu::RenderPipeline,
+    cached_blit: wgpu::RenderPipeline,
+}
+
+struct ProgressiveBackdropPipelines {
+    composite: wgpu::RenderPipeline,
+    cached_blit: wgpu::RenderPipeline,
+}
+
+fn create_backdrop_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    pipe_layout: &wgpu::PipelineLayout,
+    entry: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(pipe_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) struct BackdropRenderer {
+    format: wgpu::TextureFormat,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::BindGroupLayout,
+    mip_layout: wgpu::BindGroupLayout,
+    glass_layout: wgpu::BindGroupLayout,
+    progressive_blur_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    mip_pipeline_layout: wgpu::PipelineLayout,
+    glass_pipeline_layout: wgpu::PipelineLayout,
+    progressive_blur_pipeline_layout: wgpu::PipelineLayout,
+    sampler: wgpu::Sampler,
+    mipmap_sampler: wgpu::Sampler,
     blit: wgpu::RenderPipeline,
-    downsample_mip: wgpu::RenderPipeline,
-    glass_composite: wgpu::RenderPipeline,
-    glass_composite_cached: wgpu::RenderPipeline,
-    glass_cached_blit: wgpu::RenderPipeline,
-    progressive_blur_composite: wgpu::RenderPipeline,
-    progressive_blur_composite_cached: wgpu::RenderPipeline,
-    progressive_blur_cached_blit: wgpu::RenderPipeline,
+    downsample_mip: Option<wgpu::RenderPipeline>,
+    legacy: Option<LegacyBackdropPipelines>,
+    glass: Option<GlassBackdropPipelines>,
+    progressive: Option<ProgressiveBackdropPipelines>,
     frame: Option<FrameTarget>,
     pool: Option<BackdropPool>,
     pyramid: Option<PyramidPool>,
@@ -1423,34 +1483,7 @@ impl BackdropRenderer {
             label: Some("local backdrop shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("backdrop.wgsl").into()),
         });
-        let make_pipeline = |pipe_layout: &wgpu::PipelineLayout, entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(pipe_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipeline = |entry| make_pipeline(&pipeline_layout, entry);
+        let blit = create_backdrop_pipeline(device, &shader, format, &pipeline_layout, "fs_blit");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("local backdrop clamp sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1469,39 +1502,22 @@ impl BackdropRenderer {
         });
         Self {
             format,
+            shader,
             layout,
             mip_layout,
             glass_layout,
             progressive_blur_layout,
+            pipeline_layout,
+            mip_pipeline_layout,
+            glass_pipeline_layout,
+            progressive_blur_pipeline_layout,
             sampler,
             mipmap_sampler,
-            downsample2_blur: pipeline("fs_downsample2_blur"),
-            downsample2_frost: pipeline("fs_downsample2_frost"),
-            horizontal: pipeline("fs_horizontal"),
-            vertical: pipeline("fs_vertical"),
-            downsample4: pipeline("fs_downsample4"),
-            fill_horizontal: pipeline("fs_fill_horizontal"),
-            fill_vertical: pipeline("fs_fill_vertical"),
-            composite: pipeline("fs_composite"),
-            composite_cached: pipeline("fs_composite_cached"),
-            cached_blit: pipeline("fs_cached_blit"),
-            blit: pipeline("fs_blit"),
-            downsample_mip: make_pipeline(&mip_pipeline_layout, "fs_downsample_mip"),
-            glass_composite: make_pipeline(&glass_pipeline_layout, "fs_glass"),
-            glass_composite_cached: make_pipeline(&glass_pipeline_layout, "fs_glass_cached"),
-            glass_cached_blit: make_pipeline(&glass_pipeline_layout, "fs_glass_cached_blit"),
-            progressive_blur_composite: make_pipeline(
-                &progressive_blur_pipeline_layout,
-                "fs_progressive_blur",
-            ),
-            progressive_blur_composite_cached: make_pipeline(
-                &progressive_blur_pipeline_layout,
-                "fs_progressive_blur_cached",
-            ),
-            progressive_blur_cached_blit: make_pipeline(
-                &progressive_blur_pipeline_layout,
-                "fs_progressive_blur_cached_blit",
-            ),
+            blit,
+            downsample_mip: None,
+            legacy: None,
+            glass: None,
+            progressive: None,
             frame: None,
             pool: None,
             pyramid: None,
@@ -1514,6 +1530,93 @@ impl BackdropRenderer {
             glass_filters: HashMap::new(),
             progressive_filters: HashMap::new(),
         }
+    }
+
+    fn ensure_downsample_mip(&mut self, device: &wgpu::Device) {
+        if self.downsample_mip.is_none() {
+            self.downsample_mip = Some(create_backdrop_pipeline(
+                device,
+                &self.shader,
+                self.format,
+                &self.mip_pipeline_layout,
+                "fs_downsample_mip",
+            ));
+        }
+    }
+
+    fn ensure_legacy_pipelines(&mut self, device: &wgpu::Device) {
+        if self.legacy.is_none() {
+            let make = |entry| {
+                create_backdrop_pipeline(
+                    device,
+                    &self.shader,
+                    self.format,
+                    &self.pipeline_layout,
+                    entry,
+                )
+            };
+            self.legacy = Some(LegacyBackdropPipelines {
+                downsample2_blur: make("fs_downsample2_blur"),
+                downsample2_frost: make("fs_downsample2_frost"),
+                horizontal: make("fs_horizontal"),
+                vertical: make("fs_vertical"),
+                downsample4: make("fs_downsample4"),
+                fill_horizontal: make("fs_fill_horizontal"),
+                fill_vertical: make("fs_fill_vertical"),
+                composite: make("fs_composite"),
+                cached_blit: make("fs_cached_blit"),
+            });
+        }
+    }
+
+    fn ensure_glass_pipelines(&mut self, device: &wgpu::Device) {
+        self.ensure_downsample_mip(device);
+        if self.glass.is_none() {
+            self.glass = Some(GlassBackdropPipelines {
+                composite: create_backdrop_pipeline(
+                    device,
+                    &self.shader,
+                    self.format,
+                    &self.glass_pipeline_layout,
+                    "fs_glass",
+                ),
+                cached_blit: create_backdrop_pipeline(
+                    device,
+                    &self.shader,
+                    self.format,
+                    &self.glass_pipeline_layout,
+                    "fs_glass_cached_blit",
+                ),
+            });
+        }
+    }
+
+    fn ensure_progressive_pipelines(&mut self, device: &wgpu::Device) {
+        self.ensure_downsample_mip(device);
+        if self.progressive.is_none() {
+            self.progressive = Some(ProgressiveBackdropPipelines {
+                composite: create_backdrop_pipeline(
+                    device,
+                    &self.shader,
+                    self.format,
+                    &self.progressive_blur_pipeline_layout,
+                    "fs_progressive_blur",
+                ),
+                cached_blit: create_backdrop_pipeline(
+                    device,
+                    &self.shader,
+                    self.format,
+                    &self.progressive_blur_pipeline_layout,
+                    "fs_progressive_blur_cached_blit",
+                ),
+            });
+        }
+    }
+
+    /// Compiles only the Liquid Glass and shared mipmap pipelines ahead of first glass presentation.
+    #[cfg(any(feature = "winit", test))]
+    pub(crate) fn prewarm_glass(&mut self, device: &wgpu::Device) {
+        self.ensure_glass_pipelines(device);
     }
 
     fn texture(
@@ -2064,9 +2167,16 @@ impl BackdropRenderer {
         if prepared.is_empty() {
             self.pool = None;
         } else {
+            self.ensure_legacy_pipelines(device);
             self.ensure_pool(device, max_snapshot, max_blur, max_frost);
         }
 
+        if !prepared_glass.is_empty() {
+            self.ensure_glass_pipelines(device);
+        }
+        if !prepared_progressive.is_empty() {
+            self.ensure_progressive_pipelines(device);
+        }
         if prepared_glass.is_empty() && prepared_progressive.is_empty() {
             self.pyramid = None;
         } else {
@@ -2159,6 +2269,10 @@ impl BackdropRenderer {
                 region.params.blur_taps = blur_taps;
                 region.params.frost_taps = frost_taps;
 
+                let prev_cached_flag = self
+                    .filters
+                    .get(&id)
+                    .map_or(0, |f| f.region.params.clip_meta[3] & CACHED_OUTPUT_FLAG);
                 let existing_unchanged = self.filters.get(&id).is_some_and(|f| {
                     f.pool_generation == pool_gen
                         && f.needs_blur == needs_blur
@@ -2167,8 +2281,12 @@ impl BackdropRenderer {
                         && f.frost_factor == frost_factor
                         && f.region.crop == region.crop
                         && f.region.destination == region.destination
-                        && bytemuck::bytes_of(&f.region.params)
-                            == bytemuck::bytes_of(&region.params)
+                        && bytes_match_ignoring_cached(
+                            &f.region.params,
+                            f.region.params.clip_meta[3],
+                            region.params,
+                            |p| &mut p.clip_meta[3],
+                        )
                 });
                 let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
 
@@ -2345,7 +2463,15 @@ impl BackdropRenderer {
                 } else if let Some(cached) = newly_allocated_cache {
                     entry.cached_output = Some(cached);
                 }
-                if !existing_unchanged {
+                let new_cached_flag = if entry.cached_output.is_some() {
+                    CACHED_OUTPUT_FLAG
+                } else {
+                    0
+                };
+                entry.region.params.clip_meta[3] =
+                    (entry.region.params.clip_meta[3] & !CACHED_OUTPUT_FLAG) | new_cached_flag;
+                let cached_flag_changed = prev_cached_flag != new_cached_flag;
+                if !existing_unchanged || cached_flag_changed {
                     queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
                 }
             }
@@ -2373,13 +2499,21 @@ impl BackdropRenderer {
                     0
                 };
 
+                let prev_cached_flag = self
+                    .glass_filters
+                    .get(&id)
+                    .map_or(0, |f| f.region.params.clip_meta[3] & CACHED_OUTPUT_FLAG);
                 let existing_unchanged = self.glass_filters.get(&id).is_some_and(|f| {
                     f.pyramid_generation == pyr_gen
                         && f.lens_content_generation == expected_content_gen
                         && f.region.crop == region.crop
                         && f.region.destination == region.destination
-                        && bytemuck::bytes_of(&f.region.params)
-                            == bytemuck::bytes_of(&region.params)
+                        && bytes_match_ignoring_cached(
+                            &f.region.params,
+                            f.region.params.clip_meta[3],
+                            region.params,
+                            |p| &mut p.clip_meta[3],
+                        )
                 });
                 let crop_damaged = !existing_unchanged
                     || region.has_lens_content
@@ -2530,7 +2664,15 @@ impl BackdropRenderer {
                 } else if let Some(cached) = newly_allocated_cache {
                     entry.cached_output = Some(cached);
                 }
-                if !existing_unchanged {
+                let new_cached_flag = if entry.cached_output.is_some() {
+                    CACHED_OUTPUT_FLAG
+                } else {
+                    0
+                };
+                entry.region.params.clip_meta[3] =
+                    (entry.region.params.clip_meta[3] & !CACHED_OUTPUT_FLAG) | new_cached_flag;
+                let cached_flag_changed = prev_cached_flag != new_cached_flag;
+                if !existing_unchanged || cached_flag_changed {
                     queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
                 }
             }
@@ -2552,12 +2694,20 @@ impl BackdropRenderer {
                     crate::glass::pyramid_mip_levels(crop_size.0, crop_size.1).min(pyr_mips);
                 region.params.viewport_meta[1] = active_mips.saturating_sub(1) as f32;
 
+                let prev_cached_flag = self
+                    .progressive_filters
+                    .get(&id)
+                    .map_or(0, |f| f.region.params.clip_meta[3] & CACHED_OUTPUT_FLAG);
                 let existing_unchanged = self.progressive_filters.get(&id).is_some_and(|f| {
                     f.pyramid_generation == pyr_gen
                         && f.region.crop == region.crop
                         && f.region.destination == region.destination
-                        && bytemuck::bytes_of(&f.region.params)
-                            == bytemuck::bytes_of(&region.params)
+                        && bytes_match_ignoring_cached(
+                            &f.region.params,
+                            f.region.params.clip_meta[3],
+                            region.params,
+                            |p| &mut p.clip_meta[3],
+                        )
                 });
                 let crop_damaged = !existing_unchanged || is_crop_damaged(id, region.crop);
 
@@ -2693,7 +2843,15 @@ impl BackdropRenderer {
                 } else if let Some(cached) = newly_allocated_cache {
                     entry.cached_output = Some(cached);
                 }
-                if !existing_unchanged {
+                let new_cached_flag = if entry.cached_output.is_some() {
+                    CACHED_OUTPUT_FLAG
+                } else {
+                    0
+                };
+                entry.region.params.clip_meta[3] =
+                    (entry.region.params.clip_meta[3] & !CACHED_OUTPUT_FLAG) | new_cached_flag;
+                let cached_flag_changed = prev_cached_flag != new_cached_flag;
+                if !existing_unchanged || cached_flag_changed {
                     queue.write_buffer(&entry.params, 0, bytemuck::bytes_of(&entry.region.params));
                 }
             }
@@ -2756,34 +2914,37 @@ impl BackdropRenderer {
         id: u64,
         viewport_size: (u32, u32),
     ) -> bool {
-        if let Some(entry) = self.filters.get(&id)
+        if let Some(legacy) = &self.legacy
+            && let Some(entry) = self.filters.get(&id)
             && let Some(cached) = &entry.cached_output
         {
             let scissor = entry.region.destination;
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_pipeline(&self.cached_blit);
+            pass.set_pipeline(&legacy.cached_blit);
             pass.set_bind_group(0, &cached.blit_group, &[]);
             pass.draw(0..3, 0..1);
             pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
             return true;
         }
-        if let Some(entry) = self.glass_filters.get(&id)
+        if let Some(glass) = &self.glass
+            && let Some(entry) = self.glass_filters.get(&id)
             && let Some(cached) = &entry.cached_output
         {
             let scissor = entry.region.destination;
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_pipeline(&self.glass_cached_blit);
+            pass.set_pipeline(&glass.cached_blit);
             pass.set_bind_group(0, &cached.blit_group, &[]);
             pass.draw(0..3, 0..1);
             pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
             return true;
         }
-        if let Some(entry) = self.progressive_filters.get(&id)
+        if let Some(progressive) = &self.progressive
+            && let Some(entry) = self.progressive_filters.get(&id)
             && let Some(cached) = &entry.cached_output
         {
             let scissor = entry.region.destination;
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_pipeline(&self.progressive_blur_cached_blit);
+            pass.set_pipeline(&progressive.cached_blit);
             pass.set_bind_group(0, &cached.blit_group, &[]);
             pass.draw(0..3, 0..1);
             pass.set_scissor_rect(0, 0, viewport_size.0, viewport_size.1);
@@ -2795,6 +2956,7 @@ impl BackdropRenderer {
     fn run_blur_and_frost(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        legacy: &LegacyBackdropPipelines,
         pool: &BackdropPool,
         entry: &FilterEntry,
         src_texture: &wgpu::Texture,
@@ -2837,13 +2999,13 @@ impl BackdropRenderer {
                 );
                 pass.set_viewport(0.0, 0.0, bw as f32, bh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, bw, bh);
-                pass.set_pipeline(&self.downsample2_blur);
+                pass.set_pipeline(&legacy.downsample2_blur);
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }
             for (view, pipeline, group) in [
-                (&h_view.view, &self.horizontal, &entry.horizontal_group),
-                (&v_view.view, &self.vertical, &entry.vertical_group),
+                (&h_view.view, &legacy.horizontal, &entry.horizontal_group),
+                (&v_view.view, &legacy.vertical, &entry.vertical_group),
             ] {
                 if let Some(group) = group {
                     let mut pass =
@@ -2864,9 +3026,9 @@ impl BackdropRenderer {
                 && let Some(group) = &entry.frost_down_group
             {
                 let down_pipeline = if entry.frost_factor == 4 {
-                    &self.downsample4
+                    &legacy.downsample4
                 } else {
-                    &self.downsample2_frost
+                    &legacy.downsample2_frost
                 };
                 let mut pass = begin_pass(
                     encoder,
@@ -2880,8 +3042,8 @@ impl BackdropRenderer {
                 pass.draw(0..3, 0..1);
             }
             for (view, pipeline, group) in [
-                (&h_view.view, &self.fill_horizontal, &entry.frost_h_group),
-                (&v_view.view, &self.fill_vertical, &entry.frost_v_group),
+                (&h_view.view, &legacy.fill_horizontal, &entry.frost_h_group),
+                (&v_view.view, &legacy.fill_vertical, &entry.frost_v_group),
             ] {
                 if let Some(group) = group {
                     let mut pass =
@@ -2904,6 +3066,9 @@ impl BackdropRenderer {
         mip_steps: &[MipDownsampleStep],
         src_texture: &wgpu::Texture,
     ) {
+        let Some(downsample_mip) = &self.downsample_mip else {
+            return;
+        };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: src_texture,
@@ -2937,7 +3102,7 @@ impl BackdropRenderer {
             );
             pass.set_viewport(0.0, 0.0, dw as f32, dh as f32, 0.0, 1.0);
             pass.set_scissor_rect(0, 0, dw, dh);
-            pass.set_pipeline(&self.downsample_mip);
+            pass.set_pipeline(downsample_mip);
             pass.set_bind_group(0, &step.group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -2984,7 +3149,9 @@ impl BackdropRenderer {
             Some(frame) => &frame.view,
             None => target_view,
         };
-        let (Some(pyramid), Some(entry)) = (&self.pyramid, self.glass_filters.get(&id)) else {
+        let (Some(glass), Some(pyramid), Some(entry)) =
+            (&self.glass, &self.pyramid, self.glass_filters.get(&id))
+        else {
             return;
         };
         if entry.region.meter {
@@ -3002,7 +3169,7 @@ impl BackdropRenderer {
         let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
         let scissor = entry.region.destination;
         pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-        pass.set_pipeline(&self.glass_composite);
+        pass.set_pipeline(&glass.composite);
         pass.set_bind_group(0, &entry.composite_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -3022,7 +3189,9 @@ impl BackdropRenderer {
                 None => return,
             },
         };
-        if let (Some(pyramid), Some(entry)) = (&self.pyramid, self.glass_filters.get(&id)) {
+        if let (Some(glass), Some(pyramid), Some(entry)) =
+            (&self.glass, &self.pyramid, self.glass_filters.get(&id))
+        {
             self.run_pyramid_downsample_crop(
                 encoder,
                 pyramid,
@@ -3056,20 +3225,24 @@ impl BackdropRenderer {
                     entry.region.destination.width,
                     entry.region.destination.height,
                 );
-                pass.set_pipeline(&self.glass_composite_cached);
+                pass.set_pipeline(&glass.composite);
                 pass.set_bind_group(0, &entry.composite_group, &[]);
                 pass.draw(0..3, 0..1);
             } else {
                 let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
                 let scissor = entry.region.destination;
                 pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-                pass.set_pipeline(&self.glass_composite);
+                pass.set_pipeline(&glass.composite);
                 pass.set_bind_group(0, &entry.composite_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             return;
         }
-        if let (Some(pyramid), Some(entry)) = (&self.pyramid, self.progressive_filters.get(&id)) {
+        if let (Some(progressive), Some(pyramid), Some(entry)) = (
+            &self.progressive,
+            &self.pyramid,
+            self.progressive_filters.get(&id),
+        ) {
             self.run_pyramid_downsample_crop(
                 encoder,
                 pyramid,
@@ -3091,23 +3264,25 @@ impl BackdropRenderer {
                     entry.region.destination.width,
                     entry.region.destination.height,
                 );
-                pass.set_pipeline(&self.progressive_blur_composite_cached);
+                pass.set_pipeline(&progressive.composite);
                 pass.set_bind_group(0, &entry.composite_group, &[]);
                 pass.draw(0..3, 0..1);
             } else {
                 let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
                 let scissor = entry.region.destination;
                 pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-                pass.set_pipeline(&self.progressive_blur_composite);
+                pass.set_pipeline(&progressive.composite);
                 pass.set_bind_group(0, &entry.composite_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             return;
         }
-        let (Some(pool), Some(entry)) = (&self.pool, self.filters.get(&id)) else {
+        let (Some(legacy), Some(pool), Some(entry)) =
+            (&self.legacy, &self.pool, self.filters.get(&id))
+        else {
             return;
         };
-        self.run_blur_and_frost(encoder, pool, entry, src_texture);
+        self.run_blur_and_frost(encoder, legacy, pool, entry, src_texture);
         if let Some(cached) = &entry.cached_output {
             let (_, (px, py), (cw, ch)) = cached_output_geometry(entry.region.destination);
             let mut pass = begin_pass(
@@ -3122,14 +3297,14 @@ impl BackdropRenderer {
                 entry.region.destination.width,
                 entry.region.destination.height,
             );
-            pass.set_pipeline(&self.composite_cached);
+            pass.set_pipeline(&legacy.composite);
             pass.set_bind_group(0, &entry.composite_group, &[]);
             pass.draw(0..3, 0..1);
         } else {
             let mut pass = begin_pass(encoder, dst_view, wgpu::LoadOp::Load);
             let scissor = entry.region.destination;
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_pipeline(&self.composite);
+            pass.set_pipeline(&legacy.composite);
             pass.set_bind_group(0, &entry.composite_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -3418,6 +3593,54 @@ mod tests {
                 region.crop.x <= region.destination.x && region.crop.y <= region.destination.y,
                 "crop must cover destination and reach at {scale}x"
             );
+        }
+    }
+
+    mod gpu {
+        use super::*;
+
+        #[test]
+        #[ignore]
+        fn lazy_pipelines_and_prewarm_only_glass() {
+            let (device, queue) = crate::test_gpu::device();
+            let mut backdrop = BackdropRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+            assert!(backdrop.downsample_mip.is_none());
+            assert!(backdrop.legacy.is_none());
+            assert!(backdrop.glass.is_none());
+            assert!(backdrop.progressive.is_none());
+
+            backdrop.prewarm_glass(&device);
+            assert!(backdrop.downsample_mip.is_some());
+            assert!(backdrop.glass.is_some());
+            assert!(backdrop.legacy.is_none());
+            assert!(backdrop.progressive.is_none());
+
+            let mut lazy_backdrop = BackdropRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+            let item = SceneItem {
+                id: 7,
+                paint_order: 0,
+                clips: vec![],
+                transform: crate::scene::VisualTransform::IDENTITY,
+                lens_capture: None,
+                primitive: Primitive::glass(
+                    Rect::from_min_size(Point::new(16.0, 16.0), Size::new(80.0, 64.0)),
+                    [12.0; 4],
+                    crate::glass::GlassSpec::regular(true),
+                ),
+            };
+            lazy_backdrop.prepare(
+                &device,
+                &queue,
+                &Viewport::new(320, 240, 1.0),
+                &[item],
+                false,
+                &HashMap::new(),
+                |_, _| true,
+            );
+            assert!(lazy_backdrop.downsample_mip.is_some());
+            assert!(lazy_backdrop.glass.is_some());
+            assert!(lazy_backdrop.legacy.is_none());
+            assert!(lazy_backdrop.progressive.is_none());
         }
     }
 }

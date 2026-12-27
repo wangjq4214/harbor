@@ -23,8 +23,8 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Axis, BuildCx, Column, Component, ComponentExt as _, ControlStyle,
     CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver,
-    LucideIcon, MouseRegion, Padding, Portal, ScrollController, ScrollView, Separator, Signal,
-    Size, SizedBox, Stack, TransitionSpec, View,
+    LucideIcon, MouseRegion, OverflowBox, Padding, Portal, ScrollController, ScrollView, Separator,
+    Signal, Size, SizedBox, Stack, TransitionSpec, View,
 };
 
 /// Snappy non-linear transition for transient tab rail floating overlays.
@@ -52,12 +52,27 @@ impl RailSurface {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum DragRectGate {
+    Always,
+    WhenFlyoutUnmounted(Rc<Cell<bool>>),
+}
+
+impl DragRectGate {
+    pub(super) fn should_write(&self) -> bool {
+        match self {
+            Self::Always => true,
+            Self::WhenFlyoutUnmounted(mounted) => !mounted.get(),
+        }
+    }
+}
+
 pub(super) struct RailCtx<'a> {
     pub(super) surface: RailSurface,
     pub(super) presentation: RailPresentation,
     pub(super) drag_visual: Option<TabDragVisual>,
     pub(super) pane_drag_visual: Option<PaneDragVisual>,
-    pub(super) write_drag_rects: bool,
+    pub(super) write_drag_rects: DragRectGate,
     pub(super) controller: &'a TabUiController,
     pub(super) pane_drag: harbor_app::pane_drag::PaneDragController,
     pub(super) dispatcher: Dispatcher<AppCommandRequest>,
@@ -82,138 +97,171 @@ pub(crate) struct TabRailView {
 
 impl Component for TabRailView {
     fn build(&self, cx: &mut BuildCx) -> View {
+        let flyout_mounted = cx.use_state(|| Rc::new(Cell::new(false))).read().clone();
         cx.track(self.ui.tabs().state());
-        let state = self.ui.tabs().state().read().clone();
-        render_tab_rail(
+        let presentation = self.ui.tabs().state().read().presentation;
+        if presentation == RailPresentation::Hidden {
+            flyout_mounted.set(false);
+            return View::deferred(HiddenRailView {
+                ui: self.ui.clone(),
+                dispatcher: self.dispatcher.clone(),
+                appearance: self.appearance,
+            });
+        }
+        let ui_enter = self.ui.clone();
+        let ui_exit = self.ui.clone();
+        // Keep Stack -> MouseRegion -> DockedRailView topology stable across Expanded <-> Compact
+        // so responsive breakpoint crossings never remount rail fibers or drop focus, while
+        // isolating overlay hover/presence animation ticks inside sibling CompactFlyoutOverlayView.
+        harbor_widget::view! {
+            Stack::new() => {
+                MouseRegion::new()
+                    .on_enter(move |_| {
+                        if ui_enter.tabs().state().read().presentation == RailPresentation::Compact {
+                            ui_enter.set_rail_trigger_hovered(true);
+                        }
+                    })
+                    .on_exit(move |_| {
+                        if ui_exit.tabs().state().read().presentation == RailPresentation::Compact {
+                            ui_exit.set_rail_trigger_hovered(false);
+                        }
+                    })
+                    => SizedBox::width(presentation.width()).expect("valid docked rail width")
+                    => DockedRailView {
+                        ui: self.ui.clone(),
+                        dispatcher: self.dispatcher.clone(),
+                        appearance: self.appearance,
+                        flyout_mounted: flyout_mounted.clone(),
+                    };
+                CompactFlyoutOverlayView {
+                    ui: self.ui.clone(),
+                    dispatcher: self.dispatcher.clone(),
+                    appearance: self.appearance,
+                    flyout_mounted,
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DOCKED_RAIL_BUILD_COUNT: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_docked_rail_build_count() {
+    DOCKED_RAIL_BUILD_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn docked_rail_build_count() -> u32 {
+    DOCKED_RAIL_BUILD_COUNT.with(Cell::get)
+}
+
+#[derive(Clone)]
+struct DockedRailView {
+    ui: WorkspaceUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    appearance: ResolvedAppearance,
+    flyout_mounted: Rc<Cell<bool>>,
+}
+
+impl Component for DockedRailView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        #[cfg(test)]
+        DOCKED_RAIL_BUILD_COUNT.with(|c| c.set(c.get() + 1));
+        let controller = self.ui.tabs();
+        cx.track(controller.state());
+        cx.track(controller.drag().visual());
+        cx.track(self.ui.pane_drag().visual());
+        let state = controller.state().read().clone();
+        let drag_visual = *controller.drag().visual().read();
+        let pane_drag_visual = *self.ui.pane_drag().visual().read();
+        let tokens = ProductTokens::resolve(self.appearance);
+        rail_contents(
             cx,
             &state,
-            &self.ui,
-            self.dispatcher.clone(),
-            self.appearance,
+            RailCtx {
+                surface: RailSurface::Docked,
+                presentation: state.presentation,
+                drag_visual,
+                pane_drag_visual,
+                write_drag_rects: DragRectGate::WhenFlyoutUnmounted(self.flyout_mounted.clone()),
+                controller,
+                pane_drag: self.ui.pane_drag().clone(),
+                dispatcher: self.dispatcher.clone(),
+                tokens: &tokens,
+            },
+            controller.scroll().clone(),
         )
     }
 }
 
-fn render_tab_rail(
-    cx: &mut BuildCx,
-    state: &TabUiState,
-    ui: &WorkspaceUiController,
+#[derive(Clone)]
+struct CompactFlyoutOverlayView {
+    ui: WorkspaceUiController,
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
-) -> View {
-    let controller = ui.tabs();
-    cx.track(controller.hover().visible_signal());
-    cx.track(controller.hover().idle_signal());
-    cx.track(controller.drag().visual());
-    cx.track(ui.pane_drag().visual());
-    let drag_visual = *controller.drag().visual().read();
-    let pane_drag_visual = *ui.pane_drag().visual().read();
-    let pane_drag = ui.pane_drag().clone();
-    let tokens = ProductTokens::resolve(appearance);
-    let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
-    // Keep hook order invariant across Expanded / Compact / Hidden; snap if the
-    // rail presentation changed so a previous surface's progress never bleeds over.
-    let last_presentation = cx
-        .use_state(|| Rc::new(Cell::new(state.presentation)))
-        .read()
-        .clone();
-    let presentation_changed = last_presentation.replace(state.presentation) != state.presentation;
-    let overlay_open = matches!(
-        state.presentation,
-        RailPresentation::Compact | RailPresentation::Hidden
-    ) && controller.hover().is_visible();
-    let overlay_snap = presentation_changed
-        || state.presentation == RailPresentation::Expanded
-        || (!overlay_open && controller.hover().last_close_immediate());
-    let overlay_presence =
-        cx.use_presence_immediate(overlay_open, overlay_snap, RAIL_OVERLAY_TRANSITION);
-    let attention_count = state.snapshots.iter().filter(|s| s.needs_attention).count();
-    let portal_viewport = cx
-        .use_state(|| Signal::new(Size::new(1000.0, 480.0)))
-        .read()
-        .clone();
-    cx.track(&portal_viewport);
-    let ghost_target = if state.presentation == RailPresentation::Hidden
-        && !overlay_open
-        && !overlay_presence.is_mounted()
-        && controller.hover().is_idle()
-        && attention_count == 0
-    {
-        1.0
-    } else {
-        0.0
-    };
-    let ghost_snap = presentation_changed || state.presentation != RailPresentation::Hidden;
-    let ghost_progress = cx
-        .use_animated_f32_immediate(ghost_target, ghost_snap, RAIL_GHOST_TRANSITION)
-        .value()
-        .clamp(0.0, 1.0);
+    flyout_mounted: Rc<Cell<bool>>,
+}
 
-    if state.presentation == RailPresentation::Hidden {
-        return overlays::hidden_rail_portal(
-            cx,
-            overlays::HiddenPortalProps {
-                state,
-                ui,
-                drag_visual,
-                pane_drag_visual,
-                dispatcher,
-                appearance,
-                tokens: &tokens,
-                overlay_scroll,
-                popover_presence: overlay_presence,
-                ghost_progress,
-                attention_count,
-                portal_viewport,
-            },
-        );
-    }
-    let compact = state.presentation == RailPresentation::Compact;
-    let flyout_mounted = compact && overlay_presence.is_mounted();
+impl Component for CompactFlyoutOverlayView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let controller = self.ui.tabs();
+        cx.track(controller.state());
+        cx.track(controller.hover().visible_signal());
+        cx.track(controller.drag().visual());
+        cx.track(self.ui.pane_drag().visual());
+        let state = controller.state().read().clone();
+        let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+        let last_presentation = cx
+            .use_state(|| Rc::new(Cell::new(state.presentation)))
+            .read()
+            .clone();
+        let presentation_changed =
+            last_presentation.replace(state.presentation) != state.presentation;
+        let overlay_open =
+            state.presentation == RailPresentation::Compact && controller.hover().is_visible();
+        let overlay_snap = presentation_changed
+            || state.presentation != RailPresentation::Compact
+            || (!overlay_open && controller.hover().last_close_immediate());
+        let overlay_presence =
+            cx.use_presence_immediate(overlay_open, overlay_snap, RAIL_OVERLAY_TRANSITION);
 
-    let docked = rail_contents(
-        cx,
-        state,
-        RailCtx {
-            surface: RailSurface::Docked,
-            presentation: state.presentation,
-            drag_visual,
-            pane_drag_visual,
-            write_drag_rects: !flyout_mounted,
-            controller,
-            pane_drag: pane_drag.clone(),
-            dispatcher: dispatcher.clone(),
-            tokens: &tokens,
-        },
-        controller.scroll().clone(),
-    );
+        let flyout_mounted =
+            state.presentation == RailPresentation::Compact && overlay_presence.is_mounted();
+        self.flyout_mounted.set(flyout_mounted);
+        if !flyout_mounted {
+            return Stack::new().build(cx);
+        }
 
-    let ui_enter = ui.clone();
-    let ui_exit = ui.clone();
-    let flyout_portal = flyout_mounted.then(|| {
         let compact_w = RailPresentation::Compact.width();
         let expanded_w = RailPresentation::Expanded.width();
         let animated_width = (compact_w + (expanded_w - compact_w) * overlay_presence.progress())
             .clamp(compact_w, expanded_w);
+        let drag_visual = *controller.drag().visual().read();
+        let pane_drag_visual = *self.ui.pane_drag().visual().read();
+        let tokens = ProductTokens::resolve(self.appearance);
         let flyout_contents = rail_contents(
             cx,
-            state,
+            &state,
             RailCtx {
                 surface: RailSurface::CompactFlyout,
                 presentation: RailPresentation::Expanded,
                 drag_visual,
                 pane_drag_visual,
-                write_drag_rects: true,
+                write_drag_rects: DragRectGate::Always,
                 controller,
-                pane_drag,
-                dispatcher,
+                pane_drag: self.ui.pane_drag().clone(),
+                dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
             },
             overlay_scroll,
         );
-        let surface = GlassAppearance::for_appearance(appearance, false);
-        let ui_ov_enter = ui.clone();
-        let ui_ov_exit = ui.clone();
+        let surface = GlassAppearance::for_appearance(self.appearance, false);
+        let ui_ov_enter = self.ui.clone();
+        let ui_ov_exit = self.ui.clone();
         harbor_widget::view! {
             Portal::new()
                 => Align::new(Alignment2D::TOP_LEFT)
@@ -226,29 +274,83 @@ fn render_tab_rail(
                     .keyed("compact-rail-flyout")
                 => SizedBox::width(animated_width).expect("valid animated flyout width")
                 => surface.glass_panel()
+                => OverflowBox::width(expanded_w).expect("valid expanded flyout overflow width")
                 => flyout_contents;
         }
-    });
+    }
+}
 
-    // Keep Stack -> MouseRegion -> docked topology stable across Expanded <-> Compact
-    // so responsive breakpoint crossings never remount rail fibers or drop focus.
-    harbor_widget::view! {
-        Stack::new() => {
-            MouseRegion::new()
-                .on_enter(move |_| {
-                    if ui_enter.tabs().state().read().presentation == RailPresentation::Compact {
-                        ui_enter.set_rail_trigger_hovered(true);
-                    }
-                })
-                .on_exit(move |_| {
-                    if ui_exit.tabs().state().read().presentation == RailPresentation::Compact {
-                        ui_exit.set_rail_trigger_hovered(false);
-                    }
-                }) => docked;
-            if let Some(portal) = flyout_portal {
-                portal;
-            }
-        }
+#[derive(Clone)]
+struct HiddenRailView {
+    ui: WorkspaceUiController,
+    dispatcher: Dispatcher<AppCommandRequest>,
+    appearance: ResolvedAppearance,
+}
+
+impl Component for HiddenRailView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let controller = self.ui.tabs();
+        cx.track(controller.state());
+        cx.track(controller.hover().visible_signal());
+        cx.track(controller.hover().idle_signal());
+        cx.track(controller.drag().visual());
+        cx.track(self.ui.pane_drag().visual());
+        let state = controller.state().read().clone();
+        let drag_visual = *controller.drag().visual().read();
+        let pane_drag_visual = *self.ui.pane_drag().visual().read();
+        let tokens = ProductTokens::resolve(self.appearance);
+        let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+        let last_presentation = cx
+            .use_state(|| Rc::new(Cell::new(state.presentation)))
+            .read()
+            .clone();
+        let presentation_changed =
+            last_presentation.replace(state.presentation) != state.presentation;
+        let overlay_open =
+            state.presentation == RailPresentation::Hidden && controller.hover().is_visible();
+        let overlay_snap =
+            presentation_changed || (!overlay_open && controller.hover().last_close_immediate());
+        let overlay_presence =
+            cx.use_presence_immediate(overlay_open, overlay_snap, RAIL_OVERLAY_TRANSITION);
+        let attention_count = state.snapshots.iter().filter(|s| s.needs_attention).count();
+        let portal_viewport = cx
+            .use_state(|| Signal::new(Size::new(1000.0, 480.0)))
+            .read()
+            .clone();
+        cx.track(&portal_viewport);
+        let ghost_target = if state.presentation == RailPresentation::Hidden
+            && !overlay_open
+            && !overlay_presence.is_mounted()
+            && controller.hover().is_idle()
+            && attention_count == 0
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let ghost_snap = presentation_changed || state.presentation != RailPresentation::Hidden;
+        let ghost_progress = cx
+            .use_animated_f32_immediate(ghost_target, ghost_snap, RAIL_GHOST_TRANSITION)
+            .value()
+            .clamp(0.0, 1.0);
+
+        overlays::hidden_rail_portal(
+            cx,
+            overlays::HiddenPortalProps {
+                state: &state,
+                ui: &self.ui,
+                drag_visual,
+                pane_drag_visual,
+                dispatcher: self.dispatcher.clone(),
+                appearance: self.appearance,
+                tokens: &tokens,
+                overlay_scroll,
+                popover_presence: overlay_presence,
+                ghost_progress,
+                attention_count,
+                portal_viewport,
+            },
+        )
     }
 }
 
@@ -297,7 +399,7 @@ pub(super) fn rail_contents(
         rail_ctx.presentation,
     );
     let pane_drag_for_rail_rect = rail_ctx.pane_drag.clone();
-    let write_rail_rect = rail_ctx.write_drag_rects;
+    let write_rail_rect = rail_ctx.write_drag_rects.clone();
     harbor_widget::view! {
         SizedBox::width(rail_ctx.presentation.width())
             => Column::with_options(FlexOptions {
@@ -306,7 +408,7 @@ pub(super) fn rail_contents(
             }) => {
                 Expanded::new()
                     => LayoutObserver::new(move |rect| {
-                        if write_rail_rect {
+                        if write_rail_rect.should_write() {
                             pane_drag_for_rail_rect.set_rail_rect(rect);
                         }
                     })

@@ -1076,6 +1076,15 @@ impl Runtime {
         self.encoder.init_renderer(device, format);
     }
 
+    #[cfg(feature = "winit")]
+    pub(crate) fn prewarm_backdrop_renderer(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) {
+        self.encoder.prewarm_backdrop_renderer(device, format);
+    }
+
     /// Initializes encoder-owned Widget text resources using system default UI fonts.
     pub fn init_text_renderer(
         &mut self,

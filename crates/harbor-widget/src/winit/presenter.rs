@@ -78,6 +78,10 @@ impl WindowPresenter {
         now: Instant,
         host_deadline: Option<Instant>,
     ) -> RuntimeEffects {
+        if self.scheduler.is_drawable() && self.scheduler.redraw_pending() {
+            let _ = self.scheduler.consume_due_deadline(now);
+            return self.scheduler.about_to_wait(now, host_deadline);
+        }
         let due_redraw = self.scheduler.consume_due_deadline(now);
         let mut dirty_effects = runtime.update(now);
         if due_redraw {

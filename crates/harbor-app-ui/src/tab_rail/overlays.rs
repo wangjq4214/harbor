@@ -11,8 +11,8 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, BoxDecoration, BuildCx, Color, Column, ComponentExt as _,
     CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets,
-    InteractiveRegion, LucideIcon, MouseRegion, Padding, Portal, Presence, Row, ScrollController,
-    Signal, Size, SizedBox, Stack, TextLabel, Tooltip, View,
+    InteractiveRegion, LucideIcon, MouseRegion, OverflowBox, Padding, Portal, Presence, Row,
+    ScrollController, Signal, Size, SizedBox, Stack, TextLabel, Tooltip, View,
 };
 
 const HIDDEN_BUTTON_HEIGHT_DP: f32 = 28.0;
@@ -81,7 +81,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                 presentation: RailPresentation::Expanded,
                 drag_visual,
                 pane_drag_visual,
-                write_drag_rects: true,
+                write_drag_rects: super::DragRectGate::Always,
                 controller,
                 pane_drag: ui.pane_drag().clone(),
                 dispatcher,
@@ -90,39 +90,38 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
             overlay_scroll,
         );
         let popover_column = harbor_widget::view! {
-            SizedBox::new(Size::new(expanded_w, avail_h)).expect("valid expanded popover size")
-                => Column::with_options(FlexOptions {
-                    cross_axis_alignment: CrossAxisAlignment::Stretch,
-                    ..Default::default()
-                }) => {
-                    Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid popover header padding")
-                        => Row::with_options(FlexOptions {
-                            gap: 4.0,
-                            cross_axis_alignment: CrossAxisAlignment::Center,
-                            ..Default::default()
-                        }) => {
-                            Expanded::new()
-                                => TextLabel::new("Tabs")
-                                    .foreground(tokens.secondary)
-                                    .expect("valid popover header color");
-                            Tooltip::new("Pin tab rail")
-                                => IconButton::new(LucideIcon::Columns2, "Pin tab rail")
-                                    .style(pin_style)
-                                    .expect("valid pin button style")
-                                    .icon_size(14.0)
-                                    .expect("valid pin icon size")
-                                    .on_click(move |_| {
-                                        hover_for_pin.dismiss_immediately();
-                                        pin_dispatcher.dispatch(AppCommandRequest {
-                                            command: AppCommand::ToggleTabRailHidden,
-                                            focus: TabFocusPolicy::PreserveRail,
-                                            source: CommandSource::Direct,
-                                        });
-                                    })
-                                    .keyed("popover-pin-rail");
-                        }
-                    Expanded::new() => popover_body;
-                }
+            Column::with_options(FlexOptions {
+                cross_axis_alignment: CrossAxisAlignment::Stretch,
+                ..Default::default()
+            }) => {
+                Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid popover header padding")
+                    => Row::with_options(FlexOptions {
+                        gap: 4.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Expanded::new()
+                            => TextLabel::new("Tabs")
+                                .foreground(tokens.secondary)
+                                .expect("valid popover header color");
+                        Tooltip::new("Pin tab rail")
+                            => IconButton::new(LucideIcon::Columns2, "Pin tab rail")
+                                .style(pin_style)
+                                .expect("valid pin button style")
+                                .icon_size(14.0)
+                                .expect("valid pin icon size")
+                                .on_click(move |_| {
+                                    hover_for_pin.dismiss_immediately();
+                                    pin_dispatcher.dispatch(AppCommandRequest {
+                                        command: AppCommand::ToggleTabRailHidden,
+                                        focus: TabFocusPolicy::PreserveRail,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed("popover-pin-rail");
+                    }
+                Expanded::new() => popover_body;
+            }
         };
         let surface = GlassAppearance::for_appearance(appearance, false);
         harbor_widget::view! {
@@ -130,6 +129,8 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                 .expect("valid morphed popover size")
                 .keyed("hidden-rail-popover")
                 => surface.glass_panel()
+                => OverflowBox::new(Size::new(expanded_w, avail_h))
+                    .expect("valid expanded popover size")
                 => popover_column;
         }
     } else {

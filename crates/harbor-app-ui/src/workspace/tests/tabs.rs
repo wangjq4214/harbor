@@ -2491,3 +2491,70 @@ fn ctrl_shift_backslash_as_shifted_pipe_toggles_compact_rail_when_terminal_focus
         "unshifted KeyUp should also be consumed after shifted KeyDown"
     );
 }
+
+#[test]
+fn compact_flyout_animation_isolates_docked_rail_and_keeps_flyout_rows_at_expanded_width() {
+    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+
+    let mut snap = snapshot(1, true, false);
+    snap.title = "Very Long Terminal Session Alpha One".to_owned();
+    let ctrl = controller(1000.0, vec![snap, snapshot(2, false, false)], 1);
+    assert!(ctrl.tabs().toggle_compact());
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+
+    let t0 = Instant::now();
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    ctrl.advance_rail_hover(t0 + RAIL_HOVER_DWELL);
+
+    crate::tab_rail::reset_docked_rail_build_count();
+
+    let fx_start = rt.update(t0 + RAIL_HOVER_DWELL);
+    assert_eq!(
+        fx_start.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let flyout_start = keyed_rect(&rt, "compact-rail-flyout").size().width;
+    let tab_start = keyed_rect(&rt, "flyout-terminal-tab-1").size().width;
+    assert_eq!(flyout_start, 56.0);
+    assert_eq!(
+        crate::tab_rail::docked_rail_build_count(),
+        0,
+        "mounting compact flyout must not rebuild DockedRailView"
+    );
+
+    let fx_mid = rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(50));
+    assert_eq!(
+        fx_mid.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let flyout_mid = keyed_rect(&rt, "compact-rail-flyout").size().width;
+    let tab_mid = keyed_rect(&rt, "flyout-terminal-tab-1").size().width;
+    assert!(flyout_mid > 56.0 && flyout_mid < 200.0);
+    assert_eq!(
+        crate::tab_rail::docked_rail_build_count(),
+        0,
+        "mid-animation flyout tick must not rebuild DockedRailView"
+    );
+
+    let fx_settle = rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(250));
+    assert_eq!(
+        fx_settle.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Wait)
+    );
+    let flyout_settled = keyed_rect(&rt, "compact-rail-flyout").size().width;
+    let tab_settled = keyed_rect(&rt, "flyout-terminal-tab-1").size().width;
+    assert_eq!(flyout_settled, 200.0);
+    assert_eq!(
+        tab_start, tab_settled,
+        "flyout tab row must lay out at full expanded width at animation start (start={tab_start}, settled={tab_settled})"
+    );
+    assert_eq!(
+        tab_mid, tab_settled,
+        "flyout tab row must lay out at full expanded width mid-animation (mid={tab_mid}, settled={tab_settled})"
+    );
+    assert_eq!(
+        crate::tab_rail::docked_rail_build_count(),
+        0,
+        "settling compact flyout must not rebuild DockedRailView"
+    );
+}

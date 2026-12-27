@@ -271,8 +271,11 @@ impl FrameScheduler {
         }
     }
 
-    #[cfg(test)]
-    fn redraw_pending(&self) -> bool {
+    pub(crate) const fn is_drawable(&self) -> bool {
+        self.drawable
+    }
+
+    pub(crate) const fn redraw_pending(&self) -> bool {
         self.redraw_pending
     }
 
