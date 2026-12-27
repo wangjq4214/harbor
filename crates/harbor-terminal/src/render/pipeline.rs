@@ -2,6 +2,7 @@ use super::box_drawing::BoxDrawing;
 use super::image::ImageLayer;
 use super::selection::VisibleSelection;
 use super::shared::SharedTerminalRenderResources;
+use super::sticky_header::StickyHeader;
 use crate::TerminalProjection;
 use crate::damage::DirtyRange;
 use crate::graphics::{DecodedImage, ImagePlacementDescriptor};
@@ -35,6 +36,7 @@ pub struct TerminalRenderPipeline {
     last_visible_selection: Option<VisibleSelection>,
     last_preedit_spans: Vec<crate::layout::PreeditSpan>,
     cursor: Cursor,
+    sticky_header: StickyHeader,
     scrollbar: Scrollbar,
     palette: Palette,
     raster_scale: f32,
@@ -150,6 +152,12 @@ impl TerminalRenderPipeline {
         let selection = Selection::new(gpu, Arc::clone(&colored_quad_pipeline), palette.selection);
         let cursor =
             Cursor::new_with_pipeline(gpu, Arc::clone(&colored_quad_pipeline), palette.cursor);
+        let sticky_header = StickyHeader::new(
+            shared.clone(),
+            Arc::clone(&colored_quad_pipeline),
+            palette,
+            raster_scale,
+        );
         let scrollbar = Scrollbar::new_with_pipelines(
             gpu,
             scrollbar_pipeline,
@@ -173,6 +181,7 @@ impl TerminalRenderPipeline {
             last_visible_selection: None,
             last_preedit_spans: Vec::new(),
             cursor,
+            sticky_header,
             scrollbar,
             palette,
             raster_scale,
@@ -203,6 +212,7 @@ impl TerminalRenderPipeline {
         self.images.invalidate_draws();
         self.selection.invalidate_projection();
         self.cursor.invalidate_projection();
+        self.sticky_header.sync_shared_fonts();
     }
     /// Installs a prepared replacement for single-renderer callers.
     pub fn replace_fonts(
@@ -267,6 +277,7 @@ impl TerminalRenderPipeline {
             "invalid terminal raster projection"
         );
         self.text.sync_raster_scale(scale);
+        self.sticky_header.sync_raster_scale(scale);
         self.raster_scale = scale;
         let prepared = self.prepare(gpu, update, false);
         debug_assert!(prepared);
@@ -284,6 +295,7 @@ impl TerminalRenderPipeline {
         self.decoration.set_palette(palette);
         self.cursor.set_color(palette.cursor);
         self.selection.set_color(palette.selection);
+        self.sticky_header.sync_palette(palette);
     }
 
     pub fn set_unfocused_cursor_style(&mut self, style: crate::model::UnfocusedCursorStyle) {
@@ -317,6 +329,7 @@ impl TerminalRenderPipeline {
             self.images.invalidate_draws();
             self.selection.invalidate_projection();
             self.cursor.invalidate_projection();
+            self.sticky_header.invalidate_projection();
         }
         true
     }
@@ -506,6 +519,26 @@ impl TerminalRenderPipeline {
             blink_visible,
             focused,
         );
+        let before_scalar_rev = self.shared.scalar_atlas_revision();
+        let before_color_rev = self.shared.color_atlas_revision();
+        self.sticky_header.prepare(
+            gpu,
+            update.sticky_prompt.as_ref(),
+            snap.cols,
+            update.appearance.palette(),
+            &viewport,
+        );
+        if self.shared.scalar_atlas_revision() != before_scalar_rev
+            || self.shared.color_atlas_revision() != before_color_rev
+        {
+            self.text.prepare_with_dirty(
+                gpu,
+                snap,
+                &foreground_dirty_ranges,
+                &viewport,
+                update.preedit.as_ref(),
+            );
+        }
         self.scrollbar.prepare_with_marks(
             gpu,
             Some(snap),
@@ -527,6 +560,7 @@ impl TerminalRenderPipeline {
         self.images.draw_above_text(pass);
         self.text.draw_ime(pass);
         self.cursor.draw(pass);
+        self.sticky_header.draw(pass);
         self.scrollbar.draw(pass);
     }
 
@@ -549,6 +583,10 @@ impl TerminalRenderPipeline {
     #[cfg(test)]
     pub(super) fn boxes_for_test(&self) -> &BoxDrawing {
         &self.boxes
+    }
+    #[cfg(test)]
+    pub(super) fn sticky_header_for_test(&self) -> &StickyHeader {
+        &self.sticky_header
     }
 
     /// Read-only diagnostics without exposing independently mutable layers.

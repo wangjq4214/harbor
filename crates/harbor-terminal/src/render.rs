@@ -29,6 +29,8 @@ mod sequence;
 #[cfg(feature = "render-pipeline")]
 pub(crate) mod shared;
 #[cfg(feature = "render-pipeline")]
+pub(crate) mod sticky_header;
+#[cfg(feature = "render-pipeline")]
 pub(crate) mod text;
 
 // Always-available GPU-independent geometry, blink, and text-metric types.

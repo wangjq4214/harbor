@@ -61,6 +61,28 @@ pub struct ScrollbarCommandMark {
     pub kind: CommandMarkKind,
 }
 
+/// Maximum number of primary-buffer terminal rows pinned in the sticky prompt header.
+pub const MAX_STICKY_PROMPT_ROWS: usize = 2;
+
+/// Minimum visible viewport rows required before showing the sticky prompt header.
+pub const MIN_STICKY_PROMPT_VIEWPORT_ROWS: usize = 5;
+
+/// Primary-buffer OSC 133 prompt rows pinned at the top of the viewport while reviewing scrollback.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StickyPromptHeader {
+    pub command_id: u64,
+    pub start_generation: u64,
+    pub cols: usize,
+    pub rows: Vec<Vec<crate::model::Cell>>,
+}
+
+impl StickyPromptHeader {
+    /// Returns the number of pinned physical rows in this header.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+}
+
 /// Latest primary-buffer shell command execution status derived from OSC 133 (`C` / `D`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandStatus {

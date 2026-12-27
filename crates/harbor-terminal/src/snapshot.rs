@@ -3,7 +3,10 @@ pub use crate::model::{
     CellExtra, DirtyRange, HyperlinkId, TerminalSnapshot, TextUnitOverflow, UnderlineStyle,
 };
 pub use crate::screen::{Cell, CellAttrs, CursorShape, SelectionBounds};
-pub use crate::types::{CommandMarkKind, ScrollbarCommandMark};
+pub use crate::types::{
+    CommandMarkKind, MAX_STICKY_PROMPT_ROWS, MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark,
+    StickyPromptHeader,
+};
 pub use harbor_config::{Color, HistoryLimits, Palette};
 
 use crate::normal_buf::NormalBuf;

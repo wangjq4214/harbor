@@ -8,8 +8,8 @@ use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::graphics::ImagePlacementDescriptor;
 use harbor_terminal::input::{InputModes, Preedit};
 use harbor_terminal::snapshot::{
-    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, ScrollbarCommandMark, SelectionBounds,
-    SnapshotCells, TextUnitOverflow,
+    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, MAX_STICKY_PROMPT_ROWS,
+    ScrollbarCommandMark, SelectionBounds, SnapshotCells, StickyPromptHeader, TextUnitOverflow,
 };
 use harbor_terminal::{
     FrameDemand, TerminalAppearance, TerminalProjection, TerminalSnapshot, UpdateDamage,
@@ -90,6 +90,61 @@ pub enum ProjectionCellsDto {
     Delta(Vec<DirtyCellRunDto>),
 }
 
+/// Wire representation of the bounded (`<= 2` rows) OSC 133 sticky prompt header.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct StickyPromptHeaderDto {
+    pub command_id: u64,
+    pub start_generation: u64,
+    pub cols: usize,
+    pub rows: Vec<Vec<CellDto>>,
+}
+
+impl StickyPromptHeaderDto {
+    pub fn from_header(header: &StickyPromptHeader) -> Self {
+        Self {
+            command_id: header.command_id,
+            start_generation: header.start_generation,
+            cols: header.cols,
+            rows: header
+                .rows
+                .iter()
+                .map(|row| row.iter().map(CellDto::from_cell).collect())
+                .collect(),
+        }
+    }
+
+    pub fn into_header(self, expected_cols: usize) -> Result<StickyPromptHeader, IpcError> {
+        if self.rows.is_empty() || self.rows.len() > MAX_STICKY_PROMPT_ROWS {
+            return Err(IpcError::Codec(format!(
+                "sticky prompt row count {} outside 1..={MAX_STICKY_PROMPT_ROWS}",
+                self.rows.len()
+            )));
+        }
+        if self.cols != expected_cols {
+            return Err(IpcError::Codec(format!(
+                "sticky prompt cols {} does not match projection cols {expected_cols}",
+                self.cols
+            )));
+        }
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for (idx, row) in self.rows.into_iter().enumerate() {
+            if row.len() != expected_cols {
+                return Err(IpcError::Codec(format!(
+                    "sticky prompt row {idx} length {} does not match projection cols {expected_cols}",
+                    row.len()
+                )));
+            }
+            rows.push(row.into_iter().map(CellDto::into_cell).collect());
+        }
+        Ok(StickyPromptHeader {
+            command_id: self.command_id,
+            start_generation: self.start_generation,
+            cols: self.cols,
+            rows,
+        })
+    }
+}
+
 /// Serializable snapshot or incremental delta of a `TerminalProjection`.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TerminalProjectionDto {
@@ -119,6 +174,7 @@ pub struct TerminalProjectionDto {
     pub image_placements: Vec<ImagePlacementDescriptor>,
     pub image_inventory_revision: u64,
     pub scrollbar_marks: Vec<ScrollbarCommandMark>,
+    pub sticky_prompt: Option<StickyPromptHeaderDto>,
 }
 
 /// Maximum number of primary-buffer OSC 133 scrollbar marks permitted on the wire.
@@ -195,6 +251,10 @@ impl TerminalProjectionDto {
             image_placements: projection.image_placements.to_vec(),
             image_inventory_revision: projection.image_inventory_revision,
             scrollbar_marks: projection.scrollbar_marks.to_vec(),
+            sticky_prompt: projection
+                .sticky_prompt
+                .as_deref()
+                .map(StickyPromptHeaderDto::from_header),
         }
     }
 
@@ -274,6 +334,11 @@ impl TerminalProjectionDto {
             )));
         }
 
+        let sticky_prompt = self
+            .sticky_prompt
+            .map(|header| header.into_header(self.cols).map(Arc::new))
+            .transpose()?;
+
         let projection = TerminalProjection {
             snapshot,
             damage,
@@ -291,6 +356,7 @@ impl TerminalProjectionDto {
             image_placements: self.image_placements.into(),
             image_inventory_revision: self.image_inventory_revision,
             scrollbar_marks: self.scrollbar_marks.into(),
+            sticky_prompt,
         };
         Ok((projection, self.blink_visible))
     }

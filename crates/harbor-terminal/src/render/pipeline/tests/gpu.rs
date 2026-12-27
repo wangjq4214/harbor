@@ -1134,3 +1134,117 @@ fn gpu_surface_and_origin_resize_skips_text_and_background_instance_rebuilds() {
     assert_eq!(bg_writes, 0);
     assert_eq!(text_writes, 0);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn gpu_sticky_prompt_header_renders_updates_palette_and_hides_properly() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+
+    let mut terminal = Terminal::new_headless(8, 24);
+    terminal
+        .put_str("\x1b]133;A\x07\x1b[32mprompt\x1b[0m\r\n\x1b]133;B\x07build\r\n\x1b]133;C\x07");
+    for i in 0..16 {
+        terminal.put_str(&format!("\x1b[44moutput-{i:02}\x1b[0m\r\n"));
+    }
+    terminal.put_str("\x1b]133;D;0\x07");
+
+    let live = terminal.read_update(Instant::now());
+    assert!(live.sticky_prompt.is_none());
+    let mut pipeline = TerminalRenderPipeline::new(gpu, (320, 220), fonts, metrics, &live).unwrap();
+    assert!(pipeline.prepare(gpu, &live, false));
+    assert!(!pipeline.sticky_header_for_test().is_active());
+
+    // Scrolling into output activates the sticky prompt header.
+    terminal.command_scroll_up(8);
+    let scrolled = terminal.read_update(Instant::now());
+    assert!(scrolled.sticky_prompt.is_some());
+    assert!(pipeline.prepare(gpu, &scrolled, false));
+    assert!(pipeline.sticky_header_for_test().is_active());
+
+    let render_pass = |pipeline: &TerminalRenderPipeline| {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sticky header test target"),
+            size: wgpu::Extent3d {
+                width: 320,
+                height: 220,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sticky header pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pipeline.draw(&mut pass);
+        }
+        queue.submit(Some(encoder.finish()));
+    };
+    render_pass(&pipeline);
+
+    // Theme palette change re-prepares cleanly.
+    terminal.put_bytes(b"\x1b]11;#112233\x07");
+    let rethemed = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &rethemed, false));
+    assert!(pipeline.sticky_header_for_test().is_active());
+    render_pass(&pipeline);
+
+    // 1-row -> 2-row sticky header transition rasterizes unseen glyphs via the shared atlas.
+    terminal.put_str("\x1b]133;A\x07Ωλ-top\r\n\x1b]133;B\x07Ж-cmd\r\n\x1b]133;C\x07");
+    for i in 0..16 {
+        terminal.put_str(&format!("two-{i:02}\r\n"));
+    }
+    terminal.put_str("\x1b]133;D;0\x07");
+    terminal.screen.scroll_to_bottom();
+    terminal.command_scroll_up(8);
+    let two_row = terminal.read_update(Instant::now());
+    assert_eq!(two_row.sticky_prompt.as_ref().unwrap().row_count(), 2);
+    assert!(pipeline.prepare(gpu, &two_row, false));
+    assert!(pipeline.sticky_header_for_test().is_active());
+    {
+        let shared = pipeline.shared_resources().inner.borrow();
+        assert!(shared.scalar_atlas.glyph_by_char('Ω').is_some());
+        assert!(shared.scalar_atlas.glyph_by_char('λ').is_some());
+        assert!(shared.scalar_atlas.glyph_by_char('Ж').is_some());
+    }
+    render_pass(&pipeline);
+
+    // Alternate screen hides sticky header.
+    terminal.put_bytes(b"\x1b[?1049h");
+    let alt = terminal.read_update(Instant::now());
+    assert!(alt.sticky_prompt.is_none());
+    assert!(pipeline.prepare(gpu, &alt, false));
+    assert!(!pipeline.sticky_header_for_test().is_active());
+    terminal.put_bytes(b"\x1b[?1049l");
+
+    // Short viewport (< 5 rows) hides sticky header.
+    terminal.resize_if_changed(crate::TerminalSize { rows: 4, cols: 24 });
+    terminal.command_scroll_up(4);
+    let short = terminal.read_update(Instant::now());
+    assert!(short.sticky_prompt.is_none());
+    assert!(pipeline.prepare(gpu, &short, false));
+    assert!(!pipeline.sticky_header_for_test().is_active());
+}

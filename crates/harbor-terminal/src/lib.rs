@@ -36,6 +36,7 @@ mod screen;
 mod scrollbar_geometry;
 mod selection_model;
 pub mod snapshot;
+mod sticky_geometry;
 #[cfg(all(test, feature = "render-pipeline"))]
 #[path = "terminal/tests.rs"]
 mod terminal_tests;
@@ -828,6 +829,7 @@ impl Terminal {
         let image_inventory_revision = self.screen.image_inventory_revision();
         let scrollbar_marks: Arc<[snapshot::ScrollbarCommandMark]> =
             self.screen.scrollbar_marks().into();
+        let sticky_prompt = self.screen.sticky_prompt_header().map(Arc::new);
         TerminalUpdate {
             acknowledgement: update::Acknowledgement {
                 snapshot: snapshot.clone(),
@@ -847,6 +849,7 @@ impl Terminal {
                 image_placements,
                 image_inventory_revision,
                 scrollbar_marks,
+                sticky_prompt,
             },
             projection_epoch: self.presentation.projection_epoch(),
         }
@@ -1531,5 +1534,110 @@ mod retain_geometry_tests {
         terminal.hard_reset();
         assert!(terminal.screen.scrollbar_marks().is_empty());
         assert!(!terminal.previous_failed_command());
+    }
+
+    #[test]
+    fn sticky_prompt_click_jumps_focuses_respects_scrollbar_vt_mouse_and_lifecycle() {
+        let mut terminal = Terminal::new_headless(6, 30);
+        terminal.put_str("\x1b]133;A\x07\x1b[32m$ \x1b[0m\x1b]133;B\x07long-cmd\r\n\x1b]133;C\x07");
+        for i in 0..12 {
+            terminal.put_str(&format!(
+                "\x1b]8;;https://example.com/{i}\x07out-{i}\x1b]8;;\x07\r\n"
+            ));
+        }
+        terminal.put_str("\x1b]133;D;0\x07");
+        assert!(terminal.read_update(Instant::now()).sticky_prompt.is_none());
+
+        let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 140), (400, 140));
+        terminal.pointer.set_viewport(viewport);
+        terminal.command_scroll_up(6);
+        let scrolled_offset = terminal.screen().view_offset();
+        assert!(scrolled_offset > 0);
+        let update = terminal.read_update(Instant::now());
+        let header = update.sticky_prompt.as_ref().expect("active sticky header");
+        assert_eq!(header.row_count(), 1);
+
+        // Scrollbar hit takes precedence over sticky header at the right edge.
+        let sb_thumb = scrollbar_geometry::compute_thumb_rect(&update.snapshot, &viewport).unwrap();
+        let right_click = ((sb_thumb[0] + sb_thumb[2]) * 0.5, viewport.padding + 2.0);
+        let sb_outcome = terminal
+            .handle_event_with_outcome(TerminalEvent::Pointer(TerminalPointerEvent::new(
+                right_click,
+                input::TerminalPointerPhase::Down,
+                input::TerminalPointerButton::Left,
+                1,
+            )))
+            .unwrap();
+        assert!(sb_outcome.capture_pointer.is_some() || terminal.screen().view_offset() != 0);
+        let _ = terminal.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+            right_click,
+            input::TerminalPointerPhase::Up,
+            input::TerminalPointerButton::Left,
+            1,
+        )));
+
+        // Re-position into output and wheel over header scrolls normally.
+        terminal.screen.scroll_to_bottom();
+        terminal.command_scroll_up(6);
+        let before_wheel = terminal.screen().view_offset();
+        let _ = terminal
+            .handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+                (20.0, viewport.padding + 4.0),
+                input::TerminalPointerPhase::WheelLine { dx: 0.0, dy: 1.0 },
+                input::TerminalPointerButton::None,
+                2,
+            )))
+            .unwrap();
+        assert!(terminal.screen().view_offset() >= before_wheel);
+
+        // Re-enter output and verify left-click on sticky header jumps, focuses, suppresses selection/link.
+        terminal.screen.scroll_to_bottom();
+        terminal.command_scroll_up(6);
+        let down = terminal
+            .handle_event_with_outcome(TerminalEvent::Pointer(TerminalPointerEvent::new(
+                (30.0, viewport.padding + 5.0),
+                input::TerminalPointerPhase::Down,
+                input::TerminalPointerButton::Left,
+                3,
+            )))
+            .unwrap();
+        assert!(down.redraw);
+        assert!(down.capture_pointer.is_none());
+        assert!(down.hyperlink_activation.is_none());
+        assert!(terminal.pointer.bounds().is_none());
+        assert!(terminal.screen().view_offset() > 0);
+        // Shared focused_command_id targets this command for output extraction.
+        assert!(terminal.screen.resolve_command_output_range(None).is_some());
+
+        // Alternate screen hides sticky header; exiting restores it.
+        terminal.command_scroll_up(6);
+        terminal.put_bytes(b"\x1b[?1049h");
+        assert!(terminal.read_update(Instant::now()).sticky_prompt.is_none());
+        terminal.put_bytes(b"\x1b[?1049l");
+
+        // VT mouse tracking takes precedence over sticky header click.
+        terminal.command_scroll_up(6);
+        terminal.put_bytes(b"\x1b[?1000h");
+        let vt_res = terminal.handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
+            (30.0, viewport.padding + 5.0),
+            input::TerminalPointerPhase::Down,
+            input::TerminalPointerButton::Left,
+            4,
+        )));
+        assert!(vt_res.is_err());
+        terminal.put_bytes(b"\x1b[?1000l");
+
+        // ClearScrollback & hard_reset clear sticky header.
+        assert!(terminal.clear_scrollback());
+        assert!(terminal.read_update(Instant::now()).sticky_prompt.is_none());
+        terminal.put_str("\x1b]133;A\x07$ \x1b]133;B\x07cmd2\r\n\x1b]133;C\x07");
+        for i in 0..12 {
+            terminal.put_str(&format!("line-{i}\r\n"));
+        }
+        terminal.put_str("\x1b]133;D;0\x07");
+        terminal.command_scroll_up(6);
+        assert!(terminal.read_update(Instant::now()).sticky_prompt.is_some());
+        terminal.hard_reset();
+        assert!(terminal.read_update(Instant::now()).sticky_prompt.is_none());
     }
 }

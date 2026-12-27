@@ -482,6 +482,64 @@ fn scrollbar_marks_and_failed_navigation_sync_across_reattach_and_scratchpad() {
 }
 
 #[test]
+fn sticky_prompt_header_syncs_across_reattach_and_scratchpad() {
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let now = Instant::now();
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_str("\x1b]133;A\x07$ \x1b]133;B\x07sticky-main\r\n\x1b]133;C\x07");
+        for i in 0..40 {
+            session.terminal.put_str(&format!("main-out-{i}\r\n"));
+        }
+        session.terminal.put_str("\x1b]133;D;0\x07");
+        session.terminal.command_scroll_up(15);
+    }
+
+    let ServerMessage::WorkspaceSnapshot { sessions, .. } = ws.build_workspace_snapshot(now) else {
+        panic!("expected WorkspaceSnapshot");
+    };
+    let main_sticky = sessions
+        .iter()
+        .find(|s| s.session_id == sid)
+        .unwrap()
+        .projection
+        .sticky_prompt
+        .as_ref()
+        .expect("main pane sticky prompt");
+    let main_row0: String = main_sticky.rows[0].iter().map(|c| c.ch).collect();
+    assert!(main_row0.contains("sticky-main"));
+
+    // Scratchpad shares identical sticky header projection sync.
+    let sp_sid = SessionIdDto(778);
+    insert_io_session(&mut ws, sp_sid, SharedWriter::default());
+    {
+        let sp_term = &mut ws.sessions.get_mut(&sp_sid).unwrap().terminal;
+        sp_term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07sticky-sp\r\n\x1b]133;C\x07");
+        for i in 0..40 {
+            sp_term.put_str(&format!("sp-out-{i}\r\n"));
+        }
+        sp_term.put_str("\x1b]133;D;0\x07");
+        sp_term.command_scroll_up(15);
+    }
+    ws.topology.scratchpad_session = Some(sp_sid);
+    let ServerMessage::WorkspaceSnapshot { sessions, .. } = ws.build_workspace_snapshot(now) else {
+        panic!("expected WorkspaceSnapshot");
+    };
+    let sp_sticky = sessions
+        .iter()
+        .find(|s| s.session_id == sp_sid)
+        .unwrap()
+        .projection
+        .sticky_prompt
+        .as_ref()
+        .expect("scratchpad sticky prompt");
+    let sp_row0: String = sp_sticky.rows[0].iter().map(|c| c.ch).collect();
+    assert!(sp_row0.contains("sticky-sp"));
+}
+
+#[test]
 fn open_output_in_editor_extracts_osc133_fallback_notice_and_config_dto() {
     // Empty session emits a non-error Notice rather than launching an empty snapshot.
     let (mut ws, sid) = test_workspace_with_headless_session();

@@ -567,6 +567,20 @@ impl PointerInteraction {
                     ScrollbarHit::None => {}
                 }
 
+                if let Some((command_id, sticky_rows)) = screen.sticky_prompt_target()
+                    && crate::sticky_geometry::hit_test_sticky_header(
+                        sticky_rows,
+                        &viewport,
+                        physical_position,
+                    )
+                {
+                    let changed = screen.focus_and_scroll_to_command(command_id);
+                    return TerminalEventOutcome {
+                        redraw: changed,
+                        ..TerminalEventOutcome::default()
+                    };
+                }
+
                 let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
                 let was_visible =
                     self.selection.has_selection() && !self.selection.is_range_empty();

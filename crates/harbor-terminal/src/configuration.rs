@@ -134,6 +134,7 @@ impl ConfigurationResize<'_> {
         if let Some((screen, pointer)) = &self.prepared {
             update.snapshot = screen.snapshot(&self.terminal.screen).into();
             update.selection = pointer.bounds();
+            update.sticky_prompt = None;
         }
         update.appearance =
             TerminalAppearance::from_palette(self.terminal.screen.configuration_palette(baseline));
