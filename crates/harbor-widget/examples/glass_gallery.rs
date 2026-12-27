@@ -28,6 +28,7 @@ enum GallerySection {
     AutoTone,
     TransformAndLens,
     Motion,
+    ReusableControls,
 }
 
 impl GallerySection {
@@ -37,6 +38,7 @@ impl GallerySection {
         Self::AutoTone,
         Self::TransformAndLens,
         Self::Motion,
+        Self::ReusableControls,
     ];
 
     const fn label(self) -> &'static str {
@@ -46,6 +48,7 @@ impl GallerySection {
             Self::AutoTone => "Auto Tone",
             Self::TransformAndLens => "Transform & Lens",
             Self::Motion => "Motion Physics",
+            Self::ReusableControls => "Reusable Controls",
         }
     }
 }
@@ -180,7 +183,14 @@ impl Component for GlassGalleryApp {
                 fg,
                 muted,
             }
-            .build(cx),
+            .into_child_view(),
+            GallerySection::ReusableControls => ReusableControlsShowcase {
+                opaque,
+                dark,
+                fg,
+                muted,
+            }
+            .into_child_view(),
         };
 
         let state_move = state;
@@ -1778,6 +1788,316 @@ impl Component for MotionPlayground {
                     .push_child(lens_track),
             )
             .into_child_view()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ControlsShowcaseState {
+    selected_tab: String,
+    selected_segment: String,
+    clicks: usize,
+    last_action: String,
+    highlight_row: Option<usize>,
+}
+
+impl Default for ControlsShowcaseState {
+    fn default() -> Self {
+        Self {
+            selected_tab: "terminal".to_string(),
+            selected_segment: "regular".to_string(),
+            clicks: 0,
+            last_action: "Interact with any glass control below".to_string(),
+            highlight_row: Some(0),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ReusableControlsShowcase {
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+}
+
+impl Component for ReusableControlsShowcase {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let state = cx.use_state(ControlsShowcaseState::default);
+        cx.track(&state);
+        let cur = state.read().clone();
+        let glass_enabled = !self.opaque;
+        let regular = GlassSpec::regular(self.dark);
+        let clear = GlassSpec::clear(self.dark);
+
+        // 1. GlassToolbar with GlassToolbarSeparator + GlassToolbarSpacer splitting into 2 GlassGroups
+        let st_new = state.clone();
+        let st_split = state.clone();
+        let st_search = state.clone();
+        let st_settings = state.clone();
+        let toolbar = GlassToolbar::new()
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .melt(6.0)
+            .expect("valid melt")
+            .gap(10.0)
+            .expect("valid gap")
+            .push_child(
+                GlassButton::icon(LucideIcon::Plus, "New Tab")
+                    .spec(regular)
+                    .glass_enabled(glass_enabled)
+                    .on_click(move |_| {
+                        let mut next = st_new.read().clone();
+                        next.clicks += 1;
+                        next.last_action = format!("Toolbar: New Tab (#{})", next.clicks);
+                        st_new.set(next);
+                    }),
+            )
+            .push_child(GlassToolbarSeparator::new())
+            .push_child(
+                GlassButton::icon(LucideIcon::Columns2, "Split")
+                    .spec(regular)
+                    .glass_enabled(glass_enabled)
+                    .shape(GlassButtonShape::Rounded(12.0))
+                    .expect("valid radius")
+                    .on_click(move |_| {
+                        let mut next = st_split.read().clone();
+                        next.clicks += 1;
+                        next.last_action = format!("Toolbar: Split (#{})", next.clicks);
+                        st_split.set(next);
+                    }),
+            )
+            .push_child(GlassToolbarSpacer::new())
+            .push_child(
+                GlassButton::icon_only(LucideIcon::Bell)
+                    .spec(clear)
+                    .glass_enabled(glass_enabled)
+                    .on_click(move |_| {
+                        let mut next = st_search.read().clone();
+                        next.clicks += 1;
+                        next.last_action = format!("Toolbar: Alerts (#{})", next.clicks);
+                        st_search.set(next);
+                    }),
+            )
+            .push_child(
+                GlassButton::icon_only(LucideIcon::Ellipsis)
+                    .spec(clear)
+                    .glass_enabled(glass_enabled)
+                    .on_click(move |_| {
+                        let mut next = st_settings.read().clone();
+                        next.clicks += 1;
+                        next.last_action = format!("Toolbar: More (#{})", next.clicks);
+                        st_settings.set(next);
+                    }),
+            );
+
+        // 2. GlassTabBar & GlassSegmentedControl (drag-lifted Lens + uContent + rubber-banding)
+        let st_tab = state.clone();
+        let tab_bar = SizedBox::width(440.0).expect("width").child(
+            GlassTabBar::new(
+                [
+                    GlassTabItem::new("terminal", "Terminal").icon(LucideIcon::Terminal),
+                    GlassTabItem::new("editor", "Editor").icon(LucideIcon::Layers),
+                    GlassTabItem::new("logs", "Logs").icon(LucideIcon::LayoutPanelLeft),
+                ],
+                cur.selected_tab.clone(),
+            )
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .on_select(move |id| {
+                let mut next = st_tab.read().clone();
+                next.selected_tab = id.clone();
+                next.last_action = format!("GlassTabBar selected: {id}");
+                st_tab.set(next);
+            }),
+        );
+
+        let st_seg = state.clone();
+        let segmented = SizedBox::width(380.0).expect("width").child(
+            GlassSegmentedControl::new(
+                [
+                    ("regular".to_string(), "Regular".to_string()),
+                    ("clear".to_string(), "Clear".to_string()),
+                    ("lens".to_string(), "Lens".to_string()),
+                ],
+                cur.selected_segment.clone(),
+            )
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .on_change(move |val| {
+                let mut next = st_seg.read().clone();
+                next.selected_segment = val.clone();
+                next.last_action = format!("GlassSegmentedControl selected: {val}");
+                st_seg.set(next);
+            }),
+        );
+
+        // 3. Interactive GlassSurface + GlassMenu (Morph + press-drag-release + in-place submenu)
+        let interactive_surface = GlassSurface::with_spec(regular)
+            .glass_enabled(glass_enabled)
+            .interactive(true)
+            .padding(14.0)
+            .expect("valid padding")
+            .child(
+                Column::new()
+                    .gap(4.0)
+                    .expect("gap")
+                    .push_child(
+                        TextLabel::new("Interactive GlassSurface")
+                            .foreground(self.fg)
+                            .expect("fg"),
+                    )
+                    .push_child(
+                        TextLabel::new("Press & drag for Flex + Glow")
+                            .foreground(self.muted)
+                            .expect("muted"),
+                    ),
+            );
+
+        let st_m1 = state.clone();
+        let st_m2 = state.clone();
+        let st_sub1 = state.clone();
+        let st_sub2 = state.clone();
+        let glass_menu = GlassMenu::new("Actions")
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .item(
+                GlassMenuItem::new("New Window")
+                    .icon(Some(LucideIcon::Plus))
+                    .shortcut("Ctrl+N")
+                    .on_select(move || {
+                        let mut next = st_m1.read().clone();
+                        next.last_action = "GlassMenu: New Window".to_string();
+                        st_m1.set(next);
+                    }),
+            )
+            .item(
+                GlassMenuItem::new("Split Layout")
+                    .icon(Some(LucideIcon::Columns2))
+                    .submenu([
+                        GlassMenuEntry::Item(GlassMenuItem::new("Split Right").on_select(
+                            move || {
+                                let mut next = st_sub1.read().clone();
+                                next.last_action = "Submenu: Split Right".to_string();
+                                st_sub1.set(next);
+                            },
+                        )),
+                        GlassMenuEntry::Item(GlassMenuItem::new("Split Down").on_select(
+                            move || {
+                                let mut next = st_sub2.read().clone();
+                                next.last_action = "Submenu: Split Down".to_string();
+                                st_sub2.set(next);
+                            },
+                        )),
+                    ]),
+            )
+            .separator()
+            .item(
+                GlassMenuItem::new("Clear Scrollback")
+                    .icon(Some(LucideIcon::X))
+                    .on_select(move || {
+                        let mut next = st_m2.read().clone();
+                        next.last_action = "GlassMenu: Clear Scrollback".to_string();
+                        st_m2.set(next);
+                    }),
+            );
+
+        // 4. GlassHighlight sliding capsule over rows + GlassContextMenu right-click target
+        let highlight_rect = cur.highlight_row.map(|row| {
+            Rect::from_min_size(Point::new(0.0, row as f32 * 34.0), Size::new(240.0, 30.0))
+        });
+        let mut highlight_rows = Column::new().gap(4.0).expect("gap");
+        for (idx, label) in ["Command Palette", "Workspace Tabs", "Split Panes"]
+            .into_iter()
+            .enumerate()
+        {
+            let st_hl = state.clone();
+            highlight_rows = highlight_rows.push_child(
+                PointerListener::new()
+                    .on_pointer(move |ev, _ctx, rect| {
+                        if matches!(ev.phase, PointerPhase::Move | PointerPhase::Down)
+                            && rect.contains(ev.position)
+                        {
+                            let mut next = st_hl.read().clone();
+                            if next.highlight_row != Some(idx) {
+                                next.highlight_row = Some(idx);
+                                st_hl.set(next);
+                            }
+                        }
+                        EventHandled::Ignored
+                    })
+                    .child(
+                        SizedBox::new(Size::new(240.0, 30.0))
+                            .expect("row size")
+                            .child(
+                                Padding::new(Insets::symmetric(12.0, 6.0))
+                                    .expect("row pad")
+                                    .child(TextLabel::new(label).foreground(self.fg).expect("fg")),
+                            ),
+                    ),
+            );
+        }
+        let highlight_demo = GlassHighlight::new()
+            .spec(clear)
+            .glass_enabled(glass_enabled)
+            .target_rect(highlight_rect)
+            .child(highlight_rows);
+
+        let st_ctx1 = state.clone();
+        let st_ctx2 = state;
+        let context_menu = GlassContextMenu::new()
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .item(GlassMenuItem::new("Copy Selection").on_select(move || {
+                let mut next = st_ctx1.read().clone();
+                next.last_action = "GlassContextMenu: Copy Selection".to_string();
+                st_ctx1.set(next);
+            }))
+            .item(GlassMenuItem::new("Paste").on_select(move || {
+                let mut next = st_ctx2.read().clone();
+                next.last_action = "GlassContextMenu: Paste".to_string();
+                st_ctx2.set(next);
+            }))
+            .child(
+                GlassSurface::with_spec(clear)
+                    .glass_enabled(glass_enabled)
+                    .padding(14.0)
+                    .expect("pad")
+                    .child(
+                        TextLabel::new("Right-click here for GlassContextMenu")
+                            .foreground(self.fg)
+                            .expect("fg"),
+                    ),
+            );
+
+        Column::new()
+            .gap(16.0)
+            .expect("gap")
+            .push_child(
+                TextLabel::new(format!(
+                    "Reusable Liquid Glass Controls (All 8 Widgets) — {}",
+                    cur.last_action
+                ))
+                .foreground(self.fg)
+                .expect("fg"),
+            )
+            .push_child(toolbar)
+            .push_child(
+                Row::new()
+                    .gap(20.0)
+                    .expect("gap")
+                    .push_child(tab_bar)
+                    .push_child(segmented),
+            )
+            .push_child(
+                Row::new()
+                    .gap(20.0)
+                    .expect("gap")
+                    .push_child(interactive_surface)
+                    .push_child(glass_menu)
+                    .push_child(highlight_demo)
+                    .push_child(context_menu),
+            )
+            .build(cx)
     }
 }
 

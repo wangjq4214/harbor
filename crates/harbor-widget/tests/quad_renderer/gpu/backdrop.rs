@@ -2075,3 +2075,172 @@ fn lifted_lens_ucontent_refracts_foreground_independently_and_renders_chromatic_
         "removing lens glass must release pooled uContent scratch VRAM"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn reusable_glass_toolbar_segmented_menu_and_highlight_render_cleanly() {
+    use harbor_widget::prelude::*;
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let width = 320u32;
+    let height = 240u32;
+    let viewport = Viewport::new(width, height, 1.0);
+    let bytes_per_row = width * 4; // 1280 is a multiple of 256 (COPY_BYTES_PER_ROW_ALIGNMENT)
+
+    let render_320x240 = |rt: &mut Runtime| -> Vec<u8> {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reusable-glass-controls-test"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        rt.encode_frame(
+            ExternalDrawGpu::new(&device, &queue, format),
+            &mut encoder,
+            harbor_widget::renderer::FrameTarget {
+                view: &view,
+                clear_color: wgpu::Color::TRANSPARENT,
+                copy_source: None,
+            },
+            viewport.clone(),
+            false,
+        );
+        queue.submit(Some(encoder.finish()));
+        let read_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        test_gpu::readback::read(
+            &device,
+            &queue,
+            read_enc,
+            &texture,
+            test_gpu::readback::Rows::Padded(bytes_per_row),
+        )
+    };
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let backdrop = Stack::new()
+        .push_child(
+            SizedBox::new(Size::new(320.0, 240.0))
+                .unwrap()
+                .background(Color::from_srgb_u8(24, 34, 62, 255))
+                .unwrap(),
+        )
+        .push_child(
+            Padding::trbl(20.0, 0.0, 0.0, 40.0).unwrap().child(
+                SizedBox::new(Size::new(240.0, 80.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(210, 90, 140, 255))
+                    .unwrap(),
+            ),
+        );
+
+    rt.set_root(backdrop.clone());
+    rt.update(Instant::now());
+    let plain_backdrop = render_320x240(&mut rt);
+
+    // 1. GlassToolbar split by GlassToolbarSpacer into two melted GlassGroup islands.
+    let toolbar_scene = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(12.0).unwrap().child(
+            SizedBox::new(Size::new(296.0, 48.0)).unwrap().child(
+                GlassToolbar::new()
+                    .melt(14.0)
+                    .unwrap()
+                    .push_child(GlassButton::text("New"))
+                    .push_child(GlassToolbarSeparator::new())
+                    .push_child(GlassButton::text("Split"))
+                    .push_child(GlassToolbarSpacer::new())
+                    .push_child(GlassButton::icon_only(LucideIcon::Bell)),
+            ),
+        ),
+    );
+    rt.set_root(toolbar_scene);
+    rt.update(Instant::now());
+    let toolbar_px = render_320x240(&mut rt);
+    assert_ne!(
+        toolbar_px, plain_backdrop,
+        "GlassToolbar scene must visibly render melted glass islands over backdrop"
+    );
+
+    // 2. GlassSegmentedControl with lifted Lens over labels.
+    let seg_scene = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(20.0).unwrap().child(
+            SizedBox::width(260.0).unwrap().child(
+                GlassSegmentedControl::new(
+                    [
+                        ("a".to_string(), "Regular".to_string()),
+                        ("b".to_string(), "Clear".to_string()),
+                        ("c".to_string(), "Lens".to_string()),
+                    ],
+                    "b".to_string(),
+                )
+                .preview_lifted(true),
+            ),
+        ),
+    );
+    rt.set_root(seg_scene);
+    rt.update(Instant::now());
+    let seg_px = render_320x240(&mut rt);
+    assert_ne!(
+        seg_px, plain_backdrop,
+        "GlassSegmentedControl lifted Lens scene must render visibly over labels"
+    );
+
+    // 3. GlassMenu mid-Morph (progress = 0.5, active melt & soft).
+    let menu_scene = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(16.0).unwrap().child(
+            GlassMenu::new("Actions")
+                .open(true)
+                .preview_morph_progress(Some(0.5))
+                .item(GlassMenuItem::new("New Tab"))
+                .item(GlassMenuItem::new("Split Right")),
+        ),
+    );
+    rt.set_root(menu_scene);
+    rt.update(Instant::now());
+    let menu_px = render_320x240(&mut rt);
+    assert_ne!(
+        menu_px, plain_backdrop,
+        "GlassMenu mid-Morph scene must render visibly over backdrop"
+    );
+
+    // 4. GlassHighlight sliding capsule over rows.
+    let hl_scene = Stack::new().push_child(backdrop).push_child(
+        Padding::all(20.0).unwrap().child(
+            GlassHighlight::new()
+                .target_rect(Some(Rect::from_min_size(
+                    Point::new(0.0, 28.0),
+                    Size::new(200.0, 32.0),
+                )))
+                .child(
+                    Column::new()
+                        .gap(4.0)
+                        .unwrap()
+                        .push_child(SizedBox::new(Size::new(200.0, 24.0)).unwrap())
+                        .push_child(
+                            SizedBox::new(Size::new(200.0, 32.0))
+                                .unwrap()
+                                .child(TextLabel::new("Highlighted Row")),
+                        ),
+                ),
+        ),
+    );
+    rt.set_root(hl_scene);
+    rt.update(Instant::now());
+    let hl_px = render_320x240(&mut rt);
+    assert_ne!(
+        hl_px, plain_backdrop,
+        "GlassHighlight scene must render visibly over backdrop"
+    );
+}
