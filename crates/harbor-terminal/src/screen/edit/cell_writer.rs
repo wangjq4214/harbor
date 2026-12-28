@@ -134,7 +134,7 @@ impl CellWriter {
         (Self::is_combining_mark(ch)
             || Self::is_selector(ch)
             || ch == '\u{200d}'
-            || (normal.cell(base.0, base.1).input_ends_with_zwj() && Self::is_emoji(ch)))
+            || (normal.live_cell(base.0, base.1).input_ends_with_zwj() && Self::is_emoji(ch)))
         .then_some(base)
     }
 
@@ -149,7 +149,7 @@ impl CellWriter {
         ch: char,
     ) -> Option<(usize, usize)> {
         let (row, col) = Self::continuation_base(normal, cursor, ch)?;
-        let base = normal.cell(row, col);
+        let base = normal.live_cell(row, col);
         if !base.can_extend_text(ch) {
             return None;
         }
@@ -173,12 +173,13 @@ impl CellWriter {
         } else {
             cursor.cursor.x.checked_sub(1)
         }?;
-        let base = if normal.cell(row, col).wide_continuation {
+        let base = if normal.live_cell(row, col).wide_continuation {
             col.checked_sub(1)?
         } else {
             col
         };
-        (normal.cell_state(row, base).is_explicit() && !normal.cell(row, base).wide_continuation)
+        (normal.live_cell_state(row, base).is_explicit()
+            && !normal.live_cell(row, base).wide_continuation)
             .then_some((row, base))
     }
     fn write_decoded_char(
@@ -189,11 +190,11 @@ impl CellWriter {
         width: usize,
     ) -> bool {
         if let Some((row, base_col)) = Self::continuation_base(normal, cursor, ch) {
-            if !normal.cell(row, base_col).can_extend_text(ch) {
+            if !normal.live_cell(row, base_col).can_extend_text(ch) {
                 normal.discard_text_extension(row, base_col, ch);
                 return false;
             }
-            if Self::promotes_width(normal.cell(row, base_col), ch) {
+            if Self::promotes_width(normal.live_cell(row, base_col), ch) {
                 if !Self::promote_unit(pen_state, normal, cursor, row, base_col) {
                     // Preserve source text when active margins prevent a valid pair.
                     normal.mutate_cell_semantics(row, base_col, |cell| cell.push_suffix(ch));
@@ -263,7 +264,7 @@ impl CellWriter {
             if right - left < 1 {
                 return false;
             }
-            let mut cell = normal.cell(row, col).clone();
+            let mut cell = normal.live_cell(row, col).clone();
             normal.erase_cell(row, col, crate::snapshot::Cell::default());
             cursor.cursor.x = col;
             cursor.modes.pending_wrap = false;
@@ -296,7 +297,7 @@ impl CellWriter {
             } else {
                 Self::clear_cell_for_write(normal, row, col + 1, left, right);
             }
-            let mut cell = normal.cell(row, col).clone();
+            let mut cell = normal.live_cell(row, col).clone();
             cell.width = 2;
             normal.write_meaningful_cell(row, col, cell.clone());
             normal.write_meaningful_cell(
@@ -484,7 +485,7 @@ impl CellWriter {
         (left_limit, right_limit): (usize, usize),
     ) {
         let start_x = cursor.cursor.x;
-        let existing = normal.cell(cursor.cursor.y, start_x);
+        let existing = normal.live_cell(cursor.cursor.y, start_x);
         let existing_wide_continuation = existing.wide_continuation;
         let needs_clear = existing_wide_continuation
             || existing.width == 2
@@ -507,7 +508,7 @@ impl CellWriter {
             );
         }
         if width == 2 && cursor.cursor.x < right_limit {
-            let next_existing = normal.cell(cursor.cursor.y, cursor.cursor.x + 1);
+            let next_existing = normal.live_cell(cursor.cursor.y, cursor.cursor.x + 1);
             if next_existing.wide_continuation
                 || next_existing.width == 2
                 || (!next_existing.ch.is_ascii() && next_existing.grid_width() == 2)

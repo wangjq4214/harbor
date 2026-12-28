@@ -1163,7 +1163,7 @@ impl Screen {
             self.record_insertion_delta(before, inserted_atoms, true);
         }
         if let Some((row, col)) = outcome.promotion
-            && self.active.normal.cell(row, col).grid_width() == 2
+            && self.active.normal.live_cell(row, col).grid_width() == 2
         {
             if self.active.cursor.modes.insert {
                 if let Some(capture) = promoted_before {

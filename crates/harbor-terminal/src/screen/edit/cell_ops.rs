@@ -29,12 +29,14 @@ impl CellOps {
     /// Returns the complete valid wide-glyph range containing `col`.
     pub(crate) fn wide_range(normal: &NormalBuf, row: usize, col: usize) -> Option<(usize, usize)> {
         let cols = normal.cols();
-        let cell = normal.cell(row, col);
+        let cell = normal.live_cell(row, col);
         if cell.wide_continuation {
             let base = col.checked_sub(1)?;
-            return (normal.cell(row, base).grid_width() == 2).then_some((base, col));
+            return (normal.live_cell(row, base).grid_width() == 2).then_some((base, col));
         }
-        (cell.grid_width() == 2 && col + 1 < cols && normal.cell(row, col + 1).wide_continuation)
+        (cell.grid_width() == 2
+            && col + 1 < cols
+            && normal.live_cell(row, col + 1).wide_continuation)
             .then_some((col, col + 1))
     }
 
@@ -107,7 +109,7 @@ impl CellOps {
         let mut col = left;
         while col <= right {
             let bad_col = {
-                let cells = normal.viewport_row_cells(row);
+                let cells = normal.live_row_cells(row);
                 Self::find_malformed_wide_col(cells, col, right)
             };
             let Some(bad_col) = bad_col else {
@@ -175,15 +177,15 @@ impl CellOps {
                     continue;
                 }
                 if !selective
-                    || (!normal.cell(row, base).protected
-                        && !normal.cell(row, continuation).protected)
+                    || (!normal.live_cell(row, base).protected
+                        && !normal.live_cell(row, continuation).protected)
                 {
                     normal.erase_cell(row, base, erase.clone());
                     normal.erase_cell(row, continuation, erase.clone());
                 }
                 col = continuation + 1;
             } else {
-                if !selective || !normal.cell(row, col).protected {
+                if !selective || !normal.live_cell(row, col).protected {
                     normal.erase_cell(row, col, erase.clone());
                 }
                 col += 1;
@@ -851,12 +853,15 @@ impl CellOps {
                 let complete = match Self::wide_range(normal, row, col) {
                     Some((base, continuation)) => base >= sl && continuation <= sr,
                     None => {
-                        !normal.cell(row, col).wide_continuation
-                            && normal.cell(row, col).grid_width() != 2
+                        !normal.live_cell(row, col).wide_continuation
+                            && normal.live_cell(row, col).grid_width() != 2
                     }
                 };
                 temp.push(if complete {
-                    (normal.cell(row, col).clone(), normal.cell_state(row, col))
+                    (
+                        normal.live_cell(row, col).clone(),
+                        normal.live_cell_state(row, col),
+                    )
                 } else {
                     (erase.clone(), erase_state)
                 });

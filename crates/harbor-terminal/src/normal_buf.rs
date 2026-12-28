@@ -608,10 +608,19 @@ impl NormalBuf {
         self.row_metadata_at(self.live_row_idx(display_row))
     }
 
+    #[cfg(test)]
     pub(crate) fn cell_state(&self, display_row: usize, col: usize) -> CellState {
         debug_assert!(display_row < self.visible_rows);
         debug_assert!(col < self.cols);
         let idx = self.viewport_row_idx(display_row);
+        let (_, cell_state, _) = self.row_slices(idx);
+        cell_state[col]
+    }
+
+    pub(crate) fn live_cell_state(&self, display_row: usize, col: usize) -> CellState {
+        debug_assert!(display_row < self.visible_rows);
+        debug_assert!(col < self.cols);
+        let idx = self.live_row_idx(display_row);
         let (_, cell_state, _) = self.row_slices(idx);
         cell_state[col]
     }
@@ -1072,10 +1081,21 @@ impl NormalBuf {
         &cells[col]
     }
 
+    /// Returns a reference to the live writable cell at `(display_row, col)`,
+    /// independent of the displayed scrollback offset.
     #[inline]
-    pub(crate) fn viewport_row_cells(&self, display_row: usize) -> &[Cell] {
+    pub(crate) fn live_cell(&self, display_row: usize, col: usize) -> &Cell {
         debug_assert!(display_row < self.visible_rows);
-        let idx = self.viewport_row_idx(display_row);
+        debug_assert!(col < self.cols);
+        let idx = self.live_row_idx(display_row);
+        let (cells, _, _) = self.row_slices(idx);
+        &cells[col]
+    }
+
+    #[inline]
+    pub(crate) fn live_row_cells(&self, display_row: usize) -> &[Cell] {
+        debug_assert!(display_row < self.visible_rows);
+        let idx = self.live_row_idx(display_row);
         self.row_slices(idx).0
     }
 
