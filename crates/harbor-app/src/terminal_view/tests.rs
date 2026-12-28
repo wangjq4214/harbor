@@ -91,11 +91,11 @@ fn evaluate_hover_handles_osc8_ctrl_url_plain_hover_and_vt_mouse_reporting() {
 
     // Plain hover over bare URL produces no cursor or underline.
     assert_eq!(
-        evaluate_hover(&snap, viewport, 1.0, (15.0, 5.0), false),
+        evaluate_hover(&snap, 0, viewport, 1.0, (15.0, 5.0), false),
         (None, Vec::new())
     );
     // Ctrl+hover over bare URL produces pointer cursor and underline span.
-    let (cursor, spans) = evaluate_hover(&snap, viewport, 1.0, (15.0, 5.0), true);
+    let (cursor, spans) = evaluate_hover(&snap, 0, viewport, 1.0, (15.0, 5.0), true);
     assert_eq!(cursor, Some(CursorShape::Pointer));
     assert_eq!(
         spans,
@@ -111,11 +111,11 @@ fn evaluate_hover_handles_osc8_ctrl_url_plain_hover_and_vt_mouse_reporting() {
     osc8_term.put_str("\x1b]8;;https://override.test\x07https://example.test\x1b]8;;\x07");
     let osc8_snap = osc8_term.screen().terminal_snapshot();
     assert_eq!(
-        evaluate_hover(&osc8_snap, viewport, 1.0, (15.0, 5.0), false),
+        evaluate_hover(&osc8_snap, 0, viewport, 1.0, (15.0, 5.0), false),
         (Some(CursorShape::Pointer), Vec::new())
     );
     assert_eq!(
-        evaluate_hover(&osc8_snap, viewport, 1.0, (15.0, 5.0), true),
+        evaluate_hover(&osc8_snap, 0, viewport, 1.0, (15.0, 5.0), true),
         (Some(CursorShape::Pointer), Vec::new())
     );
 
@@ -124,7 +124,7 @@ fn evaluate_hover_handles_osc8_ctrl_url_plain_hover_and_vt_mouse_reporting() {
     vt_term.put_str("\x1b[?1000hhttps://example.test");
     let vt_snap = vt_term.screen().terminal_snapshot();
     assert_eq!(
-        evaluate_hover(&vt_snap, viewport, 1.0, (15.0, 5.0), true),
+        evaluate_hover(&vt_snap, 0, viewport, 1.0, (15.0, 5.0), true),
         (None, Vec::new())
     );
 }
@@ -985,4 +985,41 @@ fn preview_lines_extracts_last_non_empty_rows_and_truncates_with_ellipsis() {
 
     bridge.retire();
     assert!(bridge.preview_lines(4, 28).is_empty());
+}
+
+#[test]
+fn evaluate_hover_suppresses_links_under_sticky_prompt_header() {
+    let mut term = Terminal::new_headless(6, 40);
+    term.put_str("\x1b]8;;https://osc8.example\x07osc8\x1b]8;;\x07\r\n");
+    term.put_str("https://implicit.example\r\n");
+    term.put_str("https://visible.example");
+    let snap = term.snapshot();
+    let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 140), (400, 140));
+    let row0_pos = (viewport.padding + 15.0, viewport.padding + 10.0);
+    let row1_pos = (viewport.padding + 15.0, viewport.padding + 30.0);
+    let row2_pos = (viewport.padding + 15.0, viewport.padding + 50.0);
+
+    // Without sticky header, row 0 OSC 8 and row 1 Ctrl+hover implicit URL activate.
+    assert_eq!(
+        evaluate_hover(&snap, 0, viewport, 1.0, row0_pos, false).0,
+        Some(harbor_widget::effects::CursorShape::Pointer)
+    );
+    assert_eq!(
+        evaluate_hover(&snap, 0, viewport, 1.0, row1_pos, true).0,
+        Some(harbor_widget::effects::CursorShape::Pointer)
+    );
+
+    // With 2 sticky header rows, covered rows 0 and 1 are suppressed; row 2 remains active.
+    assert_eq!(
+        evaluate_hover(&snap, 2, viewport, 1.0, row0_pos, false),
+        (None, Vec::new())
+    );
+    assert_eq!(
+        evaluate_hover(&snap, 2, viewport, 1.0, row1_pos, true),
+        (None, Vec::new())
+    );
+    let (cursor, spans) = evaluate_hover(&snap, 2, viewport, 1.0, row2_pos, true);
+    assert_eq!(cursor, Some(harbor_widget::effects::CursorShape::Pointer));
+    assert!(!spans.is_empty());
+    assert!(spans.iter().all(|s| s.row >= 2));
 }

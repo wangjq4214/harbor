@@ -193,6 +193,14 @@ impl CommandRecord {
     }
 }
 
+/// Active scrolled-past OSC 133 command eligible for a sticky prompt header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StickyPromptMatch {
+    pub(crate) command_id: u64,
+    pub(crate) prompt_start_gen: u64,
+    pub(crate) command_last_gen: u64,
+}
+
 /// Bounded per-session primary-buffer OSC 133 command tracker.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CommandTracker {
@@ -529,6 +537,105 @@ impl CommandTracker {
             .collect()
     }
 
+    pub(crate) fn resolve_sticky_prompt(
+        &self,
+        projection: &ContentProjection,
+        view_top_gen: u64,
+        live_cursor: GenPos,
+    ) -> Option<StickyPromptMatch> {
+        for (idx, record) in self.records.iter().enumerate().rev() {
+            if !record.has_executed() || record.output_evicted {
+                continue;
+            }
+            let Some(prompt_anchor) = record.prompt_anchor() else {
+                continue;
+            };
+            let Some(prompt_start_proj) = projection.resolve_cursor(prompt_anchor) else {
+                continue;
+            };
+            let prompt_start_gen = prompt_start_proj.pos.generation;
+            if prompt_start_gen >= view_top_gen {
+                continue;
+            }
+
+            let prompt_end_gen = record
+                .prompt_end
+                .and_then(|tracked| projection.resolve_cursor(tracked.anchor))
+                .map(|proj| proj.pos.generation);
+
+            let (output_first_gen, mut command_last_gen) =
+                if let Some(out_start) = record.output_start {
+                    let Some(out_proj) = projection.resolve_cursor(out_start.anchor) else {
+                        continue;
+                    };
+                    let (at_line_end, output_first_gen) =
+                        match projection.is_at_or_after_line_end(out_start.anchor) {
+                            Some((true, last_gen)) => (true, last_gen.saturating_add(1)),
+                            _ => (false, out_proj.pos.generation),
+                        };
+                    let cmd_last = if output_first_gen > prompt_start_gen
+                        && (out_proj.pos.col == 0 || at_line_end)
+                    {
+                        output_first_gen - 1
+                    } else {
+                        out_proj.pos.generation.max(prompt_start_gen)
+                    };
+                    (output_first_gen, cmd_last)
+                } else {
+                    let cmd_last = prompt_end_gen
+                        .unwrap_or(prompt_start_gen)
+                        .max(prompt_start_gen);
+                    (cmd_last.saturating_add(1), cmd_last)
+                };
+
+            if let Some(pe_gen) = prompt_end_gen
+                && pe_gen < output_first_gen
+            {
+                command_last_gen = command_last_gen.max(pe_gen);
+            }
+
+            if command_last_gen >= view_top_gen || view_top_gen < output_first_gen {
+                continue;
+            }
+
+            let mut output_end_gen = if let Some(end_tracked) = record.output_end {
+                let Some(end_proj) = projection.resolve_cursor(end_tracked.anchor) else {
+                    continue;
+                };
+                if end_proj.pending_wrap || end_proj.pos.col > 0 {
+                    end_proj.pos.generation
+                } else {
+                    let Some(prev_gen) = end_proj.pos.generation.checked_sub(1) else {
+                        continue;
+                    };
+                    prev_gen
+                }
+            } else if record.state == CommandLifecycle::Running {
+                live_cursor.generation
+            } else {
+                continue;
+            };
+
+            if let Some(next_record) = self.records.get(idx + 1)
+                && let Some(next_pos) = next_record.earliest_pos(projection)
+            {
+                let Some(capped) = next_pos.generation.checked_sub(1) else {
+                    continue;
+                };
+                output_end_gen = output_end_gen.min(capped);
+            }
+
+            if output_first_gen <= output_end_gen && view_top_gen <= output_end_gen {
+                return Some(StickyPromptMatch {
+                    command_id: record.id,
+                    prompt_start_gen,
+                    command_last_gen,
+                });
+            }
+        }
+        None
+    }
+
     pub(crate) fn resolve_output_range(
         &self,
         projection: &ContentProjection,
@@ -780,5 +887,124 @@ mod tests {
         screen.record_shell_integration_marker(ShellIntegrationMarker::CommandFinished(Some(0)));
         assert!(!screen.previous_failed_command());
         assert!(!screen.next_failed_command());
+    }
+
+    fn write_text(screen: &mut Screen, text: &str) {
+        for ch in text.chars() {
+            screen.write_char(ch);
+        }
+    }
+
+    #[test]
+    fn sticky_prompt_respects_guards_multiline_cap_blank_trim_and_c_before_newline() {
+        let mut screen = Screen::new(6, 30);
+        // Leading blank spacer row, then 2-line prompt (line 1 + line 2), then C before \r\n.
+        screen.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        screen.newline();
+        screen.carriage_return();
+        write_text(&mut screen, "top-prompt");
+        screen.newline();
+        screen.carriage_return();
+        screen.record_shell_integration_marker(ShellIntegrationMarker::PromptEnd);
+        write_text(&mut screen, "run-cmd");
+        screen.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+        screen.newline();
+        screen.carriage_return();
+        for i in 0..10 {
+            write_text(&mut screen, &format!("out-{i}"));
+            screen.newline();
+            screen.carriage_return();
+        }
+        screen.record_shell_integration_marker(ShellIntegrationMarker::CommandFinished(Some(0)));
+
+        // Hidden at view_offset == 0.
+        assert!(screen.sticky_prompt_header().is_none());
+
+        // Hidden while the command input row is still visible at the top of the viewport.
+        screen.scroll_up(6);
+        assert!(screen.sticky_prompt_header().is_none());
+
+        // Scrolled into output -> pinned 2 rows, leading blank spacer row trimmed.
+        screen.scroll_down(2);
+        let header = screen.sticky_prompt_header().expect("sticky header");
+        assert_eq!(header.row_count(), 2);
+        let row0: String = header.rows[0].iter().map(|c| c.ch).collect();
+        let row1: String = header.rows[1].iter().map(|c| c.ch).collect();
+        assert!(row0.starts_with("top-prompt"));
+        assert!(row1.starts_with("run-cmd"));
+        assert_eq!(screen.sticky_prompt_target(), Some((header.command_id, 2)));
+
+        // Hidden when viewport is shorter than 5 rows.
+        screen.resize(4, 30);
+        assert!(screen.sticky_prompt_header().is_none());
+
+        // 3+ line prompt caps at 2 rows.
+        let mut tall = Screen::new(6, 30);
+        tall.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        write_text(&mut tall, "p1");
+        tall.newline();
+        tall.carriage_return();
+        write_text(&mut tall, "p2");
+        tall.newline();
+        tall.carriage_return();
+        tall.record_shell_integration_marker(ShellIntegrationMarker::PromptEnd);
+        write_text(&mut tall, "p3-cmd");
+        tall.newline();
+        tall.carriage_return();
+        tall.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+        for i in 0..10 {
+            write_text(&mut tall, &format!("l{i}"));
+            tall.newline();
+            tall.carriage_return();
+        }
+        tall.scroll_up(4);
+        let tall_header = tall.sticky_prompt_header().expect("tall sticky");
+        assert_eq!(tall_header.row_count(), 2);
+        let r0: String = tall_header.rows[0].iter().map(|c| c.ch).collect();
+        let r1: String = tall_header.rows[1].iter().map(|c| c.ch).collect();
+        assert!(r0.starts_with("p1"));
+        assert!(r1.starts_with("p2"));
+
+        // Running command with no D shows header while scrolled inside live output,
+        // and next command A without D caps the previous command's output end.
+        let mut nod = Screen::new(6, 30);
+        nod.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        write_text(&mut nod, "cmdA");
+        nod.newline();
+        nod.carriage_return();
+        nod.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+        for i in 0..8 {
+            write_text(&mut nod, &format!("a-{i}"));
+            nod.newline();
+            nod.carriage_return();
+        }
+        nod.scroll_up(2);
+        assert!(nod.sticky_prompt_header().is_some());
+        nod.scroll_to_bottom();
+        // Start next command without emitting D for cmdA.
+        nod.record_shell_integration_marker(ShellIntegrationMarker::PromptStart);
+        write_text(&mut nod, "cmdB");
+        nod.newline();
+        nod.carriage_return();
+        nod.record_shell_integration_marker(ShellIntegrationMarker::CommandExecuted);
+        for i in 0..8 {
+            write_text(&mut nod, &format!("b-{i}"));
+            nod.newline();
+            nod.carriage_return();
+        }
+        nod.scroll_up(2);
+        let b_header = nod.sticky_prompt_header().expect("cmdB header");
+        let b0: String = b_header.rows[0].iter().map(|c| c.ch).collect();
+        assert!(b0.starts_with("cmdB"));
+
+        // Ordinary shell without OSC 133 shows no header.
+        let mut plain = Screen::new(6, 20);
+        for i in 0..15 {
+            write_text(&mut plain, &format!("plain-{i}"));
+            plain.newline();
+            plain.carriage_return();
+        }
+        plain.scroll_up(5);
+        assert!(plain.sticky_prompt_header().is_none());
     }
 }

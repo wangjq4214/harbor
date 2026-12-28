@@ -165,6 +165,7 @@ impl TerminalHoverState {
 
 fn evaluate_hover(
     snapshot: &TerminalSnapshot,
+    sticky_rows: usize,
     viewport: RenderViewport,
     input_scale: f32,
     position: (f32, f32),
@@ -182,11 +183,19 @@ fn evaluate_hover(
     ) else {
         return (None, Vec::new());
     };
+    if row < sticky_rows {
+        return (None, Vec::new());
+    }
     if osc8_hyperlink_at(snapshot, row, col).is_some() {
         return (Some(CursorShape::Pointer), Vec::new());
     }
     if ctrl_held && let Some(matched) = implicit_url_at(snapshot, row, col) {
-        return (Some(CursorShape::Pointer), matched.spans);
+        let visible_spans = matched
+            .spans
+            .into_iter()
+            .filter(|span| span.row >= sticky_rows)
+            .collect();
+        return (Some(CursorShape::Pointer), visible_spans);
     }
     (None, Vec::new())
 }
@@ -204,7 +213,15 @@ fn evaluate_remote_hover(
     else {
         return (None, Vec::new());
     };
-    evaluate_hover(&proj.snapshot, viewport, scale, position, ctrl_held)
+    let sticky_rows = proj.sticky_prompt.as_ref().map_or(0, |h| h.row_count());
+    evaluate_hover(
+        &proj.snapshot,
+        sticky_rows,
+        viewport,
+        scale,
+        position,
+        ctrl_held,
+    )
 }
 
 fn recompute_hover(

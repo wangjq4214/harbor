@@ -150,10 +150,9 @@ impl RemoteTerminalHandle {
                 .as_ref()
                 .map(|(_, p, _)| (p.snapshot.cursor_x, p.snapshot.cursor_y));
             state.last_selection = state.projection.as_ref().and_then(|(_, p, _)| p.selection);
-            state.last_had_overlay = state
-                .projection
-                .as_ref()
-                .is_some_and(|(_, p, _)| p.preedit.is_some() || !p.image_placements.is_empty());
+            state.last_had_overlay = state.projection.as_ref().is_some_and(|(_, p, _)| {
+                p.preedit.is_some() || !p.image_placements.is_empty() || p.sticky_prompt.is_some()
+            });
             state.blink.take_pending_redraw();
             state.unprepared_updates = 0;
             state.aux_dirty = false;

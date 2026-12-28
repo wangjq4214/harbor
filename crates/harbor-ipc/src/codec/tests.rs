@@ -549,7 +549,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 25);
+    assert_eq!(crate::PROTOCOL_VERSION, 26);
 
     for progress in [
         ProgressState::Hidden,
@@ -736,6 +736,55 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
     write_message(&mut obuf, &oversized_dto).unwrap();
     let decoded_oversized: TerminalProjectionDto = read_message(&mut &obuf[..]).unwrap();
     assert!(decoded_oversized.into_projection(None, now).is_err());
+
+    // Verify sticky_prompt round-trip (None, 1 row, 2 rows) and malformed rejection.
+    use crate::protocol::{CellDto, StickyPromptHeaderDto};
+    use harbor_terminal::snapshot::Cell;
+    let base_cell = CellDto::from_cell(&Cell::default());
+    let mut sticky_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    let cols = sticky_dto.cols;
+    let mut row_a = vec![base_cell.clone(); cols];
+    row_a[0].ch = '$';
+    let mut row_b = vec![base_cell.clone(); cols];
+    row_b[0].ch = '>';
+    sticky_dto.sticky_prompt = Some(StickyPromptHeaderDto {
+        command_id: 7,
+        start_generation: 1,
+        cols,
+        rows: vec![row_a.clone(), row_b.clone()],
+    });
+    let mut sbuf = Vec::new();
+    write_message(&mut sbuf, &sticky_dto).unwrap();
+    let decoded_sticky: TerminalProjectionDto = read_message(&mut &sbuf[..]).unwrap();
+    let (sticky_proj, _) = decoded_sticky.into_projection(None, now).unwrap();
+    let sticky = sticky_proj.sticky_prompt.as_ref().expect("sticky prompt");
+    assert_eq!(sticky.command_id, 7);
+    assert_eq!(sticky.row_count(), 2);
+    assert_eq!(sticky.rows[0][0].ch, '$');
+    assert_eq!(sticky.rows[1][0].ch, '>');
+
+    for bad_rows in [
+        Vec::new(),
+        vec![row_a.clone(), row_b.clone(), row_a.clone()],
+        vec![vec![base_cell.clone(); cols.saturating_sub(1)]],
+    ] {
+        let mut bad_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+        bad_dto.sticky_prompt = Some(StickyPromptHeaderDto {
+            command_id: 7,
+            start_generation: 1,
+            cols,
+            rows: bad_rows,
+        });
+        assert!(bad_dto.into_projection(None, now).is_err());
+    }
+    let mut bad_cols_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    bad_cols_dto.sticky_prompt = Some(StickyPromptHeaderDto {
+        command_id: 7,
+        start_generation: 1,
+        cols: cols + 1,
+        rows: vec![row_a],
+    });
+    assert!(bad_cols_dto.into_projection(None, now).is_err());
 
     // 16 MiB TerminalImageData stays safely under MAX_FRAME_BYTES (64 MiB).
     let max_blob = ServerMessage::TerminalImageData {
