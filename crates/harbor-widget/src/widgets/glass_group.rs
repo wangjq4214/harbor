@@ -34,7 +34,7 @@ pub const MAX_GLASS_BLEND_DP: f32 = 128.0;
 /// Melts up to 8 descendant glass shapes into one unified SDF contour.
 ///
 /// `GlassGroup` is a layout- and hit-test-neutral [`crate::SingleChild`] wrapper.
-/// After descendants lay out, the paint pass collects up to [`MAX_GLASS_SHAPES`] (8)
+/// After descendants lay out, the paint pass collects up to 8
 /// descendant [`crate::BackdropFilter::glass`] shapes, suppresses their redundant
 /// individual backdrop draws, and emits one merged [`crate::scene::primitive::Primitive::Glass`]
 /// behind all descendant foreground content. Overflow shapes beyond 8 remain intact as

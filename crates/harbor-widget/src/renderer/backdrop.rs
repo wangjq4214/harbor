@@ -315,6 +315,12 @@ impl FrameTarget {
     }
 }
 
+struct EntryCacheSync {
+    crop_damaged: bool,
+    existing_unchanged: bool,
+    prev_cached_flag: u32,
+}
+
 impl BackdropRenderer {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -629,12 +635,10 @@ impl BackdropRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         entry: &mut impl FilterEntryAccess,
-        crop_damaged: bool,
-        existing_unchanged: bool,
-        prev_cached_flag: u32,
+        sync: EntryCacheSync,
         make_blit_group: impl FnOnce(&wgpu::TextureView, &wgpu::Buffer) -> wgpu::BindGroup,
     ) {
-        if crop_damaged {
+        if sync.crop_damaged {
             entry.set_cached_output(None);
             entry.cache_valid().set(false);
         } else if !entry.cache_valid().get() {
@@ -664,7 +668,7 @@ impl BackdropRenderer {
             0
         };
         entry.set_cached_flag(new_cached_flag);
-        if !existing_unchanged || prev_cached_flag != new_cached_flag {
+        if !sync.existing_unchanged || sync.prev_cached_flag != new_cached_flag {
             queue.write_buffer(entry.params_buffer(), 0, entry.params_bytes());
         }
     }
@@ -946,9 +950,11 @@ impl BackdropRenderer {
                     device,
                     queue,
                     &mut entry,
-                    crop_damaged,
-                    existing_unchanged,
-                    prev_cached_flag,
+                    EntryCacheSync {
+                        crop_damaged,
+                        existing_unchanged,
+                        prev_cached_flag,
+                    },
                     |view, params| self.glass_group(device, view, view, view, params),
                 );
                 self.glass_filters.insert(id, entry);
@@ -1052,9 +1058,11 @@ impl BackdropRenderer {
                     device,
                     queue,
                     &mut entry,
-                    crop_damaged,
-                    existing_unchanged,
-                    prev_cached_flag,
+                    EntryCacheSync {
+                        crop_damaged,
+                        existing_unchanged,
+                        prev_cached_flag,
+                    },
                     |view, params| self.progressive_blur_group(device, view, view, params),
                 );
                 self.progressive_filters.insert(id, entry);
