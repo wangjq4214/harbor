@@ -1,6 +1,10 @@
 //! Command palette and profile chooser presentation.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self, ProductTokens},
+    popup_icon_button_style,
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandContext, ResolvedKeybindings},
     tab_manager::TabSnapshot,
@@ -11,9 +15,9 @@ use harbor_app::{
 };
 use harbor_widget::{
     Border, BorderRadius, BoxDecoration, BuildCx, Color, Column, Component, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, Expanded, IconButton,
-    InteractiveRegion, LucideIcon, ModalOverlay, Padding, Rect, Row, ScrollView, ShortcutBadge,
-    Size, TextField, TextLabel, View,
+    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Expanded,
+    IconButton, InteractiveRegion, LucideIcon, ModalOverlay, Padding, Rect, Row, ScrollView,
+    ShortcutBadge, Size, TextField, TextLabel, View,
     ext::{BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics},
 };
 
@@ -423,7 +427,7 @@ fn palette_entry_row(
     let activate = controller.clone();
     let selected_entry = entry.clone();
     let style = transparent_row_style(cx.theme(), foreground);
-    let resolved_appearance = tokens.appearance;
+    let row_tokens = *tokens;
     let region = InteractiveRegion::new()
         .style(style)
         .expect("valid control style")
@@ -435,9 +439,9 @@ fn palette_entry_row(
             let content = harbor_widget::view! {
                 Padding::symmetric(8.0, 6.0) => row.clone();
             };
-            match GlassAppearance::command_palette_row_for(resolved_appearance, foreground, state) {
-                Some(glass) => harbor_widget::view! {
-                    glass.glass_panel() => content;
+            match design_system::overlay_row_decoration(&row_tokens, foreground, state) {
+                Some(decoration) => harbor_widget::view! {
+                    DecoratedBox::new(decoration) => content;
                 },
                 None => content,
             }

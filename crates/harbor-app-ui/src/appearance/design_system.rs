@@ -3,7 +3,7 @@
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
     BuildCx, TextLabel,
-    style::{Border, Color, ControlColors, ControlStyle, Theme},
+    style::{Border, BorderRadius, BoxDecoration, Color, ControlColors, ControlStyle, Theme},
     theme::SplitDividerStyle,
 };
 
@@ -304,6 +304,113 @@ impl ProductTokens {
     }
 }
 
+/// Computes the flat row fill color for floating overlays (palette rows, popup icon buttons).
+pub(crate) fn overlay_row_fill(
+    tokens: &ProductTokens,
+    foreground: Color,
+    state: harbor_widget::InteractionState,
+) -> Option<Color> {
+    if tokens.appearance.opaque_surfaces() {
+        let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
+        return if !state.disabled && state.pressed {
+            Some(if is_hc {
+                Color {
+                    r: 0.08,
+                    g: 0.38,
+                    b: 0.78,
+                    a: 1.0,
+                }
+            } else {
+                Color {
+                    a: 0.18,
+                    ..tokens.accent
+                }
+            })
+        } else if state.selected {
+            Some(if is_hc {
+                tokens.accent
+            } else {
+                Color {
+                    a: if !state.disabled && state.hovered {
+                        0.22
+                    } else {
+                        0.16
+                    },
+                    ..tokens.accent
+                }
+            })
+        } else if !state.disabled && state.hovered {
+            Some(if is_hc {
+                Color {
+                    r: 0.06,
+                    g: 0.06,
+                    b: 0.06,
+                    a: 1.0,
+                }
+            } else {
+                Color {
+                    a: 0.10,
+                    ..foreground
+                }
+            })
+        } else {
+            None
+        };
+    }
+
+    let is_light = tokens.appearance.preset == ResolvedAppearancePreset::Light;
+    let alpha = if !state.disabled && state.pressed {
+        if is_light { 0.18 } else { 0.14 }
+    } else if state.selected {
+        if !state.disabled && state.hovered {
+            if is_light { 0.15 } else { 0.12 }
+        } else if is_light {
+            0.12
+        } else {
+            0.10
+        }
+    } else if !state.disabled && state.hovered {
+        if is_light { 0.09 } else { 0.06 }
+    } else {
+        return None;
+    };
+    let row_tint = if is_light && state.selected {
+        tokens.accent
+    } else {
+        foreground
+    };
+    Some(Color {
+        a: alpha,
+        ..row_tint
+    })
+}
+
+/// Builds the flat non-glass `BoxDecoration` for an overlay row (e.g., command palette suggestion).
+pub(crate) fn overlay_row_decoration(
+    tokens: &ProductTokens,
+    foreground: Color,
+    state: harbor_widget::InteractionState,
+) -> Option<BoxDecoration> {
+    let fill = overlay_row_fill(tokens, foreground, state)?;
+    let mut decoration = BoxDecoration::new()
+        .try_color(fill)
+        .expect("valid overlay row fill color")
+        .border_radius(BorderRadius::all(PANEL_RADIUS).expect("valid overlay row radius"));
+    if tokens.appearance.opaque_surfaces() {
+        let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
+        let border_color = if (!state.disabled && state.pressed) || state.selected {
+            tokens.border_strong
+        } else {
+            tokens.border_subtle
+        };
+        decoration = decoration.border(
+            Border::all(border_color, if is_hc { 1.5 } else { 1.0 })
+                .expect("valid overlay row border"),
+        );
+    }
+    Some(decoration)
+}
+
 /// Resolves the widget `Theme` for the given application appearance state.
 pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Theme {
     let tokens = ProductTokens::resolve(appearance);
@@ -409,8 +516,8 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
     } else {
         // Translucent Glacier glass recipe (Dark or Light); interior buttons remain flat
         // (no nested backdrop passes) inside outer Liquid Glass floating overlays.
-        let selection = super::GlassAppearance::command_palette_row_for(
-            appearance,
+        let tint = overlay_row_fill(
+            &tokens,
             tokens.accent,
             harbor_widget::InteractionState {
                 selected: true,
@@ -418,9 +525,6 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             },
         )
         .expect("selected glass recipe");
-        let harbor_widget::Paint::Solid(tint) = selection.panel_fill else {
-            unreachable!("row glass uses a solid tint over its material");
-        };
 
         let is_light = appearance.preset == ResolvedAppearancePreset::Light;
         theme.button.normal = colors(
