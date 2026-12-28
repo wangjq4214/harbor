@@ -28,67 +28,27 @@ use crate::GlassStyle;
 use crate::animation::{SpringSpec, TransitionSpec, band};
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration, ClipBehavior};
-use crate::effects::CursorShape;
 use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
-use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
-use crate::input::event_ctx::{EventCtx, EventHandled};
-use crate::layout::{BoxConstraints, Point, Rect, Size};
+use crate::layout::{Point, Size};
 use crate::paint::Paint;
 use crate::scene::primitive::Color;
-use crate::signal::Signal;
-use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
-use crate::view::{AnyView, BuildCx, Component, FocusMetadata, View};
-use crate::widgets::drag_recognizer::DEFAULT_DRAG_THRESHOLD_DP;
-use crate::widgets::glass_surface::{LoosePosition, default_opaque_border, default_opaque_fill};
-use crate::widgets::{
-    BackdropFilter, DecoratedBox, FocusHandle, LensContentCapture, SizedBox, Stack, Transform,
+use crate::view::{BuildCx, Component, View};
+use crate::widgets::glass_surface::{
+    GlassLensHandle, default_opaque_border, default_opaque_fill, default_opaque_knob_fill,
 };
+use crate::widgets::stack::LoosePosition;
+use crate::widgets::switch::{
+    SwitchInteractive, SwitchState, switch_knob_centers, switch_rest_knob_size,
+};
+use crate::widgets::{DecoratedBox, FocusHandle, LensContentCapture, SizedBox, Stack};
 use std::rc::Rc;
 
 const DEFAULT_WIDTH_DP: f32 = 58.0;
 const DEFAULT_HEIGHT_DP: f32 = 32.0;
 const MIN_WIDTH_DP: f32 = 36.0;
 const MIN_HEIGHT_DP: f32 = 22.0;
-const KNOB_TRACK_INSET_DP: f32 = 3.0;
 const KNOB_RUBBER_BAND_DP: f32 = 18.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct GlassSwitchState {
-    pressed: bool,
-    focused: bool,
-    dragged: bool,
-    press_origin_x: f32,
-    drag_local_x: Option<f32>,
-}
-
-impl Default for GlassSwitchState {
-    fn default() -> Self {
-        Self {
-            pressed: false,
-            focused: false,
-            dragged: false,
-            press_origin_x: 0.0,
-            drag_local_x: None,
-        }
-    }
-}
-
-/// Computes the resting circular knob `(diameter, diameter)` for a switch of `width × height`.
-pub(crate) fn switch_rest_knob_size(width: f32, height: f32) -> Size {
-    let d = (height - 2.0 * KNOB_TRACK_INSET_DP)
-        .max(16.0)
-        .min(width * 0.62);
-    Size::new(d, d)
-}
-
-/// Computes `(off_center_x, on_center_x)` for the resting knob inside `width × height`.
-pub(crate) fn switch_knob_centers(width: f32, height: f32) -> (f32, f32) {
-    let rest = switch_rest_knob_size(width, height);
-    let off_cx = KNOB_TRACK_INSET_DP + rest.width * 0.5;
-    let on_cx = (width - KNOB_TRACK_INSET_DP - rest.width * 0.5).max(off_cx);
-    (off_cx, on_cx)
-}
 
 /// Caller-controlled Liquid Glass toggle switch with sliding track fill,
 /// drag-lifted `Knob` lens with `uContent` refraction, click-toggle + drag-threshold
@@ -208,7 +168,7 @@ impl GlassSwitch {
 
 impl Component for GlassSwitch {
     fn build(&self, cx: &mut BuildCx) -> View {
-        let state = cx.use_state(GlassSwitchState::default);
+        let state = cx.use_state(SwitchState::default);
         cx.track(&state);
         let cur = *state.read();
 
@@ -347,81 +307,35 @@ impl Component for GlassSwitch {
 
         let knob_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
         let knob_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
+        let knob_fill = default_opaque_knob_fill(self.disabled, theme.button.disabled.foreground);
+        let positioned_knob = GlassLensHandle {
+            output: lens_out,
+            position: Point::new(knob_left, knob_top),
+            material: GlassMaterial::Knob,
+            tint: self.style.tint,
+            dark,
+            glass_enabled,
+            disabled: self.disabled,
+            rest_disc_alpha: Some(0.94),
+            opaque_fill: knob_fill,
+            opaque_border: default_opaque_border(dark),
+        }
+        .into_view();
 
+        let stack = Stack::new()
+            .push_child(track_view)
+            .push_child(positioned_knob);
+        let sized = SizedBox::new(Size::new(width, height))
+            .expect("valid switch size")
+            .child(stack);
         let switch_layers: View = if glass_enabled {
-            let disc_alpha =
-                (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
-            let knob_disc = DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::Solid(Color::from_srgb(1.0, 1.0, 1.0, disc_alpha)))
-                    .expect("valid knob disc fill")
-                    .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default()),
-            )
-            .child(SizedBox::new(lens_out.size).expect("valid knob size"));
-
-            let knob_glass = BackdropFilter::from_spec(
-                lens_out
-                    .glass_spec(GlassMaterial::Knob, dark)
-                    .tint(self.style.tint),
-            )
-            .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
-            .child(knob_disc);
-
-            let knob_tf =
-                Transform::scale_xy(lens_out.transform.scale_x, lens_out.transform.scale_y)
-                    .and_then(|tf| {
-                        tf.with_translate(
-                            lens_out.transform.translate_x,
-                            lens_out.transform.translate_y,
-                        )
-                    })
-                    .unwrap_or_else(|_| Transform::identity())
-                    .child(knob_glass);
-
-            let positioned_knob =
-                LoosePosition::new(Point::new(knob_left, knob_top)).child(knob_tf);
-
-            LensContentCapture::new()
-                .child(
-                    SizedBox::new(Size::new(width, height))
-                        .expect("valid switch size")
-                        .child(
-                            Stack::new()
-                                .push_child(track_view)
-                                .push_child(positioned_knob),
-                        ),
-                )
-                .into_child_view()
+            LensContentCapture::new().child(sized).into_child_view()
         } else {
-            let mut knob_fill = if self.disabled {
-                theme.button.disabled.foreground
-            } else {
-                Color::from_srgb_u8(248, 250, 254, 255)
-            };
-            if self.disabled {
-                knob_fill.a *= 0.65;
-            }
-            let knob_deco = BoxDecoration::new()
-                .try_paint(Paint::Solid(knob_fill))
-                .expect("valid opaque knob fill")
-                .border(default_opaque_border(dark))
-                .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
-            let positioned_knob = LoosePosition::new(Point::new(knob_left, knob_top)).child(
-                DecoratedBox::new(knob_deco)
-                    .child(SizedBox::new(lens_out.size).expect("valid knob size")),
-            );
-            SizedBox::new(Size::new(width, height))
-                .expect("valid switch size")
-                .child(
-                    Stack::new()
-                        .push_child(track_view)
-                        .push_child(positioned_knob),
-                )
-                .into_child_view()
+            sized.into_child_view()
         };
 
         View::new(
-            GlassSwitchInteractive {
+            SwitchInteractive {
                 state,
                 checked: self.checked,
                 disabled: self.disabled,
@@ -431,143 +345,6 @@ impl Component for GlassSwitch {
             vec![switch_layers],
             None,
         )
-    }
-}
-
-struct GlassSwitchInteractive {
-    state: Signal<GlassSwitchState>,
-    checked: bool,
-    disabled: bool,
-    focus_handle: Option<FocusHandle>,
-    on_change: Option<Rc<dyn Fn(bool)>>,
-}
-
-impl GlassSwitchInteractive {
-    fn emit(&self, next_checked: bool) {
-        if let Some(cb) = &self.on_change {
-            cb(next_checked);
-        }
-    }
-}
-
-impl AnyView for GlassSwitchInteractive {
-    fn layout_children(
-        &self,
-        constraints: BoxConstraints,
-        children: &[Size],
-        _: &TextMetrics,
-    ) -> (Size, Vec<Point>) {
-        (
-            constraints.constrain(children.first().copied().unwrap_or(Size::ZERO)),
-            vec![Point::ZERO; children.len()],
-        )
-    }
-
-    fn focus_metadata(&self) -> Option<FocusMetadata> {
-        Some(FocusMetadata {
-            enabled: !self.disabled,
-            participates_in_tab_traversal: true,
-            order: 0,
-            handle: self.focus_handle.map(|h| h.0),
-        })
-    }
-
-    fn pointer_cursor(&self) -> Option<CursorShape> {
-        (!self.disabled).then_some(CursorShape::Pointer)
-    }
-
-    fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
-        if self.disabled {
-            return EventHandled::Ignored;
-        }
-        match event {
-            UiEvent::Pointer(pointer) => {
-                let mut next = *self.state.read();
-                let local_x = pointer.position.x - rect.min.x;
-                match pointer.phase {
-                    PointerPhase::Down
-                        if pointer.button == PointerButton::Left
-                            && rect.contains(pointer.position) =>
-                    {
-                        next.pressed = true;
-                        next.dragged = false;
-                        next.press_origin_x = local_x;
-                        next.drag_local_x = Some(local_x);
-                        ctx.capture_pointer(pointer.pointer_id);
-                        ctx.request_focus_from_pointer();
-                        self.state.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Move if next.pressed => {
-                        next.drag_local_x = Some(local_x);
-                        if (local_x - next.press_origin_x).abs() >= DEFAULT_DRAG_THRESHOLD_DP {
-                            next.dragged = true;
-                        }
-                        self.state.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Up if next.pressed => {
-                        let dragged = next.dragged;
-                        next.pressed = false;
-                        next.dragged = false;
-                        next.drag_local_x = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-                        if dragged {
-                            let next_checked = local_x >= rect.size().width * 0.5;
-                            if next_checked != self.checked {
-                                self.emit(next_checked);
-                            }
-                        } else if rect.contains(pointer.position) {
-                            self.emit(!self.checked);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Cancel if next.pressed => {
-                        next.pressed = false;
-                        next.dragged = false;
-                        next.drag_local_x = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-                        EventHandled::Ignored
-                    }
-                    _ => EventHandled::Ignored,
-                }
-            }
-            UiEvent::Focus(focus_event) => {
-                let mut next = *self.state.read();
-                let focused = match focus_event {
-                    FocusEvent::GainedVisible => true,
-                    FocusEvent::VisibilityChanged(v) => *v,
-                    FocusEvent::Gained | FocusEvent::Lost => false,
-                };
-                if next.focused != focused {
-                    next.focused = focused;
-                    self.state.set(next);
-                }
-                EventHandled::Ignored
-            }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, .. }) => match key {
-                Key::Space | Key::Enter | Key::NumpadEnter => {
-                    self.emit(!self.checked);
-                    EventHandled::Handled
-                }
-                Key::ArrowLeft => {
-                    if self.checked {
-                        self.emit(false);
-                    }
-                    EventHandled::Handled
-                }
-                Key::ArrowRight => {
-                    if !self.checked {
-                        self.emit(true);
-                    }
-                    EventHandled::Handled
-                }
-                _ => EventHandled::Ignored,
-            },
-            _ => EventHandled::Ignored,
-        }
     }
 }
 

@@ -42,11 +42,11 @@ use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
 use crate::view::{AnyView, BuildCx, Component, FocusMetadata, View};
 use crate::widgets::glass_surface::{
-    LoosePosition, opaque_surface_decoration, tone_foreground, tone_muted_foreground,
+    LoosePosition, surface_or_opaque, tone_foreground, tone_muted_foreground,
 };
 use crate::widgets::{
-    AnchoredOverlay, BackdropFilter, Column, DecoratedBox, Expanded, FocusHandle, GlassGroup, Icon,
-    LayoutObserver, Padding, PointerListener, Row, SizedBox, Stack, TextLabel,
+    AnchoredOverlay, Column, DecoratedBox, Expanded, FocusHandle, GlassGroup, Icon, LayoutObserver,
+    Padding, PointerListener, Row, SizedBox, Stack, TextLabel,
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -431,6 +431,74 @@ impl WithChildren for GlassMenu {
     }
 }
 
+enum MenuStepOutcome {
+    EnteredSubmenu,
+    ActivatedLeaf(Option<Rc<dyn Fn()>>),
+}
+
+/// Resolves an item activation against `entries` + `submenu_path`.
+fn step_menu_activation(
+    entries: &[GlassMenuEntry],
+    submenu_path: &mut Vec<usize>,
+    active_index: &mut Option<usize>,
+    idx: usize,
+) -> Option<MenuStepOutcome> {
+    let (cur_entries, _) = resolve_submenu(entries, submenu_path);
+    let GlassMenuEntry::Item(item) = cur_entries.get(idx)? else {
+        return None;
+    };
+    if item.disabled {
+        return None;
+    }
+    if item.has_submenu() {
+        submenu_path.push(idx);
+        let (sub_entries, _) = resolve_submenu(entries, submenu_path);
+        *active_index = enabled_entry_indices(sub_entries).first().copied();
+        Some(MenuStepOutcome::EnteredSubmenu)
+    } else {
+        Some(MenuStepOutcome::ActivatedLeaf(item.on_select.clone()))
+    }
+}
+
+/// Renders the shared panel container (`BackdropFilter::glass` or opaque fallback) for menus.
+#[allow(clippy::too_many_arguments)]
+fn build_menu_panel_surface(
+    style: GlassStyle,
+    glass_enabled: bool,
+    size: Size,
+    radius: BorderRadius,
+    clip_content: bool,
+    opaque_fill: Option<Color>,
+    opaque_border: Option<Border>,
+    content: MenuPanelContent,
+) -> View {
+    let sized = SizedBox::new(size).expect("valid menu size").child(content);
+    let inner: View = if clip_content && glass_enabled && style.enabled {
+        DecoratedBox::new(BoxDecoration::new().border_radius(radius))
+            .clip_behavior(ClipBehavior::AntiAlias)
+            .child(sized)
+            .into_child_view()
+    } else {
+        sized.into_child_view()
+    };
+    let surface = surface_or_opaque(
+        style,
+        glass_enabled,
+        radius,
+        opaque_fill,
+        opaque_border,
+        inner,
+    );
+    if clip_content && !(glass_enabled && style.enabled) {
+        DecoratedBox::new(BoxDecoration::new().border_radius(radius))
+            .clip_behavior(ClipBehavior::AntiAlias)
+            .child(surface)
+            .into_child_view()
+    } else {
+        surface
+    }
+}
+
 /// Descendant label renderer for menu rows so `cx.glass_tone()` adapts contrast automatically.
 #[derive(Clone)]
 struct MenuPanelContent {
@@ -707,22 +775,14 @@ impl Component for GlassMenu {
 
         let dark = self.style.is_dark();
         let glass_enabled = self.glass_enabled && self.style.enabled;
-        let trigger_surface: View = if glass_enabled {
-            BackdropFilter::glass(self.style)
-                .border_radius(trigger_radius)
-                .child(trigger_observed)
-                .into_child_view()
-        } else {
-            let deco = opaque_surface_decoration(
-                dark,
-                trigger_radius,
-                self.opaque_fill.or(self.style.fallback_fill),
-                self.opaque_border.or(self.style.fallback_border),
-            );
-            DecoratedBox::new(deco)
-                .child(trigger_observed)
-                .into_child_view()
-        };
+        let trigger_surface = surface_or_opaque(
+            self.style,
+            glass_enabled,
+            trigger_radius,
+            self.opaque_fill,
+            self.opaque_border,
+            trigger_observed.into_child_view(),
+        );
 
         let entries_rc = Rc::new(self.entries.clone());
         let st_back = state.clone();
@@ -738,32 +798,28 @@ impl Component for GlassMenu {
         let on_open_change_act = self.on_open_change.clone();
         let on_activate_index: Rc<dyn Fn(usize)> = Rc::new(move |idx| {
             let mut next = st_act.read().clone();
-            let (cur_entries, _) = resolve_submenu(&entries_act, &next.submenu_path);
-            let Some(GlassMenuEntry::Item(item)) = cur_entries.get(idx) else {
-                return;
-            };
-            if item.disabled {
-                return;
-            }
-            if item.has_submenu() {
-                next.submenu_path.push(idx);
-                let (sub_entries, _) = resolve_submenu(&entries_act, &next.submenu_path);
-                next.active_index = enabled_entry_indices(sub_entries).first().copied();
-                st_act.set(next);
-            } else {
-                let cb = item.on_select.clone();
-                next.open = false;
-                next.submenu_path.clear();
-                next.active_index = None;
-                next.press_drag_active = false;
-                next.dragged_into_menu = false;
-                st_act.set(next);
-                if let Some(on_open) = &on_open_change_act {
-                    on_open(false);
+            match step_menu_activation(
+                &entries_act,
+                &mut next.submenu_path,
+                &mut next.active_index,
+                idx,
+            ) {
+                Some(MenuStepOutcome::EnteredSubmenu) => st_act.set(next),
+                Some(MenuStepOutcome::ActivatedLeaf(cb)) => {
+                    next.open = false;
+                    next.submenu_path.clear();
+                    next.active_index = None;
+                    next.press_drag_active = false;
+                    next.dragged_into_menu = false;
+                    st_act.set(next);
+                    if let Some(on_open) = &on_open_change_act {
+                        on_open(false);
+                    }
+                    if let Some(cb) = cb {
+                        cb();
+                    }
                 }
-                if let Some(cb) = cb {
-                    cb();
-                }
+                None => {}
             }
         });
 
@@ -781,35 +837,16 @@ impl Component for GlassMenu {
                 on_back: Rc::clone(&on_back),
                 on_activate_index: Rc::clone(&on_activate_index),
             };
-            let menu_surface: View = if glass_enabled {
-                let clipped_content =
-                    DecoratedBox::new(BoxDecoration::new().border_radius(m_radius))
-                        .clip_behavior(ClipBehavior::AntiAlias)
-                        .child(
-                            SizedBox::new(m_size)
-                                .expect("valid morph size")
-                                .child(content),
-                        );
-                BackdropFilter::glass(self.style)
-                    .border_radius(m_radius)
-                    .child(clipped_content)
-                    .into_child_view()
-            } else {
-                let deco = opaque_surface_decoration(
-                    dark,
-                    m_radius,
-                    self.opaque_fill.or(self.style.fallback_fill),
-                    self.opaque_border.or(self.style.fallback_border),
-                );
-                DecoratedBox::new(deco)
-                    .clip_behavior(ClipBehavior::AntiAlias)
-                    .child(
-                        SizedBox::new(m_size)
-                            .expect("valid morph size")
-                            .child(content),
-                    )
-                    .into_child_view()
-            };
+            let menu_surface = build_menu_panel_surface(
+                self.style,
+                glass_enabled,
+                m_size,
+                m_radius,
+                true,
+                self.opaque_fill,
+                self.opaque_border,
+                content,
+            );
             LoosePosition::new(m_rect.min)
                 .child(menu_surface)
                 .into_child_view()
@@ -887,23 +924,21 @@ impl GlassMenuSurface {
     }
 
     fn activate_entry(&self, next: &mut MenuRuntimeState, idx: usize) -> Option<Rc<dyn Fn()>> {
-        let (cur_entries, _) = resolve_submenu(&self.entries, &next.submenu_path);
-        let GlassMenuEntry::Item(item) = cur_entries.get(idx)? else {
-            return None;
-        };
-        if item.disabled {
-            return None;
-        }
-        if item.has_submenu() {
-            next.submenu_path.push(idx);
-            let (sub_entries, _) = resolve_submenu(&self.entries, &next.submenu_path);
-            next.active_index = enabled_entry_indices(sub_entries).first().copied();
-            next.type_ahead.clear();
-            None
-        } else {
-            let cb = item.on_select.clone();
-            self.set_open(next, false, false);
-            cb
+        match step_menu_activation(
+            &self.entries,
+            &mut next.submenu_path,
+            &mut next.active_index,
+            idx,
+        ) {
+            Some(MenuStepOutcome::EnteredSubmenu) => {
+                next.type_ahead.clear();
+                None
+            }
+            Some(MenuStepOutcome::ActivatedLeaf(cb)) => {
+                self.set_open(next, false, false);
+                cb
+            }
+            None => None,
         }
     }
 }
@@ -1329,27 +1364,23 @@ impl Component for GlassContextMenu {
         let entries_act = Rc::clone(&entries_rc);
         let on_activate: Rc<dyn Fn(usize)> = Rc::new(move |idx| {
             let mut next = st_act.read().clone();
-            let (cur_entries, _) = resolve_submenu(&entries_act, &next.submenu_path);
-            let Some(GlassMenuEntry::Item(item)) = cur_entries.get(idx) else {
-                return;
-            };
-            if item.disabled {
-                return;
-            }
-            if item.has_submenu() {
-                next.submenu_path.push(idx);
-                let (sub_entries, _) = resolve_submenu(&entries_act, &next.submenu_path);
-                next.active_index = enabled_entry_indices(sub_entries).first().copied();
-                st_act.set(next);
-            } else {
-                let cb = item.on_select.clone();
-                next.anchor = None;
-                next.submenu_path.clear();
-                next.active_index = None;
-                st_act.set(next);
-                if let Some(cb) = cb {
-                    cb();
+            match step_menu_activation(
+                &entries_act,
+                &mut next.submenu_path,
+                &mut next.active_index,
+                idx,
+            ) {
+                Some(MenuStepOutcome::EnteredSubmenu) => st_act.set(next),
+                Some(MenuStepOutcome::ActivatedLeaf(cb)) => {
+                    next.anchor = None;
+                    next.submenu_path.clear();
+                    next.active_index = None;
+                    st_act.set(next);
+                    if let Some(cb) = cb {
+                        cb();
+                    }
                 }
+                None => {}
             }
         });
 
@@ -1363,26 +1394,16 @@ impl Component for GlassContextMenu {
             on_activate_index: on_activate,
         };
 
-        let sized_content = SizedBox::new(Size::new(self.menu_width, menu_h))
-            .expect("valid context menu size")
-            .child(content);
-
-        let panel: View = if self.glass_enabled && self.style.enabled {
-            BackdropFilter::glass(self.style)
-                .border_radius(self.border_radius)
-                .child(sized_content)
-                .into_child_view()
-        } else {
-            let deco = opaque_surface_decoration(
-                self.style.is_dark(),
-                self.border_radius,
-                self.opaque_fill.or(self.style.fallback_fill),
-                self.opaque_border.or(self.style.fallback_border),
-            );
-            DecoratedBox::new(deco)
-                .child(sized_content)
-                .into_child_view()
-        };
+        let panel = build_menu_panel_surface(
+            self.style,
+            self.glass_enabled,
+            Size::new(self.menu_width, menu_h),
+            self.border_radius,
+            false,
+            self.opaque_fill,
+            self.opaque_border,
+            content,
+        );
 
         let dismiss_for_overlay = Rc::clone(&dismiss_fn);
         let overlay = AnchoredOverlay::point(anchor)

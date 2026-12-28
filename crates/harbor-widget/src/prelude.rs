@@ -40,10 +40,11 @@ pub use crate::widgets::{
     GlassToolbarSpacer, Icon, IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap,
     LayoutChangedCallback, LayoutObserver, LensContentCapture, LineNumberedTextView,
     MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay, MouseRegion,
-    NotificationCard, OverflowBox, OverlayAnchor, Padding, PointerListener, Portal,
+    NotificationCard, OverflowBox, OverlayAnchor, Pad, Padding, PointerListener, Portal,
     ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView, SegmentedControl,
-    SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Spacer, SplitAxis,
-    SplitController, SplitPane, Stack, TextField, TextLabel, ThemeProvider, Tooltip, Transform,
-    VerticalDirection, VirtualList,
+    SelectableText, Separator, ShortcutBadge, ShortcutMap, SizedBox, Slider, Spacer, SplitAxis,
+    SplitController, SplitPane, Stack, Switch, TabBar, TabItem, TextField, TextLabel,
+    ThemeProvider, Toolbar, ToolbarSeparator, ToolbarSpacer, Tooltip, Transform, VerticalDirection,
+    VirtualList,
 };
 pub use harbor_widget_macros::view;

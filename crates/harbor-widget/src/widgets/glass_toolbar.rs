@@ -25,33 +25,20 @@
 
 use crate::GlassStyle;
 use crate::construction::{
-    ChildConstructionError, Children, IntoChildView, Keyed, MultiChild, WithChildren,
+    ChildConstructionError, Children, IntoChildView, MultiChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, DecorationError};
 use crate::layout::{CrossAxisAlignment, Insets, LayoutConfigError, Size};
 use crate::scene::primitive::Color;
 use crate::theme::ColorConfigError;
 use crate::view::{BuildCx, Component, View};
-use crate::widgets::glass_surface::{opaque_surface_decoration, tone_muted_foreground};
-use crate::widgets::{DecoratedBox, GlassGroup, Padding, Row, SizedBox, Spacer};
-use std::any::TypeId;
+use crate::widgets::glass_surface::{surface_or_opaque, tone_muted_foreground};
+use crate::widgets::toolbar::{ToolbarChunk, split_toolbar_segments};
+use crate::widgets::{GlassGroup, Padding, Row, SizedBox, Spacer};
 
 /// Flexible spacer inside a [`GlassToolbar`] that splits adjacent controls into
 /// separate melted [`GlassGroup`] islands.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct GlassToolbarSpacer;
-
-impl GlassToolbarSpacer {
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl Component for GlassToolbarSpacer {
-    fn build(&self, cx: &mut BuildCx) -> View {
-        Spacer::new().build(cx)
-    }
-}
+pub type GlassToolbarSpacer = crate::widgets::toolbar::ToolbarSpacer;
 
 /// Thin vertical divider inside a [`GlassToolbar`] segment that keeps the
 /// enclosing [`GlassGroup`] intact.
@@ -242,11 +229,6 @@ impl GlassToolbar {
         self
     }
 
-    fn is_spacer(view: &View) -> bool {
-        let ty = view.widget_type();
-        ty == TypeId::of::<GlassToolbarSpacer>() || ty == TypeId::of::<Keyed<GlassToolbarSpacer>>()
-    }
-
     fn build_segment(&self, segment: Vec<View>) -> View {
         let row = Row::new()
             .gap(self.gap)
@@ -265,13 +247,14 @@ impl GlassToolbar {
                 .child(padded)
                 .into_child_view()
         } else {
-            let deco = opaque_surface_decoration(
-                self.style.is_dark(),
+            surface_or_opaque(
+                self.style,
+                false,
                 self.border_radius,
-                self.opaque_fill.or(self.style.fallback_fill),
-                self.opaque_border.or(self.style.fallback_border),
-            );
-            DecoratedBox::new(deco).child(padded).into_child_view()
+                self.opaque_fill,
+                self.opaque_border,
+                padded.into_child_view(),
+            )
         }
     }
 }
@@ -288,21 +271,16 @@ impl WithChildren for GlassToolbar {
 impl Component for GlassToolbar {
     fn build(&self, cx: &mut BuildCx) -> View {
         let mut outer = Row::new().cross_axis_alignment(CrossAxisAlignment::Center);
-        let mut current_segment: Vec<View> = Vec::new();
 
-        for child in &self.children {
-            if Self::is_spacer(child) {
-                if !current_segment.is_empty() {
-                    let seg = std::mem::take(&mut current_segment);
-                    outer = outer.push_child(self.build_segment(seg));
+        for chunk in split_toolbar_segments(self.children.clone()) {
+            match chunk {
+                ToolbarChunk::Spacer => {
+                    outer = outer.push_child(Spacer::new());
                 }
-                outer = outer.push_child(Spacer::new());
-            } else {
-                current_segment.push(child.clone());
+                ToolbarChunk::Segment(segment) => {
+                    outer = outer.push_child(self.build_segment(segment));
+                }
             }
-        }
-        if !current_segment.is_empty() {
-            outer = outer.push_child(self.build_segment(current_segment));
         }
         outer.build(cx)
     }

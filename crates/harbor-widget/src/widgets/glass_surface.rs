@@ -27,72 +27,22 @@ use crate::construction::{
     ChildConstructionError, Children, IntoChildView, SingleChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
-use crate::glass::{GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, PointerKind};
+use crate::glass::motion::lens::LensOutput;
+use crate::glass::{
+    GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, GlassMaterial, PointerKind,
+};
 use crate::input::event::{PointerButton, PointerPhase};
 use crate::input::event_ctx::EventHandled;
-use crate::layout::{BoxConstraints, Insets, Point, Rect, Size};
+use crate::layout::{Insets, Point, Rect};
 use crate::paint::Paint;
 use crate::scene::primitive::Color;
-use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
-use crate::view::{AnyView, BuildCx, Component, View};
+use crate::view::{BuildCx, Component, View};
+pub(crate) use crate::widgets::stack::LoosePosition;
 use crate::widgets::{
-    BackdropFilter, DecoratedBox, LayoutObserver, Padding, PointerListener, Transform,
+    BackdropFilter, DecoratedBox, LayoutObserver, Padding, PointerListener, SizedBox, Transform,
 };
 use crate::{GlassStyle, GlassTone};
-
-/// Layout-compact overlay positioner that passes **loose** constraints to its child
-/// (preventing tight `Stack` parents from stretching floating pills/menus) while
-/// reporting only the child's offset footprint (never expanding via `fill_bounded`
-/// like `Align` does inside a `Row`/`Column`).
-#[derive(Clone)]
-pub(crate) struct LoosePosition {
-    offset: Point,
-    child: Option<View>,
-}
-
-impl LoosePosition {
-    pub(crate) const fn new(offset: Point) -> Self {
-        Self {
-            offset,
-            child: None,
-        }
-    }
-
-    pub(crate) fn child(mut self, child: impl IntoChildView) -> Self {
-        self.child = Some(child.into_child_view());
-        self
-    }
-}
-
-impl Component for LoosePosition {
-    fn build(&self, _cx: &mut BuildCx) -> View {
-        View::new(self.clone(), self.child.iter().cloned().collect(), None)
-    }
-}
-
-impl AnyView for LoosePosition {
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
-    fn child_constraints(&self, constraints: BoxConstraints) -> BoxConstraints {
-        BoxConstraints::loose(constraints.max)
-    }
-
-    fn layout_children(
-        &self,
-        constraints: BoxConstraints,
-        children: &[Size],
-        _: &TextMetrics,
-    ) -> (Size, Vec<Point>) {
-        let child = children.first().copied().unwrap_or(Size::ZERO);
-        let x = self.offset.x.max(0.0);
-        let y = self.offset.y.max(0.0);
-        let size = constraints.constrain(Size::new(x + child.width, y + child.height));
-        (size, vec![Point::new(x, y); children.len()])
-    }
-}
 
 /// Default opaque fallback fill color when glass rendering is disabled.
 pub(crate) fn default_opaque_fill(dark: bool) -> Color {
@@ -127,6 +77,132 @@ pub(crate) fn opaque_surface_decoration(
         .expect("validated opaque fill")
         .border(border.unwrap_or_else(|| default_opaque_border(dark)))
         .border_radius(radius)
+}
+
+/// Default opaque knob/thumb fill color for glass controls when degraded to opaque mode.
+pub(crate) fn default_opaque_knob_fill(disabled: bool, disabled_fg: Color) -> Color {
+    if disabled {
+        Color {
+            a: disabled_fg.a * 0.65,
+            ..disabled_fg
+        }
+    } else {
+        Color::from_srgb_u8(248, 250, 254, 255)
+    }
+}
+
+/// Wraps `inner` with a 2px keyboard focus ring border when `focused` is true.
+pub(crate) fn focus_ring_frame(
+    focused: bool,
+    focus_ring: Color,
+    radius: BorderRadius,
+    inner: View,
+) -> View {
+    if focused {
+        DecoratedBox::new(
+            BoxDecoration::new()
+                .border(Border::all(focus_ring, 2.0).expect("valid focus ring"))
+                .border_radius(radius),
+        )
+        .child(inner)
+        .into_child_view()
+    } else {
+        inner
+    }
+}
+
+/// Wraps `child` in either a live `BackdropFilter::glass(style)` surface or the
+/// matching solid opaque `DecoratedBox` fallback when glass rendering is disabled.
+pub(crate) fn surface_or_opaque(
+    style: GlassStyle,
+    glass_enabled: bool,
+    radius: BorderRadius,
+    opaque_fill: Option<Color>,
+    opaque_border: Option<Border>,
+    child: View,
+) -> View {
+    if glass_enabled && style.enabled {
+        BackdropFilter::glass(style)
+            .border_radius(radius)
+            .child(child)
+            .into_child_view()
+    } else {
+        let deco = opaque_surface_decoration(
+            style.is_dark(),
+            radius,
+            opaque_fill.or(style.fallback_fill),
+            opaque_border.or(style.fallback_border),
+        );
+        DecoratedBox::new(deco).child(child).into_child_view()
+    }
+}
+
+/// Shared floating `Lens` handle/pill overlay builder for `GlassSwitch`, `GlassSlider`,
+/// `GlassPad`, `GlassSegmentedControl`, and `GlassTabBar`.
+pub(crate) struct GlassLensHandle {
+    pub output: LensOutput,
+    pub position: Point,
+    pub material: GlassMaterial,
+    pub tint: Option<Color>,
+    pub dark: bool,
+    pub glass_enabled: bool,
+    pub disabled: bool,
+    /// When `Some(alpha)`, paints a resting solid white disc scaled by `(1.0 - lift)`
+    /// inside the lens (used for resting Switch/Slider/Pad knobs). When `None`, leaves
+    /// the lens interior transparent (used for floating Segmented/TabBar pills).
+    pub rest_disc_alpha: Option<f32>,
+    pub opaque_fill: Color,
+    pub opaque_border: Border,
+}
+
+impl GlassLensHandle {
+    pub(crate) fn into_view(self) -> View {
+        let radius = BorderRadius::all(self.output.corner_radius).unwrap_or_default();
+        let sized = SizedBox::new(self.output.size).expect("valid lens handle size");
+        let body: View = if self.glass_enabled {
+            let inner: View = if let Some(base_alpha) = self.rest_disc_alpha {
+                let disc_alpha = (1.0_f32 - self.output.lift).max(0.0)
+                    * if self.disabled { 0.55 } else { base_alpha };
+                DecoratedBox::new(
+                    BoxDecoration::new()
+                        .try_paint(Paint::Solid(Color::from_srgb(1.0, 1.0, 1.0, disc_alpha)))
+                        .expect("valid lens disc fill")
+                        .border_radius(radius),
+                )
+                .child(sized)
+                .into_child_view()
+            } else {
+                sized.into_child_view()
+            };
+            let glass = BackdropFilter::from_spec(
+                self.output
+                    .glass_spec(self.material, self.dark)
+                    .tint(self.tint),
+            )
+            .border_radius(radius)
+            .child(inner);
+            Transform::scale_xy(self.output.transform.scale_x, self.output.transform.scale_y)
+                .and_then(|tf| {
+                    tf.with_translate(
+                        self.output.transform.translate_x,
+                        self.output.transform.translate_y,
+                    )
+                })
+                .unwrap_or_else(|_| Transform::identity())
+                .child(glass)
+                .into_child_view()
+        } else {
+            let deco = BoxDecoration::new()
+                .try_paint(Paint::Solid(self.opaque_fill))
+                .expect("valid opaque handle fill")
+                .border(self.opaque_border)
+                .border_radius(radius);
+            DecoratedBox::new(deco).child(sized).into_child_view()
+        };
+        LoosePosition::new(self.position)
+            .child(body)
+            .into_child_view()
+    }
 }
 
 /// Resolves the primary foreground text/icon color honoring `Auto Tone` (`cx.glass_tone()`).

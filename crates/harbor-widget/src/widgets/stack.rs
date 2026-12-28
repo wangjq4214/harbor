@@ -101,6 +101,58 @@ impl AnyView for Stack {
     }
 }
 
+/// Layout-compact overlay positioner that passes **loose** constraints to its child
+/// (preventing tight `Stack` parents from stretching floating pills/knobs/menus) while
+/// reporting only the child's offset footprint.
+#[derive(Clone)]
+pub(crate) struct LoosePosition {
+    offset: Point,
+    child: Option<View>,
+}
+
+impl LoosePosition {
+    pub(crate) const fn new(offset: Point) -> Self {
+        Self {
+            offset,
+            child: None,
+        }
+    }
+
+    pub(crate) fn child(mut self, child: impl crate::IntoChildView) -> Self {
+        self.child = Some(child.into_child_view());
+        self
+    }
+}
+
+impl Component for LoosePosition {
+    fn build(&self, _cx: &mut BuildCx) -> View {
+        View::new(self.clone(), self.child.iter().cloned().collect(), None)
+    }
+}
+
+impl AnyView for LoosePosition {
+    fn hit_test(&self, _: Point, _: Rect) -> bool {
+        false
+    }
+
+    fn child_constraints(&self, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.max)
+    }
+
+    fn layout_children(
+        &self,
+        constraints: BoxConstraints,
+        children: &[Size],
+        _: &TextMetrics,
+    ) -> (Size, Vec<Point>) {
+        let child = children.first().copied().unwrap_or(Size::ZERO);
+        let x = self.offset.x.max(0.0);
+        let y = self.offset.y.max(0.0);
+        let size = constraints.constrain(Size::new(x + child.width, y + child.height));
+        (size, vec![Point::new(x, y); children.len()])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

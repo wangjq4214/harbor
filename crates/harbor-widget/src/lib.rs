@@ -129,10 +129,11 @@ pub use widgets::{
     GlassToolbar, GlassToolbarSeparator, GlassToolbarSpacer, Icon, IconButton, InteractionState,
     InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback, LayoutObserver, LensContentCapture,
     LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay,
-    MouseRegion, NotificationCard, OverflowBox, OverlayAnchor, PointerListener, Portal,
+    MouseRegion, NotificationCard, OverflowBox, OverlayAnchor, Pad, PointerListener, Portal,
     ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView, SelectableText, Separator,
-    ShortcutBadge, ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack, TextLabel,
-    ThemeProvider, Tooltip, Transform, VirtualList,
+    ShortcutBadge, ShortcutMap, Slider, Spacer, SplitAxis, SplitController, SplitPane, Stack,
+    Switch, TabBar, TabItem, TextLabel, ThemeProvider, Toolbar, ToolbarSeparator, ToolbarSpacer,
+    Tooltip, Transform, VirtualList,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};

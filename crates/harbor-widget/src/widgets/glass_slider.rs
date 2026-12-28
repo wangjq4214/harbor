@@ -25,159 +25,37 @@
 //! SOFTWARE.
 
 use crate::GlassStyle;
-use crate::animation::{SpringSpec, TransitionSpec, band};
+use crate::animation::{SpringSpec, TransitionSpec};
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
-use crate::effects::CursorShape;
 use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
-use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
-use crate::input::event_ctx::{EventCtx, EventHandled};
-use crate::layout::{BoxConstraints, Point, Rect, Size};
+use crate::layout::{Point, Size};
 use crate::paint::Paint;
 use crate::scene::primitive::Color;
-use crate::signal::Signal;
-use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
-use crate::view::{AnyView, BuildCx, Component, FocusMetadata, View};
-use crate::widgets::glass_surface::{LoosePosition, default_opaque_border, default_opaque_fill};
+use crate::view::{BuildCx, Component, View};
+use crate::widgets::glass_surface::{
+    GlassLensHandle, default_opaque_border, default_opaque_fill, default_opaque_knob_fill,
+};
+use crate::widgets::slider::{
+    SLIDER_RUBBER_BAND_RANGE_DP, SLIDER_THUMB_REST_HEIGHT_DP, SLIDER_THUMB_REST_WIDTH_DP,
+    SliderInteractive, SliderState, slider_track_span, slider_value_to_x, validate_slider_range,
+    validate_slider_step,
+};
+pub use crate::widgets::slider::{project_flick_value, rubber_band_overscroll, snap_slider_value};
+use crate::widgets::stack::LoosePosition;
 use crate::widgets::{
-    BackdropFilter, DecoratedBox, FocusHandle, LayoutObserver, LensContentCapture, SizedBox, Stack,
-    Transform,
+    DecoratedBox, FocusHandle, LayoutObserver, LensContentCapture, SizedBox, Stack, Transform,
 };
 use std::rc::Rc;
-use std::time::Instant;
 
 const DEFAULT_HEIGHT_DP: f32 = 36.0;
 const MIN_HEIGHT_DP: f32 = 24.0;
 const DEFAULT_TRACK_HEIGHT_DP: f32 = 6.0;
 const MIN_TRACK_HEIGHT_DP: f32 = 2.0;
 const DEFAULT_TRACK_WIDTH_DP: f32 = 240.0;
-const THUMB_REST_WIDTH_DP: f32 = 22.0;
-const THUMB_REST_HEIGHT_DP: f32 = 22.0;
 const THUMB_LIFTED_WIDTH_DP: f32 = 32.0;
 const THUMB_LIFTED_HEIGHT_DP: f32 = 32.0;
-const RUBBER_BAND_RANGE_DP: f32 = 28.0;
-const TICK_MAGNET_FRACTION: f32 = 0.04;
-const FLICK_MIN_VELOCITY_DP_S: f32 = 120.0;
-const FLICK_PROJECTION_SECS: f32 = 0.18;
-const FLICK_MAX_TRAVEL_FRACTION: f32 = 0.45;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct GlassSliderState {
-    pressed: bool,
-    focused: bool,
-    track_size: Size,
-    overscroll_x: f32,
-    last_local_x: f32,
-    last_time: Option<Instant>,
-    velocity_x: f32,
-    drag_value: Option<f32>,
-}
-
-impl Default for GlassSliderState {
-    fn default() -> Self {
-        Self {
-            pressed: false,
-            focused: false,
-            track_size: Size::ZERO,
-            overscroll_x: 0.0,
-            last_local_x: 0.0,
-            last_time: None,
-            velocity_x: 0.0,
-            drag_value: None,
-        }
-    }
-}
-
-/// Computes horizontal thumb travel bounds `(min_x, max_x, usable_width)` for a slider track.
-pub(crate) fn slider_track_span(track_width: f32) -> (f32, f32, f32) {
-    let half = THUMB_REST_WIDTH_DP * 0.5;
-    let min_x = half.min(track_width * 0.5);
-    let max_x = (track_width - half).max(min_x);
-    let usable = (max_x - min_x).max(1.0);
-    (min_x, max_x, usable)
-}
-
-/// Clamps and snaps `raw` to nearby `ticks` (magnetic within 4% of span) or `step`.
-pub fn snap_slider_value(raw: f32, min: f32, max: f32, step: Option<f32>, ticks: &[f32]) -> f32 {
-    if !min.is_finite() || !max.is_finite() || max <= min {
-        return min;
-    }
-    let clamped = if raw.is_finite() {
-        raw.clamp(min, max)
-    } else {
-        min
-    };
-    let span = max - min;
-    if !ticks.is_empty() {
-        let magnet = span * TICK_MAGNET_FRACTION;
-        let mut best_tick = None;
-        let mut best_dist = f32::INFINITY;
-        for &tick in ticks {
-            if tick.is_finite() {
-                let d = (clamped - tick).abs();
-                if d <= magnet && d < best_dist {
-                    best_dist = d;
-                    best_tick = Some(tick.clamp(min, max));
-                }
-            }
-        }
-        if let Some(tick) = best_tick {
-            return tick;
-        }
-    }
-    if let Some(s) = step
-        && s.is_finite()
-        && s > 0.0
-    {
-        let quantized = min + ((clamped - min) / s).round() * s;
-        return quantized.clamp(min, max);
-    }
-    clamped
-}
-
-/// Projects a flick release value from pointer velocity (`dp/s`) and snaps to `step`/`ticks`.
-pub fn project_flick_value(
-    current: f32,
-    velocity_dp_per_sec: f32,
-    usable_width: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
-    ticks: &[f32],
-) -> f32 {
-    if !velocity_dp_per_sec.is_finite() || velocity_dp_per_sec.abs() < FLICK_MIN_VELOCITY_DP_S {
-        return snap_slider_value(current, min, max, step, ticks);
-    }
-    let max_dx = usable_width.max(1.0) * FLICK_MAX_TRAVEL_FRACTION;
-    let dx = (velocity_dp_per_sec * FLICK_PROJECTION_SECS).clamp(-max_dx, max_dx);
-    let dv = (dx / usable_width.max(1.0)) * (max - min);
-    snap_slider_value(current + dv, min, max, step, ticks)
-}
-
-/// Computes rubber-banded overscroll displacement beyond `[min_x, max_x]`.
-pub fn rubber_band_overscroll(local_x: f32, min_x: f32, max_x: f32) -> f32 {
-    if !local_x.is_finite() {
-        return 0.0;
-    }
-    band(local_x, min_x, max_x, RUBBER_BAND_RANGE_DP) - local_x.clamp(min_x, max_x)
-}
-
-fn value_to_x(value: f32, min: f32, max: f32, min_x: f32, usable: f32) -> f32 {
-    if max <= min {
-        return min_x;
-    }
-    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    min_x + frac * usable
-}
-
-fn x_to_raw_value(local_x: f32, min: f32, max: f32, min_x: f32, usable: f32) -> f32 {
-    if max <= min {
-        return min;
-    }
-    let frac = ((local_x - min_x) / usable).clamp(0.0, 1.0);
-    min + frac * (max - min)
-}
 
 /// Caller-controlled Liquid Glass slider with `Thumb` lens lift, `Drift` coasting
 /// distortion, velocity flick projection, magnetic tick detents, end-of-track
@@ -233,18 +111,7 @@ impl GlassSlider {
 
     /// Configures `[min, max]` range (`max > min`, both finite).
     pub fn range(mut self, min: f32, max: f32) -> Result<Self, crate::LayoutConfigError> {
-        if !min.is_finite() {
-            return Err(crate::LayoutConfigError {
-                field: "GlassSlider.min",
-                value: min,
-            });
-        }
-        if !max.is_finite() || max <= min {
-            return Err(crate::LayoutConfigError {
-                field: "GlassSlider.max",
-                value: max,
-            });
-        }
+        validate_slider_range("GlassSlider.min", "GlassSlider.max", min, max)?;
         self.min = min;
         self.max = max;
         self.ticks.retain(|t| *t >= min && *t <= max);
@@ -253,12 +120,7 @@ impl GlassSlider {
 
     /// Configures discrete step increment (`step > 0.0`, finite).
     pub fn step(mut self, step: f32) -> Result<Self, crate::LayoutConfigError> {
-        if !step.is_finite() || step <= 0.0 {
-            return Err(crate::LayoutConfigError {
-                field: "GlassSlider.step",
-                value: step,
-            });
-        }
+        validate_slider_step("GlassSlider.step", step)?;
         self.step = Some(step);
         Ok(self)
     }
@@ -352,7 +214,7 @@ impl GlassSlider {
 
 impl Component for GlassSlider {
     fn build(&self, cx: &mut BuildCx) -> View {
-        let state = cx.use_state(GlassSliderState::default);
+        let state = cx.use_state(SliderState::default);
         cx.track(&state);
         let cur = *state.read();
 
@@ -371,7 +233,7 @@ impl Component for GlassSlider {
             self.value
         }
         .clamp(self.min, self.max);
-        let target_cx = value_to_x(clamped_val, self.min, self.max, min_x, usable_w);
+        let target_cx = slider_value_to_x(clamped_val, self.min, self.max, min_x, usable_w);
         let lifted = !self.disabled && (cur.pressed || self.preview_lifted);
 
         let over_target = if cur.pressed { cur.overscroll_x } else { 0.0 };
@@ -386,9 +248,9 @@ impl Component for GlassSlider {
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Thumb,
             dark,
-            rest_size: Size::new(THUMB_REST_WIDTH_DP, THUMB_REST_HEIGHT_DP),
+            rest_size: Size::new(SLIDER_THUMB_REST_WIDTH_DP, SLIDER_THUMB_REST_HEIGHT_DP),
             lifted_size: Size::new(THUMB_LIFTED_WIDTH_DP, THUMB_LIFTED_HEIGHT_DP),
-            rest_radius: THUMB_REST_HEIGHT_DP * 0.5,
+            rest_radius: SLIDER_THUMB_REST_HEIGHT_DP * 0.5,
             lifted_radius: THUMB_LIFTED_HEIGHT_DP * 0.5,
             ..LensConfig::default()
         };
@@ -462,7 +324,7 @@ impl Component for GlassSlider {
             );
 
         for &tick in &self.ticks {
-            let tick_x = value_to_x(tick, self.min, self.max, min_x, usable_w);
+            let tick_x = slider_value_to_x(tick, self.min, self.max, min_x, usable_w);
             let tick_color = if tick <= clamped_val {
                 Color::from_srgb_u8(255, 255, 255, 190)
             } else if dark {
@@ -489,65 +351,31 @@ impl Component for GlassSlider {
 
         let thumb_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
         let thumb_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
+        let thumb_fill = default_opaque_knob_fill(self.disabled, theme.button.disabled.foreground);
+        let positioned_thumb = GlassLensHandle {
+            output: lens_out,
+            position: Point::new(thumb_left, thumb_top),
+            material: GlassMaterial::Thumb,
+            tint: self.style.tint,
+            dark,
+            glass_enabled,
+            disabled: self.disabled,
+            rest_disc_alpha: Some(0.94),
+            opaque_fill: thumb_fill,
+            opaque_border: default_opaque_border(dark),
+        }
+        .into_view();
 
+        let stack_view = track_stack.push_child(positioned_thumb).into_child_view();
         let content: View = if glass_enabled {
-            let disc_alpha =
-                (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
-            let thumb_disc = DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::Solid(Color::from_srgb(1.0, 1.0, 1.0, disc_alpha)))
-                    .expect("valid thumb disc fill")
-                    .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default()),
-            )
-            .child(SizedBox::new(lens_out.size).expect("valid thumb size"));
-
-            let thumb_glass = BackdropFilter::from_spec(
-                lens_out
-                    .glass_spec(GlassMaterial::Thumb, dark)
-                    .tint(self.style.tint),
-            )
-            .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
-            .child(thumb_disc);
-
-            let thumb_tf =
-                Transform::scale_xy(lens_out.transform.scale_x, lens_out.transform.scale_y)
-                    .and_then(|tf| {
-                        tf.with_translate(
-                            lens_out.transform.translate_x,
-                            lens_out.transform.translate_y,
-                        )
-                    })
-                    .unwrap_or_else(|_| Transform::identity())
-                    .child(thumb_glass);
-
-            let positioned_thumb =
-                LoosePosition::new(Point::new(thumb_left, thumb_top)).child(thumb_tf);
-
             LensContentCapture::new()
-                .child(track_stack.push_child(positioned_thumb))
+                .child(stack_view)
                 .into_child_view()
         } else {
-            let mut thumb_fill = if self.disabled {
-                theme.button.disabled.foreground
-            } else {
-                Color::from_srgb_u8(248, 250, 254, 255)
-            };
-            if self.disabled {
-                thumb_fill.a *= 0.65;
-            }
-            let thumb_deco = BoxDecoration::new()
-                .try_paint(Paint::Solid(thumb_fill))
-                .expect("valid opaque thumb fill")
-                .border(default_opaque_border(dark))
-                .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
-            let positioned_thumb = LoosePosition::new(Point::new(thumb_left, thumb_top)).child(
-                DecoratedBox::new(thumb_deco)
-                    .child(SizedBox::new(lens_out.size).expect("valid thumb size")),
-            );
-            track_stack.push_child(positioned_thumb).into_child_view()
+            stack_view
         };
 
-        let over_ratio = (over.abs() / RUBBER_BAND_RANGE_DP).clamp(0.0, 1.0);
+        let over_ratio = (over.abs() / SLIDER_RUBBER_BAND_RANGE_DP).clamp(0.0, 1.0);
         let stretch_sx = 1.0 + over_ratio * 0.08;
         let stretch_sy = 1.0 - over_ratio * 0.04;
         let stretch_tx = over * 0.35;
@@ -571,7 +399,7 @@ impl Component for GlassSlider {
         .child(rubber_wrapped);
 
         View::new(
-            GlassSliderInteractive {
+            SliderInteractive {
                 state,
                 value: clamped_val,
                 min: self.min,
@@ -586,260 +414,6 @@ impl Component for GlassSlider {
             vec![observed.into_child_view()],
             None,
         )
-    }
-}
-
-struct GlassSliderInteractive {
-    state: Signal<GlassSliderState>,
-    value: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
-    ticks: Vec<f32>,
-    disabled: bool,
-    focus_handle: Option<FocusHandle>,
-    on_change: Option<Rc<dyn Fn(f32)>>,
-    on_commit: Option<Rc<dyn Fn(f32)>>,
-}
-
-impl GlassSliderInteractive {
-    fn emit_change(&self, val: f32) {
-        if let Some(cb) = &self.on_change {
-            cb(val);
-        }
-    }
-
-    fn emit_commit(&self, val: f32) {
-        if let Some(cb) = &self.on_commit {
-            cb(val);
-        }
-    }
-
-    fn step_delta(&self) -> f32 {
-        self.step.unwrap_or((self.max - self.min) * 0.05)
-    }
-
-    fn step_adjacent_tick(&self, cur: f32, forward: bool) -> Option<f32> {
-        if self.ticks.is_empty() {
-            return None;
-        }
-        if forward {
-            self.ticks
-                .iter()
-                .copied()
-                .find(|t| *t > cur + 1e-4)
-                .or_else(|| self.ticks.last().copied())
-        } else {
-            self.ticks
-                .iter()
-                .copied()
-                .rev()
-                .find(|t| *t < cur - 1e-4)
-                .or_else(|| self.ticks.first().copied())
-        }
-    }
-}
-
-impl AnyView for GlassSliderInteractive {
-    fn layout_children(
-        &self,
-        constraints: BoxConstraints,
-        children: &[Size],
-        _: &TextMetrics,
-    ) -> (Size, Vec<Point>) {
-        (
-            constraints.constrain(children.first().copied().unwrap_or(Size::ZERO)),
-            vec![Point::ZERO; children.len()],
-        )
-    }
-
-    fn focus_metadata(&self) -> Option<FocusMetadata> {
-        Some(FocusMetadata {
-            enabled: !self.disabled,
-            participates_in_tab_traversal: true,
-            order: 0,
-            handle: self.focus_handle.map(|h| h.0),
-        })
-    }
-
-    fn pointer_cursor(&self) -> Option<CursorShape> {
-        (!self.disabled).then_some(CursorShape::Pointer)
-    }
-
-    fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
-        if self.disabled {
-            return EventHandled::Ignored;
-        }
-        match event {
-            UiEvent::Pointer(pointer) => {
-                let mut next = *self.state.read();
-                let local_x = pointer.position.x - rect.min.x;
-                let (min_x, max_x, usable_w) = slider_track_span(rect.size().width);
-                let now = Instant::now();
-
-                match pointer.phase {
-                    PointerPhase::Down
-                        if pointer.button == PointerButton::Left
-                            && rect.contains(pointer.position) =>
-                    {
-                        let raw = x_to_raw_value(local_x, self.min, self.max, min_x, usable_w);
-                        let snapped =
-                            snap_slider_value(raw, self.min, self.max, self.step, &self.ticks);
-                        next.pressed = true;
-                        next.track_size = rect.size();
-                        next.overscroll_x = rubber_band_overscroll(local_x, min_x, max_x);
-                        next.last_local_x = local_x;
-                        next.last_time = Some(now);
-                        next.velocity_x = 0.0;
-                        next.drag_value = Some(snapped);
-                        ctx.capture_pointer(pointer.pointer_id);
-                        ctx.request_focus_from_pointer();
-                        self.state.set(next);
-                        if (snapped - self.value).abs() > 1e-5 {
-                            self.emit_change(snapped);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Move if next.pressed => {
-                        if let Some(prev_t) = next.last_time {
-                            let dt = now.duration_since(prev_t).as_secs_f32();
-                            if dt > 0.12 {
-                                next.velocity_x = 0.0;
-                            } else {
-                                let inst_v = (local_x - next.last_local_x) / dt.max(0.004);
-                                next.velocity_x = next.velocity_x * 0.45 + inst_v * 0.55;
-                            }
-                        }
-                        next.overscroll_x = rubber_band_overscroll(local_x, min_x, max_x);
-                        next.last_local_x = local_x;
-                        next.last_time = Some(now);
-
-                        let raw = x_to_raw_value(local_x, self.min, self.max, min_x, usable_w);
-                        let snapped =
-                            snap_slider_value(raw, self.min, self.max, self.step, &self.ticks);
-                        let prev_val = next.drag_value.unwrap_or(self.value);
-                        next.drag_value = Some(snapped);
-                        self.state.set(next);
-                        if (snapped - prev_val).abs() > 1e-5 {
-                            self.emit_change(snapped);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Up if next.pressed => {
-                        let cur_val = next.drag_value.unwrap_or(self.value);
-                        let vel = next.velocity_x;
-                        next.pressed = false;
-                        next.overscroll_x = 0.0;
-                        next.last_time = None;
-                        next.velocity_x = 0.0;
-                        next.drag_value = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-
-                        let final_val = project_flick_value(
-                            cur_val,
-                            vel,
-                            usable_w,
-                            self.min,
-                            self.max,
-                            self.step,
-                            &self.ticks,
-                        );
-                        if (final_val - cur_val).abs() > 1e-5 {
-                            self.emit_change(final_val);
-                        }
-                        self.emit_commit(final_val);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Cancel if next.pressed => {
-                        next.pressed = false;
-                        next.overscroll_x = 0.0;
-                        next.last_time = None;
-                        next.velocity_x = 0.0;
-                        next.drag_value = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-                        EventHandled::Ignored
-                    }
-                    _ => EventHandled::Ignored,
-                }
-            }
-            UiEvent::Focus(focus_event) => {
-                let mut next = *self.state.read();
-                let focused = match focus_event {
-                    FocusEvent::GainedVisible => true,
-                    FocusEvent::VisibilityChanged(v) => *v,
-                    FocusEvent::Gained | FocusEvent::Lost => false,
-                };
-                if next.focused != focused {
-                    next.focused = focused;
-                    self.state.set(next);
-                }
-                EventHandled::Ignored
-            }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, .. }) => {
-                let step = self.step_delta();
-                let large = self
-                    .step
-                    .map(|s| s * 10.0)
-                    .unwrap_or_else(|| (self.max - self.min) * 0.10);
-                let next_val = match key {
-                    Key::ArrowLeft | Key::ArrowDown => {
-                        if self.step.is_none() && !self.ticks.is_empty() {
-                            self.step_adjacent_tick(self.value, false)
-                        } else {
-                            Some(snap_slider_value(
-                                self.value - step,
-                                self.min,
-                                self.max,
-                                self.step,
-                                &self.ticks,
-                            ))
-                        }
-                    }
-                    Key::ArrowRight | Key::ArrowUp => {
-                        if self.step.is_none() && !self.ticks.is_empty() {
-                            self.step_adjacent_tick(self.value, true)
-                        } else {
-                            Some(snap_slider_value(
-                                self.value + step,
-                                self.min,
-                                self.max,
-                                self.step,
-                                &self.ticks,
-                            ))
-                        }
-                    }
-                    Key::PageDown => Some(snap_slider_value(
-                        self.value - large,
-                        self.min,
-                        self.max,
-                        self.step,
-                        &self.ticks,
-                    )),
-                    Key::PageUp => Some(snap_slider_value(
-                        self.value + large,
-                        self.min,
-                        self.max,
-                        self.step,
-                        &self.ticks,
-                    )),
-                    Key::Home => Some(self.min),
-                    Key::End => Some(self.max),
-                    _ => None,
-                };
-                if let Some(val) = next_val {
-                    if (val - self.value).abs() > 1e-5 {
-                        self.emit_change(val);
-                    }
-                    self.emit_commit(val);
-                    EventHandled::Handled
-                } else {
-                    EventHandled::Ignored
-                }
-            }
-            _ => EventHandled::Ignored,
-        }
     }
 }
 
@@ -879,9 +453,9 @@ mod tests {
     fn rubber_band_overscroll_is_zero_inside_and_bounded_outside() {
         assert_eq!(rubber_band_overscroll(100.0, 17.0, 223.0), 0.0);
         let left = rubber_band_overscroll(-40.0, 17.0, 223.0);
-        assert!(left < 0.0 && left > -RUBBER_BAND_RANGE_DP);
+        assert!(left < 0.0 && left > -SLIDER_RUBBER_BAND_RANGE_DP);
         let right = rubber_band_overscroll(300.0, 17.0, 223.0);
-        assert!(right > 0.0 && right < RUBBER_BAND_RANGE_DP);
+        assert!(right > 0.0 && right < SLIDER_RUBBER_BAND_RANGE_DP);
     }
 
     #[test]

@@ -27,21 +27,20 @@
 use crate::GlassStyle;
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration, ClipBehavior, DecorationError};
-use crate::effects::CursorShape;
 use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
-use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
-use crate::input::event_ctx::{EventCtx, EventHandled};
-use crate::layout::{BoxConstraints, Point, Rect, Size};
+use crate::layout::{Point, Size};
 use crate::paint::Paint;
 use crate::scene::primitive::Color;
-use crate::signal::Signal;
-use crate::text::TextMetrics;
 use crate::theme::ColorConfigError;
-use crate::view::{AnyView, BuildCx, Component, FocusMetadata, View};
-use crate::widgets::glass_surface::{LoosePosition, default_opaque_border, default_opaque_fill};
-use crate::widgets::{
-    BackdropFilter, DecoratedBox, FocusHandle, LensContentCapture, SizedBox, Stack, Transform,
+use crate::view::{BuildCx, Component, View};
+use crate::widgets::glass_surface::{
+    GlassLensHandle, default_opaque_border, default_opaque_fill, default_opaque_knob_fill,
 };
+#[cfg(test)]
+use crate::widgets::pad::pad_point_to_values;
+use crate::widgets::pad::{PadInteractive, PadState, pad_values_to_center, sanitize_unit};
+use crate::widgets::slider::validate_slider_step;
+use crate::widgets::{DecoratedBox, FocusHandle, LensContentCapture, SizedBox, Stack};
 use std::rc::Rc;
 
 const DEFAULT_PAD_WIDTH_DP: f32 = 220.0;
@@ -51,48 +50,6 @@ const DEFAULT_CORNER_RADIUS_DP: f32 = 16.0;
 const DEFAULT_STEP: f32 = 0.05;
 const HANDLE_REST_SIZE_DP: f32 = 24.0;
 const HANDLE_LIFTED_SIZE_DP: f32 = 36.0;
-const HANDLE_EDGE_INSET_DP: f32 = 14.0;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct GlassPadState {
-    pressed: bool,
-    focused: bool,
-    last_emitted: Option<(f32, f32)>,
-}
-
-#[inline]
-fn sanitize_unit(v: f32) -> f32 {
-    if v.is_finite() {
-        v.clamp(0.0, 1.0)
-    } else {
-        0.5
-    }
-}
-
-/// Maps pointer coordinates inside `size` to clamped `[0.0, 1.0]` `(x, y)` coordinates.
-pub(crate) fn pad_point_to_values(local: Point, size: Size) -> (f32, f32) {
-    let inset = HANDLE_EDGE_INSET_DP
-        .min(size.width * 0.25)
-        .min(size.height * 0.25);
-    let usable_w = (size.width - 2.0 * inset).max(1.0);
-    let usable_h = (size.height - 2.0 * inset).max(1.0);
-    let x = ((local.x - inset) / usable_w).clamp(0.0, 1.0);
-    let y = ((local.y - inset) / usable_h).clamp(0.0, 1.0);
-    (x, y)
-}
-
-/// Maps normalized `[0.0, 1.0]` `(x, y)` coordinates to the handle center inside `size`.
-pub(crate) fn pad_values_to_center(x: f32, y: f32, size: Size) -> Point {
-    let inset = HANDLE_EDGE_INSET_DP
-        .min(size.width * 0.25)
-        .min(size.height * 0.25);
-    let usable_w = (size.width - 2.0 * inset).max(1.0);
-    let usable_h = (size.height - 2.0 * inset).max(1.0);
-    Point::new(
-        inset + sanitize_unit(x) * usable_w,
-        inset + sanitize_unit(y) * usable_h,
-    )
-}
 
 /// Caller-controlled 2D Liquid Glass pad (`x, y` in `[0.0..=1.0]`) with lifted `Knob`
 /// handle lens, `uContent` refraction over optional custom fills, keyboard navigation,
@@ -198,12 +155,7 @@ impl GlassPad {
 
     /// Sets keyboard stepping increment in `[0.0, 1.0]` (`step > 0.0`, finite).
     pub fn step(mut self, step: f32) -> Result<Self, crate::LayoutConfigError> {
-        if !step.is_finite() || step <= 0.0 {
-            return Err(crate::LayoutConfigError {
-                field: "GlassPad.step",
-                value: step,
-            });
-        }
+        validate_slider_step("GlassPad.step", step)?;
         self.step = step.min(1.0);
         Ok(self)
     }
@@ -249,7 +201,7 @@ impl GlassPad {
 
 impl Component for GlassPad {
     fn build(&self, cx: &mut BuildCx) -> View {
-        let state = cx.use_state(GlassPadState::default);
+        let state = cx.use_state(PadState::default);
         cx.track(&state);
         let cur = *state.read();
 
@@ -334,79 +286,33 @@ impl Component for GlassPad {
             .clamp(0.0, (size.width - lens_out.size.width).max(0.0));
         let handle_top = (lens_out.center.y - lens_out.size.height * 0.5)
             .clamp(0.0, (size.height - lens_out.size.height).max(0.0));
+        let handle_fill = default_opaque_knob_fill(self.disabled, theme.button.disabled.foreground);
+        let positioned_handle = GlassLensHandle {
+            output: lens_out,
+            position: Point::new(handle_left, handle_top),
+            material: GlassMaterial::Knob,
+            tint: self.style.tint,
+            dark,
+            glass_enabled,
+            disabled: self.disabled,
+            rest_disc_alpha: Some(0.94),
+            opaque_fill: handle_fill,
+            opaque_border: default_opaque_border(dark),
+        }
+        .into_view();
 
+        let stack = Stack::new()
+            .push_child(pad_box)
+            .push_child(positioned_handle);
+        let sized = SizedBox::new(size).expect("valid pad size").child(stack);
         let content: View = if glass_enabled {
-            let disc_alpha =
-                (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
-            let handle_disc = DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::Solid(Color::from_srgb(1.0, 1.0, 1.0, disc_alpha)))
-                    .expect("valid handle disc fill")
-                    .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default()),
-            )
-            .child(SizedBox::new(lens_out.size).expect("valid handle size"));
-
-            let handle_glass = BackdropFilter::from_spec(
-                lens_out
-                    .glass_spec(GlassMaterial::Knob, dark)
-                    .tint(self.style.tint),
-            )
-            .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
-            .child(handle_disc);
-
-            let handle_tf =
-                Transform::scale_xy(lens_out.transform.scale_x, lens_out.transform.scale_y)
-                    .and_then(|tf| {
-                        tf.with_translate(
-                            lens_out.transform.translate_x,
-                            lens_out.transform.translate_y,
-                        )
-                    })
-                    .unwrap_or_else(|_| Transform::identity())
-                    .child(handle_glass);
-
-            let positioned_handle =
-                LoosePosition::new(Point::new(handle_left, handle_top)).child(handle_tf);
-
-            LensContentCapture::new()
-                .child(
-                    SizedBox::new(size).expect("valid pad size").child(
-                        Stack::new()
-                            .push_child(pad_box)
-                            .push_child(positioned_handle),
-                    ),
-                )
-                .into_child_view()
+            LensContentCapture::new().child(sized).into_child_view()
         } else {
-            let mut handle_fill = if self.disabled {
-                theme.button.disabled.foreground
-            } else {
-                Color::from_srgb_u8(248, 250, 254, 255)
-            };
-            if self.disabled {
-                handle_fill.a *= 0.65;
-            }
-            let handle_deco = BoxDecoration::new()
-                .try_paint(Paint::Solid(handle_fill))
-                .expect("valid opaque handle fill")
-                .border(default_opaque_border(dark))
-                .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
-            let positioned_handle = LoosePosition::new(Point::new(handle_left, handle_top)).child(
-                DecoratedBox::new(handle_deco)
-                    .child(SizedBox::new(lens_out.size).expect("valid handle size")),
-            );
-            SizedBox::new(size)
-                .expect("valid pad size")
-                .child(
-                    Stack::new()
-                        .push_child(pad_box)
-                        .push_child(positioned_handle),
-                )
-                .into_child_view()
+            sized.into_child_view()
         };
 
         View::new(
-            GlassPadInteractive {
+            PadInteractive {
                 state,
                 x: self.x,
                 y: self.y,
@@ -419,180 +325,6 @@ impl Component for GlassPad {
             vec![content],
             None,
         )
-    }
-}
-
-struct GlassPadInteractive {
-    state: Signal<GlassPadState>,
-    x: f32,
-    y: f32,
-    step: f32,
-    disabled: bool,
-    focus_handle: Option<FocusHandle>,
-    on_change: Option<Rc<dyn Fn(f32, f32)>>,
-    on_commit: Option<Rc<dyn Fn(f32, f32)>>,
-}
-
-impl GlassPadInteractive {
-    fn emit_change(&self, x: f32, y: f32) {
-        if let Some(cb) = &self.on_change {
-            cb(x, y);
-        }
-    }
-
-    fn emit_commit(&self, x: f32, y: f32) {
-        if let Some(cb) = &self.on_commit {
-            cb(x, y);
-        }
-    }
-}
-
-impl AnyView for GlassPadInteractive {
-    fn layout_children(
-        &self,
-        constraints: BoxConstraints,
-        children: &[Size],
-        _: &TextMetrics,
-    ) -> (Size, Vec<Point>) {
-        (
-            constraints.constrain(children.first().copied().unwrap_or(Size::ZERO)),
-            vec![Point::ZERO; children.len()],
-        )
-    }
-
-    fn focus_metadata(&self) -> Option<FocusMetadata> {
-        Some(FocusMetadata {
-            enabled: !self.disabled,
-            participates_in_tab_traversal: true,
-            order: 0,
-            handle: self.focus_handle.map(|h| h.0),
-        })
-    }
-
-    fn pointer_cursor(&self) -> Option<CursorShape> {
-        (!self.disabled).then_some(CursorShape::Pointer)
-    }
-
-    fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
-        if self.disabled {
-            return EventHandled::Ignored;
-        }
-        match event {
-            UiEvent::Pointer(pointer) => {
-                let mut next = *self.state.read();
-                let local = Point::new(
-                    pointer.position.x - rect.min.x,
-                    pointer.position.y - rect.min.y,
-                );
-                match pointer.phase {
-                    PointerPhase::Down
-                        if pointer.button == PointerButton::Left
-                            && rect.contains(pointer.position) =>
-                    {
-                        let (nx, ny) = pad_point_to_values(local, rect.size());
-                        next.pressed = true;
-                        next.last_emitted = Some((nx, ny));
-                        ctx.capture_pointer(pointer.pointer_id);
-                        ctx.request_focus_from_pointer();
-                        self.state.set(next);
-                        if (nx - self.x).abs() > 1e-5 || (ny - self.y).abs() > 1e-5 {
-                            self.emit_change(nx, ny);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Move if next.pressed => {
-                        let (nx, ny) = pad_point_to_values(local, rect.size());
-                        let prev = next.last_emitted.unwrap_or((self.x, self.y));
-                        next.last_emitted = Some((nx, ny));
-                        self.state.set(next);
-                        if (nx - prev.0).abs() > 1e-5 || (ny - prev.1).abs() > 1e-5 {
-                            self.emit_change(nx, ny);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Up if next.pressed => {
-                        let (nx, ny) = pad_point_to_values(local, rect.size());
-                        next.pressed = false;
-                        next.last_emitted = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-                        self.emit_commit(nx, ny);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Cancel if next.pressed => {
-                        next.pressed = false;
-                        next.last_emitted = None;
-                        ctx.release_pointer(pointer.pointer_id);
-                        self.state.set(next);
-                        EventHandled::Ignored
-                    }
-                    _ => EventHandled::Ignored,
-                }
-            }
-            UiEvent::Focus(focus_event) => {
-                let mut next = *self.state.read();
-                let focused = match focus_event {
-                    FocusEvent::GainedVisible => true,
-                    FocusEvent::VisibilityChanged(v) => *v,
-                    FocusEvent::Gained | FocusEvent::Lost => false,
-                };
-                if next.focused != focused {
-                    next.focused = focused;
-                    self.state.set(next);
-                }
-                EventHandled::Ignored
-            }
-            UiEvent::Keyboard(KeyboardEvent::KeyDown { key, .. }) => {
-                let (mut nx, mut ny) = (self.x, self.y);
-                let handled = match key {
-                    Key::ArrowLeft => {
-                        nx = (nx - self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::ArrowRight => {
-                        nx = (nx + self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::ArrowUp => {
-                        ny = (ny - self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::ArrowDown => {
-                        ny = (ny + self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::PageUp => {
-                        ny = (ny - 2.0 * self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::PageDown => {
-                        ny = (ny + 2.0 * self.step).clamp(0.0, 1.0);
-                        true
-                    }
-                    Key::Home => {
-                        nx = 0.0;
-                        ny = 0.0;
-                        true
-                    }
-                    Key::End => {
-                        nx = 1.0;
-                        ny = 1.0;
-                        true
-                    }
-                    _ => false,
-                };
-                if handled {
-                    if (nx - self.x).abs() > 1e-5 || (ny - self.y).abs() > 1e-5 {
-                        self.emit_change(nx, ny);
-                    }
-                    self.emit_commit(nx, ny);
-                    EventHandled::Handled
-                } else {
-                    EventHandled::Ignored
-                }
-            }
-            _ => EventHandled::Ignored,
-        }
     }
 }
 
