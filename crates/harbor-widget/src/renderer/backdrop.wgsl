@@ -740,10 +740,13 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     if hairline_opacity > 0.0 && hairline_width > 0.0 {
         let hl = smoothstep(-aa * 0.5, aa * 0.5, d)
             * (1.0 - smoothstep(hairline_width - aa * 0.5, hairline_width + aa * 0.5, d));
-        let hl_a = hl * hairline_opacity;
-        let hl_rgb = select(vec3<f32>(1.0), vec3<f32>(0.88), is_dark);
-        let hl_lin = select(hl_rgb, to_linear(hl_rgb), srgb_attachment);
-        exterior = vec4<f32>(hl_lin * hl_a, hl_a) + exterior * (1.0 - hl_a);
+        let before_srgb = select(straight(before), to_srgb(straight(before)), srgb_attachment);
+        let bg_luma = dot(before_srgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        // Anchor bright backgrounds with a crisp dark refraction contour; keep dark backgrounds subtle.
+        let luma_scale = mix(0.35, 1.0, smoothstep(0.35, 0.85, bg_luma));
+        let hl_a = hl * hairline_opacity * luma_scale;
+        let hl_rgb = vec3<f32>(0.0);
+        exterior = vec4<f32>(hl_rgb * hl_a, hl_a) + exterior * (1.0 - hl_a);
     }
 
     if glass_mask <= 0.0001 {
@@ -818,18 +821,30 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         }
     }
 
-    // Vivid saturation/gain directional rim highlights (top lobe + bottom bounce + soft diffuse).
+    // Crisp diagonal specular rim (top-left key + bottom-right bounce) + tight bevel.
     let n = sample.n;
-    let top_lobe = lobe(-n.y, 1.12);
-    let bottom_lobe = lobe(n.y, 1.02);
+    let light_tl = normalize(vec2<f32>(-0.38, -0.92));
+    let light_br = -light_tl;
+    let top_lobe = lobe(dot(n, light_tl), 1.32);
+    let bottom_lobe = lobe(dot(n, light_br), 1.25);
     let rim_stroke = shine(depth, glass.rim_params.w, aa);
-    let rim_soft = pow(1.0 - clamp(depth / max(glass.rim_params.w * 4.5, 1.0), 0.0, 1.0), 2.0);
+    let rim_soft = pow(1.0 - clamp(depth / max(glass.rim_params.w * 2.0, 1.0), 0.0, 1.0), 2.4);
     let dir_energy = glass.rim_params.x * top_lobe + glass.rim_params.y * bottom_lobe;
-    let rim_weight = clamp(dir_energy * (rim_stroke + rim_soft * glass.rim_extra.x), 0.0, 1.0);
+    let fresnel_floor = 0.12 * 0.5 * (glass.rim_params.x + glass.rim_params.y);
+    let core_weight = clamp((dir_energy + fresnel_floor) * rim_stroke, 0.0, 1.0);
+    let soft_weight = clamp(dir_energy * rim_soft * glass.rim_extra.x, 0.0, 1.0);
+    let rim_weight = max(core_weight, soft_weight);
     if rim_weight > 0.0001 {
         let vivid = boost_saturation(rgb, glass.rim_params.z);
-        let specular_target = clamp(vivid * 1.45 + vec3<f32>(0.22), vec3<f32>(0.0), vec3<f32>(1.0));
-        rgb = mix(rgb, specular_target, rim_weight);
+        if soft_weight > 0.0001 {
+            let soft_target = clamp(vivid * 1.25 + vec3<f32>(0.12), vec3<f32>(0.0), vec3<f32>(1.0));
+            rgb = mix(rgb, soft_target, soft_weight);
+        }
+        if core_weight > 0.0001 {
+            let core_tinted = clamp(vivid * 1.35 + vec3<f32>(0.35), vec3<f32>(0.0), vec3<f32>(1.0));
+            let core_target = mix(core_tinted, vec3<f32>(1.0), 0.72);
+            rgb = mix(rgb, core_target, core_weight);
+        }
     }
 
     // Integrated inner shadow ring just inside the glass boundary.

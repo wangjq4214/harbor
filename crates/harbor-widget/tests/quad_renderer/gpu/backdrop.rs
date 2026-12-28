@@ -2249,3 +2249,67 @@ fn reusable_glass_toolbar_segmented_menu_and_highlight_render_cleanly() {
         "GlassHighlight scene must render visibly over backdrop"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_diagonal_specular_rim_is_crisp_and_dark_hairline_frames_white_background() {
+    use harbor_widget::{BackdropFilter, GlassSpec};
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let mut render_over = |bg: Color| {
+        let scene = Stack::new()
+            .push_child(
+                SizedBox::new(Size::new(64.0, 64.0))
+                    .unwrap()
+                    .background(bg)
+                    .unwrap(),
+            )
+            .push_child(
+                Padding::trbl(12.0, 0.0, 0.0, 12.0).unwrap().child(
+                    BackdropFilter::glass(GlassSpec::regular(true))
+                        .border_radius(BorderRadius::all(12.0).unwrap())
+                        .child(SizedBox::new(Size::new(40.0, 40.0)).unwrap()),
+                ),
+            );
+        rt.set_root(scene);
+        rt.update(Instant::now());
+        encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format)
+    };
+
+    // 1. Over a dark background: diagonal top-left & bottom-right corners show crisp specular
+    //    highlights while pixels 5dp inward remain clean interior (no wide muddy rim fog).
+    let dark_px = render_over(Color::from_srgb_u8(30, 35, 45, 255));
+    let center = bgra(&dark_px, 32, 32);
+    // Card is (12, 12)..(52, 52) with squircle radius 12. At 45deg, squircle edge is ~1.76dp
+    // inside the corner bounding box -> top-left edge is around (14, 14), bottom-right around (49, 49).
+    let tl_rim = bgra(&dark_px, 14, 14);
+    let br_rim = bgra(&dark_px, 49, 49);
+    let inner_band = bgra(&dark_px, 32, 17);
+    assert!(
+        tl_rim[1] > center[1] + 25,
+        "top-left diagonal specular rim must shine brightly over dark background: tl_rim={tl_rim:?}, center={center:?}"
+    );
+    assert!(
+        br_rim[1] > center[1] + 8,
+        "bottom-right diagonal bounce rim must lift over dark background: br_rim={br_rim:?}, center={center:?}"
+    );
+    assert!(
+        (i32::from(inner_band[1]) - i32::from(center[1])).abs() <= 6,
+        "5dp inward from top edge must not be washed out by wide rim fog: inner_band={inner_band:?}, center={center:?}"
+    );
+
+    // 2. Over a pure white background: outer hairline right above the top edge (y=11, where d in (0, 0.75]
+    //    and drop shadow is shifted downward) must draw a crisp dark contour (< 250) to frame the glass.
+    let white_px = render_over(Color::WHITE);
+    let top_hairline = bgra(&white_px, 32, 11);
+    assert!(
+        top_hairline[0] < 250 && top_hairline[1] < 250 && top_hairline[2] < 250,
+        "outer hairline must darken pure white background outside top edge to frame glass: {top_hairline:?}"
+    );
+}
