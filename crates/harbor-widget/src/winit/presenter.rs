@@ -188,10 +188,8 @@ impl WindowPresenter {
         mut target: WinitFrameTarget<'frame>,
         prepare: impl FnOnce(&mut Runtime),
     ) -> FrameOutcome {
-        let mut luma_effects = runtime.poll_luminance_readings(target.device());
-        let mut effects = self.redraw_requested(runtime, Instant::now());
-        luma_effects.merge(effects);
-        effects = luma_effects;
+        let mut effects = runtime.poll_luminance_readings(target.device());
+        effects.merge(self.redraw_requested(runtime, Instant::now()));
         prepare(runtime);
 
         if !self.surface_state.can_acquire() {

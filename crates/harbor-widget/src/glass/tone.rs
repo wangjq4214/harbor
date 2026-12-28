@@ -171,11 +171,6 @@ impl AutoToneState {
         }
     }
 
-    /// Base scheme used to select hysteresis thresholds (`[0.1, 0.3]` vs `[0.7, 0.9]`).
-    pub const fn base_dark(&self) -> bool {
-        self.base_dark
-    }
-
     /// Current resolved discrete tone exposed to descendants.
     pub const fn tone(&self) -> GlassTone {
         self.tone
@@ -184,11 +179,6 @@ impl AutoToneState {
     /// Current interpolated darkness factor (`0.0` = Light, `1.0` = Dark).
     pub const fn darkness(&self) -> f32 {
         self.darkness
-    }
-
-    /// Most recent measured backdrop luminance, if any.
-    pub const fn last_luma(&self) -> Option<f32> {
-        self.last_luma
     }
 
     /// Target darkness corresponding to [`Self::tone`].

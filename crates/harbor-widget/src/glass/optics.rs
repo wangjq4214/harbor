@@ -262,6 +262,7 @@ impl GlassRecipe {
     }
 
     /// Returns true when every parameter in the recipe is finite.
+    #[cfg(test)]
     pub fn is_finite(&self) -> bool {
         self.to_vec_array().iter().all(|v| v.is_finite())
     }
@@ -888,6 +889,7 @@ pub fn tint_matrix(tint: Option<Color>, dark: bool, backdrop_luma: f32) -> Color
 }
 
 /// Evaluates a 3×4 color matrix on an sRGB `[r, g, b]` triple, clamping to `[0, 1]`.
+#[cfg(test)]
 pub fn apply_color_matrix(rgb: [f32; 3], m: &ColorMatrix3x4) -> [f32; 3] {
     [
         (m[0][0] * rgb[0] + m[0][1] * rgb[1] + m[0][2] * rgb[2] + m[0][3]).clamp(0.0, 1.0),
@@ -923,6 +925,7 @@ impl GlassOutset {
     }
 
     /// Returns true if all outset extents are finite and non-negative.
+    #[cfg(test)]
     pub fn is_valid(self) -> bool {
         self.top.is_finite()
             && self.right.is_finite()
@@ -1065,16 +1068,9 @@ impl GlassRecipeCache {
         })
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
     }
 }
 
@@ -1150,6 +1146,7 @@ impl Default for LensContentSpec {
 }
 
 impl LensContentSpec {
+    #[cfg(test)]
     pub fn new(
         content_refract: f32,
         content_scale: f32,
@@ -1251,14 +1248,12 @@ impl GlassSpec {
         }
     }
 
+    #[cfg(test)]
     pub const fn regular(dark: bool) -> Self {
         Self::new(GlassMaterial::Regular, dark)
     }
 
-    pub const fn clear(dark: bool) -> Self {
-        Self::new(GlassMaterial::Clear, dark)
-    }
-
+    #[cfg(test)]
     pub const fn lens(dark: bool) -> Self {
         Self::new(GlassMaterial::Lens, dark)
     }
@@ -1277,24 +1272,12 @@ impl GlassSpec {
         self
     }
 
-    /// Opts into asynchronous local background luminance adaptation (`Auto Tone`),
-    /// using `self.dark` as the base scheme for hysteresis thresholds.
-    pub const fn auto_tone(mut self) -> Self {
-        self.appearance = crate::glass::GlassAppearanceMode::Auto;
-        self
-    }
-
-    /// Sets an explicit continuous `darkness` blend factor (`0.0` = light, `1.0` = dark).
-    pub const fn darkness(mut self, darkness: Option<f32>) -> Self {
-        self.darkness = darkness;
-        self
-    }
-
     pub const fn tint(mut self, tint: Option<Color>) -> Self {
         self.tint = tint;
         self
     }
 
+    #[cfg(test)]
     pub const fn recipe(mut self, recipe: GlassRecipe) -> Self {
         self.recipe_override = Some(recipe);
         self

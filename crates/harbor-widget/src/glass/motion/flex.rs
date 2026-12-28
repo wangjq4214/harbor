@@ -39,6 +39,7 @@ pub enum PointerKind {
     #[default]
     Mouse,
     /// Direct touch or stylus contact (100% give).
+    #[cfg_attr(not(test), allow(dead_code))]
     Touch,
 }
 

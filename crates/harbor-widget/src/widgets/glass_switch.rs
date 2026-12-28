@@ -194,11 +194,6 @@ impl GlassSwitch {
         self
     }
 
-    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
-        self.pointer_kind = kind;
-        self
-    }
-
     pub fn opaque_fill(mut self, color: Color) -> Result<Self, ColorConfigError> {
         crate::theme::validate_color("GlassSwitch.opaque_fill", color)?;
         self.opaque_fill = Some(color);

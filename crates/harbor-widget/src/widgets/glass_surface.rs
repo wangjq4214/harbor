@@ -258,18 +258,6 @@ impl GlassSurface {
         self
     }
 
-    /// Overrides the [`GlassFlexConfig`] used when `interactive` is enabled.
-    pub(crate) const fn flex_config(mut self, config: GlassFlexConfig) -> Self {
-        self.flex_config = config;
-        self
-    }
-
-    /// Sets the pointer modality (`Mouse` 50% attenuation vs `Touch` 100% give).
-    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
-        self.pointer_kind = kind;
-        self
-    }
-
     /// Customizes the opaque fallback fill color used when `glass_enabled == false`.
     pub fn opaque_fill(mut self, color: Color) -> Result<Self, ColorConfigError> {
         crate::theme::validate_color("GlassSurface.opaque_fill", color)?;

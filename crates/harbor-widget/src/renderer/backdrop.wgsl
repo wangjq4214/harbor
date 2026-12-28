@@ -39,6 +39,23 @@ fn clamp_pool_uv(uv: vec2<f32>, bounds: vec4<f32>) -> vec2<f32> {
     return clamp(uv * bounds.xy, half_texel, max_uv);
 }
 
+fn clamp_lod_uv(uv: vec2<f32>, pool_bounds: vec4<f32>, lod: f32) -> vec2<f32> {
+    let half_texel = pool_bounds.zw * exp2(lod);
+    return clamp_pool_uv(uv, vec4<f32>(pool_bounds.xy, half_texel));
+}
+
+fn mip_lod(blur_dp: f32, scale: f32, max_lod: f32) -> f32 {
+    let blur_px = blur_dp * scale;
+    if blur_px <= 1.0 {
+        return 0.0;
+    }
+    return clamp(log2(blur_px) * 0.85, 0.0, max_lod);
+}
+
+fn cached_blit_at(p: vec4<f32>, dest_even: vec2<f32>) -> vec4<f32> {
+    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(dest_even), 0);
+}
+
 fn coverage(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, mode: u32) -> f32 {
     let q = p - rect.xy;
     let right = q.x > rect.z * 0.5;
@@ -115,8 +132,6 @@ fn fs_downsample_mip(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> 
 
 struct GlassParams {
     crop: vec4<f32>,          // physical crop (x, y, w, h)
-    shape: vec4<f32>,         // logical shape (x, y, w, h)
-    radii: vec4<f32>,         // logical corner radii (tl, tr, br, bl)
     viewport_meta: vec4<f32>, // scale, max_lod, dest_even_x, dest_even_y
     pool_bounds: vec4<f32>,   // crop_w/pyr_w, crop_h/pyr_h, 0.5/pyr_w, 0.5/pyr_h
     clip_rect0: vec4<f32>,
@@ -157,12 +172,6 @@ struct GlassFieldSample {
     center: vec2<f32>,
     half_min: f32,
 };
-
-fn clamp_pyramid_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
-    let half_texel = glass.pool_bounds.zw * exp2(lod);
-    let max_uv = max(glass.pool_bounds.xy - half_texel, half_texel);
-    return clamp(uv * glass.pool_bounds.xy, half_texel, max_uv);
-}
 
 fn sample_content_clamped(uv: vec2<f32>) -> vec4<f32> {
     let half_texel = glass.content_viewport.zw;
@@ -224,7 +233,7 @@ fn sample_lens_fringed(
         let bg_s = textureSampleLevel(
             source,
             linear_sampler,
-            clamp_pyramid_uv(refract_uv + offset_dp * bg_scale, lod),
+            clamp_lod_uv(refract_uv + offset_dp * bg_scale, glass.pool_bounds, lod),
             lod,
         );
         var tap_rgb = straight(bg_s);
@@ -327,12 +336,11 @@ fn glass_field(p: vec2<f32>) -> GlassFieldSample {
 
 fn blur_at(depth: f32) -> f32 {
     let t = smoothstep(0.0, max(glass.blur_refract.z, 0.001), depth);
-    let blur_dp = mix(glass.blur_refract.y, glass.blur_refract.x, t);
-    let blur_px = blur_dp * glass.viewport_meta.x;
-    if blur_px <= 1.0 {
-        return 0.0;
-    }
-    return clamp(log2(blur_px) * 0.85, 0.0, glass.viewport_meta.y);
+    return mip_lod(
+        mix(glass.blur_refract.y, glass.blur_refract.x, t),
+        glass.viewport_meta.x,
+        glass.viewport_meta.y,
+    );
 }
 
 fn dual_ray_refract_offset(logical: vec2<f32>, sample: GlassFieldSample) -> vec2<f32> {
@@ -358,11 +366,7 @@ fn dual_ray_refract_offset(logical: vec2<f32>, sample: GlassFieldSample) -> vec2
         return vec2<f32>(0.0);
     }
 
-    let center_vec = logical - sample.center;
-    let center_len = length(center_vec);
-    let center_dir = select(sample.n, center_vec / max(center_len, 0.0001), center_len > 0.001);
-    let refr_n = normalize(mix(sample.n, center_dir, clamp(glass.blur_refract.w, 0.0, 1.0)));
-    return -refr_n * disp;
+    return -lens_refr_normal(logical, sample) * disp;
 }
 
 fn apply_matrix_3x4(rgb: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
@@ -409,7 +413,12 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let is_dark = (glass.clip_meta.w & 1u) != 0u;
     let has_content = (glass.clip_meta.w & 4u) != 0u;
 
-    let raw_before = textureSampleLevel(original, linear_sampler, clamp_pyramid_uv(uv, 0.0), 0.0);
+    let raw_before = textureSampleLevel(
+        original,
+        linear_sampler,
+        clamp_lod_uv(uv, glass.pool_bounds, 0.0),
+        0.0,
+    );
     var before = raw_before;
     if has_content {
         let content_uv_raw = abs_pos / max(glass.content_viewport.xy, vec2<f32>(1.0));
@@ -470,7 +479,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let base_sample = textureSampleLevel(
         source,
         linear_sampler,
-        clamp_pyramid_uv(refract_uv, lod),
+        clamp_lod_uv(refract_uv, glass.pool_bounds, lod),
         lod,
     );
 
@@ -492,7 +501,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         let bleed_sample = textureSampleLevel(
             source,
             linear_sampler,
-            clamp_pyramid_uv(bleed_uv, bleed_lod),
+            clamp_lod_uv(bleed_uv, glass.pool_bounds, bleed_lod),
             bleed_lod,
         );
         var bleed_rgb = straight(bleed_sample);
@@ -631,7 +640,7 @@ fn fs_glass(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_glass_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(glass.viewport_meta.zw), 0);
+    return cached_blit_at(p, glass.viewport_meta.zw);
 }
 
 // ── 5-Band Directional ProgressiveBlur Shader (adapted from upstream frost.frag) ──
@@ -653,26 +662,17 @@ struct ProgressiveBlurParams {
 
 @group(0) @binding(7) var<uniform> prog: ProgressiveBlurParams;
 
-fn clamp_prog_uv(uv: vec2<f32>, lod: f32) -> vec2<f32> {
-    let half_texel = prog.pool_bounds.zw * exp2(lod);
-    let max_uv = max(prog.pool_bounds.xy - half_texel, half_texel);
-    return clamp(uv * prog.pool_bounds.xy, half_texel, max_uv);
-}
-
-fn prog_lod(blur_dp: f32) -> f32 {
-    let blur_px = blur_dp * prog.viewport_meta.x;
-    if blur_px <= 1.0 {
-        return 0.0;
-    }
-    return clamp(log2(blur_px) * 0.85, 0.0, prog.viewport_meta.y);
-}
-
 fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let scale = prog.viewport_meta.x;
     let uv = (abs_pos - prog.crop.xy) / prog.crop.zw;
     let logical = abs_pos / scale;
 
-    let before = textureSampleLevel(original, linear_sampler, clamp_prog_uv(uv, 0.0), 0.0);
+    let before = textureSampleLevel(
+        original,
+        linear_sampler,
+        clamp_lod_uv(uv, prog.pool_bounds, 0.0),
+        0.0,
+    );
 
     var mask = coverage(logical, prog.rect, prog.radii, 2u);
     if prog.clip_meta.x > 0u {
@@ -728,9 +728,14 @@ fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
     for (var band = 0u; band < 5u; band += 1u) {
         let w = share[band];
         if w > 0.0001 {
-            let lod = prog_lod(reach[band]);
+            let lod = mip_lod(reach[band], scale, prog.viewport_meta.y);
             let sample_c = select(
-                textureSampleLevel(source, linear_sampler, clamp_prog_uv(uv, lod), lod),
+                textureSampleLevel(
+                    source,
+                    linear_sampler,
+                    clamp_lod_uv(uv, prog.pool_bounds, lod),
+                    lod,
+                ),
                 before,
                 band == 0u,
             );
@@ -750,5 +755,5 @@ fn fs_progressive_blur(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32
 
 @fragment
 fn fs_progressive_blur_cached_blit(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(source, vec2<i32>(p.xy) - vec2<i32>(prog.viewport_meta.zw), 0);
+    return cached_blit_at(p, prog.viewport_meta.zw);
 }

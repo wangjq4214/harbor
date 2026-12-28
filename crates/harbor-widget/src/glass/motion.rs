@@ -8,11 +8,8 @@
 pub mod flex;
 pub mod lens;
 
-pub use flex::{
-    DESKTOP_MOUSE_ATTENUATION, Drift, DriftConfig, DriftInput, DriftOutput, Flex, FlexConfig,
-    FlexInput, FlexOutput, PointerKind,
-};
-pub use lens::{Lens, LensConfig, LensInput, LensOutput, lowered_recipe};
+pub use flex::{Flex, FlexConfig, FlexInput, PointerKind};
+pub use lens::{Lens, LensConfig, LensInput};
 
 #[cfg(test)]
 mod tests {
@@ -28,6 +25,8 @@ mod tests {
     use crate::theme::Theme;
     use crate::view::{BuildCx, Component};
     use crate::widgets::{SizedBox, ThemeProvider};
+    use flex::{Drift, DriftConfig, DriftInput, DriftOutput, FlexOutput};
+    use lens::LensOutput;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
