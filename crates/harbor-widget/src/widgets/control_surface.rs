@@ -110,25 +110,12 @@ mod tests {
 
     #[test]
     fn hover_backdrop_is_opt_in_local_and_subordinate_to_selection_and_disabled() {
-        use crate::{BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction};
-        let material = BackdropMaterial::new(
-            4.0,
-            -0.1,
-            BackdropTone {
-                offset: 0.0,
-                slope: 1.0,
-                quadratic: 0.0,
-                saturation: 1.02,
-            },
-            BackdropRim {
-                highlight: 0.3,
-                shade: 0.22,
-            },
-        )
-        .unwrap();
+        use crate::{ControlBackdrop, GlassMaterial, GlassSpec};
+        let hover_spec = GlassSpec::clear(true);
+        let selected_spec = GlassSpec::regular(true);
         let mut style = crate::Theme::default().button;
-        let hover = ControlBackdrop::new(2.0, EdgeRefraction::default(), material).unwrap();
-        let selected = ControlBackdrop::new(4.0, EdgeRefraction::default(), material).unwrap();
+        let hover = ControlBackdrop::glass(hover_spec);
+        let selected = ControlBackdrop::glass(selected_spec);
         style.hovered_backdrop = Some(hover);
         style.selected_backdrop = Some(selected);
         let surface = ControlSurface {
@@ -150,22 +137,19 @@ mod tests {
             let effects: Vec<_> = primitives
                 .iter()
                 .filter_map(|primitive| match primitive {
-                    Primitive::Backdrop {
-                        rect: actual,
-                        sigma,
-                        material: Some(_),
-                        ..
+                    Primitive::Glass {
+                        rect: actual, spec, ..
                     } => {
                         assert_eq!(*actual, rect, "optics stay inside the individual control");
-                        Some(*sigma)
+                        Some(spec.material)
                     }
                     _ => None,
                 })
                 .collect();
             let expected = if state.selected {
-                vec![4.0]
+                vec![GlassMaterial::Regular]
             } else if state.hovered && !state.disabled {
-                vec![2.0]
+                vec![GlassMaterial::Clear]
             } else {
                 vec![]
             };
@@ -183,46 +167,25 @@ mod tests {
             !flat
                 .paint(PaintPhase::BeforeChildren, rect, hovered, metrics)
                 .iter()
-                .any(|p| matches!(
-                    p,
-                    Primitive::Backdrop {
-                        material: Some(_),
-                        ..
-                    }
-                )),
+                .any(|p| matches!(p, Primitive::Glass { .. })),
             "generic defaults stay flat"
         );
     }
 
     #[test]
     fn normal_backdrop_is_opt_in_and_respects_state_precedence() {
-        use crate::{BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction};
-        let material = BackdropMaterial::new(
-            4.0,
-            -0.1,
-            BackdropTone {
-                offset: 0.0,
-                slope: 1.0,
-                quadratic: 0.0,
-                saturation: 1.02,
-            },
-            BackdropRim {
-                highlight: 0.3,
-                shade: 0.22,
-            },
-        )
-        .unwrap();
+        use crate::{ControlBackdrop, GlassSpec};
         let mut style = crate::Theme::default().button;
         assert!(
             style.normal_backdrop.is_none(),
             "generic defaults stay flat"
         );
-        let normal = ControlBackdrop::new(1.5, EdgeRefraction::default(), material).unwrap();
-        let hover = ControlBackdrop::new(2.5, EdgeRefraction::default(), material).unwrap();
-        let selected = ControlBackdrop::new(4.0, EdgeRefraction::default(), material).unwrap();
-        style.normal_backdrop = Some(normal);
-        style.hovered_backdrop = Some(hover);
-        style.selected_backdrop = Some(selected);
+        let normal_spec = GlassSpec::clear(true);
+        let hover_spec = GlassSpec::clear(false);
+        let selected_spec = GlassSpec::regular(true);
+        style.normal_backdrop = Some(ControlBackdrop::glass(normal_spec));
+        style.hovered_backdrop = Some(ControlBackdrop::glass(hover_spec));
+        style.selected_backdrop = Some(ControlBackdrop::glass(selected_spec));
         let surface = ControlSurface {
             style: style.clone(),
             centered: true,
@@ -238,28 +201,24 @@ mod tests {
                 pressed: flags & 8 != 0,
                 ..Default::default()
             };
-            let sigmas: Vec<_> = surface
+            let specs: Vec<_> = surface
                 .paint(PaintPhase::BeforeChildren, rect, state, metrics)
                 .into_iter()
                 .filter_map(|p| match p {
-                    Primitive::Backdrop {
-                        sigma,
-                        material: Some(_),
-                        ..
-                    } => Some(sigma),
+                    Primitive::Glass { spec, .. } => Some(spec),
                     _ => None,
                 })
                 .collect();
             let expected = if state.selected {
-                vec![4.0]
+                vec![selected_spec]
             } else if state.disabled {
                 vec![]
             } else if state.hovered {
-                vec![2.5]
+                vec![hover_spec]
             } else {
-                vec![1.5]
+                vec![normal_spec]
             };
-            assert_eq!(sigmas, expected);
+            assert_eq!(specs, expected);
         }
 
         // Without hovered_backdrop, hovering falls back to normal_backdrop.
@@ -268,7 +227,7 @@ mod tests {
             style,
             centered: true,
         };
-        let hovered_sigmas: Vec<_> = fallback_surface
+        let hovered_specs: Vec<_> = fallback_surface
             .paint(
                 PaintPhase::BeforeChildren,
                 rect,
@@ -280,45 +239,26 @@ mod tests {
             )
             .into_iter()
             .filter_map(|p| match p {
-                Primitive::Backdrop {
-                    sigma,
-                    material: Some(_),
-                    ..
-                } => Some(sigma),
+                Primitive::Glass { spec, .. } => Some(spec),
                 _ => None,
             })
             .collect();
-        assert_eq!(hovered_sigmas, vec![1.5]);
+        assert_eq!(hovered_specs, vec![normal_spec]);
     }
 
     #[test]
     fn pressed_backdrop_overrides_hover_and_respects_pressed_feedback() {
-        use crate::{BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction};
-        let material = BackdropMaterial::new(
-            4.0,
-            -0.1,
-            BackdropTone {
-                offset: 0.0,
-                slope: 1.0,
-                quadratic: 0.0,
-                saturation: 1.02,
-            },
-            BackdropRim {
-                highlight: 0.3,
-                shade: 0.22,
-            },
-        )
-        .unwrap();
-        let hover = ControlBackdrop::new(2.0, EdgeRefraction::default(), material).unwrap();
-        let pressed = ControlBackdrop::new(6.0, EdgeRefraction::default(), material).unwrap();
+        use crate::{ControlBackdrop, GlassSpec};
+        let hover_spec = GlassSpec::clear(true);
+        let pressed_spec = GlassSpec::regular(true);
         let mut style = crate::Theme::default().button;
-        style.hovered_backdrop = Some(hover);
-        style.pressed_backdrop = Some(pressed);
+        style.hovered_backdrop = Some(ControlBackdrop::glass(hover_spec));
+        style.pressed_backdrop = Some(ControlBackdrop::glass(pressed_spec));
         let rect = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(40.0, 32.0));
         let runtime = crate::runtime::Runtime::new();
         let metrics = runtime.text_metrics();
 
-        let sigma_for = |style: ControlStyle, state: InteractionState| {
+        let spec_for = |style: ControlStyle, state: InteractionState| {
             ControlSurface {
                 style,
                 centered: true,
@@ -326,17 +266,13 @@ mod tests {
             .paint(PaintPhase::BeforeChildren, rect, state, metrics)
             .into_iter()
             .find_map(|p| match p {
-                Primitive::Backdrop {
-                    sigma,
-                    material: Some(_),
-                    ..
-                } => Some(sigma),
+                Primitive::Glass { spec, .. } => Some(spec),
                 _ => None,
             })
         };
 
         assert_eq!(
-            sigma_for(
+            spec_for(
                 style.clone(),
                 InteractionState {
                     hovered: true,
@@ -344,12 +280,12 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            Some(6.0)
+            Some(pressed_spec)
         );
         let mut reduced = style;
         reduced.pressed_feedback = false;
         assert_eq!(
-            sigma_for(
+            spec_for(
                 reduced,
                 InteractionState {
                     hovered: true,
@@ -357,7 +293,7 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            Some(2.0)
+            Some(hover_spec)
         );
     }
 

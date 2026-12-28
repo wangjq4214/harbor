@@ -1735,9 +1735,7 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
         assert!(
             !delta.added.iter().any(|item| matches!(
                 item.primitive,
-                Primitive::Backdrop { .. }
-                    | Primitive::Glass { .. }
-                    | Primitive::ProgressiveBlur { .. }
+                Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
             )),
             "persistent docked rail (width={width}) must emit 0 glass/backdrop/progressive-blur primitives"
         );
@@ -1783,9 +1781,7 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
                     .chain(&delta.modified)
                     .any(|item| matches!(
                         item.primitive,
-                        Primitive::Backdrop { .. }
-                            | Primitive::Glass { .. }
-                            | Primitive::ProgressiveBlur { .. }
+                        Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
                     )),
                 "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on compact flyout at {at}ms"
             );
@@ -2134,9 +2130,7 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
                 .chain(&button_delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::Backdrop { .. }
-                        | Primitive::Glass { .. }
-                        | Primitive::ProgressiveBlur { .. }
+                    Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
                 )),
             "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on floating button"
         );
@@ -2160,9 +2154,7 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
                     .chain(&pop_delta.modified)
                     .any(|item| matches!(
                         item.primitive,
-                        Primitive::Backdrop { .. }
-                            | Primitive::Glass { .. }
-                            | Primitive::ProgressiveBlur { .. }
+                        Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
                     )),
                 "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on hidden popover at {at}ms"
             );
@@ -2354,12 +2346,7 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
         rt.pending_delta()
             .into_iter()
             .flat_map(|delta| delta.added.iter().chain(&delta.modified))
-            .any(|item| {
-                matches!(
-                    item.primitive,
-                    Primitive::Backdrop { .. } | Primitive::Glass { .. }
-                )
-            })
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. }))
     }
 
     // 1. Without attention, button stays active before idle delay, then fades to light clear ghost.

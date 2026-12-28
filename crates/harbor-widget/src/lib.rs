@@ -118,9 +118,7 @@ pub use theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
     ControlVisualState, Theme, TooltipStyle,
 };
-pub use widgets::backdrop_filter::{
-    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
-};
+pub use widgets::backdrop_filter::BackdropFilter;
 pub use widgets::decorated_box::DecoratedBox;
 pub use widgets::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Axis, Badge, Button, CONTENT_SLOT_KEY, Column,

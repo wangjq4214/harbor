@@ -583,10 +583,9 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
             let delta = runtime.pending_delta().unwrap();
             let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
             assert!(
-                !items.iter().any(|item| matches!(
-                    item.primitive,
-                    Primitive::Backdrop { .. } | Primitive::Glass { .. }
-                )),
+                !items
+                    .iter()
+                    .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
                 "interior SegmentedControl must not emit nested backdrop or glass primitives"
             );
             let surfaces: Vec<_> = items
@@ -816,7 +815,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     .filter(|item| {
                         matches!(
                             item.primitive,
-                            Primitive::Backdrop { corner_radii, material: Some(_), .. }
+                            Primitive::Glass { corner_radii, .. }
                                 if corner_radii
                                     == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
                         )
@@ -1057,16 +1056,9 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
 
                 let delta = runtime.pending_delta().unwrap();
                 let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-                let has_glass = items.iter().any(|item| {
-                    matches!(
-                        item.primitive,
-                        Primitive::Glass { .. }
-                            | Primitive::Backdrop {
-                                material: Some(_),
-                                ..
-                            }
-                    )
-                });
+                let has_glass = items
+                    .iter()
+                    .any(|item| matches!(item.primitive, Primitive::Glass { .. }));
                 if active {
                     if matches!(label, "dark" | "light") {
                         assert!(
@@ -1182,9 +1174,6 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
                 Primitive::Glass { corner_radii, .. } if corner_radii == [6.0; 4]
             )
         });
-        let has_legacy_backdrop = items
-            .iter()
-            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. }));
         let has_shadow = items
             .iter()
             .any(|item| matches!(item.primitive, Primitive::OuterShadow { .. }));
@@ -1198,10 +1187,6 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
             )
         });
         assert!(has_text, "{label}: tooltip text should be emitted");
-        assert!(
-            !has_legacy_backdrop,
-            "{label}: tooltip must not emit legacy Primitive::Backdrop"
-        );
         assert_eq!(
             has_border, !expect_glass,
             "{label}: glass tooltips rely on the shader rim without a duplicate border"

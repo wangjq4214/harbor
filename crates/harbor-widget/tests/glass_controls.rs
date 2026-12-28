@@ -20,9 +20,7 @@ fn count_glass_primitives(rt: &mut Runtime) -> usize {
         .filter(|item| {
             matches!(
                 item.primitive,
-                Primitive::Glass { .. }
-                    | Primitive::Backdrop { .. }
-                    | Primitive::ProgressiveBlur { .. }
+                Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
             )
         })
         .count()

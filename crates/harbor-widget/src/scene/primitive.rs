@@ -662,15 +662,6 @@ pub enum Primitive {
         occluder_radii: [f32; 4],
         blur_radius: f32,
     },
-    /// A local background filter, evaluated before subsequent scene items.
-    /// Requires `Runtime::encode_frame` (a filter cannot sample an open attachment).
-    Backdrop {
-        rect: Rect,
-        sigma: f32,
-        corner_radii: [f32; 4],
-        refraction: crate::EdgeRefraction,
-        material: Option<crate::BackdropMaterial>,
-    },
     /// Native iOS 27 Liquid Glass surface evaluated via the shared Mipmap blur pyramid
     /// and single-pass optical fragment shader. Visual outset (drop shadow and outward
     /// hairline) extends beyond `rect` without changing layout or hit-testing bounds.
@@ -792,50 +783,6 @@ impl Primitive {
         }
     }
 
-    /// Creates a pure local blur backdrop primitive.
-    pub fn backdrop_blur(rect: Rect, sigma: f32, corner_radii: [f32; 4]) -> Self {
-        Self::Backdrop {
-            rect,
-            sigma,
-            corner_radii,
-            refraction: crate::EdgeRefraction::default(),
-            material: None,
-        }
-    }
-
-    /// Creates an edge-refracting local blur backdrop primitive.
-    pub const fn backdrop_refract(
-        rect: Rect,
-        sigma: f32,
-        corner_radii: [f32; 4],
-        refraction: crate::EdgeRefraction,
-    ) -> Self {
-        Self::Backdrop {
-            rect,
-            sigma,
-            corner_radii,
-            refraction,
-            material: None,
-        }
-    }
-
-    /// Creates a frosted material backdrop primitive with refraction and tone curves.
-    pub const fn backdrop_material(
-        rect: Rect,
-        sigma: f32,
-        corner_radii: [f32; 4],
-        refraction: crate::EdgeRefraction,
-        material: crate::BackdropMaterial,
-    ) -> Self {
-        Self::Backdrop {
-            rect,
-            sigma,
-            corner_radii,
-            refraction,
-            material: Some(material),
-        }
-    }
-
     /// Creates a native iOS 27 Liquid Glass primitive backed by the shared Mipmap pyramid.
     pub const fn glass(rect: Rect, corner_radii: [f32; 4], spec: crate::glass::GlassSpec) -> Self {
         Self::Glass {
@@ -883,10 +830,7 @@ impl Primitive {
 
     /// Whether this primitive captures and filters background framebuffer pixels.
     pub fn is_backdrop(&self) -> bool {
-        matches!(
-            self,
-            Self::Backdrop { .. } | Self::Glass { .. } | Self::ProgressiveBlur { .. }
-        )
+        matches!(self, Self::Glass { .. } | Self::ProgressiveBlur { .. })
     }
 
     /// Shared text payload for ordinary and locally scaled labels.

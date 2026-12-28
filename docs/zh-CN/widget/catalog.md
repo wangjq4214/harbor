@@ -129,10 +129,9 @@ let box_view = view! { SizedBox::width(40.0).unwrap().background(Color::BLACK); 
 | 继承的控件外观 | `ThemeProvider`、`Theme`、`ControlStyle`、`ControlColors`、`ControlVisualState` | 主题继承与单控件样式，并非本地化/书写方向/环境框架 |
 | 填充、边框、圆角、外阴影、子裁剪 | `DecoratedBox`、`BoxDecoration`、`Border`、`BorderRadius`、`BoxShadow`、`ClipBehavior` | 布局中立装饰；绘制顺序为 阴影 → 背景 → 子节点 → 边框 |
 | 可复用渐变填充或描边 | `Paint`、`LinearGradient`、`GradientStop` | 归一化盒坐标；2–8 个严格递增的色标；预乘线性 RGBA 插值 |
-| 局部柔化已绘制背景 | `BackdropFilter` | 真实局部背景采样（含外部绘制），前景子节点保持清晰；不是全窗口 Acrylic |
-| 在边缘/圆角弯曲背景 | `EdgeRefraction`（通过 `.edge_refraction(...)`） | 有界可选视觉折射近似效果；中心与前景稳定，非物理光学或任意滤镜 |
+| 在表面后方渲染原生 Liquid Glass | `BackdropFilter::glass` / `GlassSurface` | 基于共享 Mipmap 金字塔的真实局部背景采样（含外部绘制），前景子节点保持清晰；不是全窗口 Acrylic |
 
-`BackdropFilter::new` 校验有限非负 `sigma` 值，并将其上限约束在 64 逻辑像素。`EdgeRefraction::new(width, displacement)` 校验非负有限值，分别将宽度和位移上限约束在 64 与 32。模糊半径为 0 时仍允许启用边缘折射。带滤镜的场景必须通过 `Runtime::encode_frame` 渲染；仅绘制普通场景矩形无法走通完整的滤镜路径。
+带滤镜的场景必须通过 `Runtime::encode_frame` 渲染；仅绘制普通场景矩形无法走通完整的滤镜路径。
 
 材质调参、半透明按钮样式、对比度与几何形状由使用方自行决定。本库不提供预设的 `Glass` 组件或搜索面板模板。详见[组合实战中的玻璃浮层例子](recipes.md)。
 

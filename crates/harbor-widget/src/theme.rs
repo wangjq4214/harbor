@@ -79,63 +79,22 @@ pub struct ControlColors {
     pub foreground: Color,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum ControlBackdropKind {
-    Legacy {
-        sigma: f32,
-        refraction: crate::EdgeRefraction,
-        material: crate::BackdropMaterial,
-    },
-    Glass(crate::GlassSpec),
-}
-
-/// Validated, opt-in native backdrop for an interactive control surface.
-/// Supports both legacy `BackdropMaterial` and native iOS 27 `GlassSpec` optics;
-/// it does not change layout, hits or timing.
+/// Validated, opt-in native Liquid Glass backdrop for an interactive control surface.
+/// It does not change layout, hits, or timing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlBackdrop {
-    kind: ControlBackdropKind,
+    spec: crate::GlassSpec,
 }
 
 impl ControlBackdrop {
-    pub fn new(
-        sigma: f32,
-        refraction: crate::EdgeRefraction,
-        material: crate::BackdropMaterial,
-    ) -> Result<Self, crate::DecorationError> {
-        crate::BackdropFilter::new(sigma)?;
-        Ok(Self {
-            kind: ControlBackdropKind::Legacy {
-                sigma,
-                refraction,
-                material,
-            },
-        })
-    }
-
     /// Creates a native iOS 27 Liquid Glass backdrop using `spec`.
     pub const fn glass(spec: crate::GlassSpec) -> Self {
-        Self {
-            kind: ControlBackdropKind::Glass(spec),
-        }
+        Self { spec }
     }
 
     pub(crate) fn filter(self, radius: f32) -> crate::BackdropFilter {
         let border_radius = crate::BorderRadius::all(radius).expect("validated control radius");
-        match self.kind {
-            ControlBackdropKind::Legacy {
-                sigma,
-                refraction,
-                material,
-            } => crate::BackdropFilter::new(sigma)
-                .expect("validated control backdrop")
-                .border_radius(border_radius)
-                .edge_refraction(refraction)
-                .material(Some(material)),
-            ControlBackdropKind::Glass(spec) => {
-                crate::BackdropFilter::glass(spec).border_radius(border_radius)
-            }
-        }
+        crate::BackdropFilter::glass(self.spec).border_radius(border_radius)
     }
 
     pub(crate) fn primitive(
@@ -143,22 +102,7 @@ impl ControlBackdrop {
         rect: crate::layout::Rect,
         corner_radii: [f32; 4],
     ) -> crate::scene::primitive::Primitive {
-        match self.kind {
-            ControlBackdropKind::Legacy {
-                sigma,
-                refraction,
-                material,
-            } => crate::scene::primitive::Primitive::backdrop_material(
-                rect,
-                sigma,
-                corner_radii,
-                refraction,
-                material,
-            ),
-            ControlBackdropKind::Glass(spec) => {
-                crate::scene::primitive::Primitive::glass(rect, corner_radii, spec)
-            }
-        }
+        crate::scene::primitive::Primitive::glass(rect, corner_radii, self.spec)
     }
 }
 

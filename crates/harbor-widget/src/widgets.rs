@@ -142,9 +142,7 @@ pub mod layout {
 
 /// Visual presentation, decoration, backdrop material, text display, and theme scoping.
 pub mod display {
-    pub use super::backdrop_filter::{
-        BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
-    };
+    pub use super::backdrop_filter::BackdropFilter;
     pub use super::badge::Badge;
     pub use super::decorated_box::DecoratedBox;
     pub use super::glass_group::GlassGroup;

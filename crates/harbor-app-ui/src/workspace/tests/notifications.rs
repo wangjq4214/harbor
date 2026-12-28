@@ -137,13 +137,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                } | Primitive::Glass { .. }
-            ))
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. }))
     );
     assert_eq!(terminal_surface_rect(&runtime), allocation);
     assert_eq!(runtime.input().focused(), focused);

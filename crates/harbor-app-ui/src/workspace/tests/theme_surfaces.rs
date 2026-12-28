@@ -47,7 +47,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
             true,
         );
 
-        // Open Command Palette: must degrade to opaque solid surface without BackdropMaterial.
+        // Open Command Palette: must degrade to opaque solid surface without Liquid Glass.
         controller.open_palette();
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
@@ -56,14 +56,8 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(
-                    item.primitive,
-                    Primitive::Backdrop {
-                        material: Some(_),
-                        ..
-                    }
-                )),
-            "opaque/high-contrast mode ({mode:?}) must not emit BackdropMaterial on palette"
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+            "opaque/high-contrast mode ({mode:?}) must not emit Glass on palette"
         );
         assert!(
             delta
@@ -99,14 +93,8 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(
-                    item.primitive,
-                    Primitive::Backdrop {
-                        material: Some(_),
-                        ..
-                    }
-                )),
-            "opaque/high-contrast confirmation must not emit BackdropMaterial"
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+            "opaque/high-contrast confirmation must not emit Glass"
         );
         assert!(
             delta
@@ -208,12 +196,7 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         let materials: Vec<[f32; 4]> = items
             .iter()
             .filter_map(|item| match item.primitive {
-                Primitive::Glass { corner_radii, .. }
-                | Primitive::Backdrop {
-                    corner_radii,
-                    material: Some(_),
-                    ..
-                } => Some(corner_radii),
+                Primitive::Glass { corner_radii, .. } => Some(corner_radii),
                 _ => None,
             })
             .collect();
@@ -226,13 +209,6 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         assert_eq!(
             materials[0], [12.0; 4],
             "translucent {mode:?} outer palette glass corner radii must match 12dp panel radius"
-        );
-
-        assert!(
-            items
-                .iter()
-                .all(|item| !matches!(item.primitive, Primitive::Backdrop { .. })),
-            "translucent {mode:?} command palette must emit 0 legacy/nested Backdrop primitives"
         );
     }
 }
@@ -256,17 +232,9 @@ fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_neste
                 .iter()
                 .filter(|item| matches!(item.primitive, Primitive::Glass { .. }))
                 .count();
-            let backdrop_count = items
-                .iter()
-                .filter(|item| matches!(item.primitive, Primitive::Backdrop { .. }))
-                .count();
             assert_eq!(
                 glass_count, expected_glass,
                 "{mode:?} {label}: expected {expected_glass} outer floating Glass primitive(s), got {glass_count}"
-            );
-            assert_eq!(
-                backdrop_count, 0,
-                "{mode:?} {label}: expected 0 nested Backdrop primitives, got {backdrop_count}"
             );
         };
 
@@ -322,9 +290,7 @@ fn software_renderer_warp_forces_zero_glass_and_zero_backdrop_vram_across_rail_a
                 .any(|item| {
                     matches!(
                         item.primitive,
-                        Primitive::Backdrop { .. }
-                            | Primitive::Glass { .. }
-                            | Primitive::ProgressiveBlur { .. }
+                        Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
                     )
                 })
         };

@@ -535,15 +535,13 @@ fn disabled_search_button_has_no_hover_glass_or_activation() {
         )));
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
-        assert!(!delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(
-                item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
-            )
-        }));
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. }))
+        );
     }
     assert!(!activated.load(std::sync::atomic::Ordering::Relaxed));
     assert!(runtime.input().focused().is_none());

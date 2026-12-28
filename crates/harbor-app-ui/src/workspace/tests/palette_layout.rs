@@ -112,10 +112,9 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
             })
             .expect("selected command has a translucent highlight");
         assert!(
-            !items.iter().any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == selection
-            )),
+            !items.iter().any(
+                |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == selection)
+            ),
             "selected palette row must use flat translucent highlight without nested glass"
         );
         assert_eq!(selection.min.x, panel.min.x + 8.0);

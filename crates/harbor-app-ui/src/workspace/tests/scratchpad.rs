@@ -417,7 +417,7 @@ fn minimized_bottom_right_pill_coexists_with_hidden_rail_fades_on_idle_and_resto
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].command, AppCommand::ToggleScratchpad);
 
-    // Opaque / HighContrast / reduced_motion fallbacks degrade cleanly without BackdropMaterial.
+    // Opaque / HighContrast / reduced_motion fallbacks degrade cleanly without Liquid Glass.
     ui.publish_appearance_config(AppearanceSettings {
         mode: AppearanceMode::HighContrast,
         reduced_transparency: AccessibilityOverride::Enabled,
@@ -430,14 +430,8 @@ fn minimized_bottom_right_pill_coexists_with_hidden_rail_fades_on_idle_and_resto
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
-            )),
-        "HighContrast/opaque mode must not emit BackdropMaterial on corner pill"
+            .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+        "HighContrast/opaque mode must not emit Glass on corner pill"
     );
 }
 

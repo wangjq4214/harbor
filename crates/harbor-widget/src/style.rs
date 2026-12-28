@@ -23,6 +23,3 @@ pub use crate::theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
     ControlVisualState, Theme, TooltipStyle,
 };
-pub use crate::widgets::backdrop_filter::{
-    BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
-};

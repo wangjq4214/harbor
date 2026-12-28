@@ -3,11 +3,11 @@ pub(crate) mod design_system;
 use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
-    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border, BorderRadius,
-    BoxDecoration, BoxShadow, BuildCx, ChildConstructionError, Children, ClipBehavior, Color,
-    Component, ComponentExt as _, ControlBackdrop, ControlStyle, DecoratedBox, EdgeRefraction,
-    GlassSpec, GradientStop, Insets, InteractionState, LinearGradient, ModalOverlay, Padding,
-    Paint, Point, SingleChild, TooltipStyle, View, WithChildren,
+    BackdropFilter, Border, BorderRadius, BoxDecoration, BoxShadow, BuildCx,
+    ChildConstructionError, Children, ClipBehavior, Color, Component, ComponentExt as _,
+    ControlBackdrop, ControlStyle, DecoratedBox, GlassSpec, GradientStop, Insets, InteractionState,
+    LinearGradient, ModalOverlay, Padding, Paint, Point, SingleChild, TooltipStyle, View,
+    WithChildren,
 };
 
 fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
@@ -185,15 +185,19 @@ pub(crate) fn search_icon_button_style(
     style
 }
 
+const DEFAULT_INPUT_FILL: Color = Color {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.07,
+};
+
 /// Shared application material settings. Consumers override only what differs via
 /// struct update syntax; filtering, decoration and clipping stay composed together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GlassAppearance {
-    pub blur_sigma: f32,
-    pub refraction: EdgeRefraction,
-    pub material: Option<BackdropMaterial>,
     /// Native iOS 27 Liquid Glass specification backed by the shared Mipmap blur pyramid.
-    /// When `Some`, `GlassPanel` emits `BackdropFilter::glass(spec)` instead of legacy blur.
+    /// When `Some`, `GlassPanel` emits `BackdropFilter::glass(spec)`.
     pub glass_spec: Option<GlassSpec>,
     pub radius: BorderRadius,
     pub content_clip: ClipBehavior,
@@ -202,75 +206,6 @@ pub(crate) struct GlassAppearance {
     pub input_fill: Color,
     pub input_border: Option<Border>,
     pub input_radius: BorderRadius,
-}
-
-impl Default for GlassAppearance {
-    fn default() -> Self {
-        // Subtle optical veil keeping backdrop colors luminous and light text crisp.
-        let surface = LinearGradient::new(
-            Point::ZERO,
-            Point::new(0.0, 1.0),
-            &[
-                GradientStop::new(
-                    0.0,
-                    Color {
-                        a: 0.04,
-                        ..Color::BLACK
-                    },
-                ),
-                GradientStop::new(
-                    0.5,
-                    Color {
-                        a: 0.06,
-                        ..Color::BLACK
-                    },
-                ),
-                GradientStop::new(
-                    1.0,
-                    Color {
-                        a: 0.05,
-                        ..Color::BLACK
-                    },
-                ),
-            ],
-        )
-        .unwrap();
-        Self {
-            blur_sigma: 8.0,
-            refraction: EdgeRefraction::new(12.0, 10.0).unwrap(),
-            glass_spec: None,
-            radius: BorderRadius::all(12.0).unwrap(),
-            content_clip: ClipBehavior::AntiAlias,
-            panel_fill: surface.into(),
-            // The shader now paints the geometric rim; don't double it with a border.
-            panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
-            // Adapt the reference dark Regular tone toward identity to retain the
-            // existing faint/translucent panels. All three consumers share this.
-            material: Some(
-                BackdropMaterial::new(
-                    21.8,
-                    -0.25,
-                    BackdropTone {
-                        offset: 0.105 * 0.35,
-                        slope: 1.0 + (0.83 - 1.0) * 0.35,
-                        quadratic: -0.2091 * 0.35,
-                        saturation: 1.0648,
-                    },
-                    BackdropRim {
-                        highlight: 0.30,
-                        shade: 0.22,
-                    },
-                )
-                .unwrap(),
-            ),
-            input_fill: Color {
-                a: 0.07,
-                ..Color::BLACK
-            },
-            input_border: None,
-            input_radius: BorderRadius::all(7.0).unwrap(),
-        }
-    }
 }
 
 impl GlassAppearance {
@@ -291,9 +226,6 @@ impl GlassAppearance {
             )
             .expect("valid opaque panel border");
             return Self {
-                blur_sigma: 0.0,
-                refraction: EdgeRefraction::default(),
-                material: None,
                 glass_spec: None,
                 radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
                 content_clip: ClipBehavior::AntiAlias,
@@ -312,9 +244,6 @@ impl GlassAppearance {
         let is_light = appearance.preset == ResolvedAppearancePreset::Light;
         let is_dark = !is_light;
         Self {
-            blur_sigma: 0.0,
-            refraction: EdgeRefraction::default(),
-            material: None,
             glass_spec: Some(GlassSpec::regular(is_dark)),
             radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
             content_clip: ClipBehavior::AntiAlias,
@@ -323,7 +252,7 @@ impl GlassAppearance {
             input_fill: if command_palette_style || is_light {
                 tokens.input_fill
             } else {
-                Self::default().input_fill
+                DEFAULT_INPUT_FILL
             },
             input_border: if command_palette_style {
                 tokens.input_border
@@ -345,9 +274,6 @@ impl GlassAppearance {
         let radius = BorderRadius::all(18.0).unwrap();
         if appearance.opaque_surfaces() {
             return Self {
-                blur_sigma: 0.0,
-                refraction: EdgeRefraction::default(),
-                material: None,
                 glass_spec: None,
                 radius,
                 panel_fill: Paint::Solid(tokens.surface_elevated),
@@ -422,29 +348,6 @@ impl GlassAppearance {
         surface
     }
 
-    #[cfg(test)]
-    pub fn command_palette() -> Self {
-        Self {
-            // The larger palette needs a stronger inset editor surface. A fine
-            // outline keeps it identifiable even over a uniformly dark backdrop.
-            input_fill: Color {
-                a: 0.24,
-                ..Color::BLACK
-            },
-            input_border: Some(
-                Border::all(
-                    Color {
-                        a: 0.18,
-                        ..Color::WHITE
-                    },
-                    1.0,
-                )
-                .unwrap(),
-            ),
-            ..Self::default()
-        }
-    }
-
     /// Row-local glass, lighter than the panel and absent on idle suggestions.
     #[cfg(test)]
     pub fn command_palette_row(foreground: Color, state: InteractionState) -> Option<Self> {
@@ -514,9 +417,7 @@ impl GlassAppearance {
                 return None;
             };
             return Some(Self {
-                blur_sigma: 0.0,
-                refraction: EdgeRefraction::default(),
-                material: None,
+                glass_spec: None,
                 radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
                 content_clip: ClipBehavior::None,
                 panel_fill: Paint::Solid(fill),
@@ -547,9 +448,6 @@ impl GlassAppearance {
             foreground
         };
         Some(Self {
-            blur_sigma: 0.0,
-            refraction: EdgeRefraction::default(),
-            material: None,
             glass_spec: None,
             radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
             // Row content is inset and already scroll-clipped. Another rounded
@@ -706,16 +604,7 @@ impl Component for GlassPanel {
                 .child(card)
                 .build(cx);
         }
-        if self.appearance.blur_sigma <= 0.0 && self.appearance.material.is_none() {
-            return card.build(cx);
-        }
-        BackdropFilter::new(self.appearance.blur_sigma)
-            .unwrap()
-            .border_radius(self.appearance.radius)
-            .edge_refraction(self.appearance.refraction)
-            .material(self.appearance.material)
-            .child(card)
-            .build(cx)
+        card.build(cx)
     }
 }
 
@@ -800,23 +689,11 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn named_material_migration_preserves_panel_and_row_recipes() {
-        let shared = GlassAppearance::default();
-        let material = shared.material.unwrap();
-        assert_eq!(shared.blur_sigma, 8.0);
-        assert_eq!(shared.refraction, EdgeRefraction::new(12.0, 10.0).unwrap());
-        assert_eq!(material.frost(), [21.8, -0.25]);
-        assert_eq!(
-            material.tone(),
-            [
-                0.105 * 0.35,
-                1.0 + (0.83 - 1.0) * 0.35,
-                -0.2091 * 0.35,
-                1.0648,
-            ]
-        );
-        assert_eq!(material.rim(), [0.30, 0.22]);
-        assert_eq!(GlassAppearance::command_palette().material, shared.material);
+    fn glass_appearance_preserves_panel_and_row_recipes() {
+        let shared = GlassAppearance::for_appearance(ResolvedAppearance::default(), false);
+        assert_eq!(shared.glass_spec, Some(GlassSpec::regular(true)));
+        let palette = GlassAppearance::for_appearance(ResolvedAppearance::default(), true);
+        assert_eq!(palette.glass_spec, Some(GlassSpec::regular(true)));
         for state in [
             InteractionState {
                 hovered: true,
@@ -832,8 +709,6 @@ mod tests {
             },
         ] {
             let row = GlassAppearance::command_palette_row(Color::WHITE, state).unwrap();
-            assert_eq!(row.blur_sigma, 0.0);
-            assert!(row.material.is_none());
             assert!(row.glass_spec.is_none());
             assert!(matches!(
                 row.panel_fill,
@@ -888,8 +763,8 @@ mod tests {
 
     #[test]
     fn palette_overrides_only_the_editor_surface() {
-        let shared = GlassAppearance::default();
-        let palette = GlassAppearance::command_palette();
+        let shared = GlassAppearance::for_appearance(ResolvedAppearance::default(), false);
+        let palette = GlassAppearance::for_appearance(ResolvedAppearance::default(), true);
         assert_eq!(
             GlassAppearance {
                 input_fill: shared.input_fill,
@@ -904,26 +779,19 @@ mod tests {
             palette.input().border_radius_value(),
             Some(shared.input_radius)
         );
-        assert_eq!(
-            GlassAppearance::default(),
-            shared,
-            "local overrides do not mutate defaults"
-        );
     }
 
     #[test]
     fn local_settings_reach_the_composed_filter_and_decoration() {
         let local = GlassAppearance {
-            blur_sigma: 4.0,
-            refraction: EdgeRefraction::default(),
-            material: None,
+            glass_spec: Some(GlassSpec::clear(true)),
             radius: BorderRadius::all(20.0).unwrap(),
             panel_fill: Paint::Solid(Color {
                 a: 0.2,
                 ..Color::BLACK
             }),
             panel_border: Border::all(Color::WHITE, 2.0).unwrap(),
-            ..GlassAppearance::default()
+            ..GlassAppearance::for_appearance(ResolvedAppearance::default(), false)
         };
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(200, 100, 1.0));
@@ -938,12 +806,11 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::Backdrop {
-                sigma: 4.0,
+            Primitive::Glass {
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
-                material: None,
+                spec,
                 ..
-            }
+            } if spec == GlassSpec::clear(true)
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
             Primitive::Quad { paint, corner_radii, .. }
@@ -956,16 +823,14 @@ mod tests {
     #[test]
     fn glass_panel_in_view_macro_emits_same_filter_and_decoration() {
         let local = GlassAppearance {
-            blur_sigma: 4.0,
-            refraction: EdgeRefraction::default(),
-            material: None,
+            glass_spec: Some(GlassSpec::clear(true)),
             radius: BorderRadius::all(20.0).unwrap(),
             panel_fill: Paint::Solid(Color {
                 a: 0.2,
                 ..Color::BLACK
             }),
             panel_border: Border::all(Color::WHITE, 2.0).unwrap(),
-            ..GlassAppearance::default()
+            ..GlassAppearance::for_appearance(ResolvedAppearance::default(), false)
         };
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(200, 100, 1.0));
@@ -980,12 +845,11 @@ mod tests {
         let items = &runtime.pending_delta().unwrap().added;
         assert!(items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::Backdrop {
-                sigma: 4.0,
+            Primitive::Glass {
                 corner_radii: [20.0, 20.0, 20.0, 20.0],
-                material: None,
+                spec,
                 ..
-            }
+            } if spec == GlassSpec::clear(true)
         )));
         assert!(items.iter().any(|item| matches!(item.primitive,
             Primitive::Quad { paint, corner_radii, .. }
@@ -1028,8 +892,6 @@ mod tests {
                     }
                 );
                 if appearance.opaque_surfaces() {
-                    assert_eq!(bar.blur_sigma, 0.0);
-                    assert!(bar.material.is_none());
                     assert!(bar.glass_spec.is_none());
                 } else {
                     assert!(bar.glass_spec.is_some());
@@ -1056,8 +918,6 @@ mod tests {
             reduced_transparency: true,
             ..ResolvedAppearance::default()
         });
-        assert_eq!(opaque.blur_sigma, 0.0);
-        assert!(opaque.material.is_none());
         assert!(opaque.glass_spec.is_none());
 
         let high_contrast = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
@@ -1065,8 +925,6 @@ mod tests {
             reduced_transparency: true,
             ..ResolvedAppearance::default()
         });
-        assert_eq!(high_contrast.blur_sigma, 0.0);
-        assert!(high_contrast.material.is_none());
         assert!(high_contrast.glass_spec.is_none());
         assert_eq!(high_contrast.panel_border.width(), 2.0);
     }
@@ -1095,8 +953,6 @@ mod tests {
                 );
 
                 if appearance.opaque_surfaces() {
-                    assert_eq!(rail.blur_sigma, 0.0);
-                    assert!(rail.material.is_none());
                     assert!(rail.glass_spec.is_none());
                 } else {
                     let expected_dark = preset != ResolvedAppearancePreset::Light;

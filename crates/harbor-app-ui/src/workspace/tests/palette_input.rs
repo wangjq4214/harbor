@@ -21,10 +21,7 @@ fn palette_hover_is_lighter_transient_glass_and_preserves_keyboard_selection_and
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == hovered
-            )),
+            .any(|item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == hovered)),
         "hovered palette row must use flat translucent highlight without nested glass"
     );
     assert_eq!(runtime.input().focused(), focus);

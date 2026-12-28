@@ -167,24 +167,11 @@ mod tests {
 
     #[test]
     fn non_focusable_icon_button_skips_tab_and_paints_full_hitbox_backdrop() {
-        use crate::{BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction};
-        let material = BackdropMaterial::new(
-            4.0,
-            -0.1,
-            BackdropTone {
-                offset: 0.0,
-                slope: 1.0,
-                quadratic: 0.0,
-                saturation: 1.02,
-            },
-            BackdropRim {
-                highlight: 0.3,
-                shade: 0.22,
-            },
-        )
-        .unwrap();
-        let hover = ControlBackdrop::new(2.0, EdgeRefraction::default(), material).unwrap();
-        let pressed = ControlBackdrop::new(5.0, EdgeRefraction::default(), material).unwrap();
+        use crate::{ControlBackdrop, GlassSpec};
+        let hover_spec = GlassSpec::clear(true);
+        let pressed_spec = GlassSpec::regular(true);
+        let hover = ControlBackdrop::glass(hover_spec);
+        let pressed = ControlBackdrop::glass(pressed_spec);
         let first_focus = FocusHandle::new();
         let clicked = Rc::new(Cell::new(0));
         let clicked_cb = clicked.clone();
@@ -232,11 +219,20 @@ mod tests {
         )));
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
-        assert!(delta.added.iter().chain(&delta.modified).any(|item| matches!(
-            item.primitive,
-            Primitive::Backdrop { rect, sigma: 2.0, corner_radii, material: Some(_), .. }
-                if rect.size().width == 32.0 && rect.size().height == 32.0 && corner_radii == [12.0; 4]
-        )));
+        assert!(
+            delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::Glass { rect, corner_radii, spec, .. }
+                        if rect.size().width == 32.0
+                            && rect.size().height == 32.0
+                            && corner_radii == [12.0; 4]
+                            && spec == hover_spec
+                ))
+        );
 
         runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
             Point::new(button_x, 16.0),
@@ -253,11 +249,7 @@ mod tests {
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::Backdrop {
-                        sigma: 5.0,
-                        material: Some(_),
-                        ..
-                    }
+                    Primitive::Glass { spec, .. } if spec == pressed_spec
                 ))
         );
 

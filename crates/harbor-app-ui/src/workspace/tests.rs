@@ -272,7 +272,7 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
     assert!(
         !items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. }
+            Primitive::Glass { rect, .. }
                 if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0)
         )),
         "interior search buttons must not emit nested glass or backdrop primitives"
@@ -2158,7 +2158,7 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
     assert!(
         !items.iter().any(|item| matches!(
             item.primitive,
-            Primitive::Backdrop { rect, .. } if pill_rect.contains(rect.min)
+            Primitive::Glass { rect, .. } if pill_rect.contains(rect.min) && rect != pill_rect
         )),
         "expanded PaneHoverPill buttons must not emit nested backdrop glass"
     );

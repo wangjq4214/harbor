@@ -173,10 +173,9 @@ Focus and labels do not implement Windows UIA, a semantic accessibility tree or 
 | Inherited control appearance | `ThemeProvider`, `Theme`, `ControlStyle`, `ControlColors`, `ControlVisualState` | Theme inheritance and per-control style, not a locale/direction/environment framework |
 | Fill, border, corners, outer shadow, child clipping | `DecoratedBox`, `BoxDecoration`, `Border`, `BorderRadius`, `BoxShadow`, `ClipBehavior` | Layout-neutral decoration; shadow → background → child → border |
 | Reusable gradient fill or stroke | `Paint`, `LinearGradient`, `GradientStop` | Normalized box coordinates; 2–8 strictly increasing stops; premultiplied linear-RGBA interpolation |
-| Soften already-painted content locally | `BackdropFilter` | Real local backdrop sampling, including external draws, with sharp child content; not whole-window Acrylic |
-| Bend only the backdrop near edges/corners | `EdgeRefraction` via `.edge_refraction(...)` | Bounded optional visual lens approximation; stable center/foreground, not physical optics or arbitrary filters |
+| Render native Liquid Glass behind a surface | `BackdropFilter::glass` / `GlassSurface` | Real local backdrop sampling via shared Mipmap pyramid, including external draws, with sharp child content; not whole-window Acrylic |
 
-`BackdropFilter::new` validates finite nonnegative sigma and caps it at 64 logical pixels. `EdgeRefraction::new(width, displacement)` validates nonnegative finite values and caps width/displacement at 64/32. Zero blur still permits enabled edge refraction. Render filter scenes through `Runtime::encode_frame`; merely drawing ordinary scene quads is not the full filter path.
+Render filter scenes through `Runtime::encode_frame`; merely drawing ordinary scene quads is not the full filter path.
 
 A consumer owns material tuning, translucent button styles, contrast and geometry. The library does not provide a comprehensive `Glass` component or search-panel preset. See the [glass recipe](recipes.md).
 

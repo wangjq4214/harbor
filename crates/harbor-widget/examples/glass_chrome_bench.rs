@@ -2,30 +2,25 @@
 //!
 //! Compares opaque/Acrylic-equivalent baseline chrome against floating liquid-glass
 //! overlays and simulated persistent whole-chrome `BackdropFilter` regions using
-//! Harbor's native `GlassAppearance` material parameters (`BackdropMaterial`,
-//! `EdgeRefraction`, `BackdropFilter`).
+//! Harbor's native Liquid Glass (`GlassSpec`, `BackdropFilter::glass`).
 //!
 //! This example is intentionally standalone and NOT wired into CI PR comments,
 //! because hosted runners lack a physical GPU, interactive DWM, and displays.
 
-use harbor_widget::layout::{Insets, Point, Size};
+use harbor_widget::layout::{Insets, Size};
 use harbor_widget::renderer::{FrameTarget, Viewport};
 use harbor_widget::runtime::Runtime;
 use harbor_widget::scene::primitive::{Color, ExternalDrawGpu};
 use harbor_widget::widgets::{Column, Row, Stack};
 use harbor_widget::{
-    Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
-    BorderRadius, BoxDecoration, ClipBehavior, DecoratedBox, EdgeRefraction, GradientStop,
-    LinearGradient, Padding, Paint, PositionAlignment, SizedBox,
+    Align, Alignment2D, BackdropFilter, Border, BorderRadius, BoxDecoration, ClipBehavior,
+    DecoratedBox, GlassSpec, Padding, PositionAlignment, SizedBox,
 };
 use std::time::Instant;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const DEFAULT_WARMUP_FRAMES: usize = 10;
 const DEFAULT_TIMED_FRAMES: usize = 60;
-const BLUR_SIGMA: f32 = 8.0;
-const FROST_SIGMA: f32 = 21.8;
-const FROST_MIX: f32 = -0.25;
 const BYTES_PER_PIXEL: u64 = 4;
 
 #[derive(Clone, Copy)]
@@ -153,71 +148,11 @@ fn create_device(mode: AdapterMode) -> (wgpu::Device, wgpu::Queue, wgpu::Adapter
     (device, queue, info)
 }
 
-/// Mirrors Harbor's default `GlassAppearance` material parameters in `harbor-app-ui`.
-fn native_liquid_glass_material() -> BackdropMaterial {
-    BackdropMaterial::new(
-        FROST_SIGMA,
-        FROST_MIX,
-        BackdropTone {
-            offset: 0.105 * 0.35,
-            slope: 1.0 + (0.83 - 1.0) * 0.35,
-            quadratic: -0.2091 * 0.35,
-            saturation: 1.0648,
-        },
-        BackdropRim {
-            highlight: 0.30,
-            shade: 0.22,
-        },
-    )
-    .expect("valid BackdropMaterial")
-}
-
 fn glass_panel(w: f32, h: f32, radius: f32) -> BackdropFilter {
-    let surface = LinearGradient::new(
-        Point::ZERO,
-        Point::new(0.0, 1.0),
-        &[
-            GradientStop::new(
-                0.0,
-                Color {
-                    a: 0.06,
-                    ..Color::BLACK
-                },
-            ),
-            GradientStop::new(
-                0.48,
-                Color {
-                    a: 0.10,
-                    ..Color::BLACK
-                },
-            ),
-            GradientStop::new(
-                1.0,
-                Color {
-                    a: 0.08,
-                    ..Color::BLACK
-                },
-            ),
-        ],
-    )
-    .unwrap();
     let br = BorderRadius::all(radius).unwrap();
-    BackdropFilter::new(BLUR_SIGMA)
-        .unwrap()
-        .edge_refraction(EdgeRefraction::new(12.0, 10.0).unwrap())
+    BackdropFilter::glass(GlassSpec::regular(true))
         .border_radius(br)
-        .material(Some(native_liquid_glass_material()))
-        .child(
-            DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::from(surface))
-                    .unwrap()
-                    .border(Border::all(Color::TRANSPARENT, 0.0).unwrap())
-                    .border_radius(br),
-            )
-            .clip_behavior(ClipBehavior::AntiAlias)
-            .child(SizedBox::new(Size::new(w, h)).unwrap()),
-        )
+        .child(SizedBox::new(Size::new(w, h)).unwrap())
 }
 
 fn opaque_panel(w: f32, h: f32, radius: f32, color: Color) -> DecoratedBox {
@@ -374,13 +309,13 @@ fn estimated_backdrop_bytes(vp: ViewportCase, scenario: Scenario) -> (usize, u64
     let phys_w = (w * vp.scale).round() as u64;
     let phys_h = (h * vp.scale).round() as u64;
     let full_target = phys_w * phys_h * BYTES_PER_PIXEL;
-    // BackdropRenderer computes filter crop from physical rect + margin (bounded by viewport).
+    // BackdropRenderer allocates a shared mipmap pyramid bounded by the largest crop.
     let mut total = full_target;
-    let pad = (FROST_SIGMA * 3.0).ceil();
+    let pad = 32.0;
     for (rw, rh) in &rects {
         let cw = ((rw + 2.0 * pad).min(w) * vp.scale).round() as u64;
         let ch = ((rh + 2.0 * pad).min(h) * vp.scale).round() as u64;
-        total += 4 * cw * ch * BYTES_PER_PIXEL;
+        total += cw * ch * BYTES_PER_PIXEL;
     }
     (rects.len(), total)
 }

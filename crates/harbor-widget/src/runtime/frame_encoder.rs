@@ -186,7 +186,6 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
         | Primitive::Border { rect, .. }
         | Primitive::OuterShadow { rect, .. }
         | Primitive::Icon { rect, .. }
-        | Primitive::Backdrop { rect, .. }
         | Primitive::ProgressiveBlur { rect, .. } => {
             if is_identity {
                 *rect

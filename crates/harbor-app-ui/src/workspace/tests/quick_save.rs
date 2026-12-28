@@ -117,7 +117,7 @@ fn panel_rect(runtime: &Runtime) -> Rect {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Glass { rect, .. } | Primitive::Backdrop { rect, .. } => Some(rect),
+            Primitive::Glass { rect, .. } => Some(rect),
             _ => None,
         })
         .expect("quick-save panel")
@@ -225,8 +225,7 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
         let nested_glass = delta.added.iter().chain(&delta.modified).any(|item| {
             matches!(
                 item.primitive,
-                Primitive::Backdrop { rect: actual, .. } | Primitive::Glass { rect: actual, .. }
-                    if actual == rect
+                Primitive::Glass { rect: actual, .. } if actual == rect
             )
         });
         (fill, !nested_glass)
@@ -1076,10 +1075,9 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
     let final_rect = keyed_rect(&runtime, "quick-save-final");
     let final_delta = runtime.pending_delta().unwrap();
     assert!(
-        !final_delta.added.iter().chain(&final_delta.modified).any(|item| matches!(
-            item.primitive,
-            Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == final_rect
-        )),
+        !final_delta.added.iter().chain(&final_delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == final_rect)
+        ),
         "primary button inside floating dialog must not emit nested backdrop or glass"
     );
     assert_borderless(&runtime, "quick-save-final");
@@ -1088,10 +1086,9 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
     let selected_rect = keyed_rect(&runtime, "pwsh");
     let delta = runtime.pending_delta().unwrap();
     assert!(
-        !delta.added.iter().chain(&delta.modified).any(|item| matches!(
-            item.primitive,
-            Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == selected_rect
-        )),
+        !delta.added.iter().chain(&delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == selected_rect)
+        ),
         "selected segment inside floating dialog must not emit nested backdrop or glass"
     );
     assert_borderless(&runtime, "pwsh");
@@ -1220,10 +1217,9 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
         let delta = runtime.pending_delta().unwrap();
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
         assert!(
-            !items.iter().any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == button
-            )),
+            !items.iter().any(
+                |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == button)
+            ),
             "interior checkmark button must not emit nested backdrop or glass"
         );
         items.iter().any(|item| {

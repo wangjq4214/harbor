@@ -145,7 +145,7 @@ Configuration errors unify through `ConfigError` (`error::ConfigError`, re-expor
 
 - **Layout (`widgets::layout`):** `Row`, `Column`, `Flex`, `Flexible`, `Expanded`, `Padding`, `SizedBox`, `ConstrainedBox`, `Align`, and `Stack`.
 - **Controls and editing (`widgets::controls` / `widgets::input`):** `Button`, `IconButton`, `InteractiveRegion`, `MouseRegion`, `Focus`, `FocusScope`, `ShortcutMap`, `ActionHandler`, `TextEditingController`, `EditableText`, and `TextField`.
-- **Presentation and overlays (`widgets::display` / `widgets::overlay`):** `TextLabel`, `Icon`, `DecoratedBox`, `Separator`, `ThemeProvider`, `ScrollView`, `NotificationCard`, and `Portal`. `Paint`/`LinearGradient` support fills and border strokes; `BackdropFilter` supports local blur with optional `EdgeRefraction`.
+- **Presentation and overlays (`widgets::display` / `widgets::overlay`):** `TextLabel`, `Icon`, `DecoratedBox`, `Separator`, `ThemeProvider`, `ScrollView`, `NotificationCard`, and `Portal`. `Paint`/`LinearGradient` support fills and border strokes; `BackdropFilter::glass` and `GlassSurface` render native Liquid Glass surfaces.
 - **State (`state`):** `BuildCx::use_state`, `Signal`, `Store`, and `Dispatcher`.
 - **External rendering (`ext`):** `ExternalSurface` registers draw, scheduling, IME, input, and unmount callbacks for a renderer owned outside the widget crate.
 
