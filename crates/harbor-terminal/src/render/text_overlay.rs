@@ -344,6 +344,17 @@ impl ImeOverlay {
         preedit: Option<&Preedit>,
         view: OverlayView<'_>,
     ) {
+        self.prepare_with_layout(gpu, snap, preedit, None, view);
+    }
+
+    pub fn prepare_with_layout(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        preedit: Option<&Preedit>,
+        preedit_layout: Option<&crate::layout::PreeditLayout>,
+        view: OverlayView<'_>,
+    ) {
         #[cfg(test)]
         super::super::observations::reset_ime_overlay();
         let Some(preedit) = preedit.filter(|p| !p.is_empty()) else {
@@ -382,7 +393,14 @@ impl ImeOverlay {
             Color::Default,
             CellAttrs::default(),
         );
-        let layout = layout_preedit(preedit, cursor, snap.rows, snap.cols);
+        let owned_layout;
+        let layout = match preedit_layout {
+            Some(layout) => layout,
+            None => {
+                owned_layout = layout_preedit(preedit, cursor, snap.rows, snap.cols);
+                &owned_layout
+            }
+        };
         for &span in &layout.spans {
             let (left, top, _, bottom) = view.viewport.cell_bounds(span.row, span.start_col);
             let (_, _, right, _) = view.viewport.cell_bounds(span.row, span.end_col - 1);
@@ -400,7 +418,7 @@ impl ImeOverlay {
                     surf_h,
                 ));
         }
-        for positioned in layout.glyphs {
+        for positioned in &layout.glyphs {
             self.glyphs
                 .push(GlyphDependency::new(view.atlas, positioned.ch));
             let Some(glyph) = view.atlas.glyph_by_char(positioned.ch) else {
@@ -437,7 +455,7 @@ impl ImeOverlay {
         self.key = Some(key);
         self.cursor = cursor;
         self.text.clone_from(&preedit.text);
-        self.spans = layout.spans;
+        self.spans.clone_from(&layout.spans);
     }
 
     pub fn draw(

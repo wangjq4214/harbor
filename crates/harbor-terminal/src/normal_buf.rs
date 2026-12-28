@@ -191,8 +191,6 @@ pub struct NormalBuf {
     visible_rows: usize,
     /// Number of columns.
     cols: usize,
-    /// Public ring coordinates are independent of backing storage growth.
-    logical_visible_start: usize,
     /// Number of saved scrollback rows (0 ..= max_scrollback).
     scroll_count: usize,
     /// View offset from live bottom: 0 = bottom (live), >0 = scrolled back.
@@ -217,7 +215,6 @@ impl PartialEq for NormalBuf {
         self.next_logical_line_id == other.next_logical_line_id
             && self.visible_rows == other.visible_rows
             && self.cols == other.cols
-            && self.logical_visible_start == other.logical_visible_start
             && self.scroll_count == other.scroll_count
             && self.view_offset == other.view_offset
             && self.damage_tracker == other.damage_tracker
@@ -1063,14 +1060,6 @@ impl NormalBuf {
         self.history_start + self.scroll_count as u64
     }
 
-    /// Maps a live display row to its logical ring index at the configured
-    /// history limit, independent of physical allocation and scrollback view.
-    #[inline]
-    #[cfg(test)]
-    pub fn display_to_ring(&self, display_row: usize) -> usize {
-        (self.logical_visible_start + display_row) % (self.max_scrollback + self.visible_rows)
-    }
-
     /// Returns a reference to the cell at `(display_row, col)`.
     #[inline]
     pub fn cell(&self, display_row: usize, col: usize) -> &Cell {
@@ -1387,8 +1376,6 @@ impl NormalBuf {
 
         let n = n.min(self.visible_rows);
         if n > 0 {
-            self.logical_visible_start =
-                (self.logical_visible_start + n) % (self.max_scrollback + self.visible_rows);
             self.producer_live_boundary = None;
         }
         let reviewing = self.view_offset > 0;
@@ -1494,7 +1481,6 @@ impl NormalBuf {
         self.head_row = 0;
         self.visible_rows = rows;
         self.cols = cols;
-        self.logical_visible_start = self.max_scrollback;
         self.damage_tracker.resize(rows, cols);
         self.content_generation = crate::read_model::fresh_identity();
         self.content_revision = 0;
@@ -1597,7 +1583,6 @@ impl NormalBuf {
             let metadata = self.fresh_metadata();
             *self.row_metadata_mut(idx) = metadata;
         }
-        self.logical_visible_start = self.max_scrollback;
         self.scroll_count = 0;
         self.history_bytes = 0;
         self.view_offset = 0;

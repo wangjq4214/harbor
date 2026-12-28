@@ -435,22 +435,15 @@ impl TerminalRenderPipeline {
         let visible_selection = update
             .selection
             .and_then(|bounds| VisibleSelection::from_snapshot(snap, bounds));
-        let next_preedit_spans = update
-            .preedit
+        let preedit_layout = update.preedit.as_ref().filter(|p| !p.is_empty()).map(|p| {
+            crate::layout::layout_preedit(p, (snap.cursor_x, snap.cursor_y), snap.rows, snap.cols)
+        });
+        let next_preedit_spans = preedit_layout
             .as_ref()
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                crate::layout::layout_preedit(
-                    p,
-                    (snap.cursor_x, snap.cursor_y),
-                    snap.rows,
-                    snap.cols,
-                )
-                .spans
-            })
-            .unwrap_or_default();
+            .map(|layout| layout.spans.as_slice())
+            .unwrap_or(&[]);
         let selection_changed = visible_selection != self.last_visible_selection;
-        let preedit_changed = next_preedit_spans != self.last_preedit_spans;
+        let preedit_changed = next_preedit_spans != self.last_preedit_spans.as_slice();
         let foreground_dirty_ranges = if (selection_changed || preedit_changed)
             && matches!(update.damage, UpdateDamage::Ranges(_))
         {
@@ -467,7 +460,7 @@ impl TerminalRenderPipeline {
             if preedit_changed {
                 crate::layout::push_preedit_delta_dirty_ranges(
                     &self.last_preedit_spans,
-                    &next_preedit_spans,
+                    next_preedit_spans,
                     snap.rows,
                     snap.cols,
                     &mut merged,
@@ -494,23 +487,39 @@ impl TerminalRenderPipeline {
         self.selection
             .prepare_with_visible(gpu, Some(snap), visible_selection, &viewport);
         self.boxes.set_selection(visible_selection);
-        self.boxes.set_preedit_spans(&next_preedit_spans);
+        self.boxes.set_preedit_spans(next_preedit_spans);
         self.boxes
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
+        // Prepare sticky header before the main text layer so shared-atlas
+        // additions from the header are visible on the single text prepare pass.
+        self.sticky_header.prepare(
+            gpu,
+            update.sticky_prompt.as_ref(),
+            snap.cols,
+            update.appearance.palette(),
+            &viewport,
+        );
+        let after_sticky_scalar_rev = self.shared.scalar_atlas_revision();
+        let after_sticky_color_rev = self.shared.color_atlas_revision();
         self.text.set_selection(visible_selection);
-        self.text.prepare_with_dirty(
+        self.text.prepare_with_preedit_layout(
             gpu,
             snap,
             &foreground_dirty_ranges,
             &viewport,
             update.preedit.as_ref(),
+            preedit_layout.as_ref(),
         );
         self.decoration.set_selection(visible_selection);
-        self.decoration.set_preedit_spans(&next_preedit_spans);
+        self.decoration.set_preedit_spans(next_preedit_spans);
         self.decoration
             .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
         self.last_visible_selection = visible_selection;
-        self.last_preedit_spans = next_preedit_spans;
+        if let Some(layout) = preedit_layout {
+            self.last_preedit_spans = layout.spans;
+        } else {
+            self.last_preedit_spans.clear();
+        }
         self.cursor.prepare_with_focus(
             gpu,
             Some(snap),
@@ -519,24 +528,15 @@ impl TerminalRenderPipeline {
             blink_visible,
             focused,
         );
-        let before_scalar_rev = self.shared.scalar_atlas_revision();
-        let before_color_rev = self.shared.color_atlas_revision();
-        self.sticky_header.prepare(
-            gpu,
-            update.sticky_prompt.as_ref(),
-            snap.cols,
-            update.appearance.palette(),
-            &viewport,
-        );
-        if self.shared.scalar_atlas_revision() != before_scalar_rev
-            || self.shared.color_atlas_revision() != before_color_rev
+        if self.shared.scalar_atlas_revision() != after_sticky_scalar_rev
+            || self.shared.color_atlas_revision() != after_sticky_color_rev
         {
-            self.text.prepare_with_dirty(
+            self.sticky_header.prepare(
                 gpu,
-                snap,
-                &foreground_dirty_ranges,
+                update.sticky_prompt.as_ref(),
+                snap.cols,
+                update.appearance.palette(),
                 &viewport,
-                update.preedit.as_ref(),
             );
         }
         self.scrollbar.prepare_with_marks(

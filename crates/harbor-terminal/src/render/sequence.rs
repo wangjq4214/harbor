@@ -52,12 +52,7 @@ pub(super) fn emoji_candidate(cell: &Cell) -> bool {
     }
 }
 
-pub(super) fn fitted_local_instance(
-    bounds: TileBounds,
-    uv: [f32; 4],
-    cell: [f32; 4],
-    color: [f32; 4],
-) -> Option<gpu::TexturedInstance> {
+fn fitted_rect(bounds: TileBounds, uv: [f32; 4], cell: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
     let [cx, cy, cw, ch] = cell;
     if bounds.width == 0 || bounds.height == 0 || cw <= 0.0 || ch <= 0.0 {
         return None;
@@ -81,13 +76,18 @@ pub(super) fn fitted_local_instance(
     }
     let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
     let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
+    Some(([l, t, r, b], [u(l), v(t), u(r), v(b)]))
+}
+
+pub(super) fn fitted_local_instance(
+    bounds: TileBounds,
+    uv: [f32; 4],
+    cell: [f32; 4],
+    color: [f32; 4],
+) -> Option<gpu::TexturedInstance> {
+    let ([l, t, r, b], fitted_uv) = fitted_rect(bounds, uv, cell)?;
     Some(gpu::TexturedInstance::from_local_rect(
-        l,
-        t,
-        r,
-        b,
-        [u(l), v(t), u(r), v(b)],
-        color,
+        l, t, r, b, fitted_uv, color,
     ))
 }
 
@@ -100,34 +100,9 @@ pub(super) fn fitted_quad(
     surface: (f32, f32),
     color: [f32; 4],
 ) -> Option<[TexturedVertex; 6]> {
-    let [cx, cy, cw, ch] = cell;
-    if bounds.width == 0 || bounds.height == 0 || cw <= 0.0 || ch <= 0.0 {
-        return None;
-    }
-    let scale = (cw / bounds.width as f32)
-        .min(ch / bounds.height as f32)
-        .min(1.0);
-    let (w, h) = (bounds.width as f32 * scale, bounds.height as f32 * scale);
-    let left = (cx + bounds.left as f32 * scale).clamp(cx, (cx + cw - w).max(cx));
-    let top = (cy + bounds.top as f32 * scale).clamp(cy, (cy + ch - h).max(cy));
-    let right = left + w;
-    let bottom = top + h;
-    let [l, t, r, b] = [
-        left.max(cx),
-        top.max(cy),
-        right.min(cx + cw),
-        bottom.min(cy + ch),
-    ];
-    if l >= r || t >= b {
-        return None;
-    }
-    let u = |x: f32| uv[0] + (uv[2] - uv[0]) * (x - left) / w;
-    let v = |y: f32| uv[1] + (uv[3] - uv[1]) * (y - top) / h;
+    let (rect, fitted_uv) = fitted_rect(bounds, uv, cell)?;
     Some(TexturedVertex::from_pixel_rect(
-        [l, t, r, b],
-        [u(l), v(t), u(r), v(b)],
-        color,
-        surface,
+        rect, fitted_uv, color, surface,
     ))
 }
 

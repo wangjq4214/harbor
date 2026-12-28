@@ -272,12 +272,12 @@ impl SelectionModel {
 
     /// Mouse drag to `cell` during an active selection.
     /// Returns true if the cursor position changed.
+    #[cfg(test)]
     pub fn drag_to(&mut self, cell: impl Into<GenPos>, screen: &TerminalSnapshot) -> bool {
         let cell: GenPos = cell.into();
-        let Some(ref mut sel) = self.range else {
+        let Some(ref sel) = self.range else {
             return false;
         };
-
         let anchor = sel.anchor;
         let new_cursor = match self.granularity {
             SelectionGranularity::Word => {
@@ -288,6 +288,65 @@ impl SelectionModel {
             }
             SelectionGranularity::Character => cell,
         };
+        self.apply_drag_cursor(
+            cell,
+            new_cursor,
+            screen.rows,
+            screen.view_offset,
+            screen.scroll_count,
+            screen.history_start,
+        )
+    }
+
+    /// Mouse drag helper that only materializes a full `TerminalSnapshot` for
+    /// word/line expansion modes, skipping snapshot allocation for character drags.
+    pub(crate) fn drag_to_with(
+        &mut self,
+        cell: impl Into<GenPos>,
+        rows: usize,
+        view_offset: usize,
+        scroll_count: usize,
+        history_start: u64,
+        snapshot: impl FnOnce() -> TerminalSnapshot,
+    ) -> bool {
+        let cell: GenPos = cell.into();
+        let Some(ref sel) = self.range else {
+            return false;
+        };
+        let anchor = sel.anchor;
+        let new_cursor = match self.granularity {
+            SelectionGranularity::Word => {
+                let screen = snapshot();
+                Self::snap_word_cursor(&screen, cell.generation, cell.col, anchor.into()).into()
+            }
+            SelectionGranularity::Line => {
+                let screen = snapshot();
+                Self::snap_line_cursor(&screen, cell.generation, cell.col, anchor.into()).into()
+            }
+            SelectionGranularity::Character => cell,
+        };
+        self.apply_drag_cursor(
+            cell,
+            new_cursor,
+            rows,
+            view_offset,
+            scroll_count,
+            history_start,
+        )
+    }
+
+    fn apply_drag_cursor(
+        &mut self,
+        cell: GenPos,
+        new_cursor: GenPos,
+        rows: usize,
+        view_offset: usize,
+        scroll_count: usize,
+        history_start: u64,
+    ) -> bool {
+        let Some(ref mut sel) = self.range else {
+            return false;
+        };
         let changed = sel.cursor != new_cursor;
         sel.cursor = new_cursor;
         self.anchored_range = None;
@@ -295,11 +354,7 @@ impl SelectionModel {
         self.command_output_selection = false;
 
         // ── Auto-scroll direction detection ────────────────
-        let rows = screen.rows;
-        let view_offset = screen.view_offset;
-        let scroll_count = screen.scroll_count;
-        let display_row = (cell.generation.saturating_sub(screen.history_start) as usize
-            + view_offset)
+        let display_row = (cell.generation.saturating_sub(history_start) as usize + view_offset)
             .saturating_sub(scroll_count)
             .min(rows.saturating_sub(1));
         let new_auto_scroll = if display_row < AUTO_SCROLL_MARGIN && view_offset < scroll_count {

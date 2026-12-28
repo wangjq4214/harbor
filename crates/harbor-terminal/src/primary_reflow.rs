@@ -467,12 +467,14 @@ impl PreparedPrimaryResize {
                             boundary.logical_line_id == row.metadata.logical_line_id
                         });
                     if pre_eviction_active {
-                        let can_skip = skip_until_gen.is_some_and(|cut| row.generation < cut)
-                            && !record_line
-                            && !has_cursor
-                            && !has_producer_boundary
-                            && live_boundary.is_none_or(|top| row.generation < top);
-                        if can_skip {
+                        if should_pre_evict(
+                            skip_until_gen,
+                            row.generation,
+                            record_line,
+                            has_cursor,
+                            has_producer_boundary,
+                            live_boundary.is_some_and(|top| row.generation >= top),
+                        ) {
                             pre_dropped_rows = pre_dropped_rows
                                 .checked_add(count_simple_ascii_rows(row, cols, live_boundary))
                                 .ok_or(PreparationError::ArithmeticOverflow)?;
@@ -538,12 +540,14 @@ impl PreparedPrimaryResize {
                     .is_some_and(|boundary| boundary.logical_line_id == line.line_id);
                 let touches_live =
                     live_boundary.is_some_and(|top| line.generations.iter().any(|&g| g >= top));
-                let can_skip = skip_until_gen.is_some_and(|cut| last_gen < cut)
-                    && !record_line
-                    && !has_cursor
-                    && !has_producer_boundary
-                    && !touches_live;
-                if can_skip {
+                if should_pre_evict(
+                    skip_until_gen,
+                    last_gen,
+                    record_line,
+                    has_cursor,
+                    has_producer_boundary,
+                    touches_live,
+                ) {
                     pre_dropped_rows = pre_dropped_rows
                         .checked_add(count_line_rows(line, cols, live_boundary)?)
                         .ok_or(PreparationError::ArithmeticOverflow)?;
@@ -832,39 +836,29 @@ impl PreparedPrimaryResize {
         )
     }
 
-    pub(crate) fn project_selection(&self, anchor: ContentAnchor) -> Option<GenPos> {
+    fn resolve_anchor_target(&self, anchor: ContentAnchor) -> Option<AnchorTarget<'_>> {
         let line = self.lines.get(&anchor.line_id)?;
         if line.atoms.is_empty() {
-            let row = line.retained_first_row()?;
-            return self.final_gen_pos(ReflowPosition {
-                row,
-                col: anchor
-                    .projection_hint_col()
-                    .unwrap_or(0)
-                    .min(self.cols.saturating_sub(1)),
+            return Some(AnchorTarget::EmptyLine {
+                first_row: line.retained_first_row()?,
             });
         }
         if anchor.prefers_previous_projection() {
             let previous_offset = anchor.offset.0.checked_sub(1)?;
             if let Some(atom) = line.atom_at(LogicalAtomOffset(previous_offset)) {
                 let position = self.retained_atom_position(atom)?;
-                return self.final_gen_pos(ReflowPosition {
-                    row: position.row,
-                    col: atom.end_col,
-                });
+                return Some(AnchorTarget::PreviousAtom { atom, position });
             }
-            return line
-                .retained_first_row()
-                .and_then(|row| self.final_gen_pos(ReflowPosition { row, col: 0 }));
+            return Some(AnchorTarget::LineStart {
+                first_row: line.retained_first_row()?,
+            });
         }
         if let Some(atom) = line.atom_at(anchor.offset) {
             let position = self.retained_atom_position(atom)?;
-            return self.final_gen_pos(match anchor.affinity {
-                Affinity::Before => position,
-                Affinity::After => ReflowPosition {
-                    row: position.row,
-                    col: atom.end_col,
-                },
+            return Some(AnchorTarget::Atom {
+                atom,
+                position,
+                affinity: anchor.affinity,
             });
         }
         let end_offset = line.atom_start.0.checked_add(line.atoms.len())?;
@@ -877,82 +871,111 @@ impl PreparedPrimaryResize {
             .rev()
             .find(|atom| atom.position.row >= self.packed_dropped_rows)?;
         let position = self.retained_atom_position(atom)?;
-        self.final_gen_pos(match anchor.affinity {
-            Affinity::Before => ReflowPosition {
-                row: position.row,
-                col: atom.end_col,
-            },
-            Affinity::After => ReflowPosition {
-                row: line.retained_first_row()? + line.row_count.saturating_sub(1),
-                col: self.cols.saturating_sub(1),
-            },
+        Some(AnchorTarget::EndOfLine {
+            atom,
+            position,
+            line_last_row: line
+                .retained_first_row()
+                .map(|first| first + line.row_count.saturating_sub(1)),
         })
     }
 
-    pub(crate) fn project_cursor(&self, anchor: ContentAnchor) -> Option<ProjectedInsertion> {
-        let line = self.lines.get(&anchor.line_id)?;
-        if line.atoms.is_empty() {
-            let position = self.final_gen_pos(ReflowPosition {
-                row: line.retained_first_row()?,
+    pub(crate) fn project_selection(&self, anchor: ContentAnchor) -> Option<GenPos> {
+        match self.resolve_anchor_target(anchor)? {
+            AnchorTarget::EmptyLine { first_row } => self.final_gen_pos(ReflowPosition {
+                row: first_row,
                 col: anchor
                     .projection_hint_col()
                     .unwrap_or(0)
                     .min(self.cols.saturating_sub(1)),
-            })?;
-            return Some(ProjectedInsertion {
-                position,
-                pending_wrap: false,
-            });
-        }
-        if anchor.prefers_previous_projection() {
-            let previous_offset = anchor.offset.0.checked_sub(1)?;
-            if let Some(atom) = line.atom_at(LogicalAtomOffset(previous_offset)) {
-                return self.insertion_after(atom);
-            }
-            let position = self.final_gen_pos(ReflowPosition {
-                row: line.retained_first_row()?,
+            }),
+            AnchorTarget::PreviousAtom { atom, position } => self.final_gen_pos(ReflowPosition {
+                row: position.row,
+                col: atom.end_col,
+            }),
+            AnchorTarget::LineStart { first_row } => self.final_gen_pos(ReflowPosition {
+                row: first_row,
                 col: 0,
-            })?;
-            return Some(ProjectedInsertion {
+            }),
+            AnchorTarget::Atom {
+                atom,
                 position,
-                pending_wrap: false,
-            });
+                affinity,
+            } => self.final_gen_pos(match affinity {
+                Affinity::Before => position,
+                Affinity::After => ReflowPosition {
+                    row: position.row,
+                    col: atom.end_col,
+                },
+            }),
+            AnchorTarget::EndOfLine {
+                atom,
+                position,
+                line_last_row,
+            } => self.final_gen_pos(match anchor.affinity {
+                Affinity::Before => ReflowPosition {
+                    row: position.row,
+                    col: atom.end_col,
+                },
+                Affinity::After => ReflowPosition {
+                    row: line_last_row?,
+                    col: self.cols.saturating_sub(1),
+                },
+            }),
         }
-        if let Some(atom) = line.atom_at(anchor.offset) {
-            return match anchor.affinity {
+    }
+
+    pub(crate) fn project_cursor(&self, anchor: ContentAnchor) -> Option<ProjectedInsertion> {
+        match self.resolve_anchor_target(anchor)? {
+            AnchorTarget::EmptyLine { first_row } => Some(ProjectedInsertion {
+                position: self.final_gen_pos(ReflowPosition {
+                    row: first_row,
+                    col: anchor
+                        .projection_hint_col()
+                        .unwrap_or(0)
+                        .min(self.cols.saturating_sub(1)),
+                })?,
+                pending_wrap: false,
+            }),
+            AnchorTarget::PreviousAtom { atom, .. } => self.insertion_after(atom),
+            AnchorTarget::LineStart { first_row } => Some(ProjectedInsertion {
+                position: self.final_gen_pos(ReflowPosition {
+                    row: first_row,
+                    col: 0,
+                })?,
+                pending_wrap: false,
+            }),
+            AnchorTarget::Atom {
+                atom,
+                position,
+                affinity,
+            } => match affinity {
                 Affinity::Before => Some(ProjectedInsertion {
-                    position: self.final_gen_pos(self.retained_atom_position(atom)?)?,
+                    position: self.final_gen_pos(position)?,
                     pending_wrap: false,
                 }),
                 Affinity::After => self.insertion_after(atom),
-            };
-        }
-        let end_offset = line.atom_start.0.checked_add(line.atoms.len())?;
-        if anchor.offset.0 == end_offset {
-            let atom = line
-                .atoms
-                .iter()
-                .rev()
-                .find(|atom| atom.position.row >= self.packed_dropped_rows)?;
-            let mut insertion = self.insertion_after(atom)?;
-            // An insertion point beyond the last written atom can be parked in
-            // unwritten cells; keep that gap when the target row has room.
-            if let Some(hint) = anchor.projection_hint()
-                && hint.generation == atom.source_span.generation
-                && let Some(source_after) = atom.source_span.end_col.checked_add(1)
-                && hint.col > source_after
-            {
-                let gap = hint.col - source_after;
-                insertion.position.col = insertion
-                    .position
-                    .col
-                    .saturating_add(gap)
-                    .min(self.cols.saturating_sub(1));
-                insertion.pending_wrap = false;
+            },
+            AnchorTarget::EndOfLine { atom, .. } => {
+                let mut insertion = self.insertion_after(atom)?;
+                // An insertion point beyond the last written atom can be parked in
+                // unwritten cells; keep that gap when the target row has room.
+                if let Some(hint) = anchor.projection_hint()
+                    && hint.generation == atom.source_span.generation
+                    && let Some(source_after) = atom.source_span.end_col.checked_add(1)
+                    && hint.col > source_after
+                {
+                    let gap = hint.col - source_after;
+                    insertion.position.col = insertion
+                        .position
+                        .col
+                        .saturating_add(gap)
+                        .min(self.cols.saturating_sub(1));
+                    insertion.pending_wrap = false;
+                }
+                Some(insertion)
             }
-            return Some(insertion);
         }
-        None
     }
 
     pub(crate) fn attach_screen_anchors(
@@ -1267,6 +1290,112 @@ struct PackedLine {
 }
 
 /// Returns a safe generation cutoff strictly after which retained rows are
+#[inline]
+fn is_ordinary_trimmable_space(cell: &Cell, state: CellState, default_cell: &Cell) -> bool {
+    cell == default_cell && state.is_explicit()
+}
+
+#[inline]
+fn is_live_geometry_glyph(
+    cell: &Cell,
+    generation: u64,
+    top: u64,
+    last_source_row: Option<u64>,
+) -> bool {
+    generation < top
+        || last_source_row.is_some_and(|last| generation < last)
+        || cell.ch != ' '
+        || !cell.suffix().is_empty()
+        || cell.protected
+        || cell.hyperlink().is_some()
+}
+
+/// Computes `(geometry_count, retained_count)` for a logical line using the
+/// shared trimming and live-boundary semantics of both row counting and packing.
+fn line_extents(
+    line: &LogicalLine<&Cell>,
+    live_boundary: Option<u64>,
+    cursor_floor: usize,
+) -> (usize, usize) {
+    let default_cell = Cell::default();
+    let visible_end = line
+        .glyphs
+        .iter()
+        .rposition(|logical| {
+            !is_ordinary_trimmable_space(
+                logical.glyph.cell,
+                logical.glyph.cell_state,
+                &default_cell,
+            )
+        })
+        .map_or(0, |index| index + 1);
+    let retained_count = visible_end.max(cursor_floor);
+    // The full retained extent still owns the styles we can paint. ConPTY's
+    // live geometry ends at text/cursors/already-wrapped prefixes, not styles.
+    // History remains fully reflowed and the live-top split remains explicit.
+    let geometry_count = live_boundary.map_or(retained_count, |top| {
+        // An already soft-wrapped source prefix is producer geometry even if
+        // its last cells are spaces. Only the FINAL source row has a trimmable
+        // tail; erasing the prefix's footprint disagrees with ConPTY reflow.
+        let last_source_row = line.generations.last().copied();
+        let geometry_end = line
+            .glyphs
+            .iter()
+            .rposition(|logical| {
+                is_live_geometry_glyph(
+                    logical.glyph.cell,
+                    logical.source_span.generation,
+                    top,
+                    last_source_row,
+                )
+            })
+            .map_or(0, |index| index + 1);
+        geometry_end.max(cursor_floor)
+    });
+    // A wrapForced prefix can contain ordinary blanks which the generic
+    // retention policy trims. Keep that producer footprint in live reflow too.
+    (geometry_count, retained_count.max(geometry_count))
+}
+
+#[inline]
+fn should_pre_evict(
+    skip_until_gen: Option<u64>,
+    last_generation: u64,
+    record_line: bool,
+    has_cursor: bool,
+    has_producer_boundary: bool,
+    touches_live: bool,
+) -> bool {
+    skip_until_gen.is_some_and(|cut| last_generation < cut)
+        && !record_line
+        && !has_cursor
+        && !has_producer_boundary
+        && !touches_live
+}
+
+enum AnchorTarget<'a> {
+    EmptyLine {
+        first_row: usize,
+    },
+    PreviousAtom {
+        atom: &'a ReflowedAtom,
+        position: ReflowPosition,
+    },
+    LineStart {
+        first_row: usize,
+    },
+    Atom {
+        atom: &'a ReflowedAtom,
+        position: ReflowPosition,
+        affinity: Affinity,
+    },
+    EndOfLine {
+        atom: &'a ReflowedAtom,
+        position: ReflowPosition,
+        line_last_row: Option<usize>,
+    },
+}
+
 /// guaranteed to fill the ADR 0075 row or byte budget, allowing earlier
 /// complete untracked logical lines to skip packing into `FlatProjectedRows`.
 fn compute_pre_eviction_cutoff(
@@ -1280,6 +1409,7 @@ fn compute_pre_eviction_cutoff(
     if active_count == 0 {
         return None;
     }
+    let default_cell = Cell::default();
     let budget = limits.max_rows.saturating_add(target_rows);
     let history_start = normal.history_start();
     let mut accumulated_rows = 0usize;
@@ -1299,11 +1429,12 @@ fn compute_pre_eviction_cutoff(
                 let retained = if live_boundary.is_some() {
                     ext
                 } else {
-                    let default_cell = Cell::default();
                     row.cells[..ext]
                         .iter()
                         .zip(&row.cell_state[..ext])
-                        .rposition(|(cell, state)| cell != &default_cell || !state.is_explicit())
+                        .rposition(|(cell, state)| {
+                            !is_ordinary_trimmable_space(cell, *state, &default_cell)
+                        })
                         .map_or(0, |index| index + 1)
                 };
                 let out_rows = retained.div_ceil(cols).max(1);
@@ -1344,7 +1475,7 @@ fn simple_ascii_retained_and_geometry(
     let visible_end = row.cells[..ext]
         .iter()
         .zip(&row.cell_state[..ext])
-        .rposition(|(cell, state)| cell != &default_cell || !state.is_explicit())
+        .rposition(|(cell, state)| !is_ordinary_trimmable_space(cell, *state, &default_cell))
         .map_or(0, |index| index + 1);
     let geometry_count = match live_boundary {
         None => visible_end,
@@ -1385,30 +1516,7 @@ fn count_line_rows(
     cols: usize,
     live_boundary: Option<u64>,
 ) -> Result<usize, PreparationError> {
-    let default_cell = Cell::default();
-    let visible_end = line
-        .glyphs
-        .iter()
-        .rposition(|logical| {
-            logical.glyph.cell != &default_cell || !logical.glyph.cell_state.is_explicit()
-        })
-        .map_or(0, |index| index + 1);
-    let geometry_count = live_boundary.map_or(visible_end, |top| {
-        let last_source_row = line.generations.last().copied();
-        line.glyphs
-            .iter()
-            .rposition(|logical| {
-                let cell = &logical.glyph.cell;
-                logical.source_span.generation < top
-                    || last_source_row.is_some_and(|last| logical.source_span.generation < last)
-                    || cell.ch != ' '
-                    || !cell.suffix().is_empty()
-                    || cell.protected
-                    || cell.hyperlink().is_some()
-            })
-            .map_or(0, |index| index + 1)
-    });
-    let retained_count = visible_end.max(geometry_count);
+    let (geometry_count, retained_count) = line_extents(line, live_boundary, 0);
     let mut rows = 1usize;
     let mut used = 0usize;
     for (atom_count, logical) in line.glyphs[..retained_count].iter().enumerate() {
@@ -1524,42 +1632,8 @@ fn pack_line<'a>(
     let mut first_live_row: Option<usize> = None;
 
     // Only explicit, undecorated spaces at the *logical* end are disposable.
-    let default_cell = Cell::default();
-    let visible_end = line
-        .glyphs
-        .iter()
-        .rposition(|logical| {
-            logical.glyph.cell != &default_cell || !logical.glyph.cell_state.is_explicit()
-        })
-        .map_or(0, |index| index + 1);
     let cursor_floor = cursor_retained_glyph_count(line, retained_cursors);
-    let retained_count = visible_end.max(cursor_floor);
-    // The full retained extent still owns the styles we can paint. ConPTY's
-    // live geometry ends at text/cursors/already-wrapped prefixes, not styles.
-    // History remains fully reflowed and the live-top split remains explicit.
-    let geometry_count = live_boundary.map_or(retained_count, |top| {
-        // An already soft-wrapped source prefix is producer geometry even if
-        // its last cells are spaces. Only the FINAL source row has a trimmable
-        // tail; erasing the prefix's footprint disagrees with ConPTY reflow.
-        let last_source_row = line.generations.last().copied();
-        let geometry_end = line
-            .glyphs
-            .iter()
-            .rposition(|logical| {
-                let cell = &logical.glyph.cell;
-                logical.source_span.generation < top
-                    || last_source_row.is_some_and(|last| logical.source_span.generation < last)
-                    || cell.ch != ' '
-                    || !cell.suffix().is_empty()
-                    || cell.protected
-                    || cell.hyperlink().is_some()
-            })
-            .map_or(0, |index| index + 1);
-        geometry_end.max(cursor_floor)
-    });
-    // A wrapForced prefix can contain ordinary blanks which the generic
-    // retention policy trims. Keep that producer footprint in live reflow too.
-    let retained_count = retained_count.max(geometry_count);
+    let (geometry_count, retained_count) = line_extents(line, live_boundary, cursor_floor);
     let producer_atom_offset = live_boundary
         .filter(|&top| cursor_floor == 0 && line.generations.contains(&top))
         .and_then(|top| {
