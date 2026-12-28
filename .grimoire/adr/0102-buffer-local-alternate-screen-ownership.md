@@ -1,7 +1,10 @@
 # Buffer-local alternate-screen ownership
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-10-31
+**Applies to:** `crates/harbor-terminal/src/screen.rs`
+**Enforced by:** `crates/harbor-terminal/src/screen/tests/alternate.rs`, `crates/harbor-terminal/src/terminal/tests/alternate.rs`
+**Revisit when:** Primary and alternate buffers merge state or Screen delegates selections directly.
 
 ## Context
 

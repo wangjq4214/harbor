@@ -1,7 +1,10 @@
 # Application Command Dispatch and Keybinding Precedence
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-09-18
+**Applies to:** `crates/harbor-app/src/command.rs`, `crates/harbor-app/src/command/keybindings.rs`, `crates/harbor-config/src/`
+**Enforced by:** `crates/harbor-app/src/command.rs`, `crates/harbor-config/src/tests.rs`
+**Revisit when:** Keybinding dispatch adopts a generic pub/sub bus or stops returning synchronous Consumed/PassThrough outcomes.
 
 ## Context
 

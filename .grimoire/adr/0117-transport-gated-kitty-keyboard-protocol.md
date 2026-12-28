@@ -1,7 +1,10 @@
 # Transport-Gated Kitty Keyboard Protocol
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-14
+**Applies to:** `crates/harbor-terminal/src/input/kitty.rs`, `crates/harbor-terminal/src/screen/modes.rs`, `crates/harbor-ipc/src/protocol/`
+**Enforced by:** `crates/harbor-terminal/tests/conpty_keyboard_modes.rs`, `scripts/terminal/verify_kitty_keyboard.py`
+**Revisit when:** ConPTY/tmux/SSH probe evidence validates additional transports for Kitty keyboard semantics.
 
 ## Context
 

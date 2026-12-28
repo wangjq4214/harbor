@@ -1,7 +1,10 @@
 # Native Host Roots, Non-Rendering Deadlines, and Shared GPU Faults
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-26
+**Applies to:** `crates/harbor-widget/src/winit/host.rs`, `crates/harbor-widget/src/winit/gpu_fault.rs`, `crates/harbor-widget/src/winit/scheduler.rs`
+**Enforced by:** `crates/harbor-widget/tests/native_gpu_faults.rs`, `crates/harbor-widget/tests/native_host_deadlines.rs`, `crates/harbor-widget/tests/winit_contracts.rs`
+**Revisit when:** harbor-widget takes over process exit on GPU faults or stops honoring host_deadline on zero-sized windows.
 **Related:** [ADR 0079](./0079-defer-root-construction-and-unify-content-slot-boundaries.md).
 
 ## Context

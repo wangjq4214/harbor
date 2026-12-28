@@ -1,7 +1,10 @@
 # Bounded Multi-Tab Resize Scheduling
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-27
+**Applies to:** `crates/harbor-terminal/src/resize.rs`, `crates/harbor-server/src/workspace/commands.rs`, `src/remote_session/pane_registry.rs`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-terminal/src/terminal/tests/scheduling.rs`
+**Revisit when:** Reflow/PTY resize moves to worker threads or multi-pane resize stops bounding per-turn commits.
 **Related:** [ADR 0095](./0095-event-driven-resize-barrier-and-shared-reader-dispatch.md).
 
 ## Context

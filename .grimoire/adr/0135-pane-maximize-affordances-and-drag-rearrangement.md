@@ -1,7 +1,10 @@
 # Pane Maximize Affordances and Server-Authoritative Drag Rearrangement
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-23
+**Applies to:** `crates/harbor-server/src/workspace/pane_tree.rs`, `crates/harbor-server/src/workspace/topology.rs`, `crates/harbor-app-ui/src/workspace/pane_overlays.rs`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/tests/pane_layout.rs`
+**Revisit when:** Single-pane tabs gain top-center chrome or pane drag rearrangement stops being server-authoritative.
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0130](./0130-widget-runtime-driven-animation-api.md), [ADR 0132](./0132-opt-in-workspace-layout-and-session-restoration.md)
 
 ## Context

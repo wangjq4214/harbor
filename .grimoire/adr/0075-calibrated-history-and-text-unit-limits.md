@@ -1,7 +1,10 @@
 # Calibrated Numeric Limits for Bounded History and Text Units
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-21
+**Applies to:** `crates/harbor-terminal/src/history_calibration.rs`, `crates/harbor-config/src/lib.rs`
+**Enforced by:** `crates/harbor-terminal/src/history_calibration.rs`, `crates/harbor-terminal/src/screen/text_admission_tests.rs`
+**Revisit when:** Cell/ring memory layout or measured resize overhead invalidates the 4000/16000 row, 4/16 MiB byte, or 1024-byte unit limits.
 **Refines:** [ADR 0073](./0073-session-history-accounting-and-text-unit-overflow.md).
 
 ## Context

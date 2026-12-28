@@ -1,7 +1,10 @@
 # Dual Composition Target Stack for Windows Acrylic
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-09-05
+**Applies to:** `src/backdrop.rs`, `src/backdrop/wasdk.rs`
+**Enforced by:** `src/backdrop/opaque_backend_tests.rs`
+**Revisit when:** Windows App SDK and wgpu can share a single DirectComposition target on one HWND.
 
 ## Context
 

@@ -1,7 +1,10 @@
 # Server-Authoritative Pane Ratios and Broadcast Input Safety
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-19
+**Applies to:** `crates/harbor-server/src/workspace/pane_tree.rs`, `crates/harbor-server/src/workspace/topology.rs`, `crates/harbor-app-ui/src/workspace/`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/tests/pane_layout.rs`
+**Revisit when:** Split ratios stop being server-authoritative or broadcast input permits silent/maximized/single-pane mirroring.
 **Extends:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md)
 
 ## Context

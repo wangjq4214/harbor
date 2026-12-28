@@ -1,7 +1,10 @@
 # Independent Session Profiles and Explicit OSC 7 Launch Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-11-02
+**Applies to:** `crates/harbor-config/src/profiles.rs`, `crates/harbor-app/src/profiles.rs`, `crates/harbor-server/src/workspace/launch.rs`
+**Enforced by:** `crates/harbor-config/tests/profiles.rs`, `crates/harbor-server/src/workspace/tests.rs`
+**Revisit when:** Named profiles begin inheriting global [shell] implicitly or fall back silently on executable failure.
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md).
 **Extended by:** [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md) (home-directory final fallback and tilde expansion for `[profiles.*].directory`), [ADR 0134](./0134-reusable-shell-definitions-and-launch-overrides.md) (explicit `shell = "<id>"` references to `[shells.<id>]` with `args`/`extra_args` and environment merging while preserving profile independence from `[shell]` and other profiles), [ADR 0135](./0135-controlled-local-reparse-point-validation-and-path-semantics.md) (controlled local reparse-point validation, TOCTOU-safe handle verification, and canonical-vs-logical path semantics), [ADR 0136](./0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md) (Named Profile split inheritance preserving `ExecutablePolicy::Strict` and `profile_id`).
 

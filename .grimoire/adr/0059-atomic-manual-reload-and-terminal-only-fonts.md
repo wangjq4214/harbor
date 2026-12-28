@@ -1,7 +1,10 @@
 # Atomic Manual Reload and Terminal-Only Fonts
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-14
+**Applies to:** `crates/harbor-config/src/parse.rs`, `crates/harbor-server/src/workspace/commands.rs`, `crates/harbor-terminal/src/configuration.rs`
+**Enforced by:** `crates/harbor-config/tests/live_candidates.rs`, `crates/harbor-server/src/workspace/tests.rs`
+**Revisit when:** Live configuration reload permits partial candidate acceptance or alters OSC baseline-plus-override precedence.
 **Supersedes in part:** [ADR 0053](./0053-bounded-session-osc-palette-policy.md) (advances the reset baseline on successful reload while preserving explicit OSC RGB overrides).
 **Superseded in part by:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md) (quiet notification policy for absent files and routine reloads).
 **Superseded in part by:** [ADR 0142](./0142-independent-terminal-and-ui-font-fallback-chains.md) (replaces the terminal-only font restriction with independent `[font]` and `[font.ui]` font configuration, fallback chains, and live reload).

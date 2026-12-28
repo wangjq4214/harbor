@@ -1,7 +1,10 @@
 # Terminal-Owned Procedural Box Drawing
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-11
+**Applies to:** `crates/harbor-terminal/src/render/box_drawing.rs`
+**Enforced by:** `crates/harbor-terminal/src/render/box_drawing_tests.rs`
+**Revisit when:** Box-drawing characters U+2500-U+257F switch back to font-glyph rasterization.
 
 ## Context
 

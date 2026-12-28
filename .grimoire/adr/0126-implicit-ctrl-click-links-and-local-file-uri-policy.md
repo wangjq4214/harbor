@@ -1,7 +1,10 @@
 # Implicit Ctrl+Click URLs and Local File URI Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-20
+**Applies to:** `crates/harbor-terminal/src/implicit_link.rs`, `src/hyperlink.rs`
+**Enforced by:** `crates/harbor-terminal/src/implicit_link.rs`, `src/hyperlink.rs`
+**Revisit when:** Implicit URLs drop the Ctrl modifier requirement, scan off-screen scrollback, or core adds path:line[:col] parsing.
 
 ## Context
 

@@ -1,7 +1,10 @@
 # Transport-Gated Static Kitty Graphics
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-14
+**Applies to:** `crates/harbor-parser/src/core.rs`, `crates/harbor-terminal/src/graphics/`, `crates/harbor-terminal/src/render/image.rs`
+**Enforced by:** `crates/harbor-parser/src/core/kitty_graphics_tests.rs`, `crates/harbor-terminal/src/graphics/store_tests.rs`, `scripts/terminal/verify_kitty_graphics.py`
+**Revisit when:** Animation, indirect transfers, or new transports (Classic Console/tmux/SSH) become verified and supported.
 
 ## Context
 

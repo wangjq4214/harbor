@@ -1,7 +1,10 @@
 # Application Appearance Presets and Accessibility Fallbacks
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-18
+**Applies to:** `crates/harbor-config/src/`, `crates/harbor-app-ui/src/appearance.rs`, `src/chrome.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `crates/harbor-widget/tests/appearance_validation.rs`
+**Revisit when:** Command Palette appearance commands persist to config.toml or Windows accessibility tracking changes.
 **Related:** [ADR 0026](./0026-unified-window-backdrop-tint-chain.md), [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md)
 
 ## Context

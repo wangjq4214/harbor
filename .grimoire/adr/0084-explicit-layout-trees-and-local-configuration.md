@@ -1,7 +1,10 @@
 # Explicit Layout Trees and Local Configuration
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-24
+**Applies to:** `crates/harbor-widget/src/layout/configuration.rs`, `crates/harbor-widget/src/widgets/`
+**Enforced by:** `crates/harbor-widget/tests/fallible_layout.rs`, `crates/harbor-widget/tests/flex_layout.rs`
+**Revisit when:** harbor-widget introduces universal ComponentExt layout modifiers or silent numeric clamping.
 **Related:** [ADR 0079](./0079-defer-root-construction-and-unify-content-slot-boundaries.md), [ADR 0080](./0080-unify-child-cardinality-and-replacement-semantics.md).
 
 ## Context

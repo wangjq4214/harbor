@@ -1,7 +1,10 @@
 # Bounded Session-Owned OSC Palette Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-10
+**Applies to:** `crates/harbor-terminal/src/parser/osc_color.rs`, `crates/harbor-terminal/src/screen/default_colors.rs`
+**Enforced by:** `crates/harbor-terminal/src/screen/palette_tests.rs`
+**Revisit when:** Indexed palette capacity changes from 256 session-shared entries or malformed requests partially mutate.
 **Superseded in part by:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md) (advances the reset baseline after successful configuration reload while preserving explicit OSC RGB overrides).
 
 ## Context

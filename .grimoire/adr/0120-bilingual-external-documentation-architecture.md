@@ -1,7 +1,10 @@
 # Bilingual External Documentation Architecture
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-17
+**Applies to:** `docs/`, `README.md`, `README.zh-CN.md`, `scripts/docs/check_docs.py`, `scripts/docs/check_examples.py`
+**Enforced by:** `scripts/docs/check_docs.py`, `scripts/docs/check_examples.py`, `scripts/tests/test_check_docs.py`
+**Revisit when:** Public documentation adds another locale, adopts a static site generator layout, or drops 1:1 zh-CN parity.
 
 ## Context
 

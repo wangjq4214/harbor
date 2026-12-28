@@ -1,7 +1,10 @@
 # Activate OSC 8 Hyperlinks Through the Host on Direct Click
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-09-17
+**Applies to:** `crates/harbor-terminal/src/screen/hyperlink.rs`, `src/hyperlink.rs`
+**Enforced by:** `crates/harbor-terminal/src/screen/tests/hyperlinks.rs`, `src/hyperlink.rs`
+**Revisit when:** OSC 8 activation requires a modifier key or expands beyond http/https/mailto/file.
 
 ## Context
 

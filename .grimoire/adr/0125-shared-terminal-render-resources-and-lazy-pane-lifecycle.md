@@ -1,7 +1,10 @@
 # Shared Terminal Render Resources and Lazy Pane Lifecycle
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-20
+**Applies to:** `crates/harbor-terminal/src/render/shared.rs`, `crates/harbor-text/src/atlas.rs`, `src/remote_session/pane_registry.rs`
+**Enforced by:** `crates/harbor-text/src/atlas/tests.rs`, `crates/harbor-terminal/src/render/pipeline/tests/gpu.rs`
+**Revisit when:** Frontend rendering returns to per-pane FontBook/WARP/atlas ownership or eager GPU buffers on background tabs.
 
 ## Context
 

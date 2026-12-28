@@ -1,7 +1,10 @@
 # Event-Driven Resize Barrier and Shared Reader Dispatch
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-27
+**Applies to:** `crates/harbor-terminal/src/io/barrier.rs`, `crates/harbor-terminal/src/io.rs`, `crates/harbor-terminal/src/resize.rs`
+**Enforced by:** `crates/harbor-terminal/src/io/async_resize_tests.rs`, `crates/harbor-terminal/src/terminal/tests/resize.rs`
+**Revisit when:** PTY resize ordering stops using epoch-qualified BarrierAck synchronization.
 **Related:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md).
 
 ## Context

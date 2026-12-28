@@ -1,7 +1,10 @@
 # In-Window Liquid-Glass Confirmation Overlay
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-11-24
+**Applies to:** `crates/harbor-app-ui/src/confirmation.rs`, `crates/harbor-app/src/confirmation.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/popups.rs`, `crates/harbor-terminal/tests/osc52_contract.rs`
+**Revisit when:** Confirmation prompts move back to a separate OS window or exit PopupSlot exclusivity.
 **Supersedes in part:** [ADR 0049](./0049-osc52-confirmation-window-and-foreground-policy.md) (independent OS confirmation window and secondary-window focus continuation exception) and [ADR 0077](./0077-extensible-exclusive-application-popups.md) (confirmation exclusion from `PopupSlot`).
 **Related:** [ADR 0057](./0057-widget-vector-icons-without-font-glyphs.md), [ADR 0064](./0064-widget-and-application-component-ownership.md), [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0076](./0076-native-liquid-glass-material-port.md).
 

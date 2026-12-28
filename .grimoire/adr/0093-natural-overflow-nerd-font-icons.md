@@ -1,7 +1,10 @@
 # Natural Overflow for Nerd Font Icons
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-27
+**Applies to:** `crates/harbor-terminal/src/render/nerd_icons.rs`, `crates/harbor-terminal/src/render/text.rs`
+**Enforced by:** `crates/harbor-terminal/src/render/nerd_icon_tests.rs`
+**Revisit when:** Nerd Font icons switch back to cell-clipping or shrink-to-fit presentation.
 **Supersedes:** ADR 0092 (retired)
 **Sources:** User refinement (translated from Chinese): "The icon still does not look right ... stop clipping it; let it overlap if necessary and overflow naturally."
 

@@ -1,7 +1,10 @@
 # Runtime-Driven Declarative Widget Animation API
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-22
+**Applies to:** `crates/harbor-widget/src/animation.rs`, `crates/harbor-widget/src/runtime.rs`
+**Enforced by:** `crates/harbor-widget/src/runtime/animation_tests.rs`
+**Revisit when:** Widget animations require scene-level GPU Opacity or 2D Transform passes instead of layout/clipping transitions.
 
 ## Context
 

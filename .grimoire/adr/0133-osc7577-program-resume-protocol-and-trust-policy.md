@@ -1,7 +1,10 @@
 # OSC 7577 Program Resume Protocol and Trust Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-22
+**Applies to:** `crates/harbor-terminal/src/parser/osc7577.rs`, `crates/harbor-pty/src/`, `crates/harbor-config/src/resume.rs`, `crates/harbor-server/src/resume_state.rs`, `crates/harbor-server/src/resume_executor.rs`
+**Enforced by:** `crates/harbor-terminal/src/parser/osc7577.rs`, `crates/harbor-config/src/resume.rs`, `crates/harbor-server/src/workspace/tests.rs`
+**Revisit when:** OSC 7577 spec version advances beyond v0.6 or resume support expands to WSL/SSH/non-pwsh execution.
 
 ## Context
 

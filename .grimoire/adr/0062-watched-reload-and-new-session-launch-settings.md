@@ -1,7 +1,10 @@
 # Watched Reload and New-Session Launch Settings
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-15
+**Applies to:** `crates/harbor-server/src/config_watch.rs`, `crates/harbor-config/src/lib.rs`, `crates/harbor-server/src/workspace/launch.rs`
+**Enforced by:** `crates/harbor-config/tests/launch_settings.rs`, `crates/harbor-server/src/workspace/tests.rs`
+**Revisit when:** Watched reload stops sharing manual reload's atomic validation or [shell] overrides apply retroactively to running PTYs.
 **Extends:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md).
 **Extended by:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0110](./0110-last-recognized-agent-launch-with-original-arguments.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (config watching/reloading runs in `harbor-server`), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md) (home-directory default fallback and tilde expansion for `[shell].directory`), [ADR 0134](./0134-reusable-shell-definitions-and-launch-overrides.md) (`[shells.<id>]` reusable shell catalog, `[shell].shell` reference, and launch-over-shell environment/argument overrides), [ADR 0136](./0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md) (ordinary default-shell splits follow latest accepted `[shell]` after hot reload).
 

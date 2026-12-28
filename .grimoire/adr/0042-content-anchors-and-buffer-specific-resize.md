@@ -1,7 +1,10 @@
 # Content Anchors and Buffer-Specific Resize
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-09-20
+**Applies to:** `crates/harbor-terminal/src/content_anchor.rs`, `crates/harbor-terminal/src/screen/resize.rs`, `crates/harbor-terminal/src/primary_reflow.rs`
+**Enforced by:** `crates/harbor-terminal/src/primary_reflow/tests.rs`, `crates/harbor-terminal/src/screen/tests/resize.rs`
+**Revisit when:** Durable positions stop using logical ContentAnchors or alternate screens begin reflowing.
 **Superseded in part by:** [ADR 0046](./0046-trim-ordinary-trailing-spaces-during-primary-reflow.md) and [ADR 0052](./0052-conpty-live-primary-producer-geometry-and-styled-tail-clipping.md) (trailing-space trimming and Windows ConPTY live-primary styled-tail clipping).
 
 ## Context

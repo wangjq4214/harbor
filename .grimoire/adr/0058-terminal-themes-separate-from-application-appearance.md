@@ -1,7 +1,10 @@
 # Terminal Themes Separate from Application Appearance
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-14
+**Applies to:** `crates/harbor-config/src/color.rs`, `crates/harbor-widget/src/theme.rs`, `crates/harbor-app-ui/src/appearance.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`
+**Revisit when:** Terminal palettes and application chrome appearance intentionally merge into one theme system.
 **Sources:** User clarification during default Catppuccin Mocha refinement: themes should apply only to the terminal, while the overall application should have only day and night modes.
 
 ## Context

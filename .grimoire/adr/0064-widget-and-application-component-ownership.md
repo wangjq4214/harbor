@@ -1,7 +1,10 @@
 # Widget and Application Component Ownership
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-15
+**Applies to:** `crates/harbor-widget/src/`, `crates/harbor-app/src/`, `crates/harbor-app-ui/src/`
+**Enforced by:** `crates/harbor-widget/tests/component_boundaries.rs`
+**Revisit when:** harbor-widget needs to interpret Harbor domain types or harbor-app-ui moves into harbor-widget.
 **Related:** [ADR 0057](./0057-widget-vector-icons-without-font-glyphs.md), [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md).
 **Superseded in part by:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md) (3-second error expiry) and [ADR 0113](./0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md) (dedicated `harbor-app-ui` crate replacing the former thin-entry constraint).
 

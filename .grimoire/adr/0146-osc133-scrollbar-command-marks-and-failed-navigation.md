@@ -1,7 +1,10 @@
 # OSC 133 Scrollbar Command Marks and Failed-Command Navigation
 
-**Status:** Proposed
+**Status:** Active
 **Date:** 2026-12-26
+**Applies to:** `crates/harbor-terminal/src/command_tracker.rs`, `crates/harbor-terminal/src/scrollbar_geometry.rs`, `crates/harbor-terminal/src/render/scrollbar.rs`, `crates/harbor-app/src/command/registry.rs`
+**Enforced by:** `crates/harbor-terminal/tests/command_workflows.rs`, `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/src/workspace/tests/terminal_actions.rs`
+**Revisit when:** Scrollbar marks add config.toml toggles, custom non-palette colors, or mark hover tooltips.
 **Extends:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0042](./0042-content-anchors-and-buffer-specific-resize.md), [ADR 0045](./0045-gpu-independent-terminal-core-boundary.md), [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0069](./0069-command-palette-source-aware-availability-and-focus.md), [ADR 0102](./0102-buffer-local-alternate-screen-ownership.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0119](./0119-shell-integration-command-anchors-and-workflows.md)
 
 ## Context

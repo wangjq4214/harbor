@@ -1,7 +1,10 @@
 # Multi-Encoding Mouse Reporting
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-11
+**Applies to:** `crates/harbor-terminal/src/input/mouse.rs`, `crates/harbor-terminal/src/pointer.rs`
+**Enforced by:** `crates/harbor-terminal/src/pointer/mouse_tests.rs`, `crates/harbor-terminal/src/input/tests.rs`
+**Revisit when:** Supported VT mouse tracking modes or encoding priority (?1016 > ?1006 > ?1015 > ?1005 > legacy) change.
 
 ## Context
 

@@ -1,7 +1,10 @@
 # External Editor Output Inspection and Snapshot Policy
 
-**Status:** Proposed
+**Status:** Active
 **Date:** 2026-12-25
+**Applies to:** `src/external_editor.rs`, `crates/harbor-config/src/lib.rs`, `crates/harbor-server/src/workspace/commands.rs`, `crates/harbor-app/src/command/registry.rs`
+**Enforced by:** `src/external_editor.rs`, `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-terminal/tests/command_workflows.rs`
+**Revisit when:** External editor launch resolves Windows batch shims directly or adds in-app TUI editor tab spawning.
 **Extends:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0119](./0119-shell-integration-command-anchors-and-workflows.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md), [ADR 0138](./0138-drag-drop-file-paths-and-clipboard-image-injection.md)
 
 ## Context

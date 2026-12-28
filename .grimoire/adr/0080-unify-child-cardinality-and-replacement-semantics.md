@@ -1,7 +1,10 @@
 # Unify Child Cardinality and Replacement Semantics
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-23
+**Applies to:** `crates/harbor-widget/src/view.rs`, `crates/harbor-widget/src/widgets/`, `crates/harbor-widget-macros/src/`
+**Enforced by:** `crates/harbor-widget/tests/child_construction.rs`, `crates/harbor-widget-macros/tests/ui.rs`
+**Revisit when:** Widget cardinality traits (Leaf/SingleChild/MultiChild) or replacement-vs-append rules change.
 **Related:** [ADR 0079](./0079-defer-root-construction-and-unify-content-slot-boundaries.md).
 
 ## Context

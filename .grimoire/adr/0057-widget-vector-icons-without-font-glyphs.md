@@ -1,7 +1,10 @@
 # Reusable Widget Vector Icons Without Font Glyphs
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-14
+**Applies to:** `crates/harbor-widget/src/widgets/icon.rs`, `crates/harbor-widget/assets/lucide/`
+**Enforced by:** `crates/harbor-widget/tests/icon.rs`, `crates/harbor-widget/tests/quad_renderer/gpu/icons.rs`
+**Revisit when:** Widget icons switch away from precompiled Lucide SDF assets to runtime SVG loading or icon fonts.
 
 ## Context
 

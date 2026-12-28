@@ -1,7 +1,10 @@
 # Mutation Revisions and Incremental Terminal Updates
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-27
+**Applies to:** `crates/harbor-terminal/src/revision.rs`, `crates/harbor-terminal/src/snapshot.rs`, `crates/harbor-terminal/src/update.rs`
+**Enforced by:** `crates/harbor-terminal/src/update/tests.rs`, `crates/harbor-terminal/src/update/hot_path_tests.rs`
+**Revisit when:** Snapshot acknowledgement returns to full-grid cell equality scans or stops sharing unchanged row payloads.
 **Refines:** [ADR 0045](./0045-gpu-independent-terminal-core-boundary.md).
 
 ## Context

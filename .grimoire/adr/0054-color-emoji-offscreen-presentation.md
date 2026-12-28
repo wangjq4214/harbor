@@ -1,7 +1,10 @@
 # Color Emoji Offscreen Presentation
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-10
+**Applies to:** `crates/harbor-text/src/backend/dwrite/sequence.rs`, `crates/harbor-terminal/src/render/color_atlas.rs`, `crates/harbor-terminal/src/render/sequence.rs`
+**Enforced by:** `crates/harbor-text/tests/sequence_presentation.rs`, `crates/harbor-terminal/src/render/sequence/tests.rs`
+**Revisit when:** Color emoji rendering moves off Direct2D offscreen tiles or alters logical cell width.
 
 ## Context
 
