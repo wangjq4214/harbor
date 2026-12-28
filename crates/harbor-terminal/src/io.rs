@@ -20,7 +20,7 @@ use crate::input;
 use crate::parser::TerminalParser;
 use crate::pointer::PointerInteraction;
 use crate::screen::Screen;
-use crate::types::TerminalEvent;
+use crate::types::{TerminalEvent, TerminalKeyboardEvent};
 
 mod barrier;
 mod chunk;
@@ -640,10 +640,14 @@ impl TerminalIo {
         let Some(bytes) = input::encode(&event, screen.input_modes()) else {
             return Ok(false);
         };
-        // Terminal-bound input resumes the live viewport so typed text and the
-        // shell response are visible immediately after browsing scrollback.
-        screen.scroll_to_bottom();
-        self.suppress_scroll_snap = false;
+        // Only intentional text/command input resumes the live viewport. Under
+        // win32-input-mode (?9001) or Kitty keyboard protocol, standalone
+        // modifier/lock presses and KeyUp events also emit PTY bytes; keep
+        // forwarding them without snapping scrolled-back reading to bottom.
+        if event_resumes_live_viewport(&event) {
+            screen.scroll_to_bottom();
+            self.suppress_scroll_snap = false;
+        }
         self.write_pty(&bytes)?;
         Ok(true)
     }
@@ -652,6 +656,19 @@ impl TerminalIo {
 
     pub(crate) fn set_suppress_scroll_snap(&mut self, suppress: bool) {
         self.suppress_scroll_snap = suppress;
+    }
+}
+
+fn event_resumes_live_viewport(event: &TerminalEvent) -> bool {
+    match event {
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown { key, .. }) => {
+            !key.is_modifier_or_lock()
+        }
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(_)) => true,
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyUp { .. })
+        | TerminalEvent::Preedit(_)
+        | TerminalEvent::Pointer(_)
+        | TerminalEvent::Focus(_) => false,
     }
 }
 

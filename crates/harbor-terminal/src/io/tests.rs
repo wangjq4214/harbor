@@ -1226,3 +1226,104 @@ fn idle_interrupted_read_retries_instead_of_stopping_reader() {
     drop(commands);
     thread.join().unwrap();
 }
+
+fn scrolled_terminal_with_writer(mode_seq: &[u8]) -> (crate::Terminal, Arc<Mutex<Vec<u8>>>) {
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let mut terminal = crate::Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        RecordingWriter(Arc::clone(&written)),
+        || true,
+    );
+    terminal.put_bytes(mode_seq);
+    for i in 0..12 {
+        terminal.put_str(&format!("line-{i}\r\n"));
+    }
+    terminal.command_scroll_up(5);
+    terminal.set_suppress_scroll_snap(true);
+    assert_eq!(terminal.screen().view_offset(), 5);
+    (terminal, written)
+}
+
+#[test]
+fn win32_input_mode_modifier_and_key_up_forward_bytes_without_snapping_scrollback() {
+    use crate::input::{TerminalKey, TerminalKeyboardEvent, TerminalModifiers};
+
+    let (mut terminal, written) = scrolled_terminal_with_writer(b"\x1b[?9001h");
+    let mods = TerminalModifiers::default();
+
+    for event in [
+        TerminalKeyboardEvent::key_down(TerminalKey::ControlLeft, mods),
+        TerminalKeyboardEvent::key_down(TerminalKey::AltLeft, mods),
+        TerminalKeyboardEvent::key_down(TerminalKey::ShiftLeft, mods),
+        TerminalKeyboardEvent::key_down(TerminalKey::SuperLeft, mods),
+        TerminalKeyboardEvent::key_down(TerminalKey::CapsLock, mods),
+        TerminalKeyboardEvent::key_up(TerminalKey::ControlLeft, mods),
+        TerminalKeyboardEvent::key_up(TerminalKey::Character('c'), mods),
+    ] {
+        written.lock().unwrap().clear();
+        terminal
+            .handle_event(TerminalEvent::Keyboard(event))
+            .unwrap();
+        assert!(
+            !written.lock().unwrap().is_empty(),
+            "expected win32-input-mode bytes to be forwarded"
+        );
+        assert_eq!(terminal.screen().view_offset(), 5);
+    }
+
+    // Subsequent output must still honor suppress_scroll_snap.
+    terminal.process_output(b"new-output\r\n");
+    assert!(terminal.screen().view_offset() > 0);
+
+    // Non-modifier KeyDown resumes the live viewport and clears suppress_scroll_snap.
+    written.lock().unwrap().clear();
+    terminal
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('a'),
+            mods,
+        )))
+        .unwrap();
+    assert!(!written.lock().unwrap().is_empty());
+    assert_eq!(terminal.screen().view_offset(), 0);
+    terminal.process_output(b"after-input\r\n");
+    assert_eq!(terminal.screen().view_offset(), 0);
+}
+
+#[test]
+fn kitty_keyboard_modifier_and_key_up_preserve_scrollback_while_input_and_ime_snap() {
+    use crate::input::{TerminalKey, TerminalKeyboardEvent, TerminalModifiers};
+
+    // Flags 2 (report event types) | 8 (report all keys as escape codes) = 10.
+    let (mut terminal, written) = scrolled_terminal_with_writer(b"\x1b[>10u");
+    let mods = TerminalModifiers::default();
+
+    for event in [
+        TerminalKeyboardEvent::key_down(TerminalKey::ControlLeft, mods),
+        TerminalKeyboardEvent::key_down(TerminalKey::AltLeft, mods),
+        TerminalKeyboardEvent::key_up(TerminalKey::Character('a'), mods),
+    ] {
+        written.lock().unwrap().clear();
+        terminal
+            .handle_event(TerminalEvent::Keyboard(event))
+            .unwrap();
+        assert!(
+            !written.lock().unwrap().is_empty(),
+            "expected kitty keyboard bytes to be forwarded"
+        );
+        assert_eq!(terminal.screen().view_offset(), 5);
+    }
+
+    // IME commit snaps back to live bottom and clears suppress_scroll_snap.
+    written.lock().unwrap().clear();
+    terminal
+        .handle_event(TerminalEvent::Keyboard(TerminalKeyboardEvent::Ime(
+            "hi".to_owned(),
+        )))
+        .unwrap();
+    assert_eq!(written.lock().unwrap().as_slice(), b"hi");
+    assert_eq!(terminal.screen().view_offset(), 0);
+    terminal.process_output(b"after-ime\r\n");
+    assert_eq!(terminal.screen().view_offset(), 0);
+}
