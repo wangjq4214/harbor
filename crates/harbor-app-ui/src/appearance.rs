@@ -35,7 +35,8 @@ fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
 }
 
 /// Adapts translucent floating overlay appearance (`CommandPalette`, `SearchBar`,
-/// floating Tab Rail overlays) to the terminal background luminance behind them so
+/// floating Tab Rail overlays, `PaneHoverPill`, maximized/broadcast status pills,
+/// and `PaneDragGhostOverlay`) to the terminal background luminance behind them so
 /// foreground text never paints dark ink onto dark-terminal glass (or vice versa).
 /// Opaque/HighContrast/WARP modes always keep the configured preset unchanged.
 pub(crate) fn terminal_overlay_appearance(

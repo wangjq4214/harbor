@@ -2170,3 +2170,587 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
         "snapped PaneHoverPill must require zero follow-up animation frames"
     );
 }
+
+#[test]
+fn pane_pills_adapt_translucent_contrast_to_terminal_background_luminance() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
+    use harbor_widget::{GlassVariant, SplitAxis, SplitController};
+
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("expected keyed fiber {name}"))
+    };
+    let glass_in_rect = |rt: &Runtime, rect: Rect| -> Vec<(GlassVariant, bool, Rect)> {
+        let delta = rt.pending_delta().expect("pending delta");
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .filter_map(|item| match item.primitive {
+                Primitive::Glass {
+                    spec,
+                    rect: glass_rect,
+                    ..
+                } if glass_rect.min.x >= rect.min.x - 1.0
+                    && glass_rect.max.x <= rect.max.x + 1.0
+                    && glass_rect.min.y >= rect.min.y - 1.0
+                    && glass_rect.max.y <= rect.max.y + 1.0 =>
+                {
+                    Some((spec.variant(), spec.is_dark(), glass_rect))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let icon_color_in_rect = |rt: &Runtime, rect: Rect, target: LucideIcon| -> Color {
+        let delta = rt.pending_delta().expect("pending delta");
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .find_map(|item| match item.primitive {
+                Primitive::Icon {
+                    icon,
+                    rect: icon_rect,
+                    color,
+                } if icon == target && rect.contains(icon_rect.min) => Some(color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected icon {target:?} inside {rect:?}"))
+    };
+    let text_color_in_rect = |rt: &Runtime, rect: Rect, target: &str| -> Color {
+        let delta = rt.pending_delta().expect("pending delta");
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .find_map(|item| match &item.primitive {
+                Primitive::Text {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text.as_ref() == target && rect.contains(*origin) => Some(*color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected text {target:?} inside {rect:?}"))
+    };
+
+    let dark_terminal = Palette {
+        background: Rgba::from_rgb8(0x1e, 0x1e, 0x2e),
+        ..Palette::default()
+    };
+    let light_terminal = Palette {
+        background: Rgba::from_rgb8(0xef, 0xf1, 0xf5),
+        ..Palette::default()
+    };
+
+    let make_split_ui = |mode: AppearanceMode, terminal_bg: Palette| {
+        let b1 = bridge(1);
+        let b2 = bridge(2);
+        let layout = PaneLayout::Split {
+            path: Vec::new(),
+            axis: SplitAxis::Horizontal,
+            ratio: SplitController::new(0.5),
+            first: Box::new(PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: TabId(1),
+                    pane: PaneId(1),
+                    session: SessionId(1),
+                },
+                bridge: b1.clone(),
+            }),
+            second: Box::new(PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: TabId(1),
+                    pane: PaneId(2),
+                    session: SessionId(2),
+                },
+                bridge: b2,
+            }),
+        };
+        let mut tab1 = snapshot(1, true, false);
+        tab1.pane_count = 2;
+        let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1200.0);
+        ui.publish_appearance_config(AppearanceSettings {
+            mode,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Enabled,
+        });
+        ui.publish_terminal_palette(terminal_bg);
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![tab1],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1),
+            layout: Some(layout.clone()),
+            live_sessions: &[SessionId(1), SessionId(2)],
+            logical_width: 1200.0,
+        });
+        (ui, layout)
+    };
+
+    // 1. Light app + dark terminal:
+    //    PaneHoverPill (resting & expanded), maximized_status_pill, and broadcast_warning_banner
+    //    invert to Dark glass with light ink, and flip live when terminal palette turns light.
+    let (ui, layout) = make_split_ui(AppearanceMode::Light, dark_terminal);
+    let mut rt = mount(ui.clone(), 1200, 700);
+    let rest_rect = keyed_rect(&rt, "pane-indicator-bar-1");
+    let rest_glass = glass_in_rect(&rt, rest_rect);
+    assert_eq!(
+        rest_glass
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Clear, true)],
+        "resting PaneHoverPill over dark terminal in Light app must invert to Dark Clear glass"
+    );
+
+    let hover_rect = keyed_rect(&rt, "pane-hover-region-1");
+    let hover_center = Point::new(
+        (hover_rect.min.x + hover_rect.max.x) * 0.5,
+        (hover_rect.min.y + hover_rect.max.y) * 0.5,
+    );
+    move_pointer(&mut rt, hover_center);
+
+    let pill_rect = keyed_rect(&rt, "pane-indicator-bar-1");
+    let expanded_glass = glass_in_rect(&rt, pill_rect);
+    assert_eq!(
+        expanded_glass
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, true)],
+        "expanded PaneHoverPill over dark terminal must invert to Dark Regular glass with 0 nested glass"
+    );
+    let close_icon_dark = icon_color_in_rect(&rt, pill_rect, LucideIcon::X);
+    assert!(
+        close_icon_dark.r > 0.85,
+        "adapted Dark PaneHoverPill icon must use light ink, got {close_icon_dark:?}"
+    );
+
+    ui.publish_terminal_palette(light_terminal);
+    rt.update(Instant::now());
+    let pill_rect_light = keyed_rect(&rt, "pane-indicator-bar-1");
+    assert_eq!(
+        glass_in_rect(&rt, pill_rect_light)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)],
+        "live palette change to light terminal must flip expanded PaneHoverPill to Light Regular glass"
+    );
+    let close_icon_light = icon_color_in_rect(&rt, pill_rect_light, LucideIcon::X);
+    assert!(
+        close_icon_light.r < 0.2,
+        "flipped Light PaneHoverPill icon must use dark ink, got {close_icon_light:?}"
+    );
+
+    // Maximized status pill
+    let mut max_snap = snapshot(1, true, false);
+    max_snap.pane_count = 2;
+    max_snap.maximized = true;
+    ui.publish_terminal_palette(dark_terminal);
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![max_snap],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: Some(layout.clone()),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    rt.update(Instant::now());
+
+    let max_pill_rect = keyed_rect(&rt, "maximized-status-pill");
+    assert_eq!(
+        glass_in_rect(&rt, max_pill_rect)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, true)],
+        "maximized-status-pill over dark terminal in Light app must invert to Dark Regular glass"
+    );
+    let max_text_dark = text_color_in_rect(&rt, max_pill_rect, "Maximized (1/2)");
+    assert!(
+        max_text_dark.r > 0.9,
+        "adapted Dark maximized-status-pill label must use light ink, got {max_text_dark:?}"
+    );
+
+    ui.publish_terminal_palette(light_terminal);
+    rt.update(Instant::now());
+    let max_pill_rect_light = keyed_rect(&rt, "maximized-status-pill");
+    assert_eq!(
+        glass_in_rect(&rt, max_pill_rect_light)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)],
+        "live palette change to light terminal must flip maximized-status-pill to Light Regular glass"
+    );
+    let max_text_light = text_color_in_rect(&rt, max_pill_rect_light, "Maximized (1/2)");
+    assert!(
+        max_text_light.r < 0.2,
+        "flipped Light maximized-status-pill label must use dark ink, got {max_text_light:?}"
+    );
+
+    // Broadcast warning banner
+    let mut bc_snap = snapshot(1, true, false);
+    bc_snap.pane_count = 2;
+    bc_snap.broadcast_input = true;
+    ui.publish_terminal_palette(dark_terminal);
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![bc_snap],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    rt.update(Instant::now());
+
+    let bc_rect = keyed_rect(&rt, "broadcast-warning-banner");
+    assert_eq!(
+        glass_in_rect(&rt, bc_rect)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, true)],
+        "broadcast-warning-banner over dark terminal in Light app must invert to Dark Regular glass"
+    );
+    let bc_text_dark = text_color_in_rect(&rt, bc_rect, "Broadcast");
+    assert!(
+        bc_text_dark.r > 0.9,
+        "adapted Dark broadcast-warning-banner label must use light ink, got {bc_text_dark:?}"
+    );
+
+    ui.publish_terminal_palette(light_terminal);
+    rt.update(Instant::now());
+    let bc_rect_light = keyed_rect(&rt, "broadcast-warning-banner");
+    assert_eq!(
+        glass_in_rect(&rt, bc_rect_light)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)],
+        "live palette change to light terminal must flip broadcast-warning-banner to Light Regular glass"
+    );
+    let bc_text_light = text_color_in_rect(&rt, bc_rect_light, "Broadcast");
+    assert!(
+        bc_text_light.r < 0.2,
+        "flipped Light broadcast-warning-banner label must use dark ink, got {bc_text_light:?}"
+    );
+
+    // 2. Dark app + light terminal:
+    //    PaneHoverPill (resting & expanded), maximized_status_pill, and broadcast_warning_banner
+    //    invert to Light glass with dark ink.
+    let (ui_dark, layout_dark) = make_split_ui(AppearanceMode::Dark, light_terminal);
+    let mut rt_dark = mount(ui_dark.clone(), 1200, 700);
+    let rest_rect_dark = keyed_rect(&rt_dark, "pane-indicator-bar-1");
+    assert_eq!(
+        glass_in_rect(&rt_dark, rest_rect_dark)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Clear, false)],
+        "resting PaneHoverPill over light terminal in Dark app must invert to Light Clear glass"
+    );
+
+    let hover_rect_dark = keyed_rect(&rt_dark, "pane-hover-region-1");
+    move_pointer(
+        &mut rt_dark,
+        Point::new(
+            (hover_rect_dark.min.x + hover_rect_dark.max.x) * 0.5,
+            (hover_rect_dark.min.y + hover_rect_dark.max.y) * 0.5,
+        ),
+    );
+    let pill_rect_dark = keyed_rect(&rt_dark, "pane-indicator-bar-1");
+    assert_eq!(
+        glass_in_rect(&rt_dark, pill_rect_dark)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)],
+        "expanded PaneHoverPill over light terminal in Dark app must invert to Light Regular glass"
+    );
+    let close_icon_over_light = icon_color_in_rect(&rt_dark, pill_rect_dark, LucideIcon::X);
+    assert!(
+        close_icon_over_light.r < 0.2,
+        "adapted Light PaneHoverPill icon must use dark ink, got {close_icon_over_light:?}"
+    );
+
+    let mut max_snap_dark = snapshot(1, true, false);
+    max_snap_dark.pane_count = 2;
+    max_snap_dark.maximized = true;
+    ui_dark.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![max_snap_dark],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: Some(layout_dark.clone()),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    rt_dark.update(Instant::now());
+    let max_rect_over_light = keyed_rect(&rt_dark, "maximized-status-pill");
+    assert_eq!(
+        glass_in_rect(&rt_dark, max_rect_over_light)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)]
+    );
+    assert!(text_color_in_rect(&rt_dark, max_rect_over_light, "Maximized (1/2)").r < 0.2);
+
+    let mut bc_snap_dark = snapshot(1, true, false);
+    bc_snap_dark.pane_count = 2;
+    bc_snap_dark.broadcast_input = true;
+    ui_dark.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![bc_snap_dark],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: Some(layout_dark),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    rt_dark.update(Instant::now());
+    let bc_rect_over_light = keyed_rect(&rt_dark, "broadcast-warning-banner");
+    assert_eq!(
+        glass_in_rect(&rt_dark, bc_rect_over_light)
+            .iter()
+            .map(|(v, d, _)| (*v, *d))
+            .collect::<Vec<_>>(),
+        vec![(GlassVariant::Regular, false)]
+    );
+    assert!(text_color_in_rect(&rt_dark, bc_rect_over_light, "Broadcast").r < 0.2);
+}
+
+#[test]
+fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let keyed_rect = |rt: &Runtime, name: &str| {
+        fiber_ids(rt)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = rt.arena().get(id)?;
+                if fiber.key().is_some_and(|k| k.text() == name) {
+                    fiber.layout_rect()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("expected keyed fiber {name}"))
+    };
+    let assert_no_glass_in_rect = |rt: &Runtime, rect: Rect, label: &str| {
+        let delta = rt.pending_delta().expect("pending delta");
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::Glass { rect: g, .. }
+                        if g.min.x >= rect.min.x - 1.0
+                            && g.max.x <= rect.max.x + 1.0
+                            && g.min.y >= rect.min.y - 1.0
+                            && g.max.y <= rect.max.y + 1.0
+                )),
+            "{label} must emit 0 Glass primitives in opaque/high-contrast mode"
+        );
+    };
+
+    let dark_terminal = Palette {
+        background: Rgba::from_rgb8(0x1e, 0x1e, 0x2e),
+        ..Palette::default()
+    };
+
+    for (mode, reduced_transparency, software_renderer, expect_light_ink) in [
+        (
+            AppearanceMode::Light,
+            AccessibilityOverride::Enabled,
+            false,
+            false,
+        ),
+        (
+            AppearanceMode::Light,
+            AccessibilityOverride::Disabled,
+            true,
+            false,
+        ),
+        (
+            AppearanceMode::HighContrast,
+            AccessibilityOverride::System,
+            false,
+            true,
+        ),
+    ] {
+        let settings = AppearanceSettings {
+            mode,
+            reduced_transparency,
+            reduced_motion: AccessibilityOverride::Enabled,
+        };
+        let b1 = bridge(1);
+        let b2 = bridge(2);
+        let layout = PaneLayout::Split {
+            path: Vec::new(),
+            axis: SplitAxis::Horizontal,
+            ratio: SplitController::new(0.5),
+            first: Box::new(PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: TabId(1),
+                    pane: PaneId(1),
+                    session: SessionId(1),
+                },
+                bridge: b1.clone(),
+            }),
+            second: Box::new(PaneLayout::Leaf {
+                binding: PaneBinding {
+                    workspace: TabId(1),
+                    pane: PaneId(2),
+                    session: SessionId(2),
+                },
+                bridge: b2,
+            }),
+        };
+
+        let mut tab1 = snapshot(1, true, false);
+        tab1.pane_count = 2;
+        let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1200.0);
+        ui.publish_appearance_config(settings);
+        ui.set_software_renderer(software_renderer);
+        ui.publish_terminal_palette(dark_terminal);
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![tab1],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1.clone()),
+            layout: Some(layout.clone()),
+            live_sessions: &[SessionId(1), SessionId(2)],
+            logical_width: 1200.0,
+        });
+        let mut rt = mount(ui.clone(), 1200, 700);
+        let hover_rect = keyed_rect(&rt, "pane-hover-region-1");
+        move_pointer(
+            &mut rt,
+            Point::new(
+                (hover_rect.min.x + hover_rect.max.x) * 0.5,
+                (hover_rect.min.y + hover_rect.max.y) * 0.5,
+            ),
+        );
+        let pill_rect = keyed_rect(&rt, "pane-indicator-bar-1");
+        assert_no_glass_in_rect(&rt, pill_rect, "PaneHoverPill");
+        let delta_pill = rt.pending_delta().unwrap();
+        let pill_icon_color = delta_pill
+            .added
+            .iter()
+            .chain(&delta_pill.modified)
+            .find_map(|item| match item.primitive {
+                Primitive::Icon {
+                    icon: LucideIcon::X,
+                    rect,
+                    color,
+                } if pill_rect.contains(rect.min) => Some(color),
+                _ => None,
+            })
+            .expect("opaque PaneHoverPill close icon");
+        if expect_light_ink {
+            assert!(pill_icon_color.r > 0.9);
+        } else {
+            assert!(pill_icon_color.r < 0.2);
+        }
+
+        // Maximized status pill
+        let mut max_snap = snapshot(1, true, false);
+        max_snap.pane_count = 2;
+        max_snap.maximized = true;
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![max_snap],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1.clone()),
+            layout: Some(layout.clone()),
+            live_sessions: &[SessionId(1), SessionId(2)],
+            logical_width: 1200.0,
+        });
+        rt.update(Instant::now());
+        let max_rect = keyed_rect(&rt, "maximized-status-pill");
+        assert_no_glass_in_rect(&rt, max_rect, "maximized-status-pill");
+        let delta_max = rt.pending_delta().unwrap();
+        let max_text_color = delta_max
+            .added
+            .iter()
+            .chain(&delta_max.modified)
+            .find_map(|item| match &item.primitive {
+                Primitive::Text {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text.as_ref() == "Maximized (1/2)" && max_rect.contains(*origin) => {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("opaque maximized-status-pill text");
+        if expect_light_ink {
+            assert!(max_text_color.r > 0.9);
+        } else {
+            assert!(max_text_color.r < 0.2);
+        }
+
+        // Broadcast warning banner
+        let mut bc_snap = snapshot(1, true, false);
+        bc_snap.pane_count = 2;
+        bc_snap.broadcast_input = true;
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![bc_snap],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1),
+            layout: Some(layout),
+            live_sessions: &[SessionId(1), SessionId(2)],
+            logical_width: 1200.0,
+        });
+        rt.update(Instant::now());
+        let bc_rect = keyed_rect(&rt, "broadcast-warning-banner");
+        assert_no_glass_in_rect(&rt, bc_rect, "broadcast-warning-banner");
+        let delta_bc = rt.pending_delta().unwrap();
+        let bc_text_color = delta_bc
+            .added
+            .iter()
+            .chain(&delta_bc.modified)
+            .find_map(|item| match &item.primitive {
+                Primitive::Text {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text.as_ref() == "Broadcast" && bc_rect.contains(*origin) => Some(*color),
+                _ => None,
+            })
+            .expect("opaque broadcast-warning-banner text");
+        if expect_light_ink {
+            assert!(bc_text_color.r > 0.9);
+        } else {
+            assert!(bc_text_color.r < 0.2);
+        }
+    }
+}

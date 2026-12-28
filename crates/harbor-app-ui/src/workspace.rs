@@ -5,7 +5,7 @@ use crate::{
     appearance::{
         GlassAppearance,
         design_system::{self as design, ProductTokens},
-        popup_icon_button_style,
+        popup_icon_button_style, terminal_overlay_appearance,
     },
     notifications::configuration_notification_with_appearance,
     tab_rail::TabRailView,
@@ -369,6 +369,7 @@ fn workspace_status_pill(
     spec: StatusPillSpec<'_>,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
+    let tooltip_style = GlassAppearance::tooltip_for(appearance);
     let dispatcher = controller.dispatcher();
     let mut button_style = popup_icon_button_style(cx, appearance);
     button_style.min_height = 24.0;
@@ -414,7 +415,7 @@ fn workspace_status_pill(
                     .foreground(tokens.foreground)
                     .expect("valid status pill text color");
                 if let Some(tip) = spec.action_tooltip {
-                    Tooltip::new(tip) => button;
+                    Tooltip::new(tip).style(tooltip_style) => button;
                 } else {
                     button;
                 }
@@ -429,6 +430,8 @@ fn maximized_status_pill(
     pane_count: usize,
     maximize_shortcut: Option<&str>,
 ) -> View {
+    let appearance =
+        terminal_overlay_appearance(appearance, controller.terminal_palette().background);
     let tokens = ProductTokens::resolve(appearance);
     let restore_tooltip = shortcut_tooltip("Restore pane", maximize_shortcut);
     workspace_status_pill(
@@ -459,6 +462,8 @@ fn broadcast_warning_banner(
     controller: &WorkspaceUiController,
     appearance: ResolvedAppearance,
 ) -> View {
+    let appearance =
+        terminal_overlay_appearance(appearance, controller.terminal_palette().background);
     let tokens = ProductTokens::resolve(appearance);
     workspace_status_pill(
         cx,

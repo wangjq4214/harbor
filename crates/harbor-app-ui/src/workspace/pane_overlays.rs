@@ -15,7 +15,10 @@ use harbor_widget::{
 };
 
 use super::{shortcut_tooltip, viewport_layout_observer};
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
+use crate::appearance::{
+    GlassAppearance, design_system::ProductTokens, popup_icon_button_style,
+    terminal_overlay_appearance,
+};
 
 fn pane_pill_transition() -> TransitionSpec {
     TransitionSpec::spring(SpringSpec::from_response_damping(0.28, 0.86))
@@ -210,8 +213,10 @@ impl Component for PaneHoverPill {
             + (PANE_PILL_EXPANDED_HEIGHT - PANE_INDICATOR_REST_HEIGHT) * progress;
         let enter_hovered = hovered.clone();
         let exit_hovered = hovered;
-        let appearance = self.appearance;
+        let appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
         let tokens = ProductTokens::resolve(appearance);
+        let tooltip_style = GlassAppearance::tooltip_for(appearance);
         let pane_id = binding.pane.0;
         let mut bar_glass = GlassAppearance::pane_indicator_bar_for(appearance);
         let mut glass = GlassAppearance::pane_pill_for(appearance);
@@ -241,12 +246,14 @@ impl Component for PaneHoverPill {
                     .map(|spec| {
                         let dispatcher = self.ui.dispatcher();
                         let style = button_style.clone();
+                        let tooltip_style = tooltip_style.clone();
                         let preset = spec.preset;
                         let icon = spec.icon;
                         let label = spec.label;
                         let key = format!("pane-layout-{}-{pane_id}", spec.slug);
                         harbor_widget::view! {
                             Tooltip::new(label)
+                                .style(tooltip_style)
                                 => IconButton::new(icon, label)
                                     .style(style)
                                     .expect("valid pane layout button style")
@@ -293,6 +300,7 @@ impl Component for PaneHoverPill {
                                     .keyed(format!("pane-pill-divider-{pane_id}"));
                         }
                         Tooltip::new(maximize_label.clone())
+                            .style(tooltip_style.clone())
                             => IconButton::new(LucideIcon::Square, &maximize_label)
                                 .style(button_style)
                                 .expect("valid pane maximize button style")
@@ -310,6 +318,7 @@ impl Component for PaneHoverPill {
                                 })
                                 .keyed(format!("pane-maximize-button-{pane_id}"));
                         Tooltip::new("Close pane")
+                            .style(tooltip_style)
                             => IconButton::new(LucideIcon::X, "Close pane")
                                 .style(close_style)
                                 .expect("valid pane close button style")
@@ -575,8 +584,10 @@ impl Component for PaneDragGhostOverlay {
         let card_y =
             (visual.pointer_pos.y + PANE_DRAG_GHOST_OFFSET).clamp(PANE_DRAG_GHOST_MARGIN, max_y);
 
-        let tokens = ProductTokens::resolve(self.appearance);
-        let glass = GlassAppearance::for_appearance(self.appearance, false);
+        let appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
+        let tokens = ProductTokens::resolve(appearance);
+        let glass = GlassAppearance::for_appearance(appearance, false);
         let preview_bg = BoxDecoration::new()
             .try_color(glass.input_fill)
             .expect("valid drag preview inset fill")
