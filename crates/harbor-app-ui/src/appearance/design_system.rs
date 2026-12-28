@@ -754,7 +754,13 @@ pub(crate) fn interactive_row_style(
     style.normal_backdrop = None;
     style.selected_backdrop = None;
     style.hovered_backdrop = None;
+    style.pressed_backdrop = None;
     style.normal = colors(0.0, Color::TRANSPARENT);
+    style.disabled = ControlColors {
+        background: Color::TRANSPARENT,
+        border: Color::TRANSPARENT,
+        foreground: tokens.muted,
+    };
     style.hovered = colors(
         tokens.rail_hover_alpha,
         if is_hc {

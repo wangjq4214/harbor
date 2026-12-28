@@ -4,7 +4,7 @@
 **Date:** 2026-12-26 (Revised 2026-12-28: Overlay-Only Liquid Glass Policy)
 **Supersedes:** [0129-whole-chrome-liquid-glass-gate-and-degradation-policy](./0129-whole-chrome-liquid-glass-gate-and-degradation-policy.md)
 **Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-app-ui/src/tab_rail.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
-**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/tabs.rs`, `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
 **Revisit when:** `scripts/profiling/bench_liquid_glass.ps1` exceeds the 2.5 ms p95 / 64 MiB soft targets on hardware GPUs, or Harbor revisits applying in-window Liquid Glass to persistent docked chrome.
 **Related:** [0026-unified-window-backdrop-tint-chain](./0026-unified-window-backdrop-tint-chain.md), [0070-shared-application-glass-presets-with-local-overrides](./0070-shared-application-glass-presets-with-local-overrides.md), [0121-application-appearance-presets-and-accessibility-fallbacks](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [0146-full-native-liquid-glass-engine-and-compositing](./0146-full-native-liquid-glass-engine-and-compositing.md)
 
@@ -14,7 +14,9 @@
 
 With [ADR 0146](./0146-full-native-liquid-glass-engine-and-compositing.md) replacing per-filter blur passes with a shared Mipmap blur pyramid, Harbor adopts iOS 27 Liquid Glass optics across **floating overlay layers** while revisiting whether persistent docked chrome should emit in-window glass passes.
 
-> **2026-12-28 Revision:** User design refinement established an **overlay-only Liquid Glass boundary**. Persistent docked chrome (`Expanded` and `Compact` Tab Rail) sits directly over the host window backdrop (DWM Acrylic on Windows) as clean flat chrome with zero in-window glass or progressive-blur passes, reserving native Liquid Glass strictly for layers that float above content (`CompactFlyout`, `Hidden` button & `HiddenPopover`, pane control islands, status pills, `SearchBar`, `CommandPalette`, popups, `Scratchpad`, `Notifications`, `Tooltip`, and context menus). This supersedes the earlier draft wording in this ADR that proposed in-window glass on the docked Tab Rail.
+> **2026-12-28 Revision:** User design refinement established an **overlay-only Liquid Glass boundary**. Persistent docked chrome (`Expanded` and `Compact` Tab Rail) sits directly over the host window backdrop (DWM Acrylic on Windows) as clean flat chrome with zero outer panel glass or progressive-blur passes, reserving native Liquid Glass for floating overlay layers (`CompactFlyout`, `Hidden` button & `HiddenPopover`, pane control islands, status pills, `SearchBar`, `CommandPalette`, popups, `Scratchpad`, `Notifications`, `Tooltip`, and context menus) plus the single docked selection capsule noted below. This supersedes the earlier draft wording in this ADR that proposed in-window glass on the docked Tab Rail panel itself.
+>
+> **2026-12-28 Correction:** Clarified in place that both `Expanded` and `Compact` docked Tab Rails emit at most `1` `12 dp` `GlassVariant::Clear` sliding selection capsule (`GlassHighlight`) for the active tab or collapsed active group header (suppressed with `0` extra `Poll` frames while `CompactFlyout` is mounted), while keeping the docked rail surface flat with `0` outer panel glass and `0` `Primitive::ProgressiveBlur`.
 
 Alternatives considered:
 
@@ -24,9 +26,9 @@ Alternatives considered:
 
 ## Decision
 
-- **Overlay-only Liquid Glass boundary:** Native in-window Liquid Glass (`Primitive::Glass`, `GlassGroup`, `ProgressiveBlur`, `GlassHighlight` glass) is strictly restricted to **floating overlay layers** rendered above workspace/terminal content:
-  - **Docked Tab Rail remains clean flat chrome:** `Expanded` and `Compact` docked Tab Rail emit `0` in-window `Primitive::Glass`, `0` `Primitive::Backdrop`, `0` `Primitive::ProgressiveBlur`, and `0` offscreen backdrop VRAM (no `6 dp` floating-island gap; action buttons stay anchored at the bottom), sitting directly over Windows host DWM Acrylic ([ADR 0026](./0026-unified-window-backdrop-tint-chain.md)).
-  - **Floating Rail Overlays (`CompactFlyout`, `Hidden` button & `HiddenPopover`):** Render with the unified iOS 27 `Regular` Liquid Glass optical recipe (`GlassSpec::regular(is_dark)`, transparent `panel_fill`, zero `panel_border`, `12 dp` Squircle radius).
+- **Overlay-only Liquid Glass boundary:** Native in-window Liquid Glass (`Primitive::Glass`, `GlassGroup`, `ProgressiveBlur`, `GlassHighlight` glass) is reserved for **floating overlay layers** rendered above workspace/terminal content, plus the single docked selection capsule below:
+  - **Docked Tab Rail keeps a flat chrome surface:** `Expanded` and `Compact` docked Tab Rail emit `0` outer panel `Primitive::Glass`, `0` `Primitive::Backdrop`, and `0` `Primitive::ProgressiveBlur` (no `6 dp` floating-island gap; action buttons stay anchored at the bottom), sitting directly over Windows host DWM Acrylic ([ADR 0026](./0026-unified-window-backdrop-tint-chain.md)). In translucent hardware-GPU mode, the docked rail (`Expanded` and `Compact`) emits at most `1` `12 dp` `GlassVariant::Clear` sliding `GlassHighlight` selection capsule for the active tab or collapsed active group header, and suppresses it (`0` docked glass primitives, `0` extra `Poll` frames) whenever `CompactFlyout` is mounted above it.
+  - **Floating Rail Overlays (`CompactFlyout`, `Hidden` button & `HiddenPopover`):** Render with the unified iOS 27 `Regular` Liquid Glass optical recipe (`GlassSpec::regular(is_dark)`, transparent `panel_fill`, zero `panel_border`, `12 dp` Squircle radius), using a non-glass `12 dp` translucent sliding selection capsule inside the panel so there is no nested glass (`1` outer glass primitive total).
   - **Unified Pane Control Islands & Floating Overlays:** Multi-pane hover-expanding control islands, Broadcast/Maximized pills, `SearchBar`, `CommandPalette`, `GroupPopup`, `ProfileChooser`, `Confirmation`, `QuickSave`, `Resume`, `Scratchpad` (expanded portal and minimized corner pill), `Notifications`, `Tooltip`, and context menus all use the shared iOS 27 optical recipes, `GlassGroup` clusters, `ProgressiveBlur`, `GlassHighlight`, and `Morph` transitions.
 - **Shared Mipmap blur pyramid + revised soft target budgets:** Back floating overlay glass with a shared Mipmap blur pyramid and static-region caching rather than per-region 4-pass separable blur crops. Replace ADR 0129's hard `<= 1.0 ms` / `<= 32 MiB` gate with hardware-GPU **soft target observation budgets** measured across concurrent floating overlays via `scripts/profiling/bench_liquid_glass.ps1` at `2560x1440@2.0x` live:
   - Target added p95 GPU frame time `<= 2.5 ms` over `opaque_baseline`,
@@ -42,9 +44,9 @@ Alternatives considered:
 
 ## Consequences
 
-- Persistent docked workspace chrome stays clean, lightweight, and zero-VRAM over host Acrylic while every floating overlay shares cohesive iOS 27 Liquid Glass optics on hardware GPUs.
+- Persistent docked workspace chrome stays clean and lightweight directly over host Acrylic (emitting at most one `12 dp` `Clear` selection capsule when translucent, suppressed under `CompactFlyout`) while every floating overlay shares cohesive iOS 27 Liquid Glass optics on hardware GPUs.
 - Concurrent floating-overlay rendering efficiency depends on the shared Mipmap pyramid and accurate damage/cache invalidation in `BackdropRenderer` and `frame_encoder`.
-- `crates/harbor-widget/examples/glass_chrome_bench.rs` and `scripts/profiling/bench_liquid_glass.ps1` remain the repeatable regression gate for the revised `2.5 ms` / `64 MiB` target budgets (and verify docked rail at rest allocates `0` backdrop VRAM).
+- `crates/harbor-widget/examples/glass_chrome_bench.rs` and `scripts/profiling/bench_liquid_glass.ps1` remain the repeatable regression gate for the revised `2.5 ms` / `64 MiB` target budgets (and verify the `opaque_baseline` allocates `0` backdrop VRAM).
 
 ## Verification Evidence
 

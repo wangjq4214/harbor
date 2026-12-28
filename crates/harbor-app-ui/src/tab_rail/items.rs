@@ -1,7 +1,7 @@
 //! Tab rows, collapsible group sections, status rollups, badges, and progress indicators.
 
 use super::{RailCtx, RailSurface};
-use crate::appearance::design_system::ProductTokens;
+use crate::appearance::{GlassAppearance, design_system::ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_drag::TabDropTarget,
@@ -70,7 +70,7 @@ pub(super) fn tab_row(
         });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
-    if !compact {
+    if rctx.highlight.is_some() {
         style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
         style.selected.background = Color::TRANSPARENT;
         style.selected.border = Color::TRANSPARENT;
@@ -92,17 +92,12 @@ pub(super) fn tab_row(
     let drag_for_obs = controller.drag().clone();
     let write_drag_rects = rctx.write_drag_rects.clone();
     let key_prefix = rctx.surface.key_prefix();
-    let dismiss_on_activate = rctx.surface == RailSurface::HiddenPopover;
-    let hover_for_activate = controller.hover().clone();
     let mut region = InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")
         .selected(snapshot.active)
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
-            if dismiss_on_activate {
-                hover_for_activate.dismiss_immediately();
-            }
         });
     if rctx.surface == RailSurface::Docked {
         region = region.focus_handle(
@@ -205,7 +200,9 @@ pub(super) fn tab_row(
         _ => snapshot.title.clone(),
     };
     let highlight_for_obs = rctx.highlight.clone();
+    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     Tooltip::new(tooltip)
+        .style(tooltip_style)
         .child(
             LayoutObserver::new(move |rect| {
                 if write_drag_rects.should_write() {
@@ -318,7 +315,7 @@ fn group_header_row(
         )
     });
     let mut style = group_header_style(cx, compact, tokens);
-    if !compact {
+    if rctx.highlight.is_some() {
         style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
         style.selected.background = Color::TRANSPARENT;
         style.selected.border = Color::TRANSPARENT;
@@ -454,7 +451,9 @@ fn group_header_row(
     });
 
     let highlight_for_obs = rctx.highlight.clone();
+    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     Tooltip::new(tooltip)
+        .style(tooltip_style)
         .child(
             LayoutObserver::new(move |rect| {
                 if write_drag_rects.should_write() {
@@ -497,11 +496,6 @@ fn group_add_button(
 
 fn group_header_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> ControlStyle {
     let mut style = super::rail_style(cx, compact, tokens);
-    if !compact {
-        style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
-        style.selected.background = Color::TRANSPARENT;
-        style.selected.border = Color::TRANSPARENT;
-    }
     style.min_height = 30.0;
     if tokens.appearance.preset != ResolvedAppearancePreset::HighContrast {
         style.normal.background = Color {
@@ -547,18 +541,20 @@ pub(super) fn rail_action(
     let mut style = super::rail_style(cx, true, tokens);
     style.min_height = 32.0;
     style.horizontal_padding = 0.0;
-    Tooltip::new(label).child(
-        SizedBox::new(Size::new(32.0, 32.0))
-            .expect("valid action size")
-            .child(
-                IconButton::new(icon, label)
-                    .style(style)
-                    .expect("valid control style")
-                    .icon_size(18.0)
-                    .expect("valid icon size")
-                    .on_click(move |_| dispatcher.dispatch(request)),
-            ),
-    )
+    Tooltip::new(label)
+        .style(GlassAppearance::tooltip_for(tokens.appearance))
+        .child(
+            SizedBox::new(Size::new(32.0, 32.0))
+                .expect("valid action size")
+                .child(
+                    IconButton::new(icon, label)
+                        .style(style)
+                        .expect("valid control style")
+                        .icon_size(18.0)
+                        .expect("valid icon size")
+                        .on_click(move |_| dispatcher.dispatch(request)),
+                ),
+        )
 }
 
 fn close_tab_button(

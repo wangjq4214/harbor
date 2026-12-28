@@ -183,6 +183,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                                 .foreground(tokens.secondary)
                                 .expect("valid popover header color");
                         Tooltip::new("Pin tab rail")
+                            .style(GlassAppearance::tooltip_for(appearance))
                             => IconButton::new(LucideIcon::Columns2, "Pin tab rail")
                                 .style(pin_style)
                                 .expect("valid pin button style")
@@ -248,6 +249,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
         let accent = tokens.accent;
         let button_inner = harbor_widget::view! {
             Tooltip::new("Restore tab rail")
+                .style(GlassAppearance::tooltip_for(appearance))
                 => InteractiveRegion::new()
                     .style(btn_style)
                     .expect("valid floating rail button style")

@@ -24,10 +24,10 @@ use harbor_app::{
 use harbor_widget::{
     Align, Alignment2D, Axis, Border, BorderRadius, BuildCx, Color, Column, Component,
     ComponentExt as _, ControlStyle, CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex,
-    FlexOptions, GlassHighlight, GlassHighlightController, GlassStyle, Insets, LayoutObserver,
-    LucideIcon, MouseRegion, OverflowBox, Padding, Point, Portal, Rect, ScrollController,
-    ScrollView, Separator, Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View,
-    animation::MorphConfig,
+    FlexOptions, GlassHighlight, GlassHighlightController, GlassStyle, Insets, IntoChildView,
+    LayoutObserver, LucideIcon, MouseRegion, OverflowBox, Padding, Point, Portal, Rect,
+    ScrollController, ScrollView, Separator, Signal, Size, SizedBox, SpringSpec, Stack,
+    TransitionSpec, View, animation::MorphConfig,
 };
 
 use crate::appearance::design_system as app_design;
@@ -101,6 +101,7 @@ struct RailSelectionHighlightInner {
 #[derive(Clone)]
 pub(super) struct RailSelectionHighlight {
     controller: GlassHighlightController,
+    suppressed: Signal<bool>,
     inner: Rc<RefCell<RailSelectionHighlightInner>>,
 }
 
@@ -108,12 +109,17 @@ impl RailSelectionHighlight {
     pub(super) fn new() -> Self {
         Self {
             controller: GlassHighlightController::new(),
+            suppressed: Signal::new(false),
             inner: Rc::new(RefCell::new(RailSelectionHighlightInner::default())),
         }
     }
 
     pub(super) fn controller(&self) -> GlassHighlightController {
         self.controller.clone()
+    }
+
+    pub(super) fn suppressed_signal(&self) -> &Signal<bool> {
+        &self.suppressed
     }
 
     pub(super) fn set_active(&self, target: Option<HighlightTarget>, state: &TabUiState) {
@@ -141,6 +147,12 @@ impl RailSelectionHighlight {
             if inner.active_target == Some(target) {
                 self.recompute(&inner);
             }
+        }
+    }
+
+    pub(super) fn set_suppressed(&self, suppressed: bool) {
+        if *self.suppressed.read() != suppressed {
+            self.suppressed.set(suppressed);
         }
     }
 
@@ -209,10 +221,13 @@ pub(crate) struct TabRailView {
 impl Component for TabRailView {
     fn build(&self, cx: &mut BuildCx) -> View {
         let flyout_mounted = cx.use_state(|| Rc::new(Cell::new(false))).read().clone();
+        let docked_highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
         cx.track(self.ui.tabs().state());
         let presentation = self.ui.tabs().state().read().presentation;
         if presentation == RailPresentation::Hidden {
             flyout_mounted.set(false);
+            docked_highlight.clear();
+            docked_highlight.set_suppressed(false);
             return View::deferred(HiddenRailView {
                 ui: self.ui.clone(),
                 dispatcher: self.dispatcher.clone(),
@@ -243,12 +258,14 @@ impl Component for TabRailView {
                         dispatcher: self.dispatcher.clone(),
                         appearance: self.appearance,
                         flyout_mounted: flyout_mounted.clone(),
+                        highlight: docked_highlight.clone(),
                     };
                 CompactFlyoutOverlayView {
                     ui: self.ui.clone(),
                     dispatcher: self.dispatcher.clone(),
                     appearance: self.appearance,
                     flyout_mounted,
+                    docked_highlight,
                 };
             }
         }
@@ -276,6 +293,7 @@ struct DockedRailView {
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
     flyout_mounted: Rc<Cell<bool>>,
+    highlight: RailSelectionHighlight,
 }
 
 impl Component for DockedRailView {
@@ -287,14 +305,8 @@ impl Component for DockedRailView {
         cx.track(controller.drag().visual());
         cx.track(self.ui.pane_drag().visual());
         let state = controller.state().read().clone();
-        let highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
-        let highlight_for_ctx = if state.presentation == RailPresentation::Expanded {
-            highlight.set_active(active_highlight_target(&state), &state);
-            Some(highlight)
-        } else {
-            highlight.clear();
-            None
-        };
+        self.highlight
+            .set_active(active_highlight_target(&state), &state);
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
         let tokens = ProductTokens::resolve(self.appearance);
@@ -311,7 +323,7 @@ impl Component for DockedRailView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
-                highlight: highlight_for_ctx,
+                highlight: Some(self.highlight.clone()),
             },
             controller.scroll().clone(),
         )
@@ -324,6 +336,7 @@ struct CompactFlyoutOverlayView {
     dispatcher: Dispatcher<AppCommandRequest>,
     appearance: ResolvedAppearance,
     flyout_mounted: Rc<Cell<bool>>,
+    docked_highlight: RailSelectionHighlight,
 }
 
 impl Component for CompactFlyoutOverlayView {
@@ -353,6 +366,7 @@ impl Component for CompactFlyoutOverlayView {
         let flyout_mounted =
             state.presentation == RailPresentation::Compact && overlay_presence.is_mounted();
         self.flyout_mounted.set(flyout_mounted);
+        self.docked_highlight.set_suppressed(flyout_mounted);
         if !flyout_mounted {
             highlight.clear();
             return Stack::new().build(cx);
@@ -365,7 +379,11 @@ impl Component for CompactFlyoutOverlayView {
             .clamp(compact_w, expanded_w);
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
-        let tokens = ProductTokens::resolve(self.appearance);
+        let effective_appearance = crate::appearance::terminal_overlay_appearance(
+            self.appearance,
+            self.ui.terminal_palette().background,
+        );
+        let tokens = ProductTokens::resolve(effective_appearance);
         let flyout_contents = rail_contents(
             cx,
             &state,
@@ -383,7 +401,7 @@ impl Component for CompactFlyoutOverlayView {
             },
             overlay_scroll,
         );
-        let surface = GlassAppearance::floating_rail_for(self.appearance);
+        let surface = GlassAppearance::floating_rail_for(effective_appearance);
         let ui_ov_enter = self.ui.clone();
         let ui_ov_exit = self.ui.clone();
         harbor_widget::view! {
@@ -422,7 +440,11 @@ impl Component for HiddenRailView {
         let state = controller.state().read().clone();
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
-        let tokens = ProductTokens::resolve(self.appearance);
+        let effective_appearance = crate::appearance::terminal_overlay_appearance(
+            self.appearance,
+            self.ui.terminal_palette().background,
+        );
+        let tokens = ProductTokens::resolve(effective_appearance);
         let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
         let highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
         let last_presentation = cx
@@ -478,7 +500,7 @@ impl Component for HiddenRailView {
                 drag_visual,
                 pane_drag_visual,
                 dispatcher: self.dispatcher.clone(),
-                appearance: self.appearance,
+                appearance: effective_appearance,
                 tokens: &tokens,
                 overlay_scroll,
                 morph_cfg,
@@ -566,28 +588,31 @@ pub(super) fn rail_contents(
         let appearance = rail_ctx.tokens.appearance;
         let use_native_glass =
             rail_ctx.surface == RailSurface::Docked && !appearance.opaque_surfaces();
-        let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
-        let mut glass_highlight = GlassHighlight::new()
-            .controller(hl.controller())
-            .border_radius(
-                BorderRadius::all(EXPANDED_RAIL_SELECTION_RADIUS).expect("valid highlight radius"),
-            )
-            .glass_style(GlassStyle::clear().dark(is_dark))
-            .glass_enabled(use_native_glass)
-            .opaque_fill(Color {
-                a: rail_ctx.tokens.rail_selected_alpha,
-                ..rail_ctx.tokens.foreground
+        let highlight_view: View = if rail_ctx.surface == RailSurface::Docked {
+            View::deferred(DockedRailHighlightView {
+                hl: hl.clone(),
+                appearance,
+                use_native_glass,
+                rail_selected_alpha: rail_ctx.tokens.rail_selected_alpha,
+                foreground: rail_ctx.tokens.foreground,
+                border_strong: rail_ctx.tokens.border_strong,
+                child: rows_column,
             })
-            .expect("valid highlight fill");
-        if appearance.preset == ResolvedAppearancePreset::HighContrast {
-            glass_highlight = glass_highlight.opaque_border(
-                Border::all(rail_ctx.tokens.border_strong, 1.5).expect("valid hc border"),
-            );
-        }
+        } else {
+            build_rail_glass_highlight(
+                &hl,
+                appearance,
+                use_native_glass,
+                false,
+                rail_ctx.tokens.rail_selected_alpha,
+                rail_ctx.tokens.foreground,
+                rail_ctx.tokens.border_strong,
+                rows_column,
+            )
+        };
         harbor_widget::view! {
             LayoutObserver::new(move |rect| hl.set_container_origin(rect.min))
-                => glass_highlight
-                => rows_column;
+                => highlight_view;
         }
     } else {
         // Keep the same LayoutObserver -> GlassHighlight -> rows_column wrapper topology
@@ -655,4 +680,68 @@ pub(super) fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) ->
             hc_selected_border: true,
         },
     )
+}
+
+#[derive(Clone)]
+struct DockedRailHighlightView {
+    hl: RailSelectionHighlight,
+    appearance: ResolvedAppearance,
+    use_native_glass: bool,
+    rail_selected_alpha: f32,
+    foreground: Color,
+    border_strong: Color,
+    child: View,
+}
+
+impl Component for DockedRailHighlightView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        cx.track(self.hl.suppressed_signal());
+        let suppressed = *self.hl.suppressed_signal().read();
+        build_rail_glass_highlight(
+            &self.hl,
+            self.appearance,
+            self.use_native_glass,
+            suppressed,
+            self.rail_selected_alpha,
+            self.foreground,
+            self.border_strong,
+            self.child.clone(),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rail_glass_highlight(
+    hl: &RailSelectionHighlight,
+    appearance: ResolvedAppearance,
+    use_native_glass: bool,
+    suppressed: bool,
+    rail_selected_alpha: f32,
+    foreground: Color,
+    border_strong: Color,
+    child: View,
+) -> View {
+    let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
+    let fill = if suppressed {
+        Color::TRANSPARENT
+    } else {
+        Color {
+            a: rail_selected_alpha,
+            ..foreground
+        }
+    };
+    let mut glass_highlight = GlassHighlight::new()
+        .controller(hl.controller())
+        .border_radius(
+            BorderRadius::all(EXPANDED_RAIL_SELECTION_RADIUS).expect("valid highlight radius"),
+        )
+        .glass_style(GlassStyle::clear().dark(is_dark))
+        .glass_enabled(use_native_glass && !suppressed)
+        .opaque_fill(fill)
+        .expect("valid highlight fill");
+    if !suppressed && appearance.preset == ResolvedAppearancePreset::HighContrast {
+        glass_highlight = glass_highlight
+            .opaque_border(Border::all(border_strong, 1.5).expect("valid hc border"));
+    }
+    glass_highlight.child(child).into_child_view()
 }

@@ -34,10 +34,10 @@ fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
     }
 }
 
-/// Adapts translucent floating overlay appearance (`CommandPalette`, `SearchBar`)
-/// to the terminal background luminance behind them so foreground text never
-/// paints dark ink onto dark-terminal glass (or vice versa). Opaque/HighContrast/WARP
-/// modes always keep the configured preset unchanged.
+/// Adapts translucent floating overlay appearance (`CommandPalette`, `SearchBar`,
+/// floating Tab Rail overlays) to the terminal background luminance behind them so
+/// foreground text never paints dark ink onto dark-terminal glass (or vice versa).
+/// Opaque/HighContrast/WARP modes always keep the configured preset unchanged.
 pub(crate) fn terminal_overlay_appearance(
     appearance: ResolvedAppearance,
     terminal_bg: harbor_config::Rgba,
