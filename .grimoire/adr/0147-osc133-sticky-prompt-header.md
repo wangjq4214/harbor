@@ -2,6 +2,9 @@
 
 **Status:** Proposed
 **Date:** 2026-12-27
+**Applies to:** `crates/harbor-terminal/src/command_tracker.rs`, `crates/harbor-terminal/src/sticky_geometry.rs`, `crates/harbor-terminal/src/render/sticky_header.rs`, `crates/harbor-terminal/src/render/pipeline.rs`, `crates/harbor-terminal/src/pointer.rs`, `crates/harbor-ipc/src/protocol/projection.rs`, `crates/harbor-app/src/terminal_view.rs`
+**Enforced by:** `crates/harbor-terminal/src/command_tracker.rs`, `crates/harbor-terminal/src/sticky_geometry.rs`, `crates/harbor-terminal/src/render/pipeline/tests/gpu.rs`, `crates/harbor-ipc/src/codec/tests.rs`, `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app/src/terminal_view/tests.rs`
+**Revisit when:** Sticky prompt header adds config.toml toggles, live-tail pinning, or execution duration badges (#315).
 **Extends:** [ADR 0042](./0042-content-anchors-and-buffer-specific-resize.md), [ADR 0045](./0045-gpu-independent-terminal-core-boundary.md), [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0102](./0102-buffer-local-alternate-screen-ownership.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0119](./0119-shell-integration-command-anchors-and-workflows.md), [ADR 0137](./0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md), [ADR 0146](./0146-osc133-scrollbar-command-marks-and-failed-navigation.md)
 
 ## Context

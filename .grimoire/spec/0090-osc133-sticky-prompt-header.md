@@ -134,7 +134,7 @@ Keep resolution, projection, hit testing, and rendering inside `harbor-terminal`
 - Pinning the sticky header during live bottom-of-buffer output (`view_offset == 0`).
 - New `config.toml` visibility toggles or custom sticky-header color keys in v1.
 - Widget-layer floating glass/chrome header bars inside `harbor-app-ui`.
-- Sibling Issue [#271](https://github.com/wangjq4214/harbor/issues/271) items: [#313](https://github.com/wangjq4214/harbor/issues/313) (scrollbar pass/fail marks, specified in [Spec 0089](./0089-osc133-scrollbar-marks-and-failed-navigation.md)), [#315](https://github.com/wangjq4214/harbor/issues/315) (per-command execution duration), and [#316](https://github.com/wangjq4214/harbor/issues/316) (open output in external editor, specified in [Spec 0086](./0086-open-output-or-screen-in-external-editor.md)).
+- Sibling Issue [#271](https://github.com/wangjq4214/harbor/issues/271) items: [#313](https://github.com/wangjq4214/harbor/issues/313) (scrollbar pass/fail marks, recorded in [ADR 0146](../adr/0146-osc133-scrollbar-command-marks-and-failed-navigation.md)), [#315](https://github.com/wangjq4214/harbor/issues/315) (per-command execution duration), and [#316](https://github.com/wangjq4214/harbor/issues/316) (open output in external editor, recorded in [ADR 0144](../adr/0144-external-editor-output-inspection-and-snapshot-policy.md)).
 
 ## Future Evolution
 
