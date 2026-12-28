@@ -253,38 +253,13 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         }));
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
         assert!(items.iter().any(|item| matches!(&item.primitive,
-            Primitive::Backdrop { rect, sigma: 8.0, refraction, material: Some(_), .. }
-                if *rect == panel && refraction.width() == 12.0 && refraction.displacement() == 10.0)));
-        let surface = items
-            .iter()
-            .find_map(|item| match &item.primitive {
-                Primitive::Quad {
-                    rect,
-                    paint: harbor_widget::Paint::LinearGradient(gradient),
-                    corner_radii,
-                } if *rect == panel => {
-                    assert_eq!(
-                        *corner_radii, [12.0; 4],
-                        "material does not reshape the panel"
-                    );
-                    Some(gradient)
-                }
-                _ => None,
-            })
-            .expect("panel uses generic gradient fill");
+            Primitive::Glass { rect, corner_radii, .. }
+                if *rect == panel && *corner_radii == [12.0; 4])));
         assert!(
-            surface
-                .stops()
-                .iter()
-                .all(|stop| stop.color().a >= 0.04 && stop.color().a <= 0.12),
-            "surface preserves backdrop colors rather than covering them with gray"
-        );
-        assert!(
-            surface.stops().iter().all(|stop| {
-                let color = stop.color();
-                color.r == 0.0 && color.g == 0.0 && color.b == 0.0
-            }),
-            "faint black veil supports light text without adding a colored tint"
+            !items.iter().any(|item| matches!(&item.primitive,
+                Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
+                    if *rect == panel && color.a > 0.0)),
+            "native liquid glass panel avoids covering backdrop colors with an opaque veil"
         );
         assert!(
             !items.iter().any(|item| matches!(&item.primitive,
@@ -560,15 +535,13 @@ fn disabled_search_button_has_no_hover_glass_or_activation() {
         )));
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
-        assert!(!delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(
-                item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
-            )
-        }));
+        assert!(
+            !delta
+                .added
+                .iter()
+                .chain(&delta.modified)
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. }))
+        );
     }
     assert!(!activated.load(std::sync::atomic::Ordering::Relaxed));
     assert!(runtime.input().focused().is_none());
@@ -589,12 +562,9 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
             .iter()
             .chain(&delta.modified)
             .find_map(|item| match &item.primitive {
-                Primitive::Backdrop {
-                    rect,
-                    corner_radii,
-                    material: Some(_),
-                    ..
-                } if *corner_radii == [6.0; 4] => Some(rect.min.y),
+                Primitive::Glass {
+                    rect, corner_radii, ..
+                } if *corner_radii == [12.0; 4] && rect.size().height > 50.0 => Some(rect.min.y),
                 _ => None,
             })
             .unwrap()

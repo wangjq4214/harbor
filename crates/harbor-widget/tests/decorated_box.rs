@@ -645,6 +645,8 @@ fn retained_shadow_changes_modify_its_stable_scene_item() {
         },
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let unrelated = SceneItem {
         id: 0,
@@ -655,6 +657,8 @@ fn retained_shadow_changes_modify_its_stable_scene_item() {
         ),
         clips: Vec::new(),
         paint_order: 1,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
 
     let first = graph.diff(vec![shadow(0, 2.0), unrelated]);
@@ -756,6 +760,8 @@ fn retained_scene_modifies_geometry_without_replacing_identity() {
         ),
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let first_delta = graph.diff(vec![first]);
     let id = first_delta.added[0].id;
@@ -768,6 +774,8 @@ fn retained_scene_modifies_geometry_without_replacing_identity() {
         ),
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
 
     let delta = graph.diff(vec![second]);
@@ -799,6 +807,8 @@ fn legacy_scalar_primitives_remain_distinct_from_decorated_geometry() {
         ),
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     assert!(matches!(
         item.primitive,

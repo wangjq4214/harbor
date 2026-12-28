@@ -14,7 +14,10 @@
 mod test_gpu;
 
 pub mod animation;
-pub use animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec};
+pub use animation::{
+    AnimatedValue, Curve, Morph, MorphConfig, MorphInput, MorphOutput, MorphShape, Presence,
+    SpringSpec, TransitionSpec, band, soft,
+};
 pub mod construction;
 pub use construction::{
     AcceptsChildCount, ChildCardinality, ChildConstructionError, Children, ComponentExt,
@@ -80,6 +83,9 @@ pub mod error;
 pub use error::ConfigError;
 pub mod ext;
 pub mod fiber;
+pub(crate) mod glass;
+pub mod glass_style;
+pub use glass_style::{GlassStyle, GlassTone, GlassToneMode, GlassVariant};
 pub mod input;
 pub use input::event::Modifiers;
 pub use input::event_ctx::{EventCtx, EventHandled};
@@ -88,6 +94,7 @@ pub mod prelude;
 pub mod renderer;
 pub mod runtime;
 pub mod scene;
+pub use scene::VisualTransform;
 pub use scene::primitive::Color;
 pub mod state;
 pub mod store;
@@ -110,20 +117,23 @@ pub use theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
     ControlVisualState, Theme, TooltipStyle,
 };
-pub use widgets::backdrop_filter::{
-    BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
-};
+pub use widgets::backdrop_filter::BackdropFilter;
 pub use widgets::decorated_box::DecoratedBox;
 pub use widgets::{
     ActionHandler, ActionOutcome, AnchoredOverlay, Axis, Badge, Button, CONTENT_SLOT_KEY, Column,
     ConstrainedBox, DEFAULT_DRAG_THRESHOLD_DP, DEFAULT_SCROLL_LINE_STEP, Disclosure,
     DragRecognizer, Expanded, ExternalSurface, Flex, FlexOptions, Flexible, Focus, FocusHandle,
-    FocusScope, FormField, Icon, IconButton, InteractionState, InteractiveRegion, KeyChord, Keycap,
-    LayoutChangedCallback, LayoutObserver, LineNumberedTextView, MainAxisAlignment, Menu,
-    MenuEntry, MenuItem, ModalBarrier, ModalOverlay, MouseRegion, NotificationCard, OverlayAnchor,
-    PointerListener, Portal, Row, ScrollController, ScrollMetrics, ScrollView, SelectableText,
-    Separator, ShortcutBadge, ShortcutMap, Spacer, SplitAxis, SplitController, SplitPane, Stack,
-    TextLabel, ThemeProvider, Tooltip, VirtualList,
+    FocusScope, FormField, GlassButton, GlassButtonShape, GlassContextMenu, GlassGroup,
+    GlassHighlight, GlassHighlightController, GlassMenu, GlassMenuEntry, GlassMenuItem, GlassPad,
+    GlassSegmentedControl, GlassSlider, GlassSurface, GlassSwitch, GlassTabBar, GlassTabItem,
+    GlassToolbar, GlassToolbarSeparator, GlassToolbarSpacer, Icon, IconButton, InteractionState,
+    InteractiveRegion, KeyChord, Keycap, LayoutChangedCallback, LayoutObserver, LensContentCapture,
+    LineNumberedTextView, MainAxisAlignment, Menu, MenuEntry, MenuItem, ModalBarrier, ModalOverlay,
+    MouseRegion, NotificationCard, OverflowBox, OverlayAnchor, Pad, PointerListener, Portal,
+    ProgressiveBlur, Row, ScrollController, ScrollMetrics, ScrollView, SelectableText, Separator,
+    ShortcutBadge, ShortcutMap, Slider, Spacer, SplitAxis, SplitController, SplitPane, Stack,
+    Switch, TabBar, TabItem, TextLabel, ThemeProvider, Toolbar, ToolbarSeparator, ToolbarSpacer,
+    Tooltip, Transform, VirtualList,
 };
 pub use widgets::{Checkbox, EditableText, SegmentedControl, TextField, VerticalDirection};
 pub use widgets::{align::Align, padding::Padding, sized_box::SizedBox};

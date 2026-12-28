@@ -49,6 +49,7 @@ struct PaletteCtx<'a> {
     shortcut_rows: usize,
     profiles_revision: u64,
     tokens: &'a ProductTokens,
+    adapted_to_backdrop: bool,
 }
 
 fn transparent_row_style(theme: &harbor_widget::Theme, foreground: Color) -> ControlStyle {
@@ -117,8 +118,12 @@ pub(crate) fn render_with_appearance(
     let close = controller.dispatcher();
     let dismiss = controller.dispatcher();
     let profiles_level = palette.level == PaletteLevel::Profiles;
-    let tokens = ProductTokens::resolve(resolved_appearance);
-    let appearance = GlassAppearance::for_appearance(resolved_appearance, true);
+    let effective_appearance = crate::appearance::terminal_overlay_appearance(
+        resolved_appearance,
+        controller.terminal_palette().background,
+    );
+    let tokens = ProductTokens::resolve(effective_appearance);
+    let appearance = GlassAppearance::for_appearance(effective_appearance, true);
     let input = TextField::new(palette.input.clone())
         .decoration(appearance.input())
         .foreground(tokens.foreground)
@@ -175,6 +180,7 @@ pub(crate) fn render_with_appearance(
         shortcut_rows,
         profiles_revision,
         tokens: &tokens,
+        adapted_to_backdrop: effective_appearance != resolved_appearance,
     };
     let entries_count = entries.len();
     let input = input.keyed(format!("palette-editor-{generation}"));
@@ -348,8 +354,13 @@ fn palette_entry_row(
     let profiles_level = palette.level == PaletteLevel::Profiles;
     let disabled = palette.invocation.is_some()
         || palette_availability(entry.command, palette.target, snapshots, context).is_err();
-    let foreground = if disabled {
+    let disabled_fg = if pctx.adapted_to_backdrop {
+        tokens.muted
+    } else {
         cx.theme().button.disabled.foreground
+    };
+    let foreground = if disabled {
+        disabled_fg
     } else if index == palette.selected
         && tokens.appearance.preset == harbor_app::workspace::ResolvedAppearancePreset::HighContrast
     {
@@ -359,7 +370,7 @@ fn palette_entry_row(
     };
     let (highlight_fg, highlight_bg) = if disabled {
         (
-            cx.theme().button.disabled.foreground,
+            disabled_fg,
             Some(Color {
                 a: tokens.match_highlight_bg.a * 0.45,
                 ..tokens.match_highlight_bg

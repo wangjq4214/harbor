@@ -9,13 +9,12 @@ pub use crate::decoration::{
     NormalizedBorderRadius,
 };
 pub use crate::error::ConfigError;
+pub use crate::glass_style::{GlassStyle, GlassTone, GlassToneMode, GlassVariant};
 pub use crate::icon::LucideIcon;
 pub use crate::paint::{GradientError, GradientStop, LinearGradient, Paint};
+pub use crate::scene::VisualTransform;
 pub use crate::scene::primitive::Color;
 pub use crate::theme::{
     AppearanceError, ColorConfigError, ControlBackdrop, ControlColors, ControlStyle,
     ControlVisualState, Theme, TooltipStyle,
-};
-pub use crate::widgets::backdrop_filter::{
-    BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
 };

@@ -3,7 +3,7 @@
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
     BuildCx, TextLabel,
-    style::{Border, Color, ControlBackdrop, ControlColors, ControlStyle, Theme},
+    style::{Border, Color, ControlColors, ControlStyle, Theme},
     theme::SplitDividerStyle,
 };
 
@@ -407,7 +407,8 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             ..theme.icon_button
         };
     } else {
-        // Translucent Glacier glass recipe (Dark or Light).
+        // Translucent Glacier glass recipe (Dark or Light); interior buttons remain flat
+        // (no nested backdrop passes) inside outer Liquid Glass floating overlays.
         let selection = super::GlassAppearance::command_palette_row_for(
             appearance,
             tokens.accent,
@@ -420,12 +421,6 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         let harbor_widget::Paint::Solid(tint) = selection.panel_fill else {
             unreachable!("row glass uses a solid tint over its material");
         };
-        let glass_backdrop = ControlBackdrop::new(
-            selection.blur_sigma,
-            selection.refraction,
-            selection.material.expect("native liquid-glass material"),
-        )
-        .expect("valid shared glass recipe");
 
         let is_light = appearance.preset == ResolvedAppearancePreset::Light;
         theme.button.normal = colors(
@@ -452,7 +447,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             Color::WHITE,
             Color::TRANSPARENT,
         );
-        theme.button.normal_backdrop = Some(glass_backdrop);
+        theme.button.normal_backdrop = None;
         theme.button.selected = colors(
             tint,
             if is_light {
@@ -462,7 +457,9 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             },
             Color::TRANSPARENT,
         );
-        theme.button.selected_backdrop = Some(glass_backdrop);
+        theme.button.selected_backdrop = None;
+        theme.button.hovered_backdrop = None;
+        theme.button.pressed_backdrop = None;
         theme.button.disabled = colors(
             if is_light {
                 rgba(0.02, 0.025, 0.04, 0.06)
@@ -610,13 +607,10 @@ pub(crate) fn control_with_tokens(
     style.icon_size = 16.0;
     style.radius = INPUT_RADIUS;
     style.border_width = if is_hc { 2.0 } else { 1.0 };
-    if !matches!(role, ControlRole::Primary | ControlRole::Secondary) {
-        style.normal_backdrop = None;
-    }
-    if !matches!(role, ControlRole::Selection) {
-        style.selected_backdrop = None;
-        style.hovered_backdrop = None;
-    }
+    style.normal_backdrop = None;
+    style.selected_backdrop = None;
+    style.hovered_backdrop = None;
+    style.pressed_backdrop = None;
     if matches!(role, ControlRole::Primary) {
         style.min_height = BUTTON_HEIGHT;
         style.horizontal_padding = BUTTON_HORIZONTAL_PADDING;
@@ -650,15 +644,11 @@ pub(crate) fn control_with_tokens(
     match role {
         ControlRole::Primary => unreachable!(),
         ControlRole::Secondary => {
-            // Clear neutral liquid-glass pill (or crisp bordered pill when opaque).
+            // Flat neutral pill with subtle hairline inside floating glass overlays.
             style.min_height = BUTTON_HEIGHT;
             style.horizontal_padding = BUTTON_HORIZONTAL_PADDING;
             style.radius = BUTTON_PILL_RADIUS;
-            style.border_width = if opaque {
-                if is_hc { 2.0 } else { 1.0 }
-            } else {
-                0.0
-            };
+            style.border_width = if is_hc { 2.0 } else { 1.0 };
             style.normal = colors(
                 if is_hc {
                     tokens.surface_elevated
@@ -669,7 +659,7 @@ pub(crate) fn control_with_tokens(
                 if opaque {
                     tokens.border_strong
                 } else {
-                    Color::TRANSPARENT
+                    tokens.border_subtle
                 },
             );
             style.hovered = colors(
@@ -679,11 +669,7 @@ pub(crate) fn control_with_tokens(
                     neutral_tint(0.15)
                 },
                 tokens.foreground,
-                if opaque {
-                    tokens.border_strong
-                } else {
-                    Color::TRANSPARENT
-                },
+                tokens.border_strong,
             );
             style.pressed = colors(
                 if is_hc {
@@ -692,11 +678,7 @@ pub(crate) fn control_with_tokens(
                     neutral_tint(0.05)
                 },
                 tokens.foreground,
-                if opaque {
-                    tokens.border_strong
-                } else {
-                    Color::TRANSPARENT
-                },
+                tokens.border_strong,
             );
         }
         ControlRole::Selection => {
@@ -772,7 +754,13 @@ pub(crate) fn interactive_row_style(
     style.normal_backdrop = None;
     style.selected_backdrop = None;
     style.hovered_backdrop = None;
+    style.pressed_backdrop = None;
     style.normal = colors(0.0, Color::TRANSPARENT);
+    style.disabled = ControlColors {
+        background: Color::TRANSPARENT,
+        border: Color::TRANSPARENT,
+        foreground: tokens.muted,
+    };
     style.hovered = colors(
         tokens.rail_hover_alpha,
         if is_hc {
@@ -843,11 +831,7 @@ mod tests {
             injected.button.selected.background = Color { a: 0.4, ..color };
             injected.button.selected.border = color;
             injected.button.focus_ring = color;
-            injected.button.selected_backdrop = if color == Color::RED {
-                super::theme(&injected).button.selected_backdrop
-            } else {
-                None
-            };
+            injected.button.selected_backdrop = None;
             theme.set(injected.clone());
             runtime.update(Instant::now());
             let styles = observed.borrow();
@@ -855,33 +839,29 @@ mod tests {
             assert_eq!(styles[0].hovered, injected.button.hovered);
             assert_eq!(styles[0].pressed, injected.button.pressed);
             assert_eq!(styles[2].selected, injected.button.selected);
-            assert_eq!(
-                styles[2].selected_backdrop,
-                injected.button.selected_backdrop
-            );
-            assert!(
-                styles
-                    .iter()
-                    .enumerate()
-                    .all(|(index, style)| { index == 2 || style.selected_backdrop.is_none() })
-            );
+            assert!(styles.iter().all(|style| {
+                style.normal_backdrop.is_none()
+                    && style.selected_backdrop.is_none()
+                    && style.hovered_backdrop.is_none()
+                    && style.pressed_backdrop.is_none()
+            }));
             assert!(styles.iter().all(|style| style.focus_ring == color));
         }
     }
 
     #[test]
-    fn glacier_theme_preserves_other_roles_and_uses_liquid_glass_pill_buttons() {
+    fn glacier_theme_preserves_other_roles_and_uses_flat_interior_pill_buttons() {
         let inherited = Theme::default();
         let themed = theme(&inherited);
         themed.validate().unwrap();
         assert_eq!(inherited, Theme::default());
         assert_eq!(themed.icon_button, inherited.icon_button);
         assert_eq!(themed.spacing, inherited.spacing);
-        // Primary button uses translucent glacier-blue tinted glass over a native backdrop.
+        // Primary button uses translucent glacier-blue pill without nested backdrop glass.
         assert!((0.0..1.0).contains(&themed.button.normal.background.a));
         assert!(themed.button.normal.background.a > 0.0);
         assert_eq!(themed.button.normal.border, Color::TRANSPARENT);
-        assert!(themed.button.normal_backdrop.is_some());
+        assert!(themed.button.normal_backdrop.is_none());
         // Focus ring is a softened neutral glass rim (no blue tint on neutral buttons).
         assert_eq!(themed.button.focus_ring.r, themed.button.focus_ring.g);
         assert_eq!(themed.button.focus_ring.g, themed.button.focus_ring.b);
@@ -892,7 +872,9 @@ mod tests {
         assert!((0.0..1.0).contains(&selection.background.a));
         assert!(selection.background.a > 0.0);
         assert_eq!(selection.border, Color::TRANSPARENT);
-        assert!(themed.button.selected_backdrop.is_some());
+        assert!(themed.button.selected_backdrop.is_none());
+        assert!(themed.button.hovered_backdrop.is_none());
+        assert!(themed.button.pressed_backdrop.is_none());
         assert_eq!(selection.foreground, Color::WHITE);
 
         let observed = Rc::new(RefCell::new(Vec::new()));
@@ -918,19 +900,24 @@ mod tests {
         );
         runtime.update(Instant::now());
         let styles = observed.borrow();
-        // Primary and Secondary are borderless liquid-glass pill buttons.
-        for style in [&styles[0], &styles[1]] {
-            assert_eq!(style.min_height, BUTTON_HEIGHT);
-            assert_eq!(style.radius, BUTTON_PILL_RADIUS);
-            assert_eq!(style.horizontal_padding, BUTTON_HORIZONTAL_PADDING);
-            assert_eq!(style.border_width, 0.0);
-            assert!(style.normal_backdrop.is_some());
+        // Primary is borderless and Secondary carries a subtle 1dp hairline inside glass dialogs.
+        assert_eq!(styles[0].min_height, BUTTON_HEIGHT);
+        assert_eq!(styles[0].radius, BUTTON_PILL_RADIUS);
+        assert_eq!(styles[0].horizontal_padding, BUTTON_HORIZONTAL_PADDING);
+        assert_eq!(styles[0].border_width, 0.0);
+
+        assert_eq!(styles[1].min_height, BUTTON_HEIGHT);
+        assert_eq!(styles[1].radius, BUTTON_PILL_RADIUS);
+        assert_eq!(styles[1].horizontal_padding, BUTTON_HORIZONTAL_PADDING);
+        assert_eq!(styles[1].border_width, 1.0);
+        assert!(styles[1].normal.border.a > 0.0);
+
+        // No interior control role acquires nested backdrop glass.
+        for style in styles.iter() {
+            assert!(style.normal_backdrop.is_none());
             assert!(style.selected_backdrop.is_none());
             assert!(style.hovered_backdrop.is_none());
-        }
-        // Selection, Quiet, and Checkbox do not acquire idle normal_backdrop.
-        for style in [&styles[2], &styles[3], &styles[4]] {
-            assert!(style.normal_backdrop.is_none());
+            assert!(style.pressed_backdrop.is_none());
         }
     }
 
@@ -1005,12 +992,18 @@ mod tests {
             );
             themed.validate().unwrap();
             assert_eq!(themed.tooltip.radius, TOOLTIP_RADIUS);
-            assert!(themed.tooltip.backdrop.is_some());
-            assert!(themed.tooltip.shadow.is_some());
-            assert!(matches!(
+            assert_eq!(
+                themed.tooltip.backdrop,
+                Some(harbor_widget::ControlBackdrop::glass(
+                    harbor_widget::GlassStyle::regular()
+                        .dark(preset != ResolvedAppearancePreset::Light)
+                ))
+            );
+            assert!(themed.tooltip.shadow.is_none());
+            assert_eq!(
                 themed.tooltip.background,
-                harbor_widget::Paint::LinearGradient(_)
-            ));
+                harbor_widget::Paint::Solid(Color::TRANSPARENT)
+            );
         }
 
         for appearance in [

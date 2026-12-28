@@ -1,32 +1,29 @@
-//! Local hardware GPU & WARP benchmark for Issue #248 ([N14]).
+//! Local hardware GPU & WARP benchmark for ADR 0147 (Overlay-Only Liquid Glass).
 //!
-//! Compares opaque/Acrylic-equivalent baseline chrome against floating liquid-glass
-//! overlays and simulated persistent whole-chrome `BackdropFilter` regions using
-//! Harbor's native `GlassAppearance` material parameters (`BackdropMaterial`,
-//! `EdgeRefraction`, `BackdropFilter`).
+//! Compares opaque/Acrylic-equivalent flat docked chrome (`0` glass passes, `0` VRAM)
+//! against transient floating Liquid Glass overlays and concurrent `floating_overlays_sim`
+//! (flat docked rail + floating rail overlay + two multi-pane `GlassGroup` control islands
+//! + Command Palette with `ProgressiveBlur` + Notification overlay) against ADR 0147's
+//! soft targets (`<= 2.5 ms` p95 added GPU frame time and `<= 64 MiB` offscreen VRAM at
+//! `2560x1440@2.0x` live).
 //!
 //! This example is intentionally standalone and NOT wired into CI PR comments,
 //! because hosted runners lack a physical GPU, interactive DWM, and displays.
 
-use harbor_widget::layout::{Insets, Point, Size};
+use harbor_widget::layout::{Insets, Size};
 use harbor_widget::renderer::{FrameTarget, Viewport};
 use harbor_widget::runtime::Runtime;
 use harbor_widget::scene::primitive::{Color, ExternalDrawGpu};
 use harbor_widget::widgets::{Column, Row, Stack};
 use harbor_widget::{
-    Align, Alignment2D, BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, Border,
-    BorderRadius, BoxDecoration, ClipBehavior, DecoratedBox, EdgeRefraction, GradientStop,
-    LinearGradient, Padding, Paint, PositionAlignment, SizedBox,
+    Align, Alignment2D, BackdropFilter, Border, BorderRadius, BoxDecoration, ClipBehavior,
+    DecoratedBox, GlassGroup, GlassStyle, Padding, PositionAlignment, ProgressiveBlur, SizedBox,
 };
 use std::time::Instant;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const DEFAULT_WARMUP_FRAMES: usize = 10;
 const DEFAULT_TIMED_FRAMES: usize = 60;
-const BLUR_SIGMA: f32 = 8.0;
-const FROST_SIGMA: f32 = 21.8;
-const FROST_MIX: f32 = -0.25;
-const BYTES_PER_PIXEL: u64 = 4;
 
 #[derive(Clone, Copy)]
 enum AdapterMode {
@@ -39,7 +36,7 @@ enum Scenario {
     OpaqueBaseline,
     OverlaySingle,
     OverlayDual,
-    WholeChromeSim,
+    FloatingOverlaysSim,
 }
 
 impl Scenario {
@@ -48,7 +45,7 @@ impl Scenario {
             Self::OpaqueBaseline => "opaque_baseline",
             Self::OverlaySingle => "overlay_single",
             Self::OverlayDual => "overlay_dual",
-            Self::WholeChromeSim => "whole_chrome_sim",
+            Self::FloatingOverlaysSim => "floating_overlays_sim",
         }
     }
 }
@@ -153,71 +150,44 @@ fn create_device(mode: AdapterMode) -> (wgpu::Device, wgpu::Queue, wgpu::Adapter
     (device, queue, info)
 }
 
-/// Mirrors Harbor's default `GlassAppearance` material parameters in `harbor-app-ui`.
-fn native_liquid_glass_material() -> BackdropMaterial {
-    BackdropMaterial::new(
-        FROST_SIGMA,
-        FROST_MIX,
-        BackdropTone {
-            offset: 0.105 * 0.35,
-            slope: 1.0 + (0.83 - 1.0) * 0.35,
-            quadratic: -0.2091 * 0.35,
-            saturation: 1.0648,
-        },
-        BackdropRim {
-            highlight: 0.30,
-            shade: 0.22,
-        },
-    )
-    .expect("valid BackdropMaterial")
+fn glass_panel(w: f32, h: f32, radius: f32) -> BackdropFilter {
+    let br = BorderRadius::all(radius).unwrap();
+    BackdropFilter::glass(GlassStyle::regular().dark(true))
+        .border_radius(br)
+        .child(SizedBox::new(Size::new(w, h)).unwrap())
 }
 
-fn glass_panel(w: f32, h: f32, radius: f32) -> BackdropFilter {
-    let surface = LinearGradient::new(
-        Point::ZERO,
-        Point::new(0.0, 1.0),
-        &[
-            GradientStop::new(
-                0.0,
-                Color {
-                    a: 0.06,
-                    ..Color::BLACK
-                },
-            ),
-            GradientStop::new(
-                0.48,
-                Color {
-                    a: 0.10,
-                    ..Color::BLACK
-                },
-            ),
-            GradientStop::new(
-                1.0,
-                Color {
-                    a: 0.08,
-                    ..Color::BLACK
-                },
-            ),
-        ],
-    )
-    .unwrap();
+fn glass_palette_with_progressive_blur(w: f32, h: f32, radius: f32) -> BackdropFilter {
     let br = BorderRadius::all(radius).unwrap();
-    BackdropFilter::new(BLUR_SIGMA)
-        .unwrap()
-        .edge_refraction(EdgeRefraction::new(12.0, 10.0).unwrap())
+    BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(br)
-        .material(Some(native_liquid_glass_material()))
         .child(
-            DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::from(surface))
-                    .unwrap()
-                    .border(Border::all(Color::TRANSPARENT, 0.0).unwrap())
-                    .border_radius(br),
-            )
-            .clip_behavior(ClipBehavior::AntiAlias)
-            .child(SizedBox::new(Size::new(w, h)).unwrap()),
+            ProgressiveBlur::vertical(24.0, 24.0)
+                .unwrap()
+                .border_radius(br)
+                .child(SizedBox::new(Size::new(w, h)).unwrap()),
         )
+}
+
+fn pane_control_island(x: f32, y: f32) -> Padding {
+    Padding::new(Insets {
+        top: y,
+        left: x,
+        right: 0.0,
+        bottom: 0.0,
+    })
+    .unwrap()
+    .child(
+        GlassGroup::new(GlassStyle::regular().dark(true))
+            .melt(12.0)
+            .unwrap()
+            .child(
+                Row::new()
+                    .push_child(glass_panel(32.0, 28.0, 8.0))
+                    .push_child(SizedBox::new(Size::new(4.0, 1.0)).unwrap())
+                    .push_child(glass_panel(32.0, 28.0, 8.0)),
+            ),
+    )
 }
 
 fn opaque_panel(w: f32, h: f32, radius: f32, color: Color) -> DecoratedBox {
@@ -343,51 +313,22 @@ fn build_terminal_backdrop(w: f32, h: f32, tick: usize) -> Stack {
     stack
 }
 
-fn estimated_backdrop_bytes(vp: ViewportCase, scenario: Scenario) -> (usize, u64) {
-    // Matches `BackdropRenderer::prepare` in crates/harbor-widget/src/renderer/backdrop.rs:
-    // - 0 filters => 0 bytes.
-    // - >=1 filters => 1 full-viewport target + 4 crop-sized textures per filter
-    //   (snapshot, horizontal blur, frost fill_h, frost fill_v) when fill_sigma>0 & fill_mix!=0.
-    //   Crop uses a blur pad of ceil(3 * max(BLUR_SIGMA, FROST_SIGMA)) logical px clamped to viewport.
-    let w = vp.logical_w as f32;
-    let h = vp.logical_h as f32;
-    let rects: Vec<(f32, f32)> = match scenario {
-        Scenario::OpaqueBaseline => vec![],
-        Scenario::OverlaySingle => vec![(560.0_f32.min(w - 40.0), 340.0_f32.min(h - 60.0))],
-        Scenario::OverlayDual => vec![
-            (560.0_f32.min(w - 40.0), 340.0_f32.min(h - 60.0)),
-            (340.0_f32.min(w - 40.0), 76.0),
-        ],
-        Scenario::WholeChromeSim => vec![
-            (560.0_f32.min(w - 40.0), 340.0_f32.min(h - 60.0)),
-            (w, 38.0),       // top tab rail
-            (w, 26.0),       // bottom status bar
-            (w * 0.5, 24.0), // pane 0 header
-            (w * 0.5, 24.0), // pane 1 header
-            (w * 0.5, 24.0), // pane 2 header
-            (w * 0.5, 24.0), // pane 3 header
-        ],
-    };
-    if rects.is_empty() {
-        return (0, 0);
+fn scenario_glass_passes(scenario: Scenario) -> usize {
+    match scenario {
+        // Flat docked Tab Rail + opaque overlays emit 0 glass/progressive-blur passes.
+        Scenario::OpaqueBaseline => 0,
+        Scenario::OverlaySingle => 1,
+        Scenario::OverlayDual => 2,
+        // Floating rail overlay (1) + two merged GlassGroup pane islands (2) +
+        // palette glass (1) + palette ProgressiveBlur (1) + notification glass (1).
+        Scenario::FloatingOverlaysSim => 6,
     }
-    let phys_w = (w * vp.scale).round() as u64;
-    let phys_h = (h * vp.scale).round() as u64;
-    let full_target = phys_w * phys_h * BYTES_PER_PIXEL;
-    // BackdropRenderer computes filter crop from physical rect + margin (bounded by viewport).
-    let mut total = full_target;
-    let pad = (FROST_SIGMA * 3.0).ceil();
-    for (rw, rh) in &rects {
-        let cw = ((rw + 2.0 * pad).min(w) * vp.scale).round() as u64;
-        let ch = ((rh + 2.0 * pad).min(h) * vp.scale).round() as u64;
-        total += 4 * cw * ch * BYTES_PER_PIXEL;
-    }
-    (rects.len(), total)
 }
 
 fn build_scene(vp: ViewportCase, scenario: Scenario, tick: usize) -> Stack {
     let w = vp.logical_w as f32;
     let h = vp.logical_h as f32;
+    let rail_w = 220.0_f32.min(w * 0.25);
     let palette_w = 560.0_f32.min(w - 40.0);
     let palette_h = 340.0_f32.min(h - 60.0);
     let notif_w = 340.0_f32.min(w - 40.0);
@@ -407,48 +348,33 @@ fn build_scene(vp: ViewportCase, scenario: Scenario, tick: usize) -> Stack {
 
     let mut root = build_terminal_backdrop(w, h, tick);
 
+    // Docked Tab Rail and status bar stay clean flat chrome (0 glass, 0 VRAM) in all scenarios.
+    root = root
+        .push_child(opaque_panel(rail_w, h, 0.0, opaque_chrome))
+        .push_child(
+            Align::new(Alignment2D::new(
+                PositionAlignment::Start,
+                PositionAlignment::End,
+            ))
+            .child(opaque_panel(w, 26.0, 0.0, opaque_chrome)),
+        );
+
     match scenario {
         Scenario::OpaqueBaseline => {
-            root = root
-                .push_child(opaque_panel(w, 38.0, 0.0, opaque_chrome))
-                .push_child(
-                    Align::new(Alignment2D::new(
-                        PositionAlignment::Start,
-                        PositionAlignment::End,
-                    ))
-                    .child(opaque_panel(w, 26.0, 0.0, opaque_chrome)),
-                )
-                .push_child(Align::new(Alignment2D::CENTER).child(opaque_panel(
-                    palette_w,
-                    palette_h,
-                    12.0,
-                    opaque_overlay,
-                )));
+            root = root.push_child(Align::new(Alignment2D::CENTER).child(opaque_panel(
+                palette_w,
+                palette_h,
+                12.0,
+                opaque_overlay,
+            )));
         }
         Scenario::OverlaySingle => {
-            root = root
-                .push_child(opaque_panel(w, 38.0, 0.0, opaque_chrome))
-                .push_child(
-                    Align::new(Alignment2D::new(
-                        PositionAlignment::Start,
-                        PositionAlignment::End,
-                    ))
-                    .child(opaque_panel(w, 26.0, 0.0, opaque_chrome)),
-                )
-                .push_child(
-                    Align::new(Alignment2D::CENTER).child(glass_panel(palette_w, palette_h, 12.0)),
-                );
+            root = root.push_child(
+                Align::new(Alignment2D::CENTER).child(glass_panel(palette_w, palette_h, 12.0)),
+            );
         }
         Scenario::OverlayDual => {
             root = root
-                .push_child(opaque_panel(w, 38.0, 0.0, opaque_chrome))
-                .push_child(
-                    Align::new(Alignment2D::new(
-                        PositionAlignment::Start,
-                        PositionAlignment::End,
-                    ))
-                    .child(opaque_panel(w, 26.0, 0.0, opaque_chrome)),
-                )
                 .push_child(
                     Align::new(Alignment2D::CENTER).child(glass_panel(palette_w, palette_h, 12.0)),
                 )
@@ -460,61 +386,36 @@ fn build_scene(vp: ViewportCase, scenario: Scenario, tick: usize) -> Stack {
                     ),
                 );
         }
-        Scenario::WholeChromeSim => {
-            let half_w = w * 0.5;
-            let half_h = h * 0.5;
-            // Persistent chrome glass: top tab rail, bottom status bar, 4 pane headers.
+        Scenario::FloatingOverlaysSim => {
+            let flyout_h = 320.0_f32.min(h - 80.0);
+            let pane0_island_x = (rail_w + (w - rail_w) * 0.5 - 84.0).max(rail_w + 12.0);
+            let pane1_island_x = (w - 84.0).max(rail_w + 96.0);
             root = root
-                .push_child(glass_panel(w, 38.0, 0.0))
-                .push_child(
-                    Align::new(Alignment2D::new(
-                        PositionAlignment::Start,
-                        PositionAlignment::End,
-                    ))
-                    .child(glass_panel(w, 26.0, 0.0)),
-                )
+                // Floating rail overlay (`CompactFlyout` / `HiddenPopover` equivalent).
                 .push_child(
                     Padding::new(Insets {
-                        top: 38.0,
-                        left: 0.0,
+                        top: 24.0,
+                        left: rail_w + 8.0,
                         right: 0.0,
                         bottom: 0.0,
                     })
                     .unwrap()
-                    .child(glass_panel(half_w, 24.0, 0.0)),
+                    .child(glass_panel(240.0, flyout_h, 12.0)),
                 )
+                // Two multi-pane hover-expanded `GlassGroup` control islands.
+                .push_child(pane_control_island(pane0_island_x, 12.0))
+                .push_child(pane_control_island(pane1_island_x, 12.0))
+                // Active Command Palette with directional `ProgressiveBlur`.
+                .push_child(Align::new(Alignment2D::CENTER).child(
+                    glass_palette_with_progressive_blur(palette_w, palette_h, 12.0),
+                ))
+                // Active bottom-right Notification overlay.
                 .push_child(
-                    Padding::new(Insets {
-                        top: 38.0,
-                        left: half_w,
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .unwrap()
-                    .child(glass_panel(half_w, 24.0, 0.0)),
-                )
-                .push_child(
-                    Padding::new(Insets {
-                        top: half_h,
-                        left: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .unwrap()
-                    .child(glass_panel(half_w, 24.0, 0.0)),
-                )
-                .push_child(
-                    Padding::new(Insets {
-                        top: half_h,
-                        left: half_w,
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .unwrap()
-                    .child(glass_panel(half_w, 24.0, 0.0)),
-                )
-                .push_child(
-                    Align::new(Alignment2D::CENTER).child(glass_panel(palette_w, palette_h, 12.0)),
+                    Align::new(Alignment2D::BOTTOM_RIGHT).child(
+                        Padding::all(16.0)
+                            .unwrap()
+                            .child(glass_panel(notif_w, notif_h, 12.0)),
+                    ),
                 );
         }
     }
@@ -586,9 +487,9 @@ fn main() {
     runtime.init_renderer(&device, FORMAT);
 
     println!(
-        "| Viewport | Background | Scenario | Passes | Actual Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta vs Opaque |"
+        "| Viewport | Background | Scenario | Passes | Actual Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta Median | Delta p95 |"
     );
-    println!("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 
     for vp in VIEWPORTS {
         if let Some(filter) = args.viewport_filter.as_deref()
@@ -618,11 +519,12 @@ fn main() {
 
         for live in [false, true] {
             let mut opaque_median = None;
+            let mut opaque_p95 = None;
             for scenario in [
                 Scenario::OpaqueBaseline,
                 Scenario::OverlaySingle,
                 Scenario::OverlayDual,
-                Scenario::WholeChromeSim,
+                Scenario::FloatingOverlaysSim,
             ] {
                 if !live {
                     runtime.set_root(build_scene(vp, scenario, 0));
@@ -651,8 +553,9 @@ fn main() {
                 let max = *samples_ms.last().unwrap();
                 if matches!(scenario, Scenario::OpaqueBaseline) {
                     opaque_median = Some(med);
+                    opaque_p95 = Some(p95);
                 }
-                let delta_str = match opaque_median {
+                let delta_med_str = match opaque_median {
                     Some(_) if matches!(scenario, Scenario::OpaqueBaseline) => {
                         "baseline".to_string()
                     }
@@ -661,12 +564,29 @@ fn main() {
                         med - base,
                         (med / base - 1.0) * 100.0
                     ),
-                    None => "—".to_string(),
+                    None => "-".to_string(),
                 };
-                let (passes, _est_bytes) = estimated_backdrop_bytes(vp, scenario);
+                let delta_p95_str = match opaque_p95 {
+                    Some(_) if matches!(scenario, Scenario::OpaqueBaseline) => {
+                        "baseline".to_string()
+                    }
+                    Some(base) => format!(
+                        "{:+.3} ms ({:+.1}%)",
+                        p95 - base,
+                        (p95 / base - 1.0) * 100.0
+                    ),
+                    None => "-".to_string(),
+                };
+                let passes = scenario_glass_passes(scenario);
                 let actual_bytes = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
+                if matches!(scenario, Scenario::OpaqueBaseline) {
+                    assert_eq!(
+                        actual_bytes, 0,
+                        "docked rail and opaque baseline must allocate 0 offscreen backdrop VRAM"
+                    );
+                }
                 println!(
-                    "| {} | {} | {} | {} | {:.2} MiB | {:.3} | {:.3} | {:.3} | {} |",
+                    "| {} | {} | {} | {} | {:.2} MiB | {:.3} | {:.3} | {:.3} | {} | {} |",
                     vp.label,
                     if live { "live" } else { "static" },
                     scenario.as_str(),
@@ -675,7 +595,8 @@ fn main() {
                     med,
                     p95,
                     max,
-                    delta_str
+                    delta_med_str,
+                    delta_p95_str
                 );
             }
         }
@@ -707,7 +628,7 @@ fn main() {
     });
     let view = target.create_view(&Default::default());
     runtime.set_viewport(viewport.clone());
-    runtime.set_root(build_scene(vp, Scenario::WholeChromeSim, 2));
+    runtime.set_root(build_scene(vp, Scenario::FloatingOverlaysSim, 2));
     runtime.update(Instant::now());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("readability_encode"),
@@ -757,7 +678,7 @@ fn main() {
     readback.unmap();
     let sharp_ok = fg == [255, 255, 255, 255];
 
-    // Confirm opaque fallback renders cleanly with 0 BackdropFilter passes.
+    // Confirm opaque fallback / flat docked rail renders cleanly with 0 BackdropFilter VRAM.
     runtime.set_root(build_scene(vp, Scenario::OpaqueBaseline, 2));
     runtime.update(Instant::now());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -773,6 +694,11 @@ fn main() {
         },
         viewport,
         true,
+    );
+    let opaque_vram_bytes = harbor_widget::__bench::offscreen_vram_bytes(&runtime);
+    assert_eq!(
+        opaque_vram_bytes, 0,
+        "opaque baseline / resting flat docked rail must allocate 0 backdrop VRAM"
     );
     encoder.copy_texture_to_buffer(
         target.as_image_copy(),
@@ -800,7 +726,7 @@ fn main() {
     readback.unmap();
     let fallback_distinct = opaque_sample != glass_sample;
     println!(
-        "READABILITY foreground_center_bgra={fg:?} sharp_white_exact={sharp_ok} glass_sample_bgra={glass_sample:?} opaque_sample_bgra={opaque_sample:?} fallback_distinct={fallback_distinct}"
+        "READABILITY foreground_center_bgra={fg:?} sharp_white_exact={sharp_ok} glass_sample_bgra={glass_sample:?} opaque_sample_bgra={opaque_sample:?} fallback_distinct={fallback_distinct} opaque_vram_bytes={opaque_vram_bytes}"
     );
     assert!(
         sharp_ok,

@@ -117,7 +117,11 @@ fn panel_rect(runtime: &Runtime) -> Rect {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop { rect, .. } => Some(rect),
+            Primitive::Glass { rect, spec, .. }
+                if spec.variant() == harbor_widget::GlassVariant::Regular =>
+            {
+                Some(rect)
+            }
             _ => None,
         })
         .expect("quick-save panel")
@@ -222,27 +226,20 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
                 _ => None,
             })
             .unwrap();
-        let material =
-            delta
-                .added
-                .iter()
-                .chain(&delta.modified)
-                .find_map(|item| match item.primitive {
-                    Primitive::Backdrop {
-                        rect: actual,
-                        sigma,
-                        refraction,
-                        material: Some(material),
-                        ..
-                    } if actual == rect => Some((sigma, refraction, material)),
-                    _ => None,
-                });
-        (fill, material)
+        let nested_glass = delta.added.iter().chain(&delta.modified).any(|item| {
+            matches!(
+                item.primitive,
+                Primitive::Glass { rect: actual, .. } if actual == rect
+            )
+        });
+        (fill, !nested_glass)
     };
     let selected = surface(&runtime, "pwsh");
-    assert!(selected.1.is_some());
+    assert!(selected.1, "segment must not emit nested backdrop or glass");
     assert_ne!(selected.0.r, selected.0.b);
-    assert!(surface(&runtime, "wsl").1.is_none());
+    assert!(selected.0.a > 0.0);
+    assert!(surface(&runtime, "wsl").1);
+    assert_eq!(surface(&runtime, "wsl").0.a, 0.0);
     let center = |rect: Rect| {
         Point::new(
             (rect.min.x + rect.max.x) / 2.0,
@@ -251,7 +248,8 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
     };
     row_pointer(&mut runtime, center(wsl), PointerPhase::Move);
     let hovered = surface(&runtime, "wsl");
-    assert!(hovered.1.is_some(), "hover must sample real liquid glass");
+    assert!(hovered.1, "hover must not emit nested backdrop or glass");
+    assert!(hovered.0.a > 0.0);
     assert_eq!(hovered.0.r, hovered.0.g);
     assert_eq!(hovered.0.g, hovered.0.b);
     assert!(hovered.0.a < 0.2, "no opaque grey hover");
@@ -283,7 +281,8 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
     );
     row_pointer(&mut runtime, center(wsl), PointerPhase::Up);
     row_pointer(&mut runtime, Point::ZERO, PointerPhase::Move);
-    assert!(surface(&runtime, "pwsh").1.is_none());
+    assert!(surface(&runtime, "pwsh").1);
+    assert_eq!(surface(&runtime, "pwsh").0.a, 0.0);
     focus_control(&mut runtime, "ssh");
     let delta = runtime.pending_delta().unwrap();
     assert!(
@@ -385,18 +384,20 @@ fn quick_save_review_uses_palette_glass_and_translucent_inputs_without_a_scrim()
     replace(&mut runtime, "Transparent review");
     advance(&ui, &mut runtime);
     edit_location(&mut runtime);
-    let appearance = crate::appearance::GlassAppearance::command_palette();
+    let appearance = crate::appearance::GlassAppearance::for_appearance(
+        harbor_app::workspace::ResolvedAppearance::default(),
+        true,
+    );
     let panel = panel_rect(&runtime);
     let directory = keyed_rect(&runtime, "project-directory");
     let delta = runtime.pending_delta().unwrap();
     let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
     assert!(
         items.iter().any(|item| matches!(item.primitive,
-            Primitive::Backdrop { rect, sigma, refraction, material: Some(material), .. }
-                if rect == panel && sigma == appearance.blur_sigma
-                    && refraction == appearance.refraction && Some(material) == appearance.material
+            Primitive::Glass { rect, spec, .. }
+                if rect == panel && Some(spec.style()) == appearance.glass_style
         )),
-        "review must keep the palette's full glass material, not just a blur"
+        "review must keep the palette's full liquid glass material, not just a blur"
     );
     assert!(
         items.iter().any(|item| matches!(item.primitive,
@@ -1078,44 +1079,22 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
     let final_rect = keyed_rect(&runtime, "quick-save-final");
     let final_delta = runtime.pending_delta().unwrap();
     assert!(
-        final_delta
-            .added
-            .iter()
-            .chain(&final_delta.modified)
-            .any(|item| matches!(
-                item.primitive,
-                Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
-                    if rect == final_rect
-                        && corner_radii == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
-            )),
-        "primary button must render native liquid-glass pill backdrop"
+        !final_delta.added.iter().chain(&final_delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == final_rect)
+        ),
+        "primary button inside floating dialog must not emit nested backdrop or glass"
     );
     assert_borderless(&runtime, "quick-save-final");
     assert_eq!(fill(&runtime, "pwsh"), theme.button.selected.background);
     assert!(fill(&runtime, "pwsh").a < 1.0);
     let selected_rect = keyed_rect(&runtime, "pwsh");
     let delta = runtime.pending_delta().unwrap();
-    let materials: Vec<_> = delta
-        .added
-        .iter()
-        .chain(&delta.modified)
-        .filter_map(|item| match item.primitive {
-            Primitive::Backdrop {
-                rect,
-                refraction,
-                material: Some(material),
-                ..
-            } if rect == selected_rect => Some((refraction, material)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        materials.len(),
-        1,
-        "selection itself must be real liquid glass"
+    assert!(
+        !delta.added.iter().chain(&delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == selected_rect)
+        ),
+        "selected segment inside floating dialog must not emit nested backdrop or glass"
     );
-    assert!(materials[0].0.displacement() > 0.0);
-    assert!(materials[0].1.rim()[0] > 0.0);
     assert_borderless(&runtime, "pwsh");
     assert!(fill(&runtime, "quick-save-back").a < 0.2);
     assert_eq!(fill(&runtime, "quick-save-cancel").a, 0.0);
@@ -1240,8 +1219,22 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     let button = keyed_rect(&runtime, "save-advance");
     let has_button_material = |runtime: &Runtime| {
         let delta = runtime.pending_delta().unwrap();
-        delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(item.primitive, Primitive::Backdrop { rect, material: Some(_), .. } if rect == button)
+        let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+        assert!(
+            !items.iter().any(
+                |item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == button)
+            ),
+            "interior checkmark button must not emit nested backdrop or glass"
+        );
+        items.iter().any(|item| {
+            matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(color),
+                    ..
+                } if rect == button && color.a > 0.0
+            )
         })
     };
     assert!(!has_button_material(&runtime));
@@ -1294,7 +1287,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
             .iter()
             .chain(&delta.modified)
             .any(|item| matches!(
-                item.primitive, Primitive::Backdrop { rect, material: Some(_), .. }
+                item.primitive, Primitive::Glass { rect, .. }
                     if rect.min.y > naming.max.y && notice.contains(rect.min)
             ))
     );

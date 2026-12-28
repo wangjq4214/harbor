@@ -14,6 +14,7 @@ Browse by the job you need to do. The tables describe available public APIs and 
 | Allocate flexible space | `Expanded`, `Flexible`, `FlexFit`, `Spacer` | Flex-parent relationships and bounded/unbounded constraints matter |
 | Impose size, insets or alignment | `SizedBox`, `ConstrainedBox`, `Padding`, `Align` | Logical pixels; `Align` can position overlay content without making its empty area hit-testable |
 | Layer ordinary children | `Stack` | Shared parent allocation, not a generic positioned/anchored popover engine |
+| Group horizontal toolbar items into islands | `Toolbar`, `ToolbarSpacer`, `ToolbarSeparator` | Splits contiguous segments at `ToolbarSpacer`; styled via `Theme` / `ControlStyle` |
 | Scroll a single content subtree | `ScrollView`, `ScrollController`, `ScrollMetrics` | Vertical clipped viewport, overflow-only draggable scrollbar, track paging and controller-visible geometry; not virtualized lists/trees/tables |
 | Observe committed allocation | `LayoutObserver`, `LayoutChangedCallback` | Geometry notification, not application resize policy |
 | Add a rule | `Separator` | Layout/presentation primitive |
@@ -32,6 +33,10 @@ Browse by the job you need to do. The tables describe available public APIs and 
 | Built-in vector artwork | `Icon`, `LucideIcon` | Built-in Lucide inventory, not arbitrary SVG loading |
 | Composable activation | `Button::new()`, `Button::text(text)`, `Button::icon(icon, text)` | Single replaceable child/content slot; `.on_click`, `.disabled`, `.selected`, `.focus_handle`, `.style` |
 | Icon activation | `IconButton::new(icon, label)` | Icon-only; label is non-painted metadata, not proof of a native accessibility bridge |
+| Boolean toggle | `Switch::new(checked)` | Caller-controlled; click, drag threshold, keyboard (`Space`/`Enter`/arrows); styled via `ControlStyle` with zero glass primitives |
+| Scalar range adjustment | `Slider::new(value)` | Caller-controlled `[min, max]` slider with magnetic ticks, step quantization, flick coasting, and keyboard stepping; styled via `ControlStyle` |
+| 2D XY adjustment | `Pad::new(x, y)` | Caller-controlled `[0.0, 1.0]` XY pad with optional `Paint` fill and keyboard stepping; styled via `ControlStyle` |
+| Single-select choices and tabs | `SegmentedControl`, `TabBar`, `TabItem` | Horizontal choice strip / icon+label tab bar with keyboard wrapping; `TabBar` skips disabled tabs and animates selection pill |
 | Compose custom visuals with activation | `InteractiveRegion`, `InteractionState`, `ControlStyle` | Hover/press/focus/disabled/selected state and `.child_with(...)`/`.child(...)`; not a gesture-recognition suite |
 | Pointer-specific response | `MouseRegion` | Lower-level pointer hooks/cursor behavior; use an existing control when activation is the goal |
 | Transient dismissible message | `NotificationCard` | A reusable message composition, not a global notification center, timer service or OS toast API |
@@ -173,10 +178,10 @@ Focus and labels do not implement Windows UIA, a semantic accessibility tree or 
 | Inherited control appearance | `ThemeProvider`, `Theme`, `ControlStyle`, `ControlColors`, `ControlVisualState` | Theme inheritance and per-control style, not a locale/direction/environment framework |
 | Fill, border, corners, outer shadow, child clipping | `DecoratedBox`, `BoxDecoration`, `Border`, `BorderRadius`, `BoxShadow`, `ClipBehavior` | Layout-neutral decoration; shadow → background → child → border |
 | Reusable gradient fill or stroke | `Paint`, `LinearGradient`, `GradientStop` | Normalized box coordinates; 2–8 strictly increasing stops; premultiplied linear-RGBA interpolation |
-| Soften already-painted content locally | `BackdropFilter` | Real local backdrop sampling, including external draws, with sharp child content; not whole-window Acrylic |
-| Bend only the backdrop near edges/corners | `EdgeRefraction` via `.edge_refraction(...)` | Bounded optional visual lens approximation; stable center/foreground, not physical optics or arbitrary filters |
+| Render native Liquid Glass behind a surface | `GlassStyle`, `GlassVariant`, `GlassToneMode`, `GlassTone`, `BackdropFilter::glass`, `GlassSurface`, `GlassGroup` | Real local backdrop sampling via shared Mipmap pyramid with sharp child content and opaque fallback; optics internals stay encapsulated |
+| Liquid Glass overlay controls | `GlassButton`, `GlassSwitch`, `GlassSlider`, `GlassPad`, `GlassSegmentedControl`, `GlassTabBar`, `GlassToolbar`, `GlassMenu`, `GlassContextMenu` | Apply configurable `GlassStyle` + lifted `Lens`/`Morph` motion over shared widget interaction cores; `.glass_enabled(false)` degrades to opaque rendering |
 
-`BackdropFilter::new` validates finite nonnegative sigma and caps it at 64 logical pixels. `EdgeRefraction::new(width, displacement)` validates nonnegative finite values and caps width/displacement at 64/32. Zero blur still permits enabled edge refraction. Render filter scenes through `Runtime::encode_frame`; merely drawing ordinary scene quads is not the full filter path.
+Render filter scenes through `Runtime::encode_frame`; merely drawing ordinary scene quads is not the full filter path.
 
 A consumer owns material tuning, translucent button styles, contrast and geometry. The library does not provide a comprehensive `Glass` component or search-panel preset. See the [glass recipe](recipes.md).
 

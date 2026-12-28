@@ -79,35 +79,22 @@ pub struct ControlColors {
     pub foreground: Color,
 }
 
-/// Validated, opt-in native backdrop for an interactive control surface.
-/// Uses the existing material renderer; it does not change layout, hits or timing.
+/// Validated, opt-in native Liquid Glass backdrop for an interactive control surface.
+/// It does not change layout, hits, or timing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlBackdrop {
-    sigma: f32,
-    refraction: crate::EdgeRefraction,
-    material: crate::BackdropMaterial,
+    style: crate::GlassStyle,
 }
 
 impl ControlBackdrop {
-    pub fn new(
-        sigma: f32,
-        refraction: crate::EdgeRefraction,
-        material: crate::BackdropMaterial,
-    ) -> Result<Self, crate::DecorationError> {
-        crate::BackdropFilter::new(sigma)?;
-        Ok(Self {
-            sigma,
-            refraction,
-            material,
-        })
+    /// Creates a native iOS 27 Liquid Glass backdrop using `style`.
+    pub const fn glass(style: crate::GlassStyle) -> Self {
+        Self { style }
     }
 
     pub(crate) fn filter(self, radius: f32) -> crate::BackdropFilter {
-        crate::BackdropFilter::new(self.sigma)
-            .expect("validated control backdrop")
-            .border_radius(crate::BorderRadius::all(radius).expect("validated control radius"))
-            .edge_refraction(self.refraction)
-            .material(Some(self.material))
+        let border_radius = crate::BorderRadius::all(radius).expect("validated control radius");
+        crate::BackdropFilter::glass(self.style).border_radius(border_radius)
     }
 
     pub(crate) fn primitive(
@@ -115,13 +102,7 @@ impl ControlBackdrop {
         rect: crate::layout::Rect,
         corner_radii: [f32; 4],
     ) -> crate::scene::primitive::Primitive {
-        crate::scene::primitive::Primitive::backdrop_material(
-            rect,
-            self.sigma,
-            corner_radii,
-            self.refraction,
-            self.material,
-        )
+        crate::scene::primitive::Primitive::glass(rect, corner_radii, self.style.to_spec())
     }
 }
 

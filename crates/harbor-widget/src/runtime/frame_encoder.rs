@@ -12,7 +12,7 @@ use crate::renderer::widget_text_atlas::WidgetTextAtlas;
 use crate::scene::clip::RoundedClip;
 use crate::scene::primitive::{
     ExternalDamageFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId,
-    ExternalDrawMode, Primitive, ScissorRect,
+    ExternalDrawMode, LensCaptureMarker, Primitive, ScissorRect,
 };
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::RuntimeId;
@@ -174,21 +174,60 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) external_draws: &'a HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     pub(crate) external_damage: &'a HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     pub(crate) external_eligible: &'a HashMap<ExternalDrawId, bool>,
+    pub(crate) auto_tone_darkness: &'a HashMap<u64, f32>,
     pub(crate) commit: bool,
 }
 
 fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> ScissorRect {
+    let t = item.transform;
+    let is_identity = t.is_identity();
     let rect = match &item.primitive {
         Primitive::Quad { rect, .. }
         | Primitive::Border { rect, .. }
         | Primitive::OuterShadow { rect, .. }
         | Primitive::Icon { rect, .. }
-        | Primitive::External { rect, .. }
-        | Primitive::Backdrop { rect, .. } => *rect,
+        | Primitive::ProgressiveBlur { rect, .. } => {
+            if is_identity {
+                *rect
+            } else {
+                t.transform_rect(*rect)
+            }
+        }
+        Primitive::External { rect, .. } => *rect,
+        Primitive::Glass {
+            rect,
+            melt,
+            soft,
+            spec,
+            ..
+        } => {
+            let eff_rect = if is_identity {
+                *rect
+            } else {
+                t.transform_rect(*rect)
+            };
+            let scale_s = if is_identity { 1.0 } else { t.min_scale() };
+            let side = eff_rect.size().width.min(eff_rect.size().height);
+            let recipe = spec.inner().resolve_recipe(side);
+            let mut out = crate::glass::outset(&recipe, viewport.scale_factor);
+            let extra = ((melt.max(0.0) * 0.25 + soft.max(0.0) * 0.5) * scale_s).min(64.0);
+            if extra.is_finite() && extra > 0.0 {
+                out.top += extra;
+                out.right += extra;
+                out.bottom += extra;
+                out.left += extra;
+            }
+            out.expand_rect(eff_rect)
+        }
         Primitive::Text { origin, text, .. } => {
             // Conservative upper bound for text run damage checks.
             let est_w = (text.chars().count() as f32 * 24.0).max(24.0);
-            Rect::from_min_size(*origin, crate::layout::Size::new(est_w, 48.0))
+            let base = Rect::from_min_size(*origin, crate::layout::Size::new(est_w, 48.0));
+            if is_identity {
+                base
+            } else {
+                t.transform_rect(base)
+            }
         }
     };
     let mut scissor =
@@ -258,6 +297,18 @@ impl FrameEncoder {
         self.renderer = Some(QuadRenderer::new(device, format));
         self.backdrop = None;
         self.external_composite = None;
+    }
+
+    #[cfg(feature = "winit")]
+    pub(crate) fn prewarm_backdrop_renderer(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) {
+        let backdrop = self
+            .backdrop
+            .get_or_insert_with(|| BackdropRenderer::new(device, format));
+        backdrop.prewarm_glass(device);
     }
 
     pub(crate) fn init_text_renderer(
@@ -518,6 +569,28 @@ impl FrameEncoder {
         self.prev_item_bounds.clear();
     }
 
+    /// Initiates non-blocking `map_async` on any staged lowest-mip luminance readbacks
+    /// recorded during the most recent [`Self::encode_frame`] call.
+    pub(crate) fn begin_luminance_readbacks(&self) {
+        if let Some(backdrop) = &self.backdrop {
+            backdrop.begin_luminance_readbacks();
+        }
+    }
+
+    /// Polls completed asynchronous luminance readbacks without blocking (`PollType::Poll`).
+    pub(crate) fn poll_luminance_readings(&self, device: &wgpu::Device) -> Vec<(u64, f32)> {
+        self.backdrop.as_ref().map_or_else(Vec::new, |backdrop| {
+            backdrop.poll_luminance_readings(device)
+        })
+    }
+
+    /// Returns `true` when at least one lowest-mip luminance readback is still in flight.
+    pub(crate) fn has_pending_luminance_readbacks(&self) -> bool {
+        self.backdrop
+            .as_ref()
+            .is_some_and(BackdropRenderer::has_pending_luminance_readbacks)
+    }
+
     pub(crate) fn encode<'a>(
         &'a mut self,
         gpu: ExternalDrawGpu<'a>,
@@ -635,6 +708,7 @@ impl FrameEncoder {
                 &viewport,
                 items,
                 target.copy_source.is_some(),
+                scene.auto_tone_darkness,
                 |filter_id, crop| {
                     if full_invalidate {
                         return true;
@@ -679,6 +753,18 @@ impl FrameEncoder {
         let mut pending_composites: Vec<(ScissorRect, u32)> = Vec::new();
         let mut dirty_backdrop_dests: Vec<ScissorRect> = Vec::new();
         let mut completed_batched_filters: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
+        let mut lens_by_scope: HashMap<u64, u64> = HashMap::new();
+        for item in items {
+            if let Some(LensCaptureMarker::Lens { scope_id }) = item.lens_capture
+                && self
+                    .backdrop
+                    .as_ref()
+                    .is_some_and(|b| b.has_lens_content(item.id))
+            {
+                lens_by_scope.insert(scope_id, item.id);
+            }
+        }
+        let mut captured_lens_scopes: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
         let mut index = 0usize;
         let slice_inputs = FrameSliceInputs {
             gpu,
@@ -689,7 +775,90 @@ impl FrameEncoder {
         };
         while index < items.len() {
             let item = &items[index];
+            if let Some(LensCaptureMarker::Content { scope_id }) = item.lens_capture
+                && let Some(&lens_item_id) = lens_by_scope.get(&scope_id)
+                && !captured_lens_scopes.contains(&scope_id)
+            {
+                // Flush pure background behind the control before capturing the lens pyramid
+                // and rasterizing foreground labels/icons into the pooled `uContent` scratch texture.
+                self.flush_frame_slice(
+                    &slice_inputs,
+                    encoder,
+                    &mut load,
+                    &items[start..index],
+                    &mut pending_composites,
+                );
+                if let Some(backdrop) = &self.backdrop
+                    && let Some(content_view) = backdrop.lens_content_view()
+                    && let Some((crop, _, _)) = backdrop.filter_region(lens_item_id)
+                {
+                    backdrop.capture_glass_pyramid(encoder, lens_item_id, target.copy_source);
+                    let content_items: Vec<crate::scene::SceneItem> = items
+                        .iter()
+                        .filter(|cand| {
+                            cand.lens_capture == Some(LensCaptureMarker::Content { scope_id })
+                        })
+                        .cloned()
+                        .collect();
+                    let mut content_pass = begin_pass(
+                        encoder,
+                        content_view,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                    content_pass.set_scissor_rect(crop.x, crop.y, crop.width, crop.height);
+                    self.encode_items(
+                        gpu,
+                        &mut content_pass,
+                        &viewport,
+                        &scene,
+                        &content_items,
+                        &plan,
+                    );
+                    captured_lens_scopes.insert(scope_id);
+                }
+                start = index;
+                index += 1;
+                continue;
+            }
             if item.primitive.is_backdrop() {
+                if let Some(LensCaptureMarker::Lens { scope_id }) = item.lens_capture
+                    && self
+                        .backdrop
+                        .as_ref()
+                        .is_some_and(|b| b.has_lens_content(item.id))
+                {
+                    self.flush_frame_slice(
+                        &slice_inputs,
+                        encoder,
+                        &mut load,
+                        &items[start..index],
+                        &mut pending_composites,
+                    );
+                    if let Some(backdrop) = &self.backdrop {
+                        if !captured_lens_scopes.contains(&scope_id) {
+                            if let Some(content_view) = backdrop.lens_content_view() {
+                                let _clear_pass = begin_pass(
+                                    encoder,
+                                    content_view,
+                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                );
+                            }
+                            backdrop.capture_glass_pyramid(encoder, item.id, target.copy_source);
+                        }
+                        backdrop.composite_glass_with_prepared_pyramid(
+                            gpu.device(),
+                            encoder,
+                            item.id,
+                            target.view,
+                        );
+                        if let Some((_, dest, _)) = backdrop.filter_region(item.id) {
+                            dirty_backdrop_dests.push(dest);
+                        }
+                    }
+                    start = index + 1;
+                    index += 1;
+                    continue;
+                }
                 if completed_batched_filters.contains(&item.id) {
                     index += 1;
                     continue;
@@ -745,7 +914,13 @@ impl FrameEncoder {
                             {
                                 break;
                             }
-                            backdrop.filter(encoder, cand.id, target.copy_source, target.view);
+                            backdrop.filter(
+                                gpu.device(),
+                                encoder,
+                                cand.id,
+                                target.copy_source,
+                                target.view,
+                            );
                             if backdrop.wants_cache_populate(cand.id) {
                                 backdrop.mark_cache_populated(cand.id);
                             }
@@ -1461,5 +1636,54 @@ mod tests {
                 panic!("disjoint None clip must not skip an overlapping HardEdge clip")
             }
         }
+    }
+
+    #[test]
+    fn scene_item_bounds_accounts_for_visual_transform_on_quad_text_and_glass() {
+        let viewport = Viewport::new(400, 400, 1.0);
+        let base_rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(40.0, 20.0));
+        let tf = crate::scene::VisualTransform::new(
+            Point::new(120.0, 110.0), // center of base_rect
+            1.5,
+            2.0,
+            10.0,
+            -5.0,
+        )
+        .unwrap();
+
+        let quad_item = crate::scene::SceneItem {
+            id: 1,
+            primitive: Primitive::quad(base_rect, crate::scene::primitive::Color::RED, 0.0),
+            clips: Vec::new(),
+            paint_order: 0,
+            transform: tf,
+            lens_capture: None,
+        };
+        // Scaled width=60 (120-30..120+30) + dx=10 => x=100..160;
+        // Scaled height=40 (110-20..110+20) + dy=-5 => y=85..125.
+        assert_eq!(scene_item_bounds(&quad_item, &viewport), (100, 85, 60, 40));
+
+        let glass_untransformed = crate::scene::SceneItem {
+            id: 2,
+            primitive: Primitive::glass(
+                base_rect,
+                [8.0; 4],
+                crate::glass::GlassSpec::regular(true),
+            ),
+            clips: Vec::new(),
+            paint_order: 1,
+            transform: crate::scene::VisualTransform::IDENTITY,
+            lens_capture: None,
+        };
+        let glass_transformed = crate::scene::SceneItem {
+            transform: tf,
+            ..glass_untransformed.clone()
+        };
+        let b_id = scene_item_bounds(&glass_untransformed, &viewport);
+        let b_tf = scene_item_bounds(&glass_transformed, &viewport);
+        assert!(
+            b_tf.width > b_id.width && b_tf.height > b_id.height,
+            "scaled glass damage bounds must expand beyond identity bounds: id={b_id:?}, tf={b_tf:?}"
+        );
     }
 }

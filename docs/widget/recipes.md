@@ -164,11 +164,11 @@ See the full [input contract](widget-input.md).
 
 Portal children use root bounds and paint above ordinary content, escaping the declaring parent's ordinary layout slot and clips. Logical ancestry and lifetime stay with the declaring subtree. Use ordinary layout inside the Portal to position a panel; Portal itself is not hit-testable and does not request focus, dismiss on outside clicks or establish modality.
 
-This headless composition constructs a top-right panel with real local blur, a translucent gradient fill and optional edge refraction. The values are illustrative consumer choices, **not Harbor's application search material preset**.
+This headless composition constructs a top-right panel with native Liquid Glass (`GlassStyle`), a translucent gradient fill, and rounded corners. The values are illustrative consumer choices, **not Harbor's application search material preset**.
 
 ```rust
 use harbor_widget::{BackdropFilter, BorderRadius, BoxDecoration,
-    Column, DecoratedBox, EdgeRefraction, GradientStop, LinearGradient, Paint, Portal};
+    Column, DecoratedBox, GlassStyle, GradientStop, LinearGradient, Paint, Portal};
 use harbor_widget::layout::Point;
 use harbor_widget::scene::primitive::Color;
 use harbor_widget::runtime::Runtime;
@@ -185,9 +185,8 @@ fn main() {
     let radius = BorderRadius::all(12.0).expect("valid radius");
     let decoration = BoxDecoration::new().try_paint(Paint::from(gradient))
         .expect("valid paint").border_radius(radius);
-    let panel = BackdropFilter::new(8.0).expect("valid blur")
+    let panel = BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(radius)
-        .edge_refraction(EdgeRefraction::new(10.0, 2.0).expect("valid lens"))
         .child(DecoratedBox::new(decoration)
             .child(Padding::all(12.0).unwrap().child(TextLabel::new("Saved locally"))));
     let overlay = Portal::new().child(Align::new(harbor_widget::Alignment2D::TOP_RIGHT).insets(harbor_widget::Insets { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }).unwrap()
@@ -200,34 +199,22 @@ fn main() {
 }
 ```
 
-The sample constructs descriptions only; it does not render a screenshot. A real host must encode through `Runtime::encode_frame` (the winit host already does) to sample the actual previously painted background, including embedded terminal draws. Uniform backgrounds naturally show less blur/refraction detail. Foreground text stays sharp; the filter is not a snapshot texture and does not move hit-test geometry.
+The sample constructs descriptions only; it does not render a screenshot. A real host must encode through `Runtime::encode_frame` (the winit host already does) to sample the actual previously painted background, including embedded terminal draws. Foreground text stays sharp; the filter is not a snapshot texture and does not move hit-test geometry.
 
-### Optional named material inputs
+### Optional glass material presets
 
-To opt into frost/tone and a geometric rim, attach a material to the filter:
+Choose `GlassStyle::regular()` or `GlassStyle::clear()` and optionally configure `.dark(...)`, `.tint(...)`, or `.auto_tone()`:
 
 ```rust
-use harbor_widget::{BackdropMaterial, BackdropRim, BackdropTone};
+use harbor_widget::{Color, GlassStyle};
 
-let material = BackdropMaterial::new(
-    4.0, -0.1,
-    BackdropTone { offset: 0.0, slope: 1.0, quadratic: 0.0, saturation: 1.02 },
-    BackdropRim { highlight: 0.30, shade: 0.22 },
-).expect("finite material inputs");
-// filter.material(Some(material)); use None for the original blur/refraction path.
+let style = GlassStyle::regular()
+    .dark(true)
+    .tint(Some(Color { r: 0.1, g: 0.4, b: 0.9, a: 0.2 }))
+    .auto_tone();
 ```
 
-These are illustrative values, not a library product preset. Tone and rim take named
-structs, not positional arrays. Every field is checked by `BackdropMaterial::new`,
-returning a recoverable `Result` with the actual invalid field and rule.
-All inputs must be finite; sigma, saturation and rim must also be nonnegative.
-Negative mix and tone coefficients remain legal. Valid inputs keep their caps:
-fill/blur sigma 64dp, mix [-1,1], coefficients [-2,2], saturation 2, rim 1;
-refraction width/displacement retain 64dp/32dp caps. Above-cap finite values
-are clamped rather than rejected. No default material is implicitly enabled.
-The read-only `frost()/tone()/rim()` arrays report effective renderer packing;
-they are not positional configuration entry points. Application-owned recipes,
-background sampling, foreground, layout and hit bounds do not change.
+Application-owned recipes, background sampling, foreground, layout and hit bounds remain separate from generic widget defaults.
 
 Keep filter shape and child decoration/clipping choices explicit: filter radius does not automatically clip all child content. For a different composition, `Border::with_paint` can use the same `Paint` abstraction for a gradient stroke. No new glass-specific component or whole-window Acrylic setting is needed.
 

@@ -178,7 +178,7 @@ single_child_contract!(
 );
 single_child_contract!(
     backdrop_filter,
-    harbor_widget::BackdropFilter::new(2.0).unwrap()
+    harbor_widget::BackdropFilter::glass(harbor_widget::GlassStyle::regular().dark(true))
 );
 single_child_contract!(button, harbor_widget::Button::new());
 single_child_contract!(constrained_box, harbor_widget::ConstrainedBox::new());

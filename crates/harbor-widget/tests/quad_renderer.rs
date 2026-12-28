@@ -19,10 +19,7 @@ use harbor_widget::widgets::external_surface::ExternalSurface;
 use harbor_widget::widgets::padding::Padding;
 use harbor_widget::widgets::sized_box::SizedBox;
 use harbor_widget::widgets::stack::Stack;
-use harbor_widget::{
-    BackdropRim, BackdropTone, Border, BorderRadius, BoxDecoration, BoxShadow, ClipBehavior,
-    DecoratedBox,
-};
+use harbor_widget::{Border, BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, DecoratedBox};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -162,6 +159,8 @@ fn make_quad_item(id: u64, order: u32, x: f32, y: f32, w: f32, h: f32) -> SceneI
         ),
         clips: Vec::new(),
         paint_order: order,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 
@@ -171,6 +170,8 @@ fn make_rounded_item(id: u64, primitive: Primitive) -> SceneItem {
         primitive,
         clips: Vec::new(),
         paint_order: 0,
+        transform: harbor_widget::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 
@@ -400,41 +401,4 @@ fn encode_filter_frame_format(
     );
     queue.submit(Some(encoder.finish()));
     read_texture_sized(device, queue, &target, size)
-}
-
-fn material_test_scene(start: Color, end: Color, filter: harbor_widget::BackdropFilter) -> Stack {
-    use harbor_widget::{GradientStop, LinearGradient};
-    let ramp = LinearGradient::new(
-        Point::ZERO,
-        Point::new(1.0, 1.0),
-        &[GradientStop::new(0.0, start), GradientStop::new(1.0, end)],
-    )
-    .unwrap();
-    Stack::new()
-        .push_child(
-            DecoratedBox::new(BoxDecoration::new().try_paint(ramp.into()).unwrap())
-                .child(SizedBox::new(Size::new(32.0, 32.0)).unwrap()),
-        )
-        .push_child(
-            Padding::all(4.0).unwrap().child(
-                filter
-                    .border_radius(BorderRadius::all(6.0).unwrap())
-                    .child(SizedBox::new(Size::new(24.0, 24.0)).unwrap()),
-            ),
-        )
-        .push_child(
-            Padding::new(harbor_widget::Insets {
-                top: 4.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 14.0,
-            })
-            .unwrap()
-            .child(
-                SizedBox::new(Size::new(4.0, 2.0))
-                    .unwrap()
-                    .background(Color::RED)
-                    .expect("valid color"),
-            ),
-        )
 }

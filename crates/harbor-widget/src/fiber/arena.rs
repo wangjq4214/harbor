@@ -104,6 +104,10 @@ pub struct Fiber {
     pub(crate) has_animations: bool,
     /// Effective theme inherited during reconciliation.
     pub(crate) theme: Arc<Theme>,
+    /// Effective glass tone inherited from the nearest enclosing glass surface.
+    pub(crate) glass_tone: Option<crate::GlassTone>,
+    /// Persisted resolved `Auto Tone` on a glass surface fiber across parent rebuilds.
+    pub(crate) resolved_auto_tone: Option<crate::GlassTone>,
     /// Primitive-slot keys keep filtered shadows from renumbering later items.
     pub(crate) scene_item_slots: Vec<(u32, u64)>,
     /// Primitive-slot keys for this fiber's after-child primitive slots.
@@ -137,6 +141,8 @@ impl Fiber {
             has_externals: false,
             has_animations: false,
             theme: Arc::new(Theme::default()),
+            glass_tone: None,
+            resolved_auto_tone: None,
             scene_item_slots: Vec::new(),
             after_scene_item_slots: Vec::new(),
         }

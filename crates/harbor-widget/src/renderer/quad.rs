@@ -1278,33 +1278,46 @@ impl QuadRenderer {
                 MODE_SOLID
             }
         };
+        let t = item.transform;
+        let is_identity = t.is_identity();
         let spec = match &item.primitive {
             Primitive::Icon { icon, rect, color } => {
-                QuadSpec::from_rect(*rect, *color, [0.0; 4], 0.0, icon.render_mode())
+                let rect = if is_identity {
+                    *rect
+                } else {
+                    t.transform_rect(*rect)
+                };
+                QuadSpec::from_rect(rect, *color, [0.0; 4], 0.0, icon.render_mode())
             }
             Primitive::Quad {
                 rect,
                 paint,
                 corner_radii,
-            } => QuadSpec::from_rect(
-                *rect,
-                paint.first_color(),
-                *corner_radii,
-                0.0,
-                paint_mode(paint),
-            ),
+            } => {
+                let (rect, radii) = if is_identity {
+                    (*rect, *corner_radii)
+                } else {
+                    (t.transform_rect(*rect), t.transform_radii(*corner_radii))
+                };
+                QuadSpec::from_rect(rect, paint.first_color(), radii, 0.0, paint_mode(paint))
+            }
             Primitive::Border {
                 rect,
                 width,
                 paint,
                 corner_radii,
-            } => QuadSpec::from_rect(
-                *rect,
-                paint.first_color(),
-                *corner_radii,
-                *width,
-                paint_mode(paint),
-            ),
+            } => {
+                let (rect, radii, width) = if is_identity {
+                    (*rect, *corner_radii, *width)
+                } else {
+                    (
+                        t.transform_rect(*rect),
+                        t.transform_radii(*corner_radii),
+                        *width * t.min_scale(),
+                    )
+                };
+                QuadSpec::from_rect(rect, paint.first_color(), radii, width, paint_mode(paint))
+            }
             Primitive::OuterShadow {
                 rect,
                 shape_rect,
@@ -1313,17 +1326,33 @@ impl QuadRenderer {
                 corner_radii,
                 occluder_radii,
                 blur_radius,
-            } => QuadSpec {
-                rect: *rect,
-                shape_rect: *shape_rect,
-                occluder_rect: *occluder_rect,
-                color: *color,
-                radii: *corner_radii,
-                occluder_radii: *occluder_radii,
-                border_width: 0.0,
-                blur_radius: *blur_radius,
-                mode: MODE_SHADOW,
-            },
+            } => {
+                if is_identity {
+                    QuadSpec {
+                        rect: *rect,
+                        shape_rect: *shape_rect,
+                        occluder_rect: *occluder_rect,
+                        color: *color,
+                        radii: *corner_radii,
+                        occluder_radii: *occluder_radii,
+                        border_width: 0.0,
+                        blur_radius: *blur_radius,
+                        mode: MODE_SHADOW,
+                    }
+                } else {
+                    QuadSpec {
+                        rect: t.transform_rect(*rect),
+                        shape_rect: t.transform_rect(*shape_rect),
+                        occluder_rect: t.transform_rect(*occluder_rect),
+                        color: *color,
+                        radii: t.transform_radii(*corner_radii),
+                        occluder_radii: t.transform_radii(*occluder_radii),
+                        border_width: 0.0,
+                        blur_radius: *blur_radius * t.min_scale(),
+                        mode: MODE_SHADOW,
+                    }
+                }
+            }
             _ => return None,
         };
         Some((

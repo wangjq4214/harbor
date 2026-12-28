@@ -1,6 +1,32 @@
 pub mod action_handler;
 pub mod backdrop_filter;
 pub use backdrop_filter::BackdropFilter;
+pub mod glass_group;
+pub use glass_group::GlassGroup;
+pub mod glass_button;
+pub use glass_button::{GlassButton, GlassButtonShape};
+pub mod glass_highlight;
+pub use glass_highlight::{GlassHighlight, GlassHighlightController};
+pub mod glass_menu;
+pub use glass_menu::{GlassContextMenu, GlassMenu, GlassMenuEntry, GlassMenuItem};
+pub mod glass_pad;
+pub use glass_pad::GlassPad;
+pub mod glass_segmented;
+pub use glass_segmented::GlassSegmentedControl;
+pub mod glass_slider;
+pub use glass_slider::GlassSlider;
+pub mod glass_surface;
+pub use glass_surface::GlassSurface;
+pub mod glass_switch;
+pub use glass_switch::GlassSwitch;
+pub mod glass_tab_bar;
+pub use glass_tab_bar::{GlassTabBar, GlassTabItem};
+pub mod glass_toolbar;
+pub use glass_toolbar::{GlassToolbar, GlassToolbarSeparator, GlassToolbarSpacer};
+pub mod progressive_blur;
+pub use progressive_blur::ProgressiveBlur;
+pub mod transform;
+pub use transform::{LensContentCapture, Transform};
 pub mod align;
 pub mod anchored_overlay;
 pub mod badge;
@@ -31,7 +57,9 @@ pub mod modal_barrier;
 pub mod modal_overlay;
 pub mod mouse_region;
 pub mod notification_card;
+pub mod overflow_box;
 mod overlay_shell;
+pub mod pad;
 pub mod padding;
 pub mod pointer_listener;
 pub mod portal;
@@ -42,10 +70,14 @@ pub mod selectable_text;
 pub mod separator;
 pub mod shortcut_map;
 pub mod sized_box;
+pub mod slider;
 pub mod split_pane;
 pub mod stack;
+pub mod switch;
+pub mod tab_bar;
 pub mod text_field;
 pub mod text_label;
+pub mod toolbar;
 pub mod tooltip;
 pub mod virtual_list;
 pub use editable_text::{EditableText, VerticalDirection};
@@ -79,6 +111,8 @@ pub use modal_barrier::ModalBarrier;
 pub use modal_overlay::ModalOverlay;
 pub use mouse_region::MouseRegion;
 pub use notification_card::NotificationCard;
+pub use overflow_box::OverflowBox;
+pub use pad::Pad;
 pub use padding::Padding;
 pub use pointer_listener::PointerListener;
 pub use portal::Portal;
@@ -89,10 +123,14 @@ pub use selectable_text::SelectableText;
 pub use separator::Separator;
 pub use shortcut_map::{KeyChord, ShortcutMap};
 pub use sized_box::SizedBox;
+pub use slider::Slider;
 pub use split_pane::{SplitAxis, SplitController, SplitPane};
 pub use stack::Stack;
+pub use switch::Switch;
+pub use tab_bar::{TabBar, TabItem};
 pub use text_label::TextLabel;
 pub use theme::ThemeProvider;
+pub use toolbar::{Toolbar, ToolbarSeparator, ToolbarSpacer};
 pub use tooltip::Tooltip;
 pub use virtual_list::VirtualList;
 
@@ -104,6 +142,7 @@ pub mod layout {
     pub use super::flex::{Axis, Flex, FlexOptions, MainAxisAlignment};
     pub use super::flexible::{Expanded, Flexible, Spacer};
     pub use super::layout_observer::{LayoutChangedCallback, LayoutObserver};
+    pub use super::overflow_box::OverflowBox;
     pub use super::padding::Padding;
     pub use super::row::Row;
     pub use super::sized_box::SizedBox;
@@ -113,18 +152,21 @@ pub mod layout {
 
 /// Visual presentation, decoration, backdrop material, text display, and theme scoping.
 pub mod display {
-    pub use super::backdrop_filter::{
-        BackdropFilter, BackdropMaterial, BackdropRim, BackdropTone, EdgeRefraction,
-    };
+    pub use super::backdrop_filter::BackdropFilter;
     pub use super::badge::Badge;
     pub use super::decorated_box::DecoratedBox;
+    pub use super::glass_group::GlassGroup;
+    pub use super::glass_highlight::{GlassHighlight, GlassHighlightController};
+    pub use super::glass_surface::GlassSurface;
     pub use super::icon::Icon;
     pub use super::keycap::{Keycap, ShortcutBadge};
     pub use super::line_numbered_text_view::LineNumberedTextView;
+    pub use super::progressive_blur::ProgressiveBlur;
     pub use super::selectable_text::SelectableText;
     pub use super::separator::Separator;
     pub use super::text_label::TextLabel;
     pub use super::theme::ThemeProvider;
+    pub use super::transform::{LensContentCapture, Transform};
 }
 
 /// Interactive controls, text inputs, menus, and form composition.
@@ -134,10 +176,23 @@ pub mod controls {
     pub use super::disclosure::Disclosure;
     pub use super::editable_text::{EditableText, VerticalDirection};
     pub use super::form_field::FormField;
+    pub use super::glass_button::{GlassButton, GlassButtonShape};
+    pub use super::glass_menu::{GlassContextMenu, GlassMenu, GlassMenuEntry, GlassMenuItem};
+    pub use super::glass_pad::GlassPad;
+    pub use super::glass_segmented::GlassSegmentedControl;
+    pub use super::glass_slider::GlassSlider;
+    pub use super::glass_switch::GlassSwitch;
+    pub use super::glass_tab_bar::{GlassTabBar, GlassTabItem};
+    pub use super::glass_toolbar::{GlassToolbar, GlassToolbarSeparator, GlassToolbarSpacer};
     pub use super::icon_button::IconButton;
     pub use super::menu::{Menu, MenuEntry, MenuItem};
+    pub use super::pad::Pad;
     pub use super::segmented_control::SegmentedControl;
+    pub use super::slider::Slider;
+    pub use super::switch::Switch;
+    pub use super::tab_bar::{TabBar, TabItem};
     pub use super::text_field::TextField;
+    pub use super::toolbar::{Toolbar, ToolbarSeparator, ToolbarSpacer};
 }
 
 /// Focus management, pointer/gesture regions, shortcuts, and action dispatch.

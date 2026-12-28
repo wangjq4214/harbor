@@ -78,6 +78,10 @@ impl WindowPresenter {
         now: Instant,
         host_deadline: Option<Instant>,
     ) -> RuntimeEffects {
+        if self.scheduler.is_drawable() && self.scheduler.redraw_pending() {
+            let _ = self.scheduler.consume_due_deadline(now);
+            return self.scheduler.about_to_wait(now, host_deadline);
+        }
         let due_redraw = self.scheduler.consume_due_deadline(now);
         let mut dirty_effects = runtime.update(now);
         if due_redraw {
@@ -184,7 +188,8 @@ impl WindowPresenter {
         mut target: WinitFrameTarget<'frame>,
         prepare: impl FnOnce(&mut Runtime),
     ) -> FrameOutcome {
-        let effects = self.redraw_requested(runtime, Instant::now());
+        let mut effects = runtime.poll_luminance_readings(target.device());
+        effects.merge(self.redraw_requested(runtime, Instant::now()));
         prepare(runtime);
 
         if !self.surface_state.can_acquire() {
@@ -349,7 +354,7 @@ pub(super) fn execute_wgpu_frame(
         .current_viewport()
         .cloned()
         .unwrap_or_else(|| Viewport::new(1, 1, 1.0));
-    execute_presented_frame(
+    let res = execute_presented_frame(
         || Ok(output),
         |output| {
             let texture = supports_copy_src.then(|| output.texture.clone());
@@ -383,7 +388,11 @@ pub(super) fn execute_wgpu_frame(
         },
         || target.window().pre_present_notify(),
         |output| target.queue().present(output),
-    )
+    );
+    if res.is_ok() {
+        runtime.on_frame_submitted();
+    }
+    res
 }
 
 /// Selects the frame clear color for a runtime.

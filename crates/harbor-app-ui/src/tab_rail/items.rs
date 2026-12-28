@@ -1,7 +1,7 @@
 //! Tab rows, collapsible group sections, status rollups, badges, and progress indicators.
 
 use super::{RailCtx, RailSurface};
-use crate::appearance::design_system::ProductTokens;
+use crate::appearance::{GlassAppearance, design_system::ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_drag::TabDropTarget,
@@ -70,6 +70,11 @@ pub(super) fn tab_row(
         });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
+    if rctx.highlight.is_some() {
+        style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
+        style.selected.background = Color::TRANSPARENT;
+        style.selected.border = Color::TRANSPARENT;
+    }
     if is_merge_target {
         style.border_width = 2.0;
         style.normal.background = Color {
@@ -85,19 +90,14 @@ pub(super) fn tab_row(
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
-    let write_drag_rects = rctx.write_drag_rects;
+    let write_drag_rects = rctx.write_drag_rects.clone();
     let key_prefix = rctx.surface.key_prefix();
-    let dismiss_on_activate = rctx.surface == RailSurface::HiddenPopover;
-    let hover_for_activate = controller.hover().clone();
     let mut region = InteractiveRegion::new()
         .style(style.clone())
         .expect("valid control style")
         .selected(snapshot.active)
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
-            if dismiss_on_activate {
-                hover_for_activate.dismiss_immediately();
-            }
         });
     if rctx.surface == RailSurface::Docked {
         region = region.focus_handle(
@@ -199,11 +199,17 @@ pub(super) fn tab_row(
         }
         _ => snapshot.title.clone(),
     };
+    let highlight_for_obs = rctx.highlight.clone();
+    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     Tooltip::new(tooltip)
+        .style(tooltip_style)
         .child(
             LayoutObserver::new(move |rect| {
-                if write_drag_rects {
+                if write_drag_rects.should_write() {
                     drag_for_obs.set_tab_rect(id, rect);
+                }
+                if let Some(hl) = &highlight_for_obs {
+                    hl.set_row_rect(super::HighlightTarget::Tab(id), rect);
                 }
             })
             .child(region),
@@ -309,6 +315,11 @@ fn group_header_row(
         )
     });
     let mut style = group_header_style(cx, compact, tokens);
+    if rctx.highlight.is_some() {
+        style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
+        style.selected.background = Color::TRANSPARENT;
+        style.selected.border = Color::TRANSPARENT;
+    }
     if is_drop_target {
         style.border_width = 1.5;
         style.normal.background = Color {
@@ -319,7 +330,7 @@ fn group_header_row(
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
-    let write_drag_rects = rctx.write_drag_rects;
+    let write_drag_rects = rctx.write_drag_rects.clone();
     let key_prefix = rctx.surface.key_prefix();
     let toggle_dispatcher = dispatcher.clone();
     let menu_dispatcher = dispatcher.clone();
@@ -439,11 +450,17 @@ fn group_header_row(
         }
     });
 
+    let highlight_for_obs = rctx.highlight.clone();
+    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     Tooltip::new(tooltip)
+        .style(tooltip_style)
         .child(
             LayoutObserver::new(move |rect| {
-                if write_drag_rects {
+                if write_drag_rects.should_write() {
                     drag_for_obs.set_group_header_rect(gid, rect);
+                }
+                if let Some(hl) = &highlight_for_obs {
+                    hl.set_row_rect(super::HighlightTarget::Group(gid), rect);
                 }
             })
             .child(region),
@@ -524,18 +541,20 @@ pub(super) fn rail_action(
     let mut style = super::rail_style(cx, true, tokens);
     style.min_height = 32.0;
     style.horizontal_padding = 0.0;
-    Tooltip::new(label).child(
-        SizedBox::new(Size::new(32.0, 32.0))
-            .expect("valid action size")
-            .child(
-                IconButton::new(icon, label)
-                    .style(style)
-                    .expect("valid control style")
-                    .icon_size(18.0)
-                    .expect("valid icon size")
-                    .on_click(move |_| dispatcher.dispatch(request)),
-            ),
-    )
+    Tooltip::new(label)
+        .style(GlassAppearance::tooltip_for(tokens.appearance))
+        .child(
+            SizedBox::new(Size::new(32.0, 32.0))
+                .expect("valid action size")
+                .child(
+                    IconButton::new(icon, label)
+                        .style(style)
+                        .expect("valid control style")
+                        .icon_size(18.0)
+                        .expect("valid icon size")
+                        .on_click(move |_| dispatcher.dispatch(request)),
+                ),
+        )
 }
 
 fn close_tab_button(

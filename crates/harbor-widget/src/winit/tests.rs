@@ -2068,3 +2068,85 @@ fn should_strip_synthetic_ctrl_alt_for_windows_altgr_characters_and_preserve_rea
     assert_eq!(adapter.modifiers(), ModifiersState::empty());
     assert!(!adapter.ime_composing);
 }
+
+#[test]
+fn about_to_wait_skips_redundant_runtime_update_when_drawable_redraw_is_already_pending() {
+    use crate::animation::{Curve, TransitionSpec};
+    use crate::signal::Signal;
+    use crate::view::{BuildCx, Component, View};
+    use crate::widgets::SizedBox;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    struct AnimatedProbe {
+        target: Signal<f32>,
+        builds: Rc<Cell<u32>>,
+    }
+
+    impl Component for AnimatedProbe {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            self.builds.set(self.builds.get() + 1);
+            cx.track(&self.target);
+            let value = *self.target.read();
+            let anim = cx.use_animated_f32(
+                value,
+                TransitionSpec::tween(Duration::from_millis(200), Curve::Linear),
+            );
+            let width = 56.0 + anim.value() * 144.0;
+            SizedBox::new(crate::layout::Size::new(width, 40.0))
+                .expect("valid probe box")
+                .build(cx)
+        }
+    }
+
+    let builds = Rc::new(Cell::new(0));
+    let target = Signal::new(0.0);
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(crate::renderer::Viewport::new(800, 600, 1.0));
+    runtime.set_root(AnimatedProbe {
+        target: target.clone(),
+        builds: Rc::clone(&builds),
+    });
+
+    let mut presenter = WindowPresenter::new(800, 600, 1.0);
+    let t0 = Instant::now();
+    let _ = presenter.fold_effects(runtime.update(t0));
+    assert_eq!(builds.get(), 1);
+
+    // Trigger an active Poll animation and start the frame.
+    target.set(1.0);
+    let started = presenter.redraw_requested(&mut runtime, t0 + Duration::from_millis(16));
+    assert_eq!(started.control_flow, Some(ControlFlowEffect::Poll));
+    let completed = presenter.frame_completed(t0 + Duration::from_millis(16));
+    assert!(completed.request_redraw);
+    assert_eq!(completed.control_flow, Some(ControlFlowEffect::Poll));
+
+    // Simulate two Poll-loop AboutToWait spins before RedrawRequested arrives.
+    builds.set(0);
+    let wait1 = presenter.about_to_wait(&mut runtime, t0 + Duration::from_millis(17), None);
+    let wait2 = presenter.about_to_wait(&mut runtime, t0 + Duration::from_millis(18), None);
+    assert_eq!(
+        builds.get(),
+        0,
+        "AboutToWait must not run redundant runtime.update while redraw_pending is true"
+    );
+    assert!(!wait1.request_redraw);
+    assert!(!wait2.request_redraw);
+    assert_eq!(wait1.control_flow, Some(ControlFlowEffect::Poll));
+    assert_eq!(wait2.control_flow, Some(ControlFlowEffect::Poll));
+
+    // The actual RedrawRequested performs the single per-frame update.
+    let _ = presenter.redraw_requested(&mut runtime, t0 + Duration::from_millis(32));
+    assert_eq!(builds.get(), 1);
+
+    // Once redraw_pending is cleared at idle, a dirty signal wakeup in about_to_wait still runs update.
+    let _ = presenter.redraw_requested(&mut runtime, t0 + Duration::from_millis(250));
+    let idle_done = presenter.frame_completed(t0 + Duration::from_millis(250));
+    assert_eq!(idle_done.control_flow, Some(ControlFlowEffect::Wait));
+    builds.set(0);
+    target.set(0.0);
+    let idle_wait = presenter.about_to_wait(&mut runtime, t0 + Duration::from_millis(260), None);
+    assert_eq!(builds.get(), 1);
+    assert!(idle_wait.request_redraw);
+}

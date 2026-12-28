@@ -337,6 +337,8 @@ fn stage6_dedupes_clips_reuses_paint_slots_and_batches_fragmented_paint_order() 
         ),
         clips: vec![shared_clip.clone()],
         paint_order: order,
+        transform: crate::scene::VisualTransform::IDENTITY,
+        lens_capture: None,
     };
     let initial = vec![
         make_clipped(1, Color::RED, 0),

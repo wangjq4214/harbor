@@ -1,7 +1,5 @@
 //! Pane-level hover controls, file-drop highlight, drag-drop preview, and ghost overlay.
 
-use std::time::Duration;
-
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, PaneLayoutPreset},
     pane_drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
@@ -11,21 +9,26 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color,
-    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, Curve, DecoratedBox,
-    DragRecognizer, Expanded, FlexOptions, Icon, IconButton, Insets, LucideIcon, MouseRegion,
-    Padding, Portal, Row, Separator, Signal, Size, SizedBox, TextLabel, Tooltip, TransitionSpec,
-    View,
+    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, DecoratedBox, DragRecognizer,
+    Expanded, FlexOptions, Icon, IconButton, Insets, LucideIcon, MouseRegion, Padding, Portal, Row,
+    Separator, Signal, Size, SizedBox, SpringSpec, TextLabel, Tooltip, TransitionSpec, View,
 };
 
 use super::{shortcut_tooltip, viewport_layout_observer};
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
+use crate::appearance::{
+    GlassAppearance, design_system::ProductTokens, popup_icon_button_style,
+    terminal_overlay_appearance,
+};
 
-const PANE_PILL_TRANSITION: TransitionSpec =
-    TransitionSpec::tween(Duration::from_millis(160), Curve::SNAPPY_EASE_OUT);
+fn pane_pill_transition() -> TransitionSpec {
+    TransitionSpec::spring(SpringSpec::from_response_damping(0.28, 0.86))
+}
 const PANE_INDICATOR_REST_WIDTH: f32 = 44.0;
 const PANE_INDICATOR_REST_HEIGHT: f32 = 7.0;
+const PANE_INDICATOR_REST_RADIUS: f32 = 3.5;
 const PANE_PILL_EXPANDED_WIDTH: f32 = 64.0;
 const PANE_PILL_EXPANDED_HEIGHT: f32 = 28.0;
+const PANE_PILL_EXPANDED_RADIUS: f32 = 14.0;
 const PANE_PILL_LAYOUT_BUTTON_STEP: f32 = 24.0;
 const PANE_PILL_LAYOUT_DIVIDER_GAP: f32 = 7.0;
 const PANE_PILL_HORIZONTAL_MARGIN: f32 = 32.0;
@@ -200,7 +203,7 @@ impl Component for PaneHoverPill {
         let (target_expanded_width, show_layout_buttons) =
             pane_pill_expanded_width(self.pane_count, pane_width);
         let progress = cx
-            .use_animated_f32(if is_hovered { 1.0 } else { 0.0 }, PANE_PILL_TRANSITION)
+            .use_animated_f32(if is_hovered { 1.0 } else { 0.0 }, pane_pill_transition())
             .value()
             .clamp(0.0, 1.0);
         let expanded = progress >= 0.15;
@@ -210,11 +213,19 @@ impl Component for PaneHoverPill {
             + (PANE_PILL_EXPANDED_HEIGHT - PANE_INDICATOR_REST_HEIGHT) * progress;
         let enter_hovered = hovered.clone();
         let exit_hovered = hovered;
-        let appearance = self.appearance;
+        let appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
         let tokens = ProductTokens::resolve(appearance);
+        let tooltip_style = GlassAppearance::tooltip_for(appearance);
         let pane_id = binding.pane.0;
-        let bar_glass = GlassAppearance::pane_indicator_bar_for(appearance);
-        let glass = GlassAppearance::pane_pill_for(appearance);
+        let mut bar_glass = GlassAppearance::pane_indicator_bar_for(appearance);
+        let mut glass = GlassAppearance::pane_pill_for(appearance);
+        let morphed_radius = PANE_INDICATOR_REST_RADIUS
+            + (PANE_PILL_EXPANDED_RADIUS - PANE_INDICATOR_REST_RADIUS) * progress;
+        if let Ok(radius) = BorderRadius::all(morphed_radius) {
+            bar_glass.radius = radius;
+            glass.radius = radius;
+        }
         let dispatcher_max = self.ui.dispatcher();
         let dispatcher_close = self.ui.dispatcher();
         let maximize_label = shortcut_tooltip("Maximize pane", self.maximize_shortcut.as_deref());
@@ -241,6 +252,7 @@ impl Component for PaneHoverPill {
                         let key = format!("pane-layout-{}-{pane_id}", spec.slug);
                         harbor_widget::view! {
                             Tooltip::new(label)
+                                .style(tooltip_style)
                                 => IconButton::new(icon, label)
                                     .style(style)
                                     .expect("valid pane layout button style")
@@ -287,6 +299,7 @@ impl Component for PaneHoverPill {
                                     .keyed(format!("pane-pill-divider-{pane_id}"));
                         }
                         Tooltip::new(maximize_label.clone())
+                            .style(tooltip_style)
                             => IconButton::new(LucideIcon::Square, &maximize_label)
                                 .style(button_style)
                                 .expect("valid pane maximize button style")
@@ -304,6 +317,7 @@ impl Component for PaneHoverPill {
                                 })
                                 .keyed(format!("pane-maximize-button-{pane_id}"));
                         Tooltip::new("Close pane")
+                            .style(tooltip_style)
                             => IconButton::new(LucideIcon::X, "Close pane")
                                 .style(close_style)
                                 .expect("valid pane close button style")
@@ -569,8 +583,10 @@ impl Component for PaneDragGhostOverlay {
         let card_y =
             (visual.pointer_pos.y + PANE_DRAG_GHOST_OFFSET).clamp(PANE_DRAG_GHOST_MARGIN, max_y);
 
-        let tokens = ProductTokens::resolve(self.appearance);
-        let glass = GlassAppearance::for_appearance(self.appearance, false);
+        let appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
+        let tokens = ProductTokens::resolve(appearance);
+        let glass = GlassAppearance::for_appearance(appearance, false);
         let preview_bg = BoxDecoration::new()
             .try_color(glass.input_fill)
             .expect("valid drag preview inset fill")

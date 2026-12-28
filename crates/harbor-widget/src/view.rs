@@ -49,6 +49,15 @@ pub(crate) struct FocusMetadata {
     pub(crate) participates_in_tab_traversal: bool,
     pub(crate) handle: Option<u64>,
 }
+
+/// Crate-private configuration exposed by [`crate::widgets::GlassGroup`] so the
+/// paint pass merges descendant glass primitives into one unified SDF contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlassGroupConfig {
+    pub(crate) spec: crate::glass::GlassSpec,
+    pub(crate) melt: f32,
+    pub(crate) soft: f32,
+}
 // ── ExternalRegistrations ───────────────────────────────────────────────────
 
 /// Side-channel registrations collected while building a View subtree.
@@ -86,6 +95,7 @@ pub struct BuildCx {
     pub(crate) hook_index: usize,
     pub(crate) externals: ExternalRegistrations,
     pub(crate) theme: Arc<Theme>,
+    pub(crate) glass_tone: Option<crate::GlassTone>,
 }
 
 impl BuildCx {
@@ -100,6 +110,7 @@ impl BuildCx {
             hook_index: 0,
             externals: ExternalRegistrations::default(),
             theme: Arc::new(Theme::default()),
+            glass_tone: None,
         }
     }
 
@@ -179,6 +190,15 @@ impl BuildCx {
         &self.theme
     }
 
+    /// Reads the resolved [`crate::GlassTone`] inherited from the nearest
+    /// enclosing glass surface (`BackdropFilter::glass` or `GlassGroup`), if any.
+    ///
+    /// Descendant labels and icons can inspect this value to adapt foreground contrast
+    /// automatically when an `Auto Tone` glass surface flips between light and dark.
+    pub fn glass_tone(&self) -> Option<crate::GlassTone> {
+        self.glass_tone
+    }
+
     /// Subscribes the current component fiber to an external signal.
     pub fn track<T: 'static>(&mut self, signal: &Signal<T>) {
         if let Some(fiber) = self.current_fiber {
@@ -200,15 +220,13 @@ impl BuildCx {
         self.use_animated_f32_immediate(target, false, spec)
     }
 
-    /// Like [`Self::use_animated_f32`], but allows forcing an immediate snap
-    /// (for example on `Escape` or mode changes).
-    pub fn use_animated_f32_immediate(
+    /// Allocates or retrieves a fiber-owned [`crate::animation::AnimationTrack`]
+    /// and registers it with the runtime for `Runtime::update(now)` stepping.
+    pub(crate) fn use_animation_track(
         &mut self,
-        target: f32,
-        immediate: bool,
+        initial: f32,
         spec: crate::animation::TransitionSpec,
-    ) -> crate::animation::AnimatedValue {
-        let snap = immediate || self.theme.reduced_motion;
+    ) -> std::rc::Rc<std::cell::RefCell<crate::animation::AnimationTrack>> {
         let handle = if self.hook_index < self.hooks.len() {
             let hook = &self.hooks[self.hook_index];
             if let Some(handle) = hook
@@ -223,19 +241,46 @@ impl BuildCx {
                 );
             }
         } else {
-            let handle = crate::animation::AnimationHandle::new(target, spec, self.current_fiber);
+            let handle = crate::animation::AnimationHandle::new(initial, spec, self.current_fiber);
             self.hooks.push(Box::new(handle.clone()));
             handle
         };
         self.hook_index += 1;
+        self.externals.animations.push(handle.track.clone());
+        handle.track
+    }
 
-        let snapshot = {
-            let mut track = handle.track.borrow_mut();
-            track.set_target(target, spec, snap, self.current_fiber);
-            track.snapshot()
-        };
-        self.externals.animations.push(handle.track);
-        snapshot
+    /// Like [`Self::use_animated_f32`], but allows forcing an immediate snap
+    /// (for example on `Escape` or mode changes).
+    pub fn use_animated_f32_immediate(
+        &mut self,
+        target: f32,
+        immediate: bool,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        let snap = immediate || self.theme.reduced_motion;
+        let track_rc = self.use_animation_track(target, spec);
+        let mut track = track_rc.borrow_mut();
+        track.set_target(target, spec, snap, self.current_fiber);
+        track.snapshot()
+    }
+
+    /// Like [`Self::use_animated_f32`], but also injects a velocity `impulse`
+    /// when non-zero (honoring `Theme.reduced_motion` by suppressing impulses).
+    pub fn use_animated_f32_with_impulse(
+        &mut self,
+        target: f32,
+        impulse: f32,
+        spec: crate::animation::TransitionSpec,
+    ) -> crate::animation::AnimatedValue {
+        let snap = self.theme.reduced_motion;
+        let track_rc = self.use_animation_track(target, spec);
+        let mut track = track_rc.borrow_mut();
+        track.set_target(target, spec, snap, self.current_fiber);
+        if impulse.is_finite() && impulse.abs() > 1e-6 {
+            track.inject_impulse(impulse, snap);
+        }
+        track.snapshot()
     }
 
     /// Tracks enter/exit presence so a closing subtree can stay mounted until
@@ -461,6 +506,27 @@ pub(crate) trait AnyView: 'static {
     /// Optional clip inherited by descendants. The view's own primitives are
     /// intentionally painted before this clip is appended.
     fn descendant_clip(&self, _rect: Rect) -> Option<crate::scene::clip::RoundedClip> {
+        None
+    }
+
+    /// Optional `GlassGroup` melting configuration for this container.
+    fn glass_group_config(&self) -> Option<GlassGroupConfig> {
+        None
+    }
+
+    /// Optional layout-neutral 2D visual transform applied to this view's subtree.
+    fn visual_transform(&self, _rect: Rect) -> Option<crate::scene::VisualTransform> {
+        None
+    }
+
+    /// Whether this view establishes a scoped foreground `uContent` capture for lifted `Lens` glass.
+    fn is_lens_content_capture(&self) -> bool {
+        false
+    }
+
+    /// Optional glass tone mode and base-dark flag for surfaces that establish
+    /// a descendant [`crate::GlassTone`] context.
+    fn glass_appearance(&self) -> Option<(crate::GlassToneMode, bool)> {
         None
     }
 

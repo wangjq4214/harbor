@@ -53,6 +53,8 @@ fn make_quad_item(id: u64, order: u32, x: f32, y: f32, w: f32, h: f32) -> SceneI
         ),
         clips: Vec::new(),
         paint_order: order,
+        transform: crate::scene::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 
@@ -62,6 +64,8 @@ fn make_rounded_item(id: u64, primitive: Primitive) -> SceneItem {
         primitive,
         clips: Vec::new(),
         paint_order: 0,
+        transform: crate::scene::VisualTransform::IDENTITY,
+        lens_capture: None,
     }
 }
 

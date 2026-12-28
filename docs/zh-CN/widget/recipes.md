@@ -164,11 +164,11 @@ fn main() {
 
 `Portal` 子节点使用根视口边界并在普通内容之上绘制，从而跳出声明位置父节点的布局槽位与裁剪区域，同时逻辑祖先与生命周期仍留在声明它的子树中。在 `Portal` 内部使用常规布局组件来定位面板；`Portal` 本身不参与命中测试，也不会自动请求焦点、点击外部关闭或建立模态作用域。
 
-下面这个无头组合在右上角构造了一个带有真实局部背景模糊、半透明渐变填充和可选边缘折射的面板。这里的参数仅为示例消费端取值，**并非 Harbor 应用搜索框的预设材质参数**。
+下面这个无头组合在右上角构造了一个带有原生 Liquid Glass（`GlassStyle`）、半透明渐变填充和圆角的面板。这里的参数仅为示例消费端取值，**并非 Harbor 应用搜索框的预设材质参数**。
 
 ```rust
 use harbor_widget::{BackdropFilter, BorderRadius, BoxDecoration,
-    Column, DecoratedBox, EdgeRefraction, GradientStop, LinearGradient, Paint, Portal};
+    Column, DecoratedBox, GlassStyle, GradientStop, LinearGradient, Paint, Portal};
 use harbor_widget::layout::Point;
 use harbor_widget::scene::primitive::Color;
 use harbor_widget::runtime::Runtime;
@@ -185,9 +185,8 @@ fn main() {
     let radius = BorderRadius::all(12.0).expect("valid radius");
     let decoration = BoxDecoration::new().try_paint(Paint::from(gradient))
         .expect("valid paint").border_radius(radius);
-    let panel = BackdropFilter::new(8.0).expect("valid blur")
+    let panel = BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(radius)
-        .edge_refraction(EdgeRefraction::new(10.0, 2.0).expect("valid lens"))
         .child(DecoratedBox::new(decoration)
             .child(Padding::all(12.0).unwrap().child(TextLabel::new("Saved locally"))));
     let overlay = Portal::new().child(Align::new(harbor_widget::Alignment2D::TOP_RIGHT).insets(harbor_widget::Insets { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }).unwrap()
@@ -200,24 +199,22 @@ fn main() {
 }
 ```
 
-该示例仅构造界面描述，不会渲染截图。真实宿主必须通过 `Runtime::encode_frame` 编码帧（`WinitWindowHost` 已经如此）才能采样到此前已绘制的实际背景（包括嵌入的终端绘制）。纯色或单一背景自然只能看出很微弱的模糊/折射细节。前景文字会保持锐利；滤镜本身不是静态快照纹理，也不会移动命中测试几何。
+该示例仅构造界面描述，不会渲染截图。真实宿主必须通过 `Runtime::encode_frame` 编码帧（`WinitWindowHost` 已经如此）才能采样到此前已绘制的实际背景（包括嵌入的终端绘制）。前景文字会保持锐利；滤镜本身不是静态快照纹理，也不会移动命中测试几何。
 
-### 可选具名材质输入
+### 可选玻璃材质预设
 
-如需开启磨砂/色调调整与几何边缘高光（rim），可向滤镜附加材质：
+选择 `GlassStyle::regular()` 或 `GlassStyle::clear()`，并按需附加 `.dark(...)`、`.tint(...)` 或 `.auto_tone()`：
 
 ```rust
-use harbor_widget::{BackdropMaterial, BackdropRim, BackdropTone};
+use harbor_widget::{Color, GlassStyle};
 
-let material = BackdropMaterial::new(
-    4.0, -0.1,
-    BackdropTone { offset: 0.0, slope: 1.0, quadratic: 0.0, saturation: 1.02 },
-    BackdropRim { highlight: 0.30, shade: 0.22 },
-).expect("finite material inputs");
-// filter.material(Some(material)); use None for the original blur/refraction path.
+let style = GlassStyle::regular()
+    .dark(true)
+    .tint(Some(Color { r: 0.1, g: 0.4, b: 0.9, a: 0.2 }))
+    .auto_tone();
 ```
 
-这些数值仅作演示，并非库内置产品预设。色调与边缘光均使用具名结构体而非位置数组。`BackdropMaterial::new` 会校验每个字段，失败时返回带有具体无效字段与规则的 `Result`。所有输入必须为有限浮点数；`sigma`、饱和度（`saturation`）与边缘光（`rim`）还必须为非负数；负的 `mix` 与色调系数仍然合法。合法输入保留既有上限：填充/模糊 `sigma` 上限 64dp，`mix` 范围 `[-1, 1]`，系数范围 `[-2, 2]`，饱和度上限 2，边缘光上限 1；折射宽度与位移上限分别为 64dp 和 32dp。超出上限的有限值会被钳制而非拒绝。默认情况下不隐式启用任何材质。只读方法 `frost()`、`tone()`、`rim()` 仅返回渲染器打包后的有效参数，它们不是按位置传参的配置入口。应用自有配方、背景采样、前景、布局及命中边界均不受影响。
+应用自有配方、背景采样、前景、布局及命中边界仍与通用组件默认行为保持隔离。
 
 请显式决定滤镜形状以及子节点的装饰与裁剪方式：滤镜圆角不会自动裁剪所有子内容。如果需要渐变描边，`Border::with_paint` 可复用同一套 `Paint` 抽象。无需新增玻璃专用组件或全窗口 Acrylic 设置。
 

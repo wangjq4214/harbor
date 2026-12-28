@@ -1,11 +1,13 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Runs Harbor's standalone local liquid-glass vs opaque/whole-chrome GPU benchmark (#248).
+Runs Harbor's standalone local overlay-only Liquid Glass vs opaque benchmark (ADR 0147).
 .DESCRIPTION
 Builds `harbor-widget --example glass_chrome_bench` in release mode and executes it on
-DX12 hardware GPU (and optionally WARP fallback) to print a markdown summary table
-suitable for `docs/verification/` and PR comments.
+DX12 hardware GPU (and optionally WARP fallback) to measure concurrent floating overlays
+against ADR 0147's soft target budgets (`<= 2.5 ms` p95 added GPU frame time and
+`<= 64 MiB` total offscreen backdrop VRAM at `2560x1440@2.0x` live) and verify `0`
+offscreen VRAM on flat docked chrome / opaque fallback.
 #>
 [CmdletBinding()]
 param(
@@ -24,7 +26,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $exe = Join-Path (Join-Path (Join-Path 'target' 'release') 'examples') 'glass_chrome_bench.exe'
 $modes = if ($Adapter -eq 'both') { @('hardware', 'warp') } else { @($Adapter) }
 $lines = New-Object System.Collections.Generic.List[string]
-$lines.Add("# Liquid-Glass Chrome Benchmark Snapshot (#248)")
+$lines.Add("# Liquid-Glass Overlay Benchmark Snapshot (ADR 0147)")
+$lines.Add("Soft Targets at 2560x1440@2.0x live: <= 2.5 ms p95 added GPU frame time, <= 64 MiB offscreen VRAM")
 $lines.Add("Timestamp UTC: $((Get-Date).ToUniversalTime().ToString('o'))")
 $lines.Add("Commit: $(git rev-parse HEAD)")
 $lines.Add("")

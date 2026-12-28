@@ -17,14 +17,12 @@ fn palette_hover_is_lighter_transient_glass_and_preserves_keyboard_selection_and
     assert_eq!(row_surface(&runtime, 0.10), Some(selected));
     let delta = runtime.pending_delta().unwrap();
     assert!(
-        delta
+        !delta
             .added
             .iter()
             .chain(&delta.modified)
-            .any(|item| matches!(
-                item.primitive, Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
-                    if rect == hovered && corner_radii == [12.0; 4]
-            ))
+            .any(|item| matches!(item.primitive, Primitive::Glass { rect, .. } if rect == hovered)),
+        "hovered palette row must use flat translucent highlight without nested glass"
     );
     assert_eq!(runtime.input().focused(), focus);
     assert_eq!(
@@ -484,11 +482,11 @@ fn palette_outside_click_dismisses_and_preserves_profile_escape_navigation() {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop {
-                rect,
-                material: Some(_),
-                ..
-            } => Some(rect),
+            Primitive::Glass { rect, spec, .. }
+                if spec.variant() == harbor_widget::GlassVariant::Regular =>
+            {
+                Some(rect)
+            }
             _ => None,
         })
         .expect("profile chooser panel");

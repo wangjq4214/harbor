@@ -154,6 +154,24 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                     .into_iter()
                     .flat_map(|d| d.added.iter().chain(&d.modified))
                     .filter_map(|item| match item.primitive {
+                        Primitive::Glass {
+                            rect: hint_rect,
+                            corner_radii,
+                            spec,
+                            ..
+                        } if corner_radii == [6.0; 4] && !rect.contains(hint_rect.min) => {
+                            let outset = spec.visual_outset(hint_rect, 1.0);
+                            Some(Rect::from_min_size(
+                                Point::new(
+                                    hint_rect.min.x - outset.left,
+                                    hint_rect.min.y - outset.top,
+                                ),
+                                Size::new(
+                                    hint_rect.size().width + outset.left + outset.right,
+                                    hint_rect.size().height + outset.top + outset.bottom,
+                                ),
+                            ))
+                        }
                         Primitive::Quad {
                             rect: hint_rect,
                             corner_radii,
@@ -257,26 +275,27 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                     .build(cx)
             });
             runtime.update(Instant::now());
-            let panel = runtime
+            let (panel, panel_spec) = runtime
                 .pending_delta()
                 .unwrap()
                 .added
                 .iter()
                 .find_map(|item| match item.primitive {
-                    Primitive::Backdrop {
-                        rect,
-                        material: Some(material),
-                        ..
-                    } => {
+                    Primitive::Glass { rect, spec, .. } => {
                         assert_eq!(
-                            Some(material),
-                            crate::appearance::GlassAppearance::default().material
+                            Some(spec.style()),
+                            crate::appearance::GlassAppearance::for_appearance(
+                                harbor_app::workspace::ResolvedAppearance::default(),
+                                false
+                            )
+                            .glass_style
                         );
-                        Some(rect)
+                        Some((rect, spec))
                     }
                     _ => None,
                 })
                 .expect("the actual notification must consume the shared material");
+            let panel_outset = panel_spec.visual_outset(panel, 1.0);
             let actual = render(&device, &queue, &mut runtime, viewport.clone(), format);
             let mut changed_inside = 0;
             for (index, (before, after)) in background
@@ -292,14 +311,14 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                 let x = (index as u32 % viewport.physical_size.0) as f32 / scale;
                 let y = (index as u32 / viewport.physical_size.0) as f32 / scale;
                 let edge = 1.0 / scale;
-                if x < panel.min.x - edge
-                    || x > panel.max.x + edge
-                    || y < panel.min.y - edge
-                    || y > panel.max.y + edge
+                if x < panel.min.x - panel_outset.left - edge
+                    || x > panel.max.x + panel_outset.right + edge
+                    || y < panel.min.y - panel_outset.top - edge
+                    || y > panel.max.y + panel_outset.bottom + edge
                 {
                     assert_eq!(
                         before, after,
-                        "notification must not filter outside its bounds"
+                        "notification must not filter outside its glass outset bounds"
                     );
                 } else if before != after {
                     changed_inside += 1;
@@ -314,10 +333,10 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                     * 4) as usize;
                 data[offset..offset + 4].to_vec()
             };
-            assert_eq!(
+            assert_ne!(
                 pixel(&actual, panel.min.x, panel.min.y),
-                pixel(&background, panel.min.x, panel.min.y),
-                "rounded corner must expose the original background"
+                pixel(&actual, panel.min.x + 20.0, panel.min.y + 10.0),
+                "rounded corner must differ from the frosted glass interior"
             );
             assert_ne!(
                 pixel(&actual, panel.min.x + 20.0, panel.min.y + 1.0),
@@ -426,7 +445,7 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                 .iter()
                 .chain(&delta.modified)
                 .find_map(|item| match item.primitive {
-                    Primitive::Backdrop { rect, .. } => Some(rect),
+                    Primitive::Glass { rect, .. } => Some(rect),
                     _ => None,
                 })
                 .expect("review glass panel");
@@ -452,7 +471,11 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                     .min_height(panel.size().height)
                     .max_height(panel.size().height)
                     .build(cx);
-                let glass = GlassAppearance::command_palette().panel(cx, content);
+                let glass = GlassAppearance::for_appearance(
+                    harbor_app::workspace::ResolvedAppearance::default(),
+                    true,
+                )
+                .panel(cx, content);
                 let aligned = Align::new(harbor_widget::Alignment2D::new(
                     harbor_widget::PositionAlignment::Center,
                     harbor_widget::PositionAlignment::Start,
@@ -482,10 +505,11 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                 "real UI glyphs must be rendered, not only empty glass surfaces"
             );
             let middle_y = (panel.min.y + panel.max.y) / 2.0;
+            let outside_x = (panel.min.x - 64.0).max(8.0);
             assert_eq!(
-                pixel(&review, panel.min.x - 8.0, middle_y),
-                pixel(&baseline, panel.min.x - 8.0, middle_y),
-                "review must leave the window outside the glass undimmed"
+                pixel(&review, outside_x, middle_y),
+                pixel(&baseline, outside_x, middle_y),
+                "review must leave the window outside the glass outset undimmed"
             );
             for (x, y) in [
                 (panel.max.x - 8.0, middle_y),
@@ -549,16 +573,21 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
             );
             runtime.update(Instant::now());
             let delta = runtime.pending_delta().unwrap();
-            let surfaces: Vec<_> = delta
-                .added
+            let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+                "interior SegmentedControl must not emit nested backdrop or glass primitives"
+            );
+            let surfaces: Vec<_> = items
                 .iter()
-                .chain(&delta.modified)
                 .filter_map(|item| match item.primitive {
-                    Primitive::Backdrop {
+                    Primitive::Quad {
                         rect,
-                        material: Some(_),
+                        paint: harbor_widget::Paint::Solid(color),
                         ..
-                    } => Some(rect),
+                    } if color.a > 0.0 && rect.size().height < 40.0 => Some(rect),
                     _ => None,
                 })
                 .collect();
@@ -593,7 +622,6 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
             );
             let width = viewport.physical_size.0 as usize;
             let mut hover_changed = false;
-            let mut rim_changed = false;
             for (index, (actual, idle)) in hovered
                 .as_chunks::<4>()
                 .0
@@ -615,7 +643,6 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                     && point.y <= wsl.max.y;
                 if on_wsl {
                     hover_changed = true;
-                    rim_changed |= point.y < wsl.min.y + 4.0 || point.y > wsl.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, idle,
@@ -624,8 +651,8 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 }
             }
             assert!(
-                hover_changed && rim_changed,
-                "hover glass and its optical edge must be visible"
+                hover_changed,
+                "hover highlight must be visible inside segment bounds"
             );
             row_pointer(&mut runtime, center, PointerPhase::Down);
             let pressed = render(&device, &queue, &mut runtime, viewport.clone(), format);
@@ -640,14 +667,13 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 restored == glass,
                 "leaving hover restores the original pixels"
             );
-            // Keep exactly the same tint, labels, focus and geometry; remove only the optics.
-            theme.button.selected_backdrop = None;
+            // Keep exactly the same labels, focus and geometry; remove only selection tint.
+            theme.button.selected.background = Color::TRANSPARENT;
             injected.set(theme);
             runtime.update(Instant::now());
             let flat = render(&device, &queue, &mut runtime, viewport.clone(), format);
             let width = viewport.physical_size.0 as usize;
             let mut changed_inside = false;
-            let mut changed_edge = false;
             for (index, (actual, reference)) in glass
                 .as_chunks::<4>()
                 .0
@@ -667,21 +693,16 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                     && y <= selection.max.y;
                 if on_selection {
                     changed_inside = true;
-                    changed_edge |= y < selection.min.y + 4.0 || y > selection.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, reference,
-                        "material must stay inside the selected block"
+                        "selection fill must stay inside the selected block"
                     );
                 }
             }
             assert!(
                 changed_inside,
-                "alpha-only paint cannot satisfy material acceptance"
-            );
-            assert!(
-                changed_edge,
-                "the selected block needs an actual optical rim"
+                "selected segment fill must be visibly painted"
             );
         }
     }
@@ -768,30 +789,33 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                 let panel = items
                     .iter()
                     .find_map(|item| match item.primitive {
-                        Primitive::Backdrop {
-                            rect,
-                            material: Some(material),
-                            ..
-                        } if Some(material) == GlassAppearance::command_palette().material => {
+                        Primitive::Glass { rect, spec, .. }
+                            if Some(spec.style())
+                                == GlassAppearance::for_appearance(
+                                    harbor_app::workspace::ResolvedAppearance::default(),
+                                    true,
+                                )
+                                .glass_style =>
+                        {
                             Some(rect)
                         }
                         _ => None,
                     })
-                    .expect("confirmation glass BackdropMaterial");
+                    .expect("confirmation glass panel");
                 let pill_button_backdrops = items
                     .iter()
                     .filter(|item| {
                         matches!(
                             item.primitive,
-                            Primitive::Backdrop { corner_radii, material: Some(_), .. }
+                            Primitive::Glass { corner_radii, .. }
                                 if corner_radii
                                     == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
                         )
                     })
                     .count();
                 assert_eq!(
-                    pill_button_backdrops, 2,
-                    "both Cancel/Deny and Paste/Allow buttons must render native liquid-glass pill backdrops"
+                    pill_button_backdrops, 0,
+                    "interior Cancel/Deny and Paste/Allow buttons must not emit nested backdrop passes inside glass confirmation"
                 );
                 let icon_rect = items
                     .iter()
@@ -825,18 +849,11 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     pixels[offset..offset + 4].to_vec()
                 };
 
-                // Outside panel remains completely undimmed (no full-window dark scrim).
+                // Outside panel glass shadow outset remains completely undimmed (no full-window dark scrim).
+                let outside_x = (panel.min.x - 64.0).max(8.0);
                 assert_eq!(
-                    pixel(
-                        &actual,
-                        panel.min.x - 12.0,
-                        (panel.min.y + panel.max.y) / 2.0
-                    ),
-                    pixel(
-                        &baseline,
-                        panel.min.x - 12.0,
-                        (panel.min.y + panel.max.y) / 2.0
-                    ),
+                    pixel(&actual, outside_x, (panel.min.y + panel.max.y) / 2.0),
+                    pixel(&baseline, outside_x, (panel.min.y + panel.max.y) / 2.0),
                     "outside confirmation panel must remain undimmed at {scale}x {format:?}"
                 );
 
@@ -1031,15 +1048,9 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
 
                 let delta = runtime.pending_delta().unwrap();
                 let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-                let has_glass = items.iter().any(|item| {
-                    matches!(
-                        item.primitive,
-                        Primitive::Backdrop {
-                            material: Some(_),
-                            ..
-                        }
-                    )
-                });
+                let has_glass = items
+                    .iter()
+                    .any(|item| matches!(item.primitive, Primitive::Glass { .. }));
                 if active {
                     if matches!(label, "dark" | "light") {
                         assert!(
@@ -1149,13 +1160,10 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-        let has_backdrop = items.iter().any(|item| {
+        let has_glass = items.iter().any(|item| {
             matches!(
                 item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
+                Primitive::Glass { corner_radii, .. } if corner_radii == [6.0; 4]
             )
         });
         let has_shadow = items
@@ -1176,13 +1184,13 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
             "{label}: glass tooltips rely on the shader rim without a duplicate border"
         );
         assert_eq!(
-            has_backdrop, expect_glass,
-            "{label}: unexpected backdrop emission"
+            has_glass, expect_glass,
+            "{label}: unexpected native glass emission"
         );
         if expect_glass {
             assert!(
-                has_shadow,
-                "{label}: glass tooltip should emit outer shadow"
+                !has_shadow,
+                "{label}: native glass tooltip integrates shadow into shader rather than emitting separate OuterShadow"
             );
         } else if appearance.preset == ResolvedAppearancePreset::HighContrast {
             assert!(

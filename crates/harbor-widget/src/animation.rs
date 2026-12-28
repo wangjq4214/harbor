@@ -1,6 +1,9 @@
 //! Platform-neutral non-linear easing curves, spring physics, and
 //! runtime-driven declarative transition state.
 
+pub mod morph;
+pub use morph::{Morph, MorphConfig, MorphInput, MorphOutput, MorphShape};
+
 use crate::fiber::FiberId;
 use crate::signal::{Hook, RuntimeId, mark_dirty_for};
 use std::cell::RefCell;
@@ -166,6 +169,52 @@ impl SpringSpec {
         }
     }
 
+    /// Creates a unit-mass spring from iOS `(response, damping_ratio)` timing.
+    ///
+    /// Uses the exact closed-form conversion:
+    /// - `stiffness = (2π / response)²`
+    /// - `damping = 4π * damping_ratio / response`
+    ///
+    /// Non-finite or non-positive `response` falls back to `0.3` (floored at `1e-3`).
+    /// Non-finite `damping_ratio` falls back to `1.0`, and negative values are clamped to `0.0`.
+    pub fn from_response_damping(response: f32, damping_ratio: f32) -> Self {
+        let r = if response.is_finite() && response > 0.0 {
+            response.max(1e-3)
+        } else {
+            0.3
+        };
+        let zeta = if damping_ratio.is_finite() {
+            damping_ratio.max(0.0)
+        } else {
+            1.0
+        };
+        let omega0 = std::f32::consts::TAU / r;
+        let stiffness = omega0 * omega0;
+        let damping = 2.0 * zeta * omega0;
+        Self::new(stiffness, damping)
+    }
+
+    /// Overrides the moving mass (clamped to `>= 1e-4` when finite, defaulting to `1.0`).
+    pub fn with_mass(mut self, mass: f32) -> Self {
+        self.mass = if mass.is_finite() && mass > 0.0 {
+            mass.max(1e-4)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// Overrides the displacement and velocity settlement thresholds.
+    pub fn with_rest_thresholds(mut self, rest_delta: f32, rest_velocity: f32) -> Self {
+        if rest_delta.is_finite() && rest_delta >= 0.0 {
+            self.rest_delta = rest_delta;
+        }
+        if rest_velocity.is_finite() && rest_velocity >= 0.0 {
+            self.rest_velocity = rest_velocity;
+        }
+        self
+    }
+
     /// Creates a unit-mass critically damped spring (fastest approach with no
     /// overshoot).
     pub fn critically_damped(stiffness: f32) -> Self {
@@ -233,6 +282,42 @@ impl SpringSpec {
     }
 }
 
+/// Hyperbolic rubber-band compression mapping an unbounded `offset` into
+/// `(-range, range)` with unit slope at `0`.
+///
+/// Formula: `offset / (1 + |offset| / range)` (equivalently
+/// `sign(offset) * (|offset| * range) / (|offset| + range)`).
+/// Returns `0.0` when `offset` or `range` is non-finite or `range <= 0.0`.
+pub fn soft(offset: f32, range: f32) -> f32 {
+    if !offset.is_finite() || !range.is_finite() || range <= 0.0 {
+        return 0.0;
+    }
+    let abs = offset.abs();
+    if abs == 0.0 {
+        return 0.0;
+    }
+    offset.signum() * ((abs * range) / (abs + range))
+}
+
+/// Rubber-band clamps `value` to `[min, max]`, applying [`soft`] asymptotic
+/// resistance with characteristic distance `range` outside the bounds.
+///
+/// Inside `[min, max]` this is the exact identity; at `min` and `max` it is
+/// `C¹`-continuous (slope `1.0`) and strictly monotonic everywhere.
+pub fn band(value: f32, min: f32, max: f32, range: f32) -> f32 {
+    if !value.is_finite() || !min.is_finite() || !max.is_finite() {
+        return 0.0;
+    }
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    if value < lo {
+        lo - soft(lo - value, range)
+    } else if value > hi {
+        hi + soft(value - hi, range)
+    } else {
+        value
+    }
+}
+
 /// Configuration describing how an animated value transitions to a new target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TransitionSpec {
@@ -264,6 +349,7 @@ impl TransitionSpec {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimatedValue {
     value: f32,
+    velocity: f32,
     target: f32,
     animating: bool,
 }
@@ -271,6 +357,10 @@ pub struct AnimatedValue {
 impl AnimatedValue {
     pub const fn value(self) -> f32 {
         self.value
+    }
+
+    pub const fn velocity(self) -> f32 {
+        self.velocity
     }
 
     pub const fn target(self) -> f32 {
@@ -411,9 +501,34 @@ impl AnimationTrack {
         }
     }
 
+    pub(crate) fn inject_impulse(&mut self, delta_velocity: f32, snap: bool) {
+        if snap {
+            self.value = self.target;
+            self.velocity = 0.0;
+            self.phase = TrackPhase::Settled;
+            return;
+        }
+        if !delta_velocity.is_finite() || delta_velocity.abs() <= 1e-6 {
+            return;
+        }
+        self.velocity += delta_velocity;
+        if let TransitionSpec::Spring(spec) = self.spec
+            && (self.value - self.target).abs() <= spec.rest_delta
+            && self.velocity.abs() <= spec.rest_velocity
+        {
+            return;
+        }
+        self.phase = TrackPhase::PendingStart {
+            from: self.value,
+            to: self.target,
+            velocity: self.velocity,
+        };
+    }
+
     pub(crate) fn snapshot(&self) -> AnimatedValue {
         AnimatedValue {
             value: self.value,
+            velocity: self.velocity,
             target: self.target,
             animating: !matches!(self.phase, TrackPhase::Settled),
         }
@@ -660,5 +775,169 @@ mod tests {
             let (x, _) = critical.evaluate(-1.0, 0.0, step as f32 / 60.0);
             assert!(x <= 1e-4, "unexpected overshoot x={x} at step={step}");
         }
+    }
+
+    #[test]
+    fn spring_from_response_damping_matches_ios_closed_form() {
+        let response = 0.35_f32;
+        let damping_ratio = 0.82_f32;
+        let spec = SpringSpec::from_response_damping(response, damping_ratio);
+        let expected_stiffness = (std::f32::consts::TAU / response).powi(2);
+        let expected_damping = 4.0 * std::f32::consts::PI * damping_ratio / response;
+        assert!((spec.stiffness - expected_stiffness).abs() < 1e-3);
+        assert!((spec.damping - expected_damping).abs() < 1e-3);
+        assert_eq!(spec.mass, 1.0);
+
+        // Critical damping ratio == 1.0 should not overshoot.
+        let critical = SpringSpec::from_response_damping(0.3, 1.0);
+        for step in 1..=60 {
+            let (x, _) = critical.evaluate(-1.0, 0.0, step as f32 / 60.0);
+            assert!(x <= 1e-4, "critical iOS spring overshot: x={x}");
+        }
+
+        // Underdamped ratio < 1.0 should overshoot slightly before settling.
+        let bouncy = SpringSpec::from_response_damping(0.3, 0.5);
+        let mut saw_overshoot = false;
+        for step in 1..=90 {
+            let (x, _) = bouncy.evaluate(-1.0, 0.0, step as f32 / 60.0);
+            if x > 0.01 {
+                saw_overshoot = true;
+                break;
+            }
+        }
+        assert!(saw_overshoot, "underdamped iOS spring should overshoot");
+
+        // Non-finite / non-positive inputs sanitize safely.
+        let fallback = SpringSpec::from_response_damping(f32::NAN, f32::NAN);
+        assert!(fallback.stiffness.is_finite() && fallback.stiffness > 0.0);
+        assert!(fallback.damping.is_finite() && fallback.damping >= 0.0);
+    }
+
+    #[test]
+    fn rubber_band_soft_and_band_monotonicity_and_bounds() {
+        let range = 64.0_f32;
+        assert_eq!(soft(0.0, range), 0.0);
+        assert_eq!(soft(f32::NAN, range), 0.0);
+        assert_eq!(soft(10.0, 0.0), 0.0);
+
+        // Odd symmetry, strict monotonicity, and asymptotic bound (-range, range).
+        let samples = [
+            -1000.0_f32,
+            -200.0,
+            -64.0,
+            -10.0,
+            -0.5,
+            0.0,
+            0.5,
+            10.0,
+            64.0,
+            200.0,
+            1000.0,
+        ];
+        let mut prev = f32::NEG_INFINITY;
+        for &x in &samples {
+            let y = soft(x, range);
+            assert!(y > -range && y < range, "soft({x})={y} exceeded range");
+            assert!(y > prev, "soft not strictly monotonic at x={x}");
+            assert!((soft(-x, range) + y).abs() < 1e-5, "soft not odd at x={x}");
+            prev = y;
+        }
+        // Unit slope at origin: soft(eps, range) / eps ~ 1.0.
+        let eps = 1e-3_f32;
+        assert!(((soft(eps, range) / eps) - 1.0).abs() < 1e-3);
+
+        // band: exact identity inside [min, max], strictly monotonic and bounded outside.
+        let (min, max) = (10.0_f32, 90.0_f32);
+        assert_eq!(band(10.0, min, max, range), 10.0);
+        assert_eq!(band(50.0, min, max, range), 50.0);
+        assert_eq!(band(90.0, min, max, range), 90.0);
+
+        let mut prev_b = f32::NEG_INFINITY;
+        for i in -200..=300 {
+            let v = i as f32 * 2.0;
+            let b = band(v, min, max, range);
+            assert!(b > prev_b, "band not strictly monotonic at v={v}");
+            assert!(b > min - range && b < max + range);
+            prev_b = b;
+        }
+    }
+
+    #[test]
+    fn impulse_velocity_preservation_and_exact_wait_settlement() {
+        use crate::effects::ControlFlowEffect;
+        use crate::layout::Size;
+        use crate::renderer::Viewport;
+        use crate::runtime::Runtime;
+        use crate::signal::Signal;
+        use crate::view::{BuildCx, Component};
+        use crate::widgets::SizedBox;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let target_sig = Signal::new(0.0_f32);
+        let impulse_sig = Signal::new(0.0_f32);
+        let last_val = Rc::new(Cell::new(0.0_f32));
+        let last_vel = Rc::new(Cell::new(0.0_f32));
+
+        let t_c = target_sig.clone();
+        let i_c = impulse_sig.clone();
+        let v_c = Rc::clone(&last_val);
+        let vel_c = Rc::clone(&last_vel);
+
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(200, 100, 1.0));
+        runtime.set_root(move |cx: &mut BuildCx| {
+            cx.track(&t_c);
+            cx.track(&i_c);
+            let target = *t_c.read();
+            let impulse = *i_c.read();
+            let anim = cx.use_animated_f32_with_impulse(
+                target,
+                impulse,
+                TransitionSpec::spring(SpringSpec::from_response_damping(0.25, 0.85)),
+            );
+            v_c.set(anim.value());
+            vel_c.set(anim.velocity());
+            SizedBox::new(Size::new(10.0, 10.0)).unwrap().build(cx)
+        });
+
+        let t0 = Instant::now();
+        let eff0 = runtime.update(t0);
+        assert_ne!(eff0.control_flow, Some(ControlFlowEffect::Poll));
+        assert_eq!(last_val.get(), 0.0);
+
+        // Inject a positive velocity impulse on a settled spring -> enters Poll and moves > 0.
+        impulse_sig.set(120.0);
+        let eff1 = runtime.update(t0);
+        assert_eq!(eff1.control_flow, Some(ControlFlowEffect::Poll));
+        // Clear one-shot impulse so subsequent rebuilds don't re-inject it.
+        impulse_sig.set(0.0);
+
+        let eff2 = runtime.update(t0 + Duration::from_millis(32));
+        assert_eq!(eff2.control_flow, Some(ControlFlowEffect::Poll));
+        assert!(
+            last_val.get() > 0.5,
+            "impulse must displace spring positively, got {}",
+            last_val.get()
+        );
+
+        // Step until settled -> must transition cleanly to ControlFlowEffect::Wait at target 0.0.
+        let mut saw_wait = false;
+        let mut t = t0 + Duration::from_millis(32);
+        for _ in 0..180 {
+            t += Duration::from_millis(16);
+            let eff = runtime.update(t);
+            if eff.control_flow == Some(ControlFlowEffect::Wait) {
+                saw_wait = true;
+                break;
+            }
+        }
+        assert!(saw_wait, "spring must settle to ControlFlowEffect::Wait");
+        assert!((last_val.get() - 0.0).abs() < 1e-4);
+        assert!((last_vel.get() - 0.0).abs() < 1e-4);
+
+        // Subsequent idle update must NOT re-enter Poll.
+        let eff_idle = runtime.update(t + Duration::from_millis(16));
+        assert_ne!(eff_idle.control_flow, Some(ControlFlowEffect::Poll));
     }
 }

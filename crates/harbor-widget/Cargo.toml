@@ -36,6 +36,10 @@ criterion = { workspace = true }
 dhat = { workspace = true }
 pollster = { workspace = true }
 
+[[example]]
+name = "glass_gallery"
+required-features = ["winit"]
+
 [[bench]]
 name = "pipeline_bench"
 harness = false

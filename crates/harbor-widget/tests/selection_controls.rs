@@ -559,31 +559,10 @@ fn segment_labels_are_centered_and_do_not_move_when_selection_changes() {
 
 #[test]
 fn segmented_material_is_theme_injected_local_and_retained_across_states() {
-    use harbor_widget::{
-        BackdropMaterial, BackdropRim, BackdropTone, ControlBackdrop, EdgeRefraction, ThemeProvider,
-    };
-    let material = BackdropMaterial::new(
-        4.0,
-        -0.1,
-        BackdropTone {
-            offset: 0.0,
-            slope: 1.0,
-            quadratic: 0.0,
-            saturation: 1.02,
-        },
-        BackdropRim {
-            highlight: 0.3,
-            shade: 0.22,
-        },
-    )
-    .unwrap();
-    let refraction = EdgeRefraction::new(6.0, 2.0).unwrap();
-    for sigma in [-1.0, f32::NAN, f32::INFINITY] {
-        assert!(ControlBackdrop::new(sigma, refraction, material).is_err());
-    }
+    use harbor_widget::{ControlBackdrop, GlassStyle, ThemeProvider};
+    let expected_spec = GlassStyle::regular().dark(true);
     let mut theme = Theme::default();
-    theme.button.selected_backdrop =
-        Some(ControlBackdrop::new(f32::MAX, refraction, material).unwrap());
+    theme.button.selected_backdrop = Some(ControlBackdrop::glass(expected_spec));
     theme.button.selected.background.a = 0.1;
     theme.button.selected.border = Color::TRANSPARENT;
     let themed = Signal::new(theme.clone());
@@ -604,16 +583,8 @@ fn segmented_material_is_theme_injected_local_and_retained_across_states() {
         primitives(rt)
             .into_iter()
             .filter_map(|p| match p {
-                Primitive::Backdrop {
-                    rect,
-                    sigma,
-                    refraction: actual,
-                    material: Some(effect),
-                    ..
-                } => {
-                    assert_eq!(sigma, 64.0, "reuse the existing bounded filter");
-                    assert_eq!(actual, refraction);
-                    assert_eq!(effect, material);
+                Primitive::Glass { rect, spec, .. } => {
+                    assert_eq!(spec, expected_spec);
                     Some(rect)
                 }
                 _ => None,

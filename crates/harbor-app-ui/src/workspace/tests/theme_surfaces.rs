@@ -47,7 +47,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
             true,
         );
 
-        // Open Command Palette: must degrade to opaque solid surface without BackdropMaterial.
+        // Open Command Palette: must degrade to opaque solid surface without Liquid Glass.
         controller.open_palette();
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
@@ -56,14 +56,8 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(
-                    item.primitive,
-                    Primitive::Backdrop {
-                        material: Some(_),
-                        ..
-                    }
-                )),
-            "opaque/high-contrast mode ({mode:?}) must not emit BackdropMaterial on palette"
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+            "opaque/high-contrast mode ({mode:?}) must not emit Glass on palette"
         );
         assert!(
             delta
@@ -99,14 +93,8 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .added
                 .iter()
                 .chain(&delta.modified)
-                .any(|item| matches!(
-                    item.primitive,
-                    Primitive::Backdrop {
-                        material: Some(_),
-                        ..
-                    }
-                )),
-            "opaque/high-contrast confirmation must not emit BackdropMaterial"
+                .any(|item| matches!(item.primitive, Primitive::Glass { .. })),
+            "opaque/high-contrast confirmation must not emit Glass"
         );
         assert!(
             delta
@@ -208,32 +196,152 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         let materials: Vec<[f32; 4]> = items
             .iter()
             .filter_map(|item| match item.primitive {
-                Primitive::Backdrop {
-                    corner_radii,
-                    material: Some(_),
-                    ..
-                } => Some(corner_radii),
+                Primitive::Glass {
+                    corner_radii, spec, ..
+                } if spec.variant() == harbor_widget::GlassVariant::Regular => Some(corner_radii),
                 _ => None,
             })
             .collect();
+        let rail_glass_count = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.primitive,
+                    Primitive::Glass {
+                        corner_radii,
+                        spec,
+                        ..
+                    } if corner_radii == [12.0; 4]
+                        && spec.variant() == harbor_widget::GlassVariant::Clear
+                )
+            })
+            .count();
+        assert!(
+            rail_glass_count <= 1,
+            "expanded docked rail may emit at most 1 12dp Clear selection capsule (got {rail_glass_count})"
+        );
         assert_eq!(
             materials.len(),
-            2,
-            "translucent {mode:?} command palette must emit only outer panel + single selected row glass (got {})",
+            1,
+            "translucent {mode:?} command palette must emit only the outer floating panel glass with 0 nested glass (got {})",
             materials.len()
         );
-        for radii in materials {
+        assert_eq!(
+            materials[0], [12.0; 4],
+            "translucent {mode:?} outer palette glass corner radii must match 12dp panel radius"
+        );
+    }
+}
+
+#[test]
+fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_nested_glass() {
+    use harbor_app::confirmation::ConfirmationRequest;
+
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let configured = AppearanceSettings {
+            mode,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Enabled,
+        };
+        let (_engine, controller, mut runtime) = appearance_controller(configured, true);
+
+        let assert_outer_glass_only = |rt: &Runtime, label: &str, expected_glass: usize| {
+            let delta = rt.pending_delta().unwrap();
+            let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+            let glass_count = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.primitive,
+                        Primitive::Glass { spec, .. }
+                            if spec.variant() == harbor_widget::GlassVariant::Regular
+                    )
+                })
+                .count();
             assert_eq!(
-                radii, [12.0; 4],
-                "translucent {mode:?} BackdropMaterial corner radii must match 12dp panel radius"
+                glass_count, expected_glass,
+                "{mode:?} {label}: expected {expected_glass} outer floating Glass primitive(s), got {glass_count}"
             );
-        }
+        };
+
+        // SearchBar: 1 outer glass capsule, 0 nested glass on toggle/nav buttons.
+        controller.open_search(SessionId(1));
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "SearchBar", 1);
+        controller.close_search();
+        runtime.update(Instant::now());
+
+        // Confirmation: 1 outer glass modal, 0 nested glass on Cancel/Confirm buttons.
+        let (confirmation_gen, _focus) =
+            controller.open_confirmation(ConfirmationRequest::paste(2, "echo 1\necho 2".into()));
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "Confirmation", 1);
+        assert!(controller.close_confirmation(confirmation_gen));
+        runtime.update(Instant::now());
+
+        // GroupEditor: 1 outer glass modal, 0 nested glass on inputs/checkbox/buttons.
+        let _focus = controller.open_create_group_editor();
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "GroupEditor", 1);
+        let group_gen = controller.store.state().read().popups.generation().unwrap();
+        assert!(controller.close_group_popup(group_gen));
+        runtime.update(Instant::now());
+
+        // Notifications: 1 outer glass card, 0 nested glass on close button.
+        controller.publish_configuration_notice(
+            ConfigurationNoticeSource::Reload,
+            Some("Test notice".into()),
+        );
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "Notifications", 1);
+    }
+}
+
+#[test]
+fn software_renderer_warp_forces_zero_glass_and_zero_backdrop_vram_across_rail_and_overlays() {
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let configured = AppearanceSettings {
+            mode,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Disabled,
+        };
+        let (_engine, controller, mut runtime) = appearance_controller(configured, true);
+        controller.set_software_renderer(true);
+        runtime.update(Instant::now());
+
+        let has_any_glass = |rt: &Runtime| {
+            rt.pending_delta()
+                .into_iter()
+                .flat_map(|delta| delta.added.iter().chain(&delta.modified))
+                .any(|item| {
+                    matches!(
+                        item.primitive,
+                        Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
+                    )
+                })
+        };
 
         assert!(
-            items
-                .iter()
-                .all(|item| !matches!(item.primitive, Primitive::Backdrop { material: None, .. })),
-            "translucent {mode:?} command palette uses Backdrop material rather than bare blur"
+            !has_any_glass(&runtime),
+            "WARP/software renderer ({mode:?}) must emit 0 glass/backdrop/progressive-blur primitives on docked floating island rail"
         );
+        assert_eq!(
+            harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+            0,
+            "WARP/software renderer ({mode:?}) must allocate 0 offscreen backdrop VRAM"
+        );
+        assert_eq!(
+            controller.appearance_config(),
+            configured,
+            "WARP fallback must never mutate user AppearanceSettings"
+        );
+
+        controller.open_palette();
+        runtime.update(Instant::now());
+        assert!(
+            !has_any_glass(&runtime),
+            "WARP/software renderer ({mode:?}) must emit 0 glass/backdrop primitives on overlays"
+        );
+        assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&runtime), 0);
     }
 }

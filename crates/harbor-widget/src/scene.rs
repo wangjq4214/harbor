@@ -1,6 +1,6 @@
 pub mod clip;
 pub mod primitive;
-pub use primitive::ScissorRect;
+pub use primitive::{LensCaptureMarker, ScissorRect, VisualTransform};
 
 use clip::RoundedClip;
 use hashbrown::{HashMap, HashSet};
@@ -16,6 +16,10 @@ pub struct SceneItem {
     /// Active rounded ancestor clips in outer-to-inner order.
     pub clips: Vec<RoundedClip>,
     pub paint_order: u32,
+    /// Layout-neutral 2D visual transform (`VisualTransform::IDENTITY` at rest).
+    pub transform: VisualTransform,
+    /// Optional scoped foreground lens content capture marker (`uContent`).
+    pub lens_capture: Option<LensCaptureMarker>,
 }
 
 // ── SceneDelta ──────────────────────────────────────────────────────────────
@@ -197,6 +201,8 @@ impl SceneGraph {
                 if old.paint_order != item.paint_order
                     || old.primitive != item.primitive
                     || old.clips != item.clips
+                    || old.transform != item.transform
+                    || old.lens_capture != item.lens_capture
                 {
                     modified.push(item.clone());
                 }
@@ -244,6 +250,8 @@ impl SceneGraph {
                 if old.paint_order != item.paint_order
                     || old.primitive != item.primitive
                     || old.clips != item.clips
+                    || old.transform != item.transform
+                    || old.lens_capture != item.lens_capture
                 {
                     modified.push(item.clone());
                 }
@@ -302,6 +310,8 @@ mod tests {
             ),
             clips: Vec::new(),
             paint_order: order,
+            transform: VisualTransform::IDENTITY,
+            lens_capture: None,
         }
     }
 
@@ -654,6 +664,8 @@ mod tests {
             },
             clips: Vec::new(),
             paint_order: 0,
+            transform: VisualTransform::IDENTITY,
+            lens_capture: None,
         };
         graph.diff(vec![external_item]);
 

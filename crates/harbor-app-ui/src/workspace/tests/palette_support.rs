@@ -294,11 +294,11 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
     let panel = items
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::Backdrop {
-                rect,
-                material: Some(_),
-                ..
-            } => Some(rect),
+            Primitive::Glass { rect, spec, .. }
+                if spec.variant() == harbor_widget::GlassVariant::Regular =>
+            {
+                Some(rect)
+            }
             _ => None,
         })
         .expect("palette panel");
@@ -309,7 +309,9 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
                 rect,
                 paint: harbor_widget::Paint::Solid(color),
                 corner_radii,
-            } if corner_radii == [12.0; 4] && color.a > 0.0 => Some(rect),
+            } if corner_radii == [12.0; 4] && panel.contains(rect.min) && color.a > 0.0 => {
+                Some(rect)
+            }
             _ => None,
         })
         .expect("selected command row");

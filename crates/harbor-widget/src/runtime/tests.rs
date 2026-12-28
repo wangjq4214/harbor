@@ -1827,3 +1827,71 @@ fn should_clear_deferred_externals_when_ineligible_schedule_is_removed() {
     assert!(!idle.has_deferred_externals);
     assert!(!idle.request_redraw);
 }
+
+#[test]
+fn should_settle_sibling_signal_written_during_build_in_same_update_turn() {
+    #[derive(Clone)]
+    struct Consumer {
+        suppressed: Signal<bool>,
+    }
+
+    impl Component for Consumer {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            cx.track(&self.suppressed);
+            let label = if *self.suppressed.read() {
+                "suppressed"
+            } else {
+                "active"
+            };
+            TextLabel::new(label).build(cx)
+        }
+    }
+
+    #[derive(Clone)]
+    struct Producer {
+        trigger: Signal<bool>,
+        suppressed: Signal<bool>,
+    }
+
+    impl Component for Producer {
+        fn build(&self, cx: &mut BuildCx) -> View {
+            cx.track(&self.trigger);
+            let next = *self.trigger.read();
+            if *self.suppressed.read() != next {
+                self.suppressed.set(next);
+            }
+            SizedBox::new(Size::new(10.0, 10.0)).unwrap().build(cx)
+        }
+    }
+
+    let trigger = Signal::new(false);
+    let suppressed = Signal::new(false);
+    let mut rt = Runtime::new();
+    rt.set_root(
+        Column::new()
+            .push_child(View::deferred(Consumer {
+                suppressed: suppressed.clone(),
+            }))
+            .push_child(View::deferred(Producer {
+                trigger: trigger.clone(),
+                suppressed: suppressed.clone(),
+            })),
+    );
+    let _ = rt.update(Instant::now());
+    rt.pending_delta = None;
+
+    trigger.set(true);
+    let effects = rt.update(Instant::now());
+
+    assert!(effects.request_redraw);
+    let labels: Vec<&str> = rt
+        .scene_graph
+        .items()
+        .iter()
+        .filter_map(|item| match &item.primitive {
+            crate::scene::primitive::Primitive::Text { text, .. } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["suppressed"]);
+}

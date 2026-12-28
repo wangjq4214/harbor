@@ -1,6 +1,10 @@
 //! Harbor's floating configuration-notice presentation.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, glass_icon_button_style};
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self, ProductTokens},
+    glass_icon_button_style,
+};
 use harbor_app::workspace::ResolvedAppearance;
 use harbor_widget::{
     BorderRadius, BuildCx, Color, Component, NotificationCard, Portal, PositionAlignment,
@@ -37,7 +41,7 @@ pub(crate) fn configuration_notification_with_appearance(
     move |cx: &mut BuildCx| {
         let tokens = ProductTokens::resolve(resolved_appearance);
         let appearance = GlassAppearance {
-            radius: BorderRadius::all(6.0).unwrap(),
+            radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
             ..GlassAppearance::for_appearance(resolved_appearance, false)
         };
         let card = notification
@@ -170,28 +174,24 @@ mod tests {
             ));
             runtime.update(Instant::now());
             let items = &runtime.pending_delta().unwrap().added;
-            let appearance = GlassAppearance::default();
+            let appearance = GlassAppearance::for_appearance(ResolvedAppearance::default(), false);
             let (index, panel) = items
                 .iter()
                 .enumerate()
                 .find_map(|(i, item)| match item.primitive {
-                    Primitive::Backdrop {
+                    Primitive::Glass {
                         rect,
-                        sigma,
                         corner_radii,
-                        refraction,
-                        material,
-                    } if material.is_some()
-                        && material == appearance.material
-                        && sigma == appearance.blur_sigma
-                        && refraction == appearance.refraction
-                        && corner_radii == [6.0; 4] =>
+                        spec,
+                        ..
+                    } if Some(spec.style()) == appearance.glass_style
+                        && corner_radii == [design_system::PANEL_RADIUS; 4] =>
                     {
                         Some((i, rect))
                     }
                     _ => None,
                 })
-                .expect("real shared backdrop filter, not opacity-only imitation");
+                .expect("real shared liquid glass filter, not opacity-only imitation");
             assert!(
                 items
                     .iter()

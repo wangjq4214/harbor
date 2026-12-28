@@ -515,152 +515,40 @@ fn cancelling_hover_without_a_press_or_capture_removes_help() {
     assert!(runtime.input().hovered().is_none());
 }
 
-fn glass_tooltip_style() -> harbor_widget::TooltipStyle {
-    use harbor_widget::{
-        BackdropMaterial, BackdropRim, BackdropTone, Border, BoxShadow, ControlBackdrop,
-        EdgeRefraction, GradientStop, Insets, LinearGradient, Point,
-    };
-    let fill = LinearGradient::new(
-        Point::ZERO,
-        Point::new(0.0, 1.0),
-        &[
-            GradientStop::new(
-                0.0,
-                Color {
-                    r: 0.05,
-                    g: 0.06,
-                    b: 0.09,
-                    a: 0.56,
-                },
-            ),
-            GradientStop::new(
-                1.0,
-                Color {
-                    r: 0.02,
-                    g: 0.025,
-                    b: 0.04,
-                    a: 0.62,
-                },
-            ),
-        ],
-    )
-    .unwrap();
-    harbor_widget::TooltipStyle {
-        foreground: Color::WHITE,
-        background: fill.into(),
-        border: Border::all(
-            Color {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.16,
-            },
-            1.0,
-        )
-        .unwrap(),
-        radius: 8.0,
-        padding: Insets::symmetric(10.0, 6.0),
-        shadow: Some(
-            BoxShadow::new()
-                .try_color(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.34,
-                })
-                .unwrap()
-                .try_offset(Point::new(0.0, 4.0))
-                .unwrap()
-                .try_blur_radius(12.0)
-                .unwrap(),
-        ),
-        backdrop: Some(
-            ControlBackdrop::new(
-                10.0,
-                EdgeRefraction::new(8.0, 4.0).unwrap(),
-                BackdropMaterial::new(
-                    18.0,
-                    -0.28,
-                    BackdropTone {
-                        offset: 0.02,
-                        slope: 0.92,
-                        quadratic: -0.06,
-                        saturation: 1.06,
-                    },
-                    BackdropRim {
-                        highlight: 0.34,
-                        shade: 0.22,
-                    },
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        ),
-    }
-}
-
 #[test]
-fn translucent_glass_tooltip_style_emits_expected_z_order_without_opaque_fallback() {
-    let style = glass_tooltip_style();
+fn native_glass_tooltip_backdrop_emits_glass_primitive() {
+    use harbor_widget::{Border, ControlBackdrop, GlassStyle, Insets, Paint};
+
+    let spec = GlassStyle::regular().dark(true);
     let mut theme = harbor_widget::Theme::default();
-    theme.tooltip = style;
+    theme.tooltip = harbor_widget::TooltipStyle {
+        foreground: Color::WHITE,
+        background: Paint::Solid(Color::TRANSPARENT),
+        border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
+        radius: 6.0,
+        padding: Insets::symmetric(10.0, 5.0),
+        shadow: None,
+        backdrop: Some(ControlBackdrop::glass(spec)),
+    };
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(400, 160, 1.0));
     runtime.set_root(
         harbor_widget::ThemeProvider::new(theme)
             .unwrap()
-            .child(Tooltip::new("Glass help").child(target())),
+            .child(Tooltip::new("Native glass help").child(target())),
     );
     update(&mut runtime);
     pointer(&mut runtime, Point::new(10.0, 10.0), PointerPhase::Move);
 
     let all = items(&runtime);
-    let hint_start = all
-        .iter()
-        .position(|item| matches!(item.primitive, Primitive::OuterShadow { .. }))
-        .expect("outer shadow emitted before tooltip surface");
-    let slice = &all[hint_start..];
-    assert!(
-        slice.len() >= 5,
-        "expected shadow, backdrop, quad, border, text"
-    );
-    assert!(matches!(slice[0].primitive, Primitive::OuterShadow { .. }));
-    assert!(matches!(
-        slice[1].primitive,
-        Primitive::Backdrop {
-            material: Some(_),
+    assert!(all.iter().any(|item| matches!(
+        item.primitive,
+        Primitive::Glass {
             corner_radii,
+            spec: actual_spec,
             ..
-        } if corner_radii == [8.0; 4]
-    ));
-    assert!(matches!(
-        slice[2].primitive,
-        Primitive::Quad {
-            paint: harbor_widget::Paint::LinearGradient(_),
-            corner_radii,
-            ..
-        } if corner_radii == [8.0; 4]
-    ));
-    assert!(matches!(
-        slice[3].primitive,
-        Primitive::Border {
-            width: 1.0,
-            corner_radii,
-            ..
-        } if corner_radii == [8.0; 4]
-    ));
-    assert!(matches!(
-        &slice[4].primitive,
-        Primitive::Text { text, color, .. } if text.as_ref() == "Glass help" && *color == Color::WHITE
-    ));
-    let Primitive::Quad { rect, .. } = slice[2].primitive else {
-        unreachable!();
-    };
-    let Primitive::Text { origin, .. } = slice[4].primitive else {
-        unreachable!();
-    };
-    assert_eq!(origin.x - rect.min.x, 10.0);
-    assert_eq!(origin.y - rect.min.y, 6.0);
+        } if corner_radii == [6.0; 4] && actual_spec == spec
+    )));
 }
 
 #[test]
