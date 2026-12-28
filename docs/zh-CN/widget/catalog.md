@@ -14,6 +14,7 @@
 | 分配弹性空间 | `Expanded`、`Flexible`、`FlexFit`、`Spacer` | 受限于直接 Flex 父子关系及有界/无界约束 |
 | 指定尺寸、内边距或对齐 | `SizedBox`、`ConstrainedBox`、`Padding`、`Align` | 使用逻辑像素；`Align` 可定位浮层内容而不让空白区域参与命中测试 |
 | 叠放普通子节点 | `Stack` | 共享父级分配空间，并非通用的锚点弹窗引擎 |
+| 将横向工具栏项分组为独立岛区 | `Toolbar`、`ToolbarSpacer`、`ToolbarSeparator` | 遇到 `ToolbarSpacer` 自动拆分分段；使用 `Theme` / `ControlStyle` 样式 |
 | 滚动单个子树 | `ScrollView`、`ScrollController`、`ScrollMetrics` | 垂直裁剪视口、仅在溢出时显示的可拖拽滚动条、轨道翻页与控制器可见几何；不是虚拟化列表/树/表格 |
 | 观察已提交的分配区域 | `LayoutObserver`、`LayoutChangedCallback` | 仅提供几何通知，并非应用窗口缩放策略 |
 | 添加分隔线 | `Separator` | 布局/视觉原语 |
@@ -32,6 +33,10 @@
 | 内置矢量图标 | `Icon`、`LucideIcon` | 内置 Lucide 图标集，不支持加载任意 SVG |
 | 可组合激活按钮 | `Button::new()`、`Button::text(text)`、`Button::icon(icon, text)` | 单个可替换内容槽位；支持 `.on_click`、`.disabled`、`.selected`、`.focus_handle`、`.style` |
 | 纯图标按钮 | `IconButton::new(icon, label)` | 仅图标显示；`label` 为不绘制的元数据，不代表已接通原生无障碍桥接 |
+| 布尔开关 | `Switch::new(checked)` | 调用方受控；支持点击、拖拽阈值、键盘（`Space`/`Enter`/方向键）；使用 `ControlStyle` 且零玻璃原语 |
+| 标量范围调节 | `Slider::new(value)` | 调用方受控 `[min, max]` 滑块，支持磁性刻度、步长量化、甩动惯性与键盘步进；使用 `ControlStyle` |
+| 二维 XY 调节 | `Pad::new(x, y)` | 调用方受控 `[0.0, 1.0]` XY 面板，支持可选 `Paint` 填充与键盘步进；使用 `ControlStyle` |
+| 单选分段与标签栏 | `SegmentedControl`、`TabBar`、`TabItem` | 横向选项条与图标+标签栏；支持循环键盘导航，`TabBar` 自动跳过禁用项并附带胶囊过渡动画 |
 | 组合自定义激活外观 | `InteractiveRegion`、`InteractionState`、`ControlStyle` | 提供悬停/按下/聚焦/禁用/选中状态与 `.child_with(...)`/`.child(...)`；不是手势识别套件 |
 | 指针专用响应 | `MouseRegion` | 偏底层的指针钩子与光标行为；若目标是一般激活交互，优先使用现成控件 |
 | 可关闭的瞬态提示 | `NotificationCard` | 可复用的消息组件，并非全局通知中心、定时器服务或系统 Toast API |
@@ -129,7 +134,8 @@ let box_view = view! { SizedBox::width(40.0).unwrap().background(Color::BLACK); 
 | 继承的控件外观 | `ThemeProvider`、`Theme`、`ControlStyle`、`ControlColors`、`ControlVisualState` | 主题继承与单控件样式，并非本地化/书写方向/环境框架 |
 | 填充、边框、圆角、外阴影、子裁剪 | `DecoratedBox`、`BoxDecoration`、`Border`、`BorderRadius`、`BoxShadow`、`ClipBehavior` | 布局中立装饰；绘制顺序为 阴影 → 背景 → 子节点 → 边框 |
 | 可复用渐变填充或描边 | `Paint`、`LinearGradient`、`GradientStop` | 归一化盒坐标；2–8 个严格递增的色标；预乘线性 RGBA 插值 |
-| 在表面后方渲染原生 Liquid Glass | `BackdropFilter::glass` / `GlassSurface` | 基于共享 Mipmap 金字塔的真实局部背景采样（含外部绘制），前景子节点保持清晰；不是全窗口 Acrylic |
+| 在表面后方渲染原生 Liquid Glass | `GlassStyle`、`GlassVariant`、`GlassToneMode`、`GlassTone`、`BackdropFilter::glass`、`GlassSurface`、`GlassGroup` | 基于共享 Mipmap 金字塔的真实局部背景采样，前景清晰且支持不透明回退；光学内部实现保持封装不外露 |
+| Liquid Glass 浮层控件 | `GlassButton`、`GlassSwitch`、`GlassSlider`、`GlassPad`、`GlassSegmentedControl`、`GlassTabBar`、`GlassToolbar`、`GlassMenu`、`GlassContextMenu` | 在共享控件交互内核上叠加可配置的 `GlassStyle` 与抬升 `Lens`/`Morph` 动效；`.glass_enabled(false)` 回退到不透明绘制 |
 
 带滤镜的场景必须通过 `Runtime::encode_frame` 渲染；仅绘制普通场景矩形无法走通完整的滤镜路径。
 
