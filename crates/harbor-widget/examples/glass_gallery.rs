@@ -29,6 +29,7 @@ enum GallerySection {
     TransformAndLens,
     Motion,
     ReusableControls,
+    FollowUpControls,
 }
 
 impl GallerySection {
@@ -39,16 +40,18 @@ impl GallerySection {
         Self::TransformAndLens,
         Self::Motion,
         Self::ReusableControls,
+        Self::FollowUpControls,
     ];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Optics => "Optics",
-            Self::GroupAndBlur => "Group & ProgressiveBlur",
+            Self::GroupAndBlur => "Group & Blur",
             Self::AutoTone => "Auto Tone",
             Self::TransformAndLens => "Transform & Lens",
             Self::Motion => "Motion Physics",
             Self::ReusableControls => "Reusable Controls",
+            Self::FollowUpControls => "Switch / Slider / Pad",
         }
     }
 }
@@ -191,6 +194,13 @@ impl Component for GlassGalleryApp {
                 muted,
             }
             .into_child_view(),
+            GallerySection::FollowUpControls => FollowUpControlsShowcase {
+                opaque,
+                dark,
+                fg,
+                muted,
+            }
+            .into_child_view(),
         };
 
         let state_move = state;
@@ -233,11 +243,7 @@ impl Component for GlassGalleryApp {
 }
 
 fn build_controls_bar(state: Signal<GalleryState>, cur: GalleryState, fg: Color) -> View {
-    let mut header_row = Row::new().gap(8.0).unwrap().push_child(
-        TextLabel::new("Harbor Liquid Glass Gallery")
-            .foreground(fg)
-            .unwrap(),
-    );
+    let mut header_row = Row::new().gap(8.0).unwrap();
     for &sec in GallerySection::ALL {
         let label = if cur.section == sec {
             format!("[{}]", sec.label())
@@ -335,6 +341,11 @@ fn build_controls_bar(state: Signal<GalleryState>, cur: GalleryState, fg: Color)
             Column::new()
                 .gap(10.0)
                 .unwrap()
+                .push_child(
+                    TextLabel::new("Harbor Liquid Glass Gallery")
+                        .foreground(fg)
+                        .unwrap(),
+                )
                 .push_child(header_row)
                 .push_child(toggles_row),
         ),
@@ -2101,6 +2112,324 @@ impl Component for ReusableControlsShowcase {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct FollowUpControlsState {
+    switch_a: bool,
+    switch_b: bool,
+    continuous_slider: f32,
+    ticked_slider: f32,
+    last_commit: String,
+    pad_x: f32,
+    pad_y: f32,
+}
+
+impl Default for FollowUpControlsState {
+    fn default() -> Self {
+        Self {
+            switch_a: true,
+            switch_b: false,
+            continuous_slider: 0.42,
+            ticked_slider: 50.0,
+            last_commit: "Drag/flick sliders, toggle switches, or drag 2D pad".to_string(),
+            pad_x: 0.65,
+            pad_y: 0.35,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FollowUpControlsShowcase {
+    opaque: bool,
+    dark: bool,
+    fg: Color,
+    muted: Color,
+}
+
+impl Component for FollowUpControlsShowcase {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let state = cx.use_state(FollowUpControlsState::default);
+        cx.track(&state);
+        let cur = state.read().clone();
+        let glass_enabled = !self.opaque;
+        let regular = GlassSpec::regular(self.dark);
+
+        let st_sw1 = state.clone();
+        let switch_on = GlassSwitch::new(cur.switch_a)
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .on_change(move |val| {
+                let mut next = st_sw1.read().clone();
+                next.switch_a = val;
+                next.last_commit = format!("GlassSwitch A -> {val}");
+                st_sw1.set(next);
+            });
+
+        let st_sw2 = state.clone();
+        let switch_off = GlassSwitch::new(cur.switch_b)
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .on_change(move |val| {
+                let mut next = st_sw2.read().clone();
+                next.switch_b = val;
+                next.last_commit = format!("GlassSwitch B -> {val}");
+                st_sw2.set(next);
+            });
+
+        let switch_lifted_preview = GlassSwitch::new(true)
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .preview_lifted(true);
+
+        let switch_disabled = GlassSwitch::new(true)
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .disabled(true);
+
+        let st_sl1_chg = state.clone();
+        let st_sl1_cmt = state.clone();
+        let continuous_slider = SizedBox::width(320.0).expect("width").child(
+            GlassSlider::new(cur.continuous_slider)
+                .spec(regular)
+                .glass_enabled(glass_enabled)
+                .on_change(move |v| {
+                    let mut next = st_sl1_chg.read().clone();
+                    next.continuous_slider = v;
+                    st_sl1_chg.set(next);
+                })
+                .on_commit(move |v| {
+                    let mut next = st_sl1_cmt.read().clone();
+                    next.continuous_slider = v;
+                    next.last_commit = format!("Continuous Slider committed: {v:.2}");
+                    st_sl1_cmt.set(next);
+                }),
+        );
+
+        let st_sl2_chg = state.clone();
+        let st_sl2_cmt = state.clone();
+        let ticked_slider = SizedBox::width(320.0).expect("width").child(
+            GlassSlider::new(cur.ticked_slider)
+                .range(0.0, 100.0)
+                .expect("range")
+                .step(5.0)
+                .expect("step")
+                .ticks([0.0, 25.0, 50.0, 75.0, 100.0])
+                .spec(regular)
+                .glass_enabled(glass_enabled)
+                .on_change(move |v| {
+                    let mut next = st_sl2_chg.read().clone();
+                    next.ticked_slider = v;
+                    st_sl2_chg.set(next);
+                })
+                .on_commit(move |v| {
+                    let mut next = st_sl2_cmt.read().clone();
+                    next.ticked_slider = v;
+                    next.last_commit = format!("Ticked Slider committed: {v:.0}");
+                    st_sl2_cmt.set(next);
+                }),
+        );
+
+        let slider_disabled = SizedBox::width(320.0).expect("width").child(
+            GlassSlider::new(0.6)
+                .spec(regular)
+                .glass_enabled(glass_enabled)
+                .disabled(true),
+        );
+
+        let pad_gradient = LinearGradient::new(
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 1.0),
+            &[
+                GradientStop::new(0.0, Color::from_srgb_u8(56, 132, 255, 220)),
+                GradientStop::new(0.5, Color::from_srgb_u8(168, 85, 247, 220)),
+                GradientStop::new(1.0, Color::from_srgb_u8(244, 114, 182, 220)),
+            ],
+        )
+        .expect("valid pad gradient");
+
+        let st_pad_chg = state.clone();
+        let st_pad_cmt = state;
+        let pad_interactive = GlassPad::new(cur.pad_x, cur.pad_y)
+            .size(Size::new(260.0, 170.0))
+            .expect("size")
+            .fill(Paint::LinearGradient(pad_gradient))
+            .expect("fill")
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .on_change(move |x, y| {
+                let mut next = st_pad_chg.read().clone();
+                next.pad_x = x;
+                next.pad_y = y;
+                st_pad_chg.set(next);
+            })
+            .on_commit(move |x, y| {
+                let mut next = st_pad_cmt.read().clone();
+                next.pad_x = x;
+                next.pad_y = y;
+                next.last_commit = format!("GlassPad committed: ({x:.2}, {y:.2})");
+                st_pad_cmt.set(next);
+            });
+
+        let pad_lifted_preview = GlassPad::new(0.5, 0.5)
+            .size(Size::new(180.0, 130.0))
+            .expect("size")
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .preview_lifted(true);
+
+        let pad_disabled = GlassPad::new(0.3, 0.7)
+            .size(Size::new(140.0, 130.0))
+            .expect("size")
+            .spec(regular)
+            .glass_enabled(glass_enabled)
+            .disabled(true);
+
+        Column::new()
+            .gap(16.0)
+            .expect("gap")
+            .push_child(
+                TextLabel::new(format!(
+                    "T0009 Follow-Up Controls (Switch / Slider / Pad) — {}",
+                    cur.last_commit
+                ))
+                .foreground(self.fg)
+                .expect("fg"),
+            )
+            .push_child(
+                GlassSurface::with_spec(regular)
+                    .glass_enabled(glass_enabled)
+                    .padding(14.0)
+                    .expect("pad")
+                    .child(
+                        Row::new()
+                            .gap(18.0)
+                            .expect("gap")
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .push_child(
+                                TextLabel::new("GlassSwitch:")
+                                    .foreground(self.fg)
+                                    .expect("fg"),
+                            )
+                            .push_child(switch_on)
+                            .push_child(switch_off)
+                            .push_child(
+                                TextLabel::new("Lifted Knob:")
+                                    .foreground(self.muted)
+                                    .expect("fg"),
+                            )
+                            .push_child(switch_lifted_preview)
+                            .push_child(
+                                TextLabel::new("Disabled:")
+                                    .foreground(self.muted)
+                                    .expect("fg"),
+                            )
+                            .push_child(switch_disabled),
+                    ),
+            )
+            .push_child(
+                GlassSurface::with_spec(regular)
+                    .glass_enabled(glass_enabled)
+                    .padding(14.0)
+                    .expect("pad")
+                    .child(
+                        Column::new()
+                            .gap(12.0)
+                            .expect("gap")
+                            .push_child(
+                                Row::new()
+                                    .gap(14.0)
+                                    .expect("gap")
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .push_child(
+                                        TextLabel::new(format!(
+                                            "Continuous ({:.2}):",
+                                            cur.continuous_slider
+                                        ))
+                                        .foreground(self.fg)
+                                        .expect("fg"),
+                                    )
+                                    .push_child(continuous_slider),
+                            )
+                            .push_child(
+                                Row::new()
+                                    .gap(14.0)
+                                    .expect("gap")
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .push_child(
+                                        TextLabel::new(format!(
+                                            "Ticks + Step 5 ({:.0}):",
+                                            cur.ticked_slider
+                                        ))
+                                        .foreground(self.fg)
+                                        .expect("fg"),
+                                    )
+                                    .push_child(ticked_slider),
+                            )
+                            .push_child(
+                                Row::new()
+                                    .gap(14.0)
+                                    .expect("gap")
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .push_child(
+                                        TextLabel::new("Disabled:")
+                                            .foreground(self.muted)
+                                            .expect("fg"),
+                                    )
+                                    .push_child(slider_disabled),
+                            ),
+                    ),
+            )
+            .push_child(
+                GlassSurface::with_spec(regular)
+                    .glass_enabled(glass_enabled)
+                    .padding(14.0)
+                    .expect("pad")
+                    .child(
+                        Row::new()
+                            .gap(18.0)
+                            .expect("gap")
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .push_child(
+                                Column::new()
+                                    .gap(6.0)
+                                    .expect("gap")
+                                    .push_child(
+                                        TextLabel::new(format!(
+                                            "GlassPad ({:.2}, {:.2})",
+                                            cur.pad_x, cur.pad_y
+                                        ))
+                                        .foreground(self.fg)
+                                        .expect("fg"),
+                                    )
+                                    .push_child(pad_interactive),
+                            )
+                            .push_child(
+                                Column::new()
+                                    .gap(6.0)
+                                    .expect("gap")
+                                    .push_child(
+                                        TextLabel::new("Lifted Knob Preview")
+                                            .foreground(self.muted)
+                                            .expect("fg"),
+                                    )
+                                    .push_child(pad_lifted_preview),
+                            )
+                            .push_child(
+                                Column::new()
+                                    .gap(6.0)
+                                    .expect("gap")
+                                    .push_child(
+                                        TextLabel::new("Disabled")
+                                            .foreground(self.muted)
+                                            .expect("fg"),
+                                    )
+                                    .push_child(pad_disabled),
+                            ),
+                    ),
+            )
+            .build(cx)
+    }
+}
+
 #[derive(Debug)]
 enum UserEvent {
     Gpu(GpuWakeEvent),
@@ -2124,7 +2453,7 @@ impl ApplicationHandler<UserEvent> for GalleryRunner {
         }
         let attrs = Window::default_attributes()
             .with_title("Harbor Liquid Glass Gallery (T0001 Optics)")
-            .with_inner_size(winit::dpi::LogicalSize::new(1120.0, 700.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 740.0));
         let builder =
             WinitWindowHostBuilder::new(attrs, |_ctx: HostInitContext<'_>, _setup: &()| {
                 Ok::<_, anyhow::Error>(GlassGalleryApp)

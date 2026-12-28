@@ -2313,3 +2313,187 @@ fn glass_diagonal_specular_rim_is_crisp_and_dark_hairline_frames_white_backgroun
         "outer hairline must darken pure white background outside top edge to frame glass: {top_hairline:?}"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_followup_controls_render_resting_and_lifted_knob_thumb_lenses() {
+    use harbor_widget::{GlassPad, GlassSlider, GlassSwitch, GradientStop, LinearGradient, Paint};
+
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let width = 320u32;
+    let height = 240u32;
+    let viewport = Viewport::new(width, height, 1.0);
+    let bytes_per_row = width * 4;
+
+    let render_320x240 = |rt: &mut Runtime| -> Vec<u8> {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glass_followup_controls_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        rt.encode_frame(
+            ExternalDrawGpu::new(&device, &queue, format),
+            &mut encoder,
+            harbor_widget::renderer::FrameTarget {
+                view: &view,
+                clear_color: wgpu::Color::TRANSPARENT,
+                copy_source: None,
+            },
+            viewport.clone(),
+            false,
+        );
+        queue.submit(Some(encoder.finish()));
+        let read_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        test_gpu::readback::read(
+            &device,
+            &queue,
+            read_enc,
+            &texture,
+            test_gpu::readback::Rows::Padded(bytes_per_row),
+        )
+    };
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    let backdrop = Stack::new()
+        .push_child(
+            SizedBox::new(Size::new(320.0, 240.0))
+                .unwrap()
+                .background(Color::from_srgb_u8(20, 30, 56, 255))
+                .unwrap(),
+        )
+        .push_child(
+            Padding::trbl(24.0, 0.0, 0.0, 32.0).unwrap().child(
+                SizedBox::new(Size::new(256.0, 120.0))
+                    .unwrap()
+                    .background(Color::from_srgb_u8(180, 92, 162, 255))
+                    .unwrap(),
+            ),
+        );
+
+    rt.set_root(backdrop.clone());
+    rt.update(Instant::now());
+    let plain_backdrop = render_320x240(&mut rt);
+
+    // 1. GlassSwitch resting vs lifted Knob lens.
+    let switch_rest = Stack::new()
+        .push_child(backdrop.clone())
+        .push_child(Padding::all(24.0).unwrap().child(GlassSwitch::new(true)));
+    rt.set_root(switch_rest);
+    rt.update(Instant::now());
+    let switch_rest_px = render_320x240(&mut rt);
+    assert_ne!(
+        switch_rest_px, plain_backdrop,
+        "resting GlassSwitch must render visibly over backdrop"
+    );
+
+    let switch_lifted = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(24.0)
+            .unwrap()
+            .child(GlassSwitch::new(true).preview_lifted(true)),
+    );
+    rt.set_root(switch_lifted);
+    rt.update(Instant::now());
+    let switch_lifted_px = render_320x240(&mut rt);
+    assert_ne!(
+        switch_lifted_px, switch_rest_px,
+        "lifted Knob GlassSwitch must differ visually from resting state"
+    );
+
+    // 2. GlassSlider resting vs lifted Thumb lens (with ticks).
+    let slider_rest = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(24.0).unwrap().child(
+            SizedBox::width(240.0).unwrap().child(
+                GlassSlider::new(50.0)
+                    .range(0.0, 100.0)
+                    .unwrap()
+                    .ticks([0.0, 25.0, 50.0, 75.0, 100.0]),
+            ),
+        ),
+    );
+    rt.set_root(slider_rest);
+    rt.update(Instant::now());
+    let slider_rest_px = render_320x240(&mut rt);
+    assert_ne!(
+        slider_rest_px, plain_backdrop,
+        "resting GlassSlider must render visibly over backdrop"
+    );
+
+    let slider_lifted = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(24.0).unwrap().child(
+            SizedBox::width(240.0).unwrap().child(
+                GlassSlider::new(50.0)
+                    .range(0.0, 100.0)
+                    .unwrap()
+                    .ticks([0.0, 25.0, 50.0, 75.0, 100.0])
+                    .preview_lifted(true),
+            ),
+        ),
+    );
+    rt.set_root(slider_lifted);
+    rt.update(Instant::now());
+    let slider_lifted_px = render_320x240(&mut rt);
+    assert_ne!(
+        slider_lifted_px, slider_rest_px,
+        "lifted Thumb GlassSlider must differ visually from resting state"
+    );
+
+    // 3. GlassPad resting vs lifted Knob lens over a LinearGradient fill.
+    let pad_grad = LinearGradient::new(
+        Point::new(0.0, 0.0),
+        Point::new(1.0, 1.0),
+        &[
+            GradientStop::new(0.0, Color::from_srgb_u8(56, 132, 255, 220)),
+            GradientStop::new(1.0, Color::from_srgb_u8(244, 114, 182, 220)),
+        ],
+    )
+    .unwrap();
+    let pad_rest = Stack::new().push_child(backdrop.clone()).push_child(
+        Padding::all(24.0).unwrap().child(
+            GlassPad::new(0.5, 0.5)
+                .size(Size::new(200.0, 140.0))
+                .unwrap()
+                .fill(Paint::LinearGradient(pad_grad))
+                .unwrap(),
+        ),
+    );
+    rt.set_root(pad_rest);
+    rt.update(Instant::now());
+    let pad_rest_px = render_320x240(&mut rt);
+    assert_ne!(
+        pad_rest_px, plain_backdrop,
+        "resting GlassPad must render visibly over backdrop"
+    );
+
+    let pad_lifted = Stack::new().push_child(backdrop).push_child(
+        Padding::all(24.0).unwrap().child(
+            GlassPad::new(0.5, 0.5)
+                .size(Size::new(200.0, 140.0))
+                .unwrap()
+                .fill(Paint::LinearGradient(pad_grad))
+                .unwrap()
+                .preview_lifted(true),
+        ),
+    );
+    rt.set_root(pad_lifted);
+    rt.update(Instant::now());
+    let pad_lifted_px = render_320x240(&mut rt);
+    assert_ne!(
+        pad_lifted_px, pad_rest_px,
+        "lifted Knob GlassPad must differ visually from resting state"
+    );
+}

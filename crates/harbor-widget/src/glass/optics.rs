@@ -737,7 +737,7 @@ const KNOB_DARK: GlassRecipe = GlassRecipe {
     glow_lift: 0.16,
     glow_spot: 0.42,
     glow_radius: 30.0,
-    squircle_n: 4.5,
+    squircle_n: 2.0,
 };
 
 const KNOB_LIGHT: GlassRecipe = GlassRecipe {
@@ -782,7 +782,7 @@ const THUMB_DARK: GlassRecipe = GlassRecipe {
     glow_lift: 0.16,
     glow_spot: 0.40,
     glow_radius: 28.0,
-    squircle_n: 4.5,
+    squircle_n: 2.0,
 };
 
 const THUMB_LIGHT: GlassRecipe = GlassRecipe {
