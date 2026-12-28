@@ -4,7 +4,8 @@ mod drag;
 mod items;
 mod overlays;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,18 +17,22 @@ use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     pane_drag::PaneDragVisual,
     tab_drag::TabDragVisual,
-    tab_manager::RailItem,
+    tab_manager::{RailItem, TabGroupId, TabId},
     tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
-    workspace::{ResolvedAppearance, WorkspaceUiController},
+    workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
 use harbor_widget::{
-    Align, Alignment2D, Axis, BuildCx, Column, Component, ComponentExt as _, ControlStyle,
-    CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver,
-    LucideIcon, MouseRegion, OverflowBox, Padding, Portal, ScrollController, ScrollView, Separator,
-    Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View, animation::MorphConfig,
+    Align, Alignment2D, Axis, Border, BorderRadius, BuildCx, Color, Column, Component,
+    ComponentExt as _, ControlStyle, CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex,
+    FlexOptions, GlassHighlight, GlassHighlightController, GlassStyle, Insets, LayoutObserver,
+    LucideIcon, MouseRegion, OverflowBox, Padding, Point, Portal, Rect, ScrollController,
+    ScrollView, Separator, Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View,
+    animation::MorphConfig,
 };
 
 use crate::appearance::design_system as app_design;
+
+pub(super) const EXPANDED_RAIL_SELECTION_RADIUS: f32 = app_design::PANEL_RADIUS;
 
 /// Snappy non-linear transition for transient tab rail floating overlays.
 const RAIL_OVERLAY_TRANSITION: TransitionSpec =
@@ -80,6 +85,98 @@ impl DragRectGate {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum HighlightTarget {
+    Tab(TabId),
+    Group(TabGroupId),
+}
+
+#[derive(Default)]
+struct RailSelectionHighlightInner {
+    container_origin: Option<Point>,
+    active_target: Option<HighlightTarget>,
+    row_rects: HashMap<HighlightTarget, Rect>,
+}
+
+#[derive(Clone)]
+pub(super) struct RailSelectionHighlight {
+    controller: GlassHighlightController,
+    inner: Rc<RefCell<RailSelectionHighlightInner>>,
+}
+
+impl RailSelectionHighlight {
+    pub(super) fn new() -> Self {
+        Self {
+            controller: GlassHighlightController::new(),
+            inner: Rc::new(RefCell::new(RailSelectionHighlightInner::default())),
+        }
+    }
+
+    pub(super) fn controller(&self) -> GlassHighlightController {
+        self.controller.clone()
+    }
+
+    pub(super) fn set_active(&self, target: Option<HighlightTarget>, state: &TabUiState) {
+        let mut inner = self.inner.borrow_mut();
+        inner.row_rects.retain(|key, _| match *key {
+            HighlightTarget::Tab(id) => state.snapshots.iter().any(|s| s.id == id),
+            HighlightTarget::Group(gid) => state.groups.iter().any(|g| g.id == gid),
+        });
+        inner.active_target = target;
+        self.recompute(&inner);
+    }
+
+    pub(super) fn set_container_origin(&self, origin: Point) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.container_origin != Some(origin) {
+            inner.container_origin = Some(origin);
+            self.recompute(&inner);
+        }
+    }
+
+    pub(super) fn set_row_rect(&self, target: HighlightTarget, rect: Rect) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.row_rects.get(&target) != Some(&rect) {
+            inner.row_rects.insert(target, rect);
+            if inner.active_target == Some(target) {
+                self.recompute(&inner);
+            }
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.active_target = None;
+        self.controller.clear();
+    }
+
+    fn recompute(&self, inner: &RailSelectionHighlightInner) {
+        let Some(target) = inner.active_target else {
+            self.controller.clear();
+            return;
+        };
+        if let (Some(origin), Some(&row_rect)) =
+            (inner.container_origin, inner.row_rects.get(&target))
+        {
+            let local = Rect::from_min_size(
+                Point::new(row_rect.min.x - origin.x, row_rect.min.y - origin.y),
+                row_rect.size(),
+            );
+            self.controller.set(Some(local));
+        }
+    }
+}
+
+pub(super) fn active_highlight_target(state: &TabUiState) -> Option<HighlightTarget> {
+    let active = state.snapshots.iter().find(|s| s.active)?;
+    if let Some(gid) = active.group_id
+        && state.groups.iter().any(|g| g.id == gid && g.collapsed)
+    {
+        return Some(HighlightTarget::Group(gid));
+    }
+    Some(HighlightTarget::Tab(active.id))
+}
+
 pub(super) struct RailCtx<'a> {
     pub(super) surface: RailSurface,
     pub(super) presentation: RailPresentation,
@@ -90,6 +187,7 @@ pub(super) struct RailCtx<'a> {
     pub(super) pane_drag: harbor_app::pane_drag::PaneDragController,
     pub(super) dispatcher: Dispatcher<AppCommandRequest>,
     pub(super) tokens: &'a ProductTokens,
+    pub(super) highlight: Option<RailSelectionHighlight>,
 }
 
 impl<'a> RailCtx<'a> {
@@ -189,6 +287,14 @@ impl Component for DockedRailView {
         cx.track(controller.drag().visual());
         cx.track(self.ui.pane_drag().visual());
         let state = controller.state().read().clone();
+        let highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
+        let highlight_for_ctx = if state.presentation == RailPresentation::Expanded {
+            highlight.set_active(active_highlight_target(&state), &state);
+            Some(highlight)
+        } else {
+            highlight.clear();
+            None
+        };
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
         let tokens = ProductTokens::resolve(self.appearance);
@@ -205,6 +311,7 @@ impl Component for DockedRailView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
+                highlight: highlight_for_ctx,
             },
             controller.scroll().clone(),
         )
@@ -228,6 +335,7 @@ impl Component for CompactFlyoutOverlayView {
         cx.track(self.ui.pane_drag().visual());
         let state = controller.state().read().clone();
         let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+        let highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
         let last_presentation = cx
             .use_state(|| Rc::new(Cell::new(state.presentation)))
             .read()
@@ -246,9 +354,11 @@ impl Component for CompactFlyoutOverlayView {
             state.presentation == RailPresentation::Compact && overlay_presence.is_mounted();
         self.flyout_mounted.set(flyout_mounted);
         if !flyout_mounted {
+            highlight.clear();
             return Stack::new().build(cx);
         }
 
+        highlight.set_active(active_highlight_target(&state), &state);
         let compact_w = RailPresentation::Compact.width();
         let expanded_w = RailPresentation::Expanded.width();
         let animated_width = (compact_w + (expanded_w - compact_w) * overlay_presence.progress())
@@ -269,6 +379,7 @@ impl Component for CompactFlyoutOverlayView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
+                highlight: Some(highlight),
             },
             overlay_scroll,
         );
@@ -313,6 +424,7 @@ impl Component for HiddenRailView {
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
         let tokens = ProductTokens::resolve(self.appearance);
         let overlay_scroll = cx.use_state(ScrollController::new).read().clone();
+        let highlight = cx.use_state(RailSelectionHighlight::new).read().clone();
         let last_presentation = cx
             .use_state(|| Rc::new(Cell::new(state.presentation)))
             .read()
@@ -376,6 +488,7 @@ impl Component for HiddenRailView {
                 ghost_progress,
                 attention_count,
                 portal_viewport,
+                highlight,
             },
         )
     }
@@ -427,6 +540,65 @@ pub(super) fn rail_contents(
     );
     let pane_drag_for_rail_rect = rail_ctx.pane_drag.clone();
     let write_rail_rect = rail_ctx.write_drag_rects.clone();
+    let rows_column = harbor_widget::view! {
+        Column::with_options(FlexOptions {
+            gap: 4.0,
+            cross_axis_alignment: CrossAxisAlignment::Stretch,
+            ..Default::default()
+        }) => {
+            for item in state.rail_order.iter() {
+                match *item {
+                    RailItem::Tab(tab_id) => {
+                        if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
+                            items::tab_row(cx, snapshot, &rail_ctx);
+                        }
+                    }
+                    RailItem::Group(group_id) => {
+                        if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
+                            items::group_section(cx, group, &state.snapshots, &rail_ctx);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let rows_content: View = if let Some(hl) = rail_ctx.highlight.clone() {
+        let appearance = rail_ctx.tokens.appearance;
+        let use_native_glass =
+            rail_ctx.surface == RailSurface::Docked && !appearance.opaque_surfaces();
+        let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
+        let mut glass_highlight = GlassHighlight::new()
+            .controller(hl.controller())
+            .border_radius(
+                BorderRadius::all(EXPANDED_RAIL_SELECTION_RADIUS).expect("valid highlight radius"),
+            )
+            .glass_style(GlassStyle::clear().dark(is_dark))
+            .glass_enabled(use_native_glass)
+            .opaque_fill(Color {
+                a: rail_ctx.tokens.rail_selected_alpha,
+                ..rail_ctx.tokens.foreground
+            })
+            .expect("valid highlight fill");
+        if appearance.preset == ResolvedAppearancePreset::HighContrast {
+            glass_highlight = glass_highlight.opaque_border(
+                Border::all(rail_ctx.tokens.border_strong, 1.5).expect("valid hc border"),
+            );
+        }
+        harbor_widget::view! {
+            LayoutObserver::new(move |rect| hl.set_container_origin(rect.min))
+                => glass_highlight
+                => rows_column;
+        }
+    } else {
+        // Keep the same LayoutObserver -> GlassHighlight -> rows_column wrapper topology
+        // across Expanded <-> Compact so responsive breakpoint crossings never remount
+        // rail fibers or drop keyboard focus.
+        harbor_widget::view! {
+            LayoutObserver::new(|_| {})
+                => GlassHighlight::new().glass_enabled(false)
+                => rows_column;
+        }
+    };
     harbor_widget::view! {
         SizedBox::width(rail_ctx.presentation.width())
             => Column::with_options(FlexOptions {
@@ -451,26 +623,7 @@ pub(super) fn rail_contents(
                         4.0,
                         6.0,
                     )
-                    => Column::with_options(FlexOptions {
-                        gap: 4.0,
-                        cross_axis_alignment: CrossAxisAlignment::Stretch,
-                        ..Default::default()
-                    }) => {
-                        for item in state.rail_order.iter() {
-                            match *item {
-                                RailItem::Tab(tab_id) => {
-                                    if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
-                                        items::tab_row(cx, snapshot, &rail_ctx);
-                                    }
-                                }
-                                RailItem::Group(group_id) => {
-                                    if let Some(group) = state.groups.iter().find(|g| g.id == group_id) {
-                                        items::group_section(cx, group, &state.snapshots, &rail_ctx);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    => rows_content;
                 Padding::symmetric(6.0, 0.0)
                     => Separator::horizontal()
                         .color(rail_ctx.tokens.divider)

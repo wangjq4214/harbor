@@ -183,6 +183,8 @@ impl Component for GlassHighlight {
         };
 
         let last_rect = cx.use_state(|| Rect::from_min_size(Point::ZERO, Size::ZERO));
+        let ever_had_rect = cx.use_state(|| active_rect.is_some());
+        let was_active = cx.use_state(|| active_rect.is_some());
         if let Some(r) = active_rect
             && *last_rect.read() != r
         {
@@ -191,17 +193,40 @@ impl Component for GlassHighlight {
         let target = active_rect.unwrap_or_else(|| *last_rect.read());
         let transition = TransitionSpec::Spring(self.spring);
 
-        let x = cx.use_animated_f32(target.min.x, transition).value();
-        let y = cx.use_animated_f32(target.min.y, transition).value();
+        // Snap geometry whenever transitioning from hidden -> visible so the capsule
+        // never flies in from `(0, 0, 0, 0)` or a stale previous position, and snap
+        // alpha on the very first appearance (or when completely unconfigured) so
+        // initial layout / inert instances settle without Poll frames.
+        let unconfigured = self.controller.is_none() && self.target_rect.is_none();
+        let snap_geometry = active_rect.is_some() && !*was_active.read();
+        let snap_alpha = (snap_geometry && !*ever_had_rect.read()) || unconfigured;
+
+        let x = cx
+            .use_animated_f32_immediate(target.min.x, snap_geometry, transition)
+            .value();
+        let y = cx
+            .use_animated_f32_immediate(target.min.y, snap_geometry, transition)
+            .value();
         let w = cx
-            .use_animated_f32(target.size().width.max(0.0), transition)
+            .use_animated_f32_immediate(target.size().width.max(0.0), snap_geometry, transition)
             .value();
         let h = cx
-            .use_animated_f32(target.size().height.max(0.0), transition)
+            .use_animated_f32_immediate(target.size().height.max(0.0), snap_geometry, transition)
             .value();
         let alpha = cx
-            .use_animated_f32(if active_rect.is_some() { 1.0 } else { 0.0 }, transition)
+            .use_animated_f32_immediate(
+                if active_rect.is_some() { 1.0 } else { 0.0 },
+                snap_alpha,
+                transition,
+            )
             .value();
+
+        if *was_active.read() != active_rect.is_some() {
+            was_active.set(active_rect.is_some());
+        }
+        if active_rect.is_some() && !*ever_had_rect.read() {
+            ever_had_rect.set(true);
+        }
 
         let capsule_layer: View = if alpha > 0.02 && w > 0.5 && h > 0.5 {
             let capsule_box = SizedBox::new(Size::new(w, h)).expect("valid highlight size");

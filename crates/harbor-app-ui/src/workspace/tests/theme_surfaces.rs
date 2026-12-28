@@ -196,10 +196,30 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
         let materials: Vec<[f32; 4]> = items
             .iter()
             .filter_map(|item| match item.primitive {
-                Primitive::Glass { corner_radii, .. } => Some(corner_radii),
+                Primitive::Glass {
+                    corner_radii, spec, ..
+                } if spec.variant() == harbor_widget::GlassVariant::Regular => Some(corner_radii),
                 _ => None,
             })
             .collect();
+        let rail_glass_count = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.primitive,
+                    Primitive::Glass {
+                        corner_radii,
+                        spec,
+                        ..
+                    } if corner_radii == [12.0; 4]
+                        && spec.variant() == harbor_widget::GlassVariant::Clear
+                )
+            })
+            .count();
+        assert!(
+            rail_glass_count <= 1,
+            "expanded docked rail may emit at most 1 12dp Clear selection capsule (got {rail_glass_count})"
+        );
         assert_eq!(
             materials.len(),
             1,
@@ -230,7 +250,13 @@ fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_neste
             let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
             let glass_count = items
                 .iter()
-                .filter(|item| matches!(item.primitive, Primitive::Glass { .. }))
+                .filter(|item| {
+                    matches!(
+                        item.primitive,
+                        Primitive::Glass { spec, .. }
+                            if spec.variant() == harbor_widget::GlassVariant::Regular
+                    )
+                })
                 .count();
             assert_eq!(
                 glass_count, expected_glass,

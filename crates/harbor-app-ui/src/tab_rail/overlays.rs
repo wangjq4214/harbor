@@ -1,6 +1,6 @@
 //! Compact flyout and hidden-mode morphing portal overlays for the tab rail.
 
-use super::{RailCtx, RailSurface};
+use super::{RailCtx, RailSelectionHighlight, RailSurface};
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
@@ -95,6 +95,7 @@ pub(super) struct HiddenPortalProps<'a> {
     pub(super) ghost_progress: f32,
     pub(super) attention_count: usize,
     pub(super) portal_viewport: Signal<Size>,
+    pub(super) highlight: RailSelectionHighlight,
 }
 
 pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>) -> View {
@@ -114,6 +115,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
         ghost_progress,
         attention_count,
         portal_viewport,
+        highlight,
     } = props;
     let controller = ui.tabs();
 
@@ -138,6 +140,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
     );
 
     let surface_view = if morph.mounted {
+        highlight.set_active(super::active_highlight_target(state), state);
         let morphed_size = morph.menu_shape.rect.size();
         let morphed_radius =
             BorderRadius::all(morph.menu_shape.corner_radii[0]).unwrap_or_default();
@@ -160,6 +163,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                 pane_drag: ui.pane_drag().clone(),
                 dispatcher,
                 tokens,
+                highlight: Some(highlight),
             },
             overlay_scroll,
         );
@@ -229,6 +233,7 @@ pub(super) fn hidden_rail_portal(cx: &mut BuildCx, props: HiddenPortalProps<'_>)
                 => panel_content;
         }
     } else {
+        highlight.clear();
         let mut btn_style = popup_icon_button_style(cx, appearance);
         btn_style.min_height = HIDDEN_BUTTON_HEIGHT_DP;
         btn_style.icon_size = 16.0;

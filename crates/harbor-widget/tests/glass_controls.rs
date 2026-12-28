@@ -620,6 +620,66 @@ fn reduced_motion_snaps_glass_controls_with_zero_poll_frames() {
 }
 
 #[test]
+fn glass_highlight_snaps_first_appearance_and_animates_retarget() {
+    let hl_ctrl = GlassHighlightController::new();
+    let hl_c = hl_ctrl.clone();
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(300, 200, 1.0));
+    rt.set_root(move |cx: &mut BuildCx| {
+        GlassHighlight::new()
+            .controller(hl_c.clone())
+            .child(SizedBox::new(Size::new(220.0, 160.0)).expect("s"))
+            .build(cx)
+    });
+
+    let t0 = Instant::now();
+    rt.update(t0);
+    assert_eq!(count_glass_primitives(&mut rt), 0);
+
+    // First appearance (None -> Some(r1)) snaps immediately without flying in from (0, 0).
+    let r1 = Rect::from_min_size(Point::new(12.0, 44.0), Size::new(180.0, 34.0));
+    hl_ctrl.show(r1);
+    let eff1 = rt.update(t0 + Duration::from_millis(16));
+    assert_ne!(
+        eff1.control_flow,
+        Some(ControlFlowEffect::Poll),
+        "initial None -> Some(r1) should snap without Poll frames"
+    );
+    let first_rects: Vec<Rect> = __bench::paint_only(&mut rt)
+        .iter()
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first_rects, vec![r1]);
+
+    // Retargeting (Some(r1) -> Some(r2)) animates smoothly between r1 and r2.
+    let r2 = Rect::from_min_size(Point::new(12.0, 100.0), Size::new(180.0, 34.0));
+    hl_ctrl.show(r2);
+    let eff2 = rt.update(t0 + Duration::from_millis(32));
+    assert_eq!(eff2.control_flow, Some(ControlFlowEffect::Poll));
+    let eff_mid = rt.update(t0 + Duration::from_millis(64));
+    assert_eq!(eff_mid.control_flow, Some(ControlFlowEffect::Poll));
+    let mid_rects: Vec<Rect> = __bench::paint_only(&mut rt)
+        .iter()
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mid_rects.len(), 1);
+    assert!(
+        mid_rects[0].min.y > r1.min.y && mid_rects[0].min.y < r2.min.y,
+        "retarget should interpolate between {} and {}, got {}",
+        r1.min.y,
+        r2.min.y,
+        mid_rects[0].min.y
+    );
+}
+
+#[test]
 fn segmented_pill_matches_single_slot_width_under_tight_parent_and_pointer_click_hides_focus_ring()
 {
     // Regression: tight SizedBox::width(300.0) must NOT stretch the active pill to 300 - lens_left!

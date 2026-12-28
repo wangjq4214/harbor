@@ -93,7 +93,11 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::Glass { rect, .. } => Some(rect),
+                Primitive::Glass { rect, spec, .. }
+                    if spec.variant() == harbor_widget::GlassVariant::Regular =>
+                {
+                    Some(rect)
+                }
                 _ => None,
             })
             .unwrap();
@@ -218,9 +222,9 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
                     spec,
                     corner_radii,
                     ..
-                } => {
-                    assert_eq!(Some(spec.style()), palette.glass_style);
+                } if spec.variant() == harbor_widget::GlassVariant::Regular => {
                     assert_eq!(corner_radii, [12.0; 4]);
+                    assert_eq!(Some(spec.style()), palette.glass_style);
                     Some(rect)
                 }
                 _ => None,

@@ -598,20 +598,22 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
     // Over transparent host-backdrop regions (e.g. Windows DWM Acrylic where base_sample.a < 1.0),
     // surface-intrinsic glass optics (subtle body sheen, directional rim highlights, inner shadow
-    // ring, and pointer glow) must composite with their own alpha instead of vanishing.
+    // ring, and pointer glow) must composite with their own alpha instead of vanishing, and
+    // must emit valid sRGB-premultiplied values (stored RGB <= alpha) on sRGB attachments so
+    // Windows DirectComposition does not clip or bloom over text.
     let transparent_weight = 1.0 - base_sample.a;
     if transparent_weight > 0.001 {
-        let sheen_srgb = select(vec3<f32>(0.96, 0.97, 0.99), vec3<f32>(0.10, 0.12, 0.16), is_dark);
-        let sheen_a = select(0.32, 0.16, is_dark) * transparent_weight;
-        let sheen_lin = select(sheen_srgb, to_linear(sheen_srgb), srgb_attachment);
-        let sheen = vec4<f32>(sheen_lin * sheen_a, sheen_a);
+        let sheen_srgb = select(vec3<f32>(0.96, 0.97, 0.99), vec3<f32>(0.88, 0.92, 0.98), is_dark);
+        let sheen_a = select(0.24, 0.11, is_dark) * transparent_weight;
+        let sheen_premul = select(sheen_srgb * sheen_a, to_linear(sheen_srgb * sheen_a), srgb_attachment);
+        let sheen = vec4<f32>(sheen_premul, sheen_a);
         interior = interior + sheen * (1.0 - interior.a);
 
         if rim_weight > 0.0001 {
             let rim_srgb = select(vec3<f32>(1.0), vec3<f32>(0.90, 0.94, 1.0), is_dark);
-            let rim_lin = select(rim_srgb, to_linear(rim_srgb), srgb_attachment);
-            let rim_a = clamp(rim_weight * select(0.85, 0.70, is_dark), 0.0, 1.0) * transparent_weight;
-            let rim_layer = vec4<f32>(rim_lin * rim_a, rim_a);
+            let rim_a = clamp(rim_weight * select(0.75, 0.65, is_dark), 0.0, 1.0) * transparent_weight;
+            let rim_premul = select(rim_srgb * rim_a, to_linear(rim_srgb * rim_a), srgb_attachment);
+            let rim_layer = vec4<f32>(rim_premul, rim_a);
             interior = rim_layer + interior * (1.0 - rim_layer.a);
         }
 
@@ -622,8 +624,8 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
         if glow_lift_amount > 0.0001 {
             let g_a = clamp(glow_lift_amount * 0.6, 0.0, 0.6) * transparent_weight;
-            let glow_lin = select(vec3<f32>(1.0), to_linear(vec3<f32>(1.0)), srgb_attachment);
-            interior = vec4<f32>(glow_lin * g_a, g_a) + interior * (1.0 - g_a);
+            let glow_premul = select(vec3<f32>(g_a), to_linear(vec3<f32>(g_a)), srgb_attachment);
+            interior = vec4<f32>(glow_premul, g_a) + interior * (1.0 - g_a);
         }
     }
 

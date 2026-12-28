@@ -117,7 +117,11 @@ fn panel_rect(runtime: &Runtime) -> Rect {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Glass { rect, .. } => Some(rect),
+            Primitive::Glass { rect, spec, .. }
+                if spec.variant() == harbor_widget::GlassVariant::Regular =>
+            {
+                Some(rect)
+            }
             _ => None,
         })
         .expect("quick-save panel")

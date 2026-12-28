@@ -571,7 +571,11 @@ fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
                 rect,
                 corner_radii,
                 paint: harbor_widget::Paint::Solid(color),
-            } if corner_radii == [12.0; 4] && rect.size().width < 620.0 && color.a > 0.0 => {
+            } if corner_radii == [12.0; 4]
+                && panel.contains(rect.min)
+                && rect.size().width < 620.0
+                && color.a > 0.0 =>
+            {
                 Some(rect)
             }
             _ => None,

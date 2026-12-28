@@ -180,22 +180,7 @@ fn workspace_allocates_fixed_rail_and_finite_terminal_geometry() {
                 _ => None,
             })
             .expect("active terminal primitive");
-        let first_tab = runtime
-            .pending_delta()
-            .unwrap()
-            .added
-            .iter()
-            .find_map(|item| match item.primitive {
-                Primitive::Quad {
-                    rect,
-                    paint: harbor_widget::Paint::Solid(color),
-                    ..
-                } if color.a > 0.0 && rect.min.x >= rail.min.x && rect.max.x <= rail.max.x => {
-                    Some(rect)
-                }
-                _ => None,
-            })
-            .expect("selected first tab background");
+        let first_tab = keyed_rect(&runtime, "terminal-tab-1");
         assert_eq!(
             first_tab.min.y, terminal.min.y,
             "first tab and terminal panel must share the same top edge"
@@ -1726,25 +1711,62 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
-    // Persistent docked rail emits 0 glass/backdrop/progressive-blur primitives and 0 VRAM
-    // even in translucent dark mode (overlay-only Liquid Glass policy).
-    for width in [800.0, 1000.0] {
-        let translucent = controller(width, vec![snapshot(1, true, false)], 1);
-        let rt_translucent = mount(translucent, width as u32, 480);
-        let delta = rt_translucent.pending_delta().unwrap();
-        assert!(
-            !delta.added.iter().any(|item| matches!(
+    // Compact docked rail emits 0 glass/backdrop/progressive-blur primitives and 0 VRAM;
+    // Expanded docked rail emits 1 Clear 8dp glass selection capsule and 0 progressive-blur.
+    let compact_translucent = controller(800.0, vec![snapshot(1, true, false)], 1);
+    let mut rt_compact = mount(compact_translucent, 800, 480);
+    rt_compact.update(Instant::now());
+    let compact_delta = rt_compact.pending_delta().unwrap();
+    assert!(
+        !compact_delta
+            .added
+            .iter()
+            .chain(&compact_delta.modified)
+            .any(|item| matches!(
                 item.primitive,
                 Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
             )),
-            "persistent docked rail (width={width}) must emit 0 glass/backdrop/progressive-blur primitives"
-        );
-        assert_eq!(
-            harbor_widget::__bench::offscreen_vram_bytes(&rt_translucent),
-            0,
-            "persistent docked rail (width={width}) must allocate 0 offscreen backdrop VRAM"
-        );
-    }
+        "compact docked rail must emit 0 glass/backdrop/progressive-blur primitives"
+    );
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&rt_compact),
+        0,
+        "compact docked rail must allocate 0 offscreen backdrop VRAM"
+    );
+
+    let expanded_translucent = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut rt_expanded = mount(expanded_translucent, 1000, 480);
+    let settle_fx = rt_expanded.update(Instant::now());
+    assert_ne!(
+        settle_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll),
+        "initial expanded selection capsule must snap without Poll frames"
+    );
+    let expanded_delta = rt_expanded.pending_delta().unwrap();
+    let expanded_glass: Vec<_> = expanded_delta
+        .added
+        .iter()
+        .chain(&expanded_delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass {
+                corner_radii, spec, ..
+            } => Some((corner_radii, spec.variant())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        expanded_glass,
+        vec![([12.0; 4], harbor_widget::GlassVariant::Clear)],
+        "expanded docked rail must emit exactly 1 12dp Clear glass selection capsule"
+    );
+    assert!(
+        !expanded_delta
+            .added
+            .iter()
+            .chain(&expanded_delta.modified)
+            .any(|item| matches!(item.primitive, Primitive::ProgressiveBlur { .. })),
+        "expanded docked rail must emit 0 ProgressiveBlur primitives"
+    );
 
     for (mode, reduced_transparency, software_renderer) in [
         (AppearanceMode::Dark, AccessibilityOverride::Enabled, false),
@@ -1755,6 +1777,31 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
         ),
         (AppearanceMode::Dark, AccessibilityOverride::Disabled, true),
     ] {
+        for width in [800.0, 1000.0] {
+            let ctrl = controller(width, vec![snapshot(1, true, false)], 1);
+            ctrl.publish_appearance_config(AppearanceSettings {
+                mode,
+                reduced_transparency,
+                reduced_motion: AccessibilityOverride::System,
+            });
+            ctrl.set_software_renderer(software_renderer);
+            let mut rt = mount(ctrl.clone(), width as u32, 480);
+            rt.update(Instant::now());
+            let delta = rt.pending_delta().unwrap();
+            assert!(
+                !delta
+                    .added
+                    .iter()
+                    .chain(&delta.modified)
+                    .any(|item| matches!(
+                        item.primitive,
+                        Primitive::Glass { .. } | Primitive::ProgressiveBlur { .. }
+                    )),
+                "opaque/WARP mode ({mode:?}, warp={software_renderer}, width={width}) must emit 0 glass/backdrop primitives on docked rail"
+            );
+            assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&rt), 0);
+        }
+
         let ctrl = controller(800.0, vec![snapshot(1, true, false)], 1);
         ctrl.publish_appearance_config(AppearanceSettings {
             mode,
@@ -2641,5 +2688,322 @@ fn compact_flyout_animation_isolates_docked_rail_and_keeps_flyout_rows_at_expand
         crate::tab_rail::docked_rail_build_count(),
         0,
         "settling compact flyout must not rebuild DockedRailView"
+    );
+}
+
+#[test]
+fn expanded_docked_rail_selection_capsule_slides_smoothly_and_settles_to_wait() {
+    use std::time::Duration;
+
+    let ctrl = controller(
+        1000.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let t0 = Instant::now();
+    let initial_fx = rt.update(t0);
+    assert_ne!(
+        initial_fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll),
+        "initial selection capsule should snap without Poll frames"
+    );
+
+    let tab1_rect = keyed_rect(&rt, "terminal-tab-1");
+    let tab2_rect = keyed_rect(&rt, "terminal-tab-2");
+    let glass_rects = |rt: &Runtime| -> Vec<Rect> {
+        rt.pending_delta()
+            .unwrap()
+            .added
+            .iter()
+            .chain(&rt.pending_delta().unwrap().modified)
+            .filter_map(|item| match item.primitive {
+                Primitive::Glass {
+                    rect,
+                    corner_radii,
+                    spec,
+                    ..
+                } if corner_radii == [12.0; 4]
+                    && spec.variant() == harbor_widget::GlassVariant::Clear =>
+                {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(glass_rects(&rt), vec![tab1_rect]);
+
+    // Switch active tab to 2: capsule should slide smoothly and settle to Wait.
+    ctrl.tabs().sync(
+        vec![snapshot(1, false, false), snapshot(2, true, false)],
+        Some(bridge(1)),
+        1000.0,
+    );
+    let t1 = t0 + Duration::from_millis(16);
+    let fx_start = rt.update(t1);
+    assert_eq!(
+        fx_start.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let t_mid = t1 + Duration::from_millis(48);
+    let fx_mid = rt.update(t_mid);
+    assert_eq!(
+        fx_mid.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let mid = glass_rects(&rt);
+    assert_eq!(mid.len(), 1);
+    assert!(
+        mid[0].min.y > tab1_rect.min.y && mid[0].min.y < tab2_rect.min.y,
+        "capsule should interpolate between tab1 ({}) and tab2 ({}), got {}",
+        tab1_rect.min.y,
+        tab2_rect.min.y,
+        mid[0].min.y
+    );
+
+    let (_, settled_cf) = settle_rail_motion(&mut rt, t_mid);
+    assert_eq!(settled_cf, Some(harbor_widget::ControlFlowEffect::Wait));
+    assert_eq!(glass_rects(&rt), vec![tab2_rect]);
+}
+
+#[test]
+fn collapsing_group_with_active_tab_slides_selection_capsule_to_group_header() {
+    use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot};
+    use std::time::Duration;
+
+    let mut t1 = snapshot(1, true, false);
+    t1.group_id = Some(TabGroupId(1));
+    let mut t2 = snapshot(2, false, false);
+    t2.group_id = Some(TabGroupId(1));
+
+    let open_group = TabGroupSnapshot {
+        id: TabGroupId(1),
+        name: "Agents".to_owned(),
+        default_directory: None,
+        collapsed: false,
+        persistent: false,
+    };
+    let ctrl = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1000.0);
+    ctrl.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1.clone(), t2.clone()],
+        groups: vec![open_group.clone()],
+        rail_order: vec![RailItem::Group(TabGroupId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let t0 = Instant::now();
+    rt.update(t0);
+
+    let tab1_rect = keyed_rect(&rt, "terminal-tab-1");
+    let header_rect = keyed_rect(&rt, "tab-group-header-1");
+    let current_capsule = |rt: &Runtime| -> Rect {
+        let delta = rt.pending_delta().unwrap();
+        let rects: Vec<Rect> = delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .filter_map(|item| match item.primitive {
+                Primitive::Glass {
+                    rect,
+                    corner_radii,
+                    spec,
+                    ..
+                } if corner_radii == [12.0; 4]
+                    && spec.variant() == harbor_widget::GlassVariant::Clear =>
+                {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 1);
+        rects[0]
+    };
+    assert_eq!(current_capsule(&rt), tab1_rect);
+
+    // Collapse the group containing the active tab: capsule slides onto the group header.
+    ctrl.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1, t2],
+        groups: vec![TabGroupSnapshot {
+            collapsed: true,
+            ..open_group
+        }],
+        rail_order: vec![RailItem::Group(TabGroupId(1))],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1000.0,
+    });
+    let t1_start = t0 + Duration::from_millis(16);
+    let fx = rt.update(t1_start);
+    assert_eq!(
+        fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll)
+    );
+    let (_, settled_cf) = settle_rail_motion(&mut rt, t1_start);
+    assert_eq!(settled_cf, Some(harbor_widget::ControlFlowEffect::Wait));
+    assert_eq!(current_capsule(&rt), header_rect);
+}
+
+#[test]
+fn expanded_rail_selection_snaps_with_zero_poll_frames_under_reduced_motion() {
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use std::time::Duration;
+
+    let ctrl = controller(
+        1000.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    ctrl.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::Disabled,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    let mut rt = mount(ctrl.clone(), 1000, 480);
+    let t0 = Instant::now();
+    rt.update(t0);
+    let tab2_rect = keyed_rect(&rt, "terminal-tab-2");
+
+    ctrl.tabs().sync(
+        vec![snapshot(1, false, false), snapshot(2, true, false)],
+        Some(bridge(1)),
+        1000.0,
+    );
+    let fx = rt.update(t0 + Duration::from_millis(16));
+    assert_ne!(
+        fx.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll),
+        "reduced_motion must snap selection capsule immediately with 0 Poll frames"
+    );
+    let delta = rt.pending_delta().unwrap();
+    let rects: Vec<Rect> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass {
+                rect,
+                corner_radii,
+                spec,
+                ..
+            } if corner_radii == [12.0; 4]
+                && spec.variant() == harbor_widget::GlassVariant::Clear =>
+            {
+                Some(rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rects, vec![tab2_rect]);
+}
+
+#[test]
+fn compact_flyout_and_hidden_popover_use_non_glass_sliding_selection_without_nested_glass() {
+    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use std::time::Duration;
+
+    // 1. CompactFlyout: outer 12dp Regular panel glass only, 0 nested Clear glass pills.
+    let ctrl = controller(
+        800.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    let mut rt = mount(ctrl.clone(), 800, 480);
+    let t0 = Instant::now();
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    ctrl.advance_rail_hover(t0 + RAIL_HOVER_DWELL);
+    let (t_settled, _) = settle_rail_motion(&mut rt, t0 + RAIL_HOVER_DWELL);
+    rt.update(t_settled + Duration::from_millis(16));
+
+    let delta = rt.pending_delta().unwrap();
+    let glass_items: Vec<_> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass {
+                corner_radii, rect, ..
+            } => Some((corner_radii, rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        glass_items.len(),
+        1,
+        "CompactFlyout must emit only the outer panel glass, got {glass_items:?}"
+    );
+    assert_eq!(glass_items[0].0, [12.0; 4]);
+    let flyout_tab1 = keyed_rect(&rt, "flyout-terminal-tab-1");
+    assert!(
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    corner_radii,
+                    paint: harbor_widget::Paint::Solid(c),
+                } if rect == flyout_tab1 && corner_radii == [12.0; 4] && c.a > 0.0
+            )),
+        "CompactFlyout active row must render 12dp solid translucent selection capsule"
+    );
+
+    // 2. HiddenPopover: outer 12dp morphing panel glass only, 0 nested Clear glass pills.
+    let ctrl_hidden = controller(
+        1000.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    assert!(ctrl_hidden.tabs().toggle_hidden());
+    let mut rt_hidden = mount(ctrl_hidden.clone(), 1000, 480);
+    let h0 = Instant::now();
+    ctrl_hidden
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, h0, false);
+    ctrl_hidden.advance_rail_hover(h0 + RAIL_HOVER_DWELL);
+    let (h_settled, _) = settle_rail_motion(&mut rt_hidden, h0 + RAIL_HOVER_DWELL);
+    rt_hidden.update(h_settled + Duration::from_millis(16));
+
+    let hidden_delta = rt_hidden.pending_delta().unwrap();
+    let hidden_glass: Vec<_> = hidden_delta
+        .added
+        .iter()
+        .chain(&hidden_delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass {
+                corner_radii, rect, ..
+            } => Some((corner_radii, rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hidden_glass.len(),
+        1,
+        "HiddenPopover must emit only the outer morphing panel glass, got {hidden_glass:?}"
+    );
+    assert_eq!(hidden_glass[0].0, [12.0; 4]);
+    let popover_tab1 = keyed_rect(&rt_hidden, "popover-terminal-tab-1");
+    assert!(
+        hidden_delta
+            .added
+            .iter()
+            .chain(&hidden_delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    corner_radii,
+                    paint: harbor_widget::Paint::Solid(c),
+                } if rect == popover_tab1 && corner_radii == [12.0; 4] && c.a > 0.0
+            )),
+        "HiddenPopover active row must render 12dp solid translucent selection capsule"
     );
 }

@@ -1320,3 +1320,61 @@ fn glass_followup_controls_render_resting_and_lifted_knob_thumb_lenses() {
         "lifted Knob GlassPad must differ visually from resting state"
     );
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn glass_highlight_over_transparent_srgb_target_preserves_valid_premultiplied_alpha() {
+    use harbor_widget::{GlassHighlight, GlassStyle, TextLabel};
+
+    let (device, queue) = gpu_device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let viewport = Viewport::new(64, 64, 1.0);
+
+    let mut rt = Runtime::new();
+    rt.init_renderer(&device, format);
+    rt.set_viewport(viewport.clone());
+
+    for dark in [true, false] {
+        let fg = if dark { Color::WHITE } else { Color::BLACK };
+        let scene = Padding::all(4.0).unwrap().child(
+            GlassHighlight::new()
+                .glass_style(GlassStyle::clear().dark(dark))
+                .border_radius(BorderRadius::all(12.0).unwrap())
+                .target_rect(Some(Rect::from_min_size(
+                    Point::ZERO,
+                    Size::new(56.0, 48.0),
+                )))
+                .child(
+                    SizedBox::new(Size::new(56.0, 48.0))
+                        .unwrap()
+                        .child(TextLabel::new("Tab 1").foreground(fg).unwrap()),
+                ),
+        );
+        rt.set_root(scene);
+        rt.update(Instant::now());
+        let px = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+        let mut max_overflow = 0i32;
+        let mut glass_pixels = 0usize;
+        for chunk in px.chunks_exact(4) {
+            let [b, g, r, a] = [
+                i32::from(chunk[0]),
+                i32::from(chunk[1]),
+                i32::from(chunk[2]),
+                i32::from(chunk[3]),
+            ];
+            if a > 0 {
+                glass_pixels += 1;
+                max_overflow = max_overflow.max(b - a).max(g - a).max(r - a);
+            }
+        }
+        assert!(
+            glass_pixels > 100,
+            "dark={dark} clear glass highlight must render visible pixels over transparent backdrop"
+        );
+        assert!(
+            max_overflow <= 1,
+            "dark={dark} transparent Bgra8UnormSrgb glass pixels must stay sRGB-premultiplied (rgb <= alpha + 1 LSB, max overflow={max_overflow})"
+        );
+    }
+}
