@@ -14,7 +14,10 @@
 mod test_gpu;
 
 pub mod animation;
-pub use animation::{AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec, band, soft};
+pub use animation::{
+    AnimatedValue, Curve, Morph, MorphConfig, MorphInput, MorphOutput, MorphShape, Presence,
+    SpringSpec, TransitionSpec, band, soft,
+};
 pub mod construction;
 pub use construction::{
     AcceptsChildCount, ChildCardinality, ChildConstructionError, Children, ComponentExt,
@@ -80,13 +83,9 @@ pub mod error;
 pub use error::ConfigError;
 pub mod ext;
 pub mod fiber;
-pub mod glass;
-pub use glass::{
-    AUTO_TONE_MAX_SHORTEST_SIDE_DP, AUTO_TONE_TRANSITION_SECS, ColorMatrix3x4,
-    DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassAppearanceMode, GlassGlow, GlassMaterial, GlassOutset,
-    GlassRecipe, GlassRecipeCache, GlassShape, GlassSpec, GlassTone, LensContentSpec,
-    MAX_GLASS_SHAPES, mix_recipes, outset, reach, tint_matrix, tone_matrix, union_shape_bounds,
-};
+pub(crate) mod glass;
+pub mod glass_style;
+pub use glass_style::{GlassStyle, GlassTone, GlassToneMode, GlassVariant};
 pub mod input;
 pub use input::event::Modifiers;
 pub use input::event_ctx::{EventCtx, EventHandled};

@@ -37,14 +37,14 @@ fn runtime_tracks_only_eligible_small_untinted_auto_surfaces() {
             // Eligible: 88x60 dp, Auto, untinted
             .push_child(
                 SizedBox::new(Size::new(88.0, 60.0)).unwrap().child(
-                    BackdropFilter::glass(GlassSpec::regular(true).auto_tone())
+                    BackdropFilter::glass(GlassStyle::regular().dark(true).auto_tone())
                         .child(SizedBox::new(Size::new(88.0, 60.0)).unwrap()),
                 ),
             )
             // Ineligible: > 88 dp shortest side (100x100)
             .push_child(
                 SizedBox::new(Size::new(100.0, 100.0)).unwrap().child(
-                    BackdropFilter::glass(GlassSpec::regular(true).auto_tone())
+                    BackdropFilter::glass(GlassStyle::regular().dark(true).auto_tone())
                         .child(SizedBox::new(Size::new(100.0, 100.0)).unwrap()),
                 ),
             )
@@ -52,7 +52,8 @@ fn runtime_tracks_only_eligible_small_untinted_auto_surfaces() {
             .push_child(
                 SizedBox::new(Size::new(48.0, 48.0)).unwrap().child(
                     BackdropFilter::glass(
-                        GlassSpec::regular(true)
+                        GlassStyle::regular()
+                            .dark(true)
                             .auto_tone()
                             .tint(Some(Color::from_srgb(0.2, 0.4, 0.9, 0.4))),
                     )
@@ -62,7 +63,7 @@ fn runtime_tracks_only_eligible_small_untinted_auto_surfaces() {
             // Ineligible: fixed Dark appearance
             .push_child(
                 SizedBox::new(Size::new(48.0, 48.0)).unwrap().child(
-                    BackdropFilter::glass(GlassSpec::regular(true))
+                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                         .child(SizedBox::new(Size::new(48.0, 48.0)).unwrap()),
                 ),
             ),
@@ -82,7 +83,7 @@ fn tone_flip_rebuilds_descendant_once_transitions_darkness_over_0_3s_and_stops_p
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(200, 200, 1.0));
     rt.set_root(SizedBox::new(Size::new(120.0, 64.0)).unwrap().child(
-        BackdropFilter::glass(GlassSpec::regular(true).auto_tone()).child(View::deferred(
+        BackdropFilter::glass(GlassStyle::regular().dark(true).auto_tone()).child(View::deferred(
             ToneProbe {
                 observed: Rc::clone(&observed),
             },
@@ -174,11 +175,11 @@ fn reduced_motion_snaps_darkness_immediately_with_zero_poll_frames() {
     rt.set_viewport(Viewport::new(200, 200, 1.0));
     rt.set_root(ThemeProvider::new(theme).unwrap().child(
         SizedBox::new(Size::new(120.0, 64.0)).unwrap().child(
-            BackdropFilter::glass(GlassSpec::regular(false).auto_tone()).child(View::deferred(
-                ToneProbe {
+            BackdropFilter::glass(GlassStyle::regular().dark(false).auto_tone()).child(
+                View::deferred(ToneProbe {
                     observed: Rc::clone(&observed),
-                },
-            )),
+                }),
+            ),
         ),
     ));
 

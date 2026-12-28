@@ -24,11 +24,12 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::animation::{SpringSpec, TransitionSpec, band};
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
 use crate::effects::CursorShape;
-use crate::glass::{GlassMaterial, GlassSpec, Lens, LensConfig, LensInput, PointerKind};
+use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
 use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{BoxConstraints, Point, Rect, Size};
@@ -188,7 +189,7 @@ pub struct GlassSlider {
     max: f32,
     step: Option<f32>,
     ticks: Vec<f32>,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     height: f32,
     track_height: f32,
@@ -213,7 +214,7 @@ impl GlassSlider {
             max: 1.0,
             step: None,
             ticks: Vec::new(),
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             height: DEFAULT_HEIGHT_DP,
             track_height: DEFAULT_TRACK_HEIGHT_DP,
@@ -286,8 +287,8 @@ impl GlassSlider {
         self
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -337,7 +338,7 @@ impl GlassSlider {
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -385,9 +386,11 @@ impl Component for GlassSlider {
         );
         let over = over_anim.value();
 
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Thumb,
-            dark: self.spec.dark,
+            dark,
             rest_size: Size::new(THUMB_REST_WIDTH_DP, THUMB_REST_HEIGHT_DP),
             lifted_size: Size::new(THUMB_LIFTED_WIDTH_DP, THUMB_LIFTED_HEIGHT_DP),
             rest_radius: THUMB_REST_HEIGHT_DP * 0.5,
@@ -411,7 +414,7 @@ impl Component for GlassSlider {
         let track_top = ((height - track_h) * 0.5).max(0.0);
 
         let mut inactive_color = self.inactive_color.unwrap_or_else(|| {
-            if self.spec.dark {
+            if dark {
                 Color::from_srgb_u8(120, 128, 142, 92)
             } else {
                 Color::from_srgb_u8(140, 148, 166, 84)
@@ -429,20 +432,22 @@ impl Component for GlassSlider {
                 LoosePosition::new(Point::new(0.0, track_top)).child(
                     DecoratedBox::new(
                         BoxDecoration::new()
-                            .try_paint(Paint::Solid(if self.glass_enabled {
+                            .try_paint(Paint::Solid(if glass_enabled {
                                 inactive_color
                             } else {
                                 self.opaque_fill
-                                    .unwrap_or_else(|| default_opaque_fill(self.spec.dark))
+                                    .or(self.style.fallback_fill)
+                                    .unwrap_or_else(|| default_opaque_fill(dark))
                             }))
                             .expect("valid inactive track fill")
                             .border(if cur.focused {
                                 Border::all(focus_ring, 2.0).expect("valid focus ring")
-                            } else if self.glass_enabled {
+                            } else if glass_enabled {
                                 Border::all(Color::TRANSPARENT, 0.0).expect("valid border")
                             } else {
                                 self.opaque_border
-                                    .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                                    .or(self.style.fallback_border)
+                                    .unwrap_or_else(|| default_opaque_border(dark))
                             })
                             .border_radius(track_radius),
                     )
@@ -465,7 +470,7 @@ impl Component for GlassSlider {
             let tick_x = value_to_x(tick, self.min, self.max, min_x, usable_w);
             let tick_color = if tick <= clamped_val {
                 Color::from_srgb_u8(255, 255, 255, 190)
-            } else if self.spec.dark {
+            } else if dark {
                 Color::from_srgb_u8(210, 218, 232, 130)
             } else {
                 Color::from_srgb_u8(60, 68, 86, 130)
@@ -490,7 +495,7 @@ impl Component for GlassSlider {
         let thumb_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
         let thumb_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
 
-        let content: View = if self.glass_enabled {
+        let content: View = if glass_enabled {
             let disc_alpha =
                 (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
             let thumb_disc = DecoratedBox::new(
@@ -501,10 +506,10 @@ impl Component for GlassSlider {
             )
             .child(SizedBox::new(lens_out.size).expect("valid thumb size"));
 
-            let thumb_glass = BackdropFilter::glass(
+            let thumb_glass = BackdropFilter::from_spec(
                 lens_out
-                    .glass_spec(GlassMaterial::Thumb, self.spec.dark)
-                    .tint(self.spec.tint),
+                    .glass_spec(GlassMaterial::Thumb, dark)
+                    .tint(self.style.tint),
             )
             .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
             .child(thumb_disc);
@@ -538,7 +543,7 @@ impl Component for GlassSlider {
             let thumb_deco = BoxDecoration::new()
                 .try_paint(Paint::Solid(thumb_fill))
                 .expect("valid opaque thumb fill")
-                .border(default_opaque_border(self.spec.dark))
+                .border(default_opaque_border(dark))
                 .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
             let positioned_thumb = LoosePosition::new(Point::new(thumb_left, thumb_top)).child(
                 DecoratedBox::new(thumb_deco)

@@ -391,7 +391,7 @@ fn quick_save_review_uses_palette_glass_and_translucent_inputs_without_a_scrim()
     assert!(
         items.iter().any(|item| matches!(item.primitive,
             Primitive::Glass { rect, spec, .. }
-                if rect == panel && Some(spec) == appearance.glass_spec
+                if rect == panel && Some(spec.style()) == appearance.glass_style
         )),
         "review must keep the palette's full liquid glass material, not just a blur"
     );

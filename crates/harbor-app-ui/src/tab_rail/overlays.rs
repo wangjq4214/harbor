@@ -13,7 +13,7 @@ use harbor_widget::{
     CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets,
     InteractiveRegion, IntoChildView, LucideIcon, MouseRegion, OverflowBox, Padding, Point, Portal,
     Rect, Row, ScrollController, Signal, Size, SizedBox, Stack, TextLabel, Tooltip, View,
-    glass::{Morph, MorphConfig, MorphInput},
+    animation::{Morph, MorphConfig, MorphInput},
 };
 
 const HIDDEN_BUTTON_HEIGHT_DP: f32 = 28.0;

@@ -2,7 +2,7 @@
 //!
 //! Compares opaque/Acrylic-equivalent baseline chrome against floating liquid-glass
 //! overlays and simulated persistent whole-chrome `BackdropFilter` regions using
-//! Harbor's native Liquid Glass (`GlassSpec`, `BackdropFilter::glass`).
+//! Harbor's native Liquid Glass (`GlassStyle`, `BackdropFilter::glass`).
 //!
 //! This example is intentionally standalone and NOT wired into CI PR comments,
 //! because hosted runners lack a physical GPU, interactive DWM, and displays.
@@ -14,7 +14,7 @@ use harbor_widget::scene::primitive::{Color, ExternalDrawGpu};
 use harbor_widget::widgets::{Column, Row, Stack};
 use harbor_widget::{
     Align, Alignment2D, BackdropFilter, Border, BorderRadius, BoxDecoration, ClipBehavior,
-    DecoratedBox, GlassSpec, Padding, PositionAlignment, SizedBox,
+    DecoratedBox, GlassStyle, Padding, PositionAlignment, SizedBox,
 };
 use std::time::Instant;
 
@@ -150,7 +150,7 @@ fn create_device(mode: AdapterMode) -> (wgpu::Device, wgpu::Queue, wgpu::Adapter
 
 fn glass_panel(w: f32, h: f32, radius: f32) -> BackdropFilter {
     let br = BorderRadius::all(radius).unwrap();
-    BackdropFilter::glass(GlassSpec::regular(true))
+    BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(br)
         .child(SizedBox::new(Size::new(w, h)).unwrap())
 }

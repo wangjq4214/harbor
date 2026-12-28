@@ -24,11 +24,12 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::animation::band;
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
 use crate::effects::CursorShape;
-use crate::glass::{GlassMaterial, GlassSpec, Lens, LensConfig, LensInput, PointerKind};
+use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
 use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{Alignment2D, BoxConstraints, CrossAxisAlignment, Point, Rect, Size};
@@ -108,7 +109,7 @@ pub(crate) fn slot_index_for_x(track_width: f32, count: usize, local_x: f32) -> 
 pub struct GlassSegmentedControl {
     choices: Vec<(String, String)>,
     selected: String,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     height: f32,
     disabled: bool,
@@ -132,7 +133,7 @@ impl GlassSegmentedControl {
         Self {
             choices: unique,
             selected,
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             height: 40.0,
             disabled: false,
@@ -151,8 +152,8 @@ impl GlassSegmentedControl {
         self
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -184,7 +185,7 @@ impl GlassSegmentedControl {
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -286,9 +287,11 @@ impl Component for GlassSegmentedControl {
         let target_center = Point::new(target_cx, track_h * 0.5);
         let lifted = !self.disabled && (cur.pressed || self.preview_lifted);
 
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Lens,
-            dark: self.spec.dark,
+            dark,
             rest_size: Size::new(slot_w.max(12.0), rest_h),
             lifted_size: Size::new(lifted_w.max(16.0), lifted_h),
             rest_radius: rest_h * 0.5,
@@ -314,7 +317,7 @@ impl Component for GlassSegmentedControl {
         let labels_view = SegmentLabelsRow {
             labels: self.choices.iter().map(|(_, l)| l.clone()).collect(),
             selected_index,
-            default_dark: self.spec.dark,
+            default_dark: dark,
             disabled: self.disabled,
             height: track_h,
         }
@@ -325,11 +328,11 @@ impl Component for GlassSegmentedControl {
 
         let content_layer: View = if count == 0 {
             labels_view
-        } else if self.glass_enabled {
-            let lens_pill = BackdropFilter::glass(
+        } else if glass_enabled {
+            let lens_pill = BackdropFilter::from_spec(
                 lens_out
-                    .glass_spec(GlassMaterial::Lens, self.spec.dark)
-                    .tint(self.spec.tint),
+                    .glass_spec(GlassMaterial::Lens, dark)
+                    .tint(self.style.tint),
             )
             .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
             .child(SizedBox::new(lens_out.size).expect("valid lens pill size"));
@@ -377,8 +380,8 @@ impl Component for GlassSegmentedControl {
             .expect("valid track height")
             .child(content_layer);
 
-        let track_surface: View = if self.glass_enabled {
-            let glass = BackdropFilter::glass(self.spec)
+        let track_surface: View = if glass_enabled {
+            let glass = BackdropFilter::glass(self.style)
                 .border_radius(track_radius)
                 .child(track_box)
                 .into_child_view();
@@ -396,12 +399,14 @@ impl Component for GlassSegmentedControl {
         } else {
             let fill = self
                 .opaque_fill
-                .unwrap_or_else(|| default_opaque_fill(self.spec.dark));
+                .or(self.style.fallback_fill)
+                .unwrap_or_else(|| default_opaque_fill(dark));
             let border = if cur.focused {
                 Border::all(focus_ring, 2.0).expect("valid focus ring")
             } else {
                 self.opaque_border
-                    .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                    .or(self.style.fallback_border)
+                    .unwrap_or_else(|| default_opaque_border(dark))
             };
             DecoratedBox::new(
                 BoxDecoration::new()

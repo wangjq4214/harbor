@@ -517,9 +517,9 @@ fn cancelling_hover_without_a_press_or_capture_removes_help() {
 
 #[test]
 fn native_glass_tooltip_backdrop_emits_glass_primitive() {
-    use harbor_widget::{Border, ControlBackdrop, GlassSpec, Insets, Paint};
+    use harbor_widget::{Border, ControlBackdrop, GlassStyle, Insets, Paint};
 
-    let spec = GlassSpec::regular(true);
+    let spec = GlassStyle::regular().dark(true);
     let mut theme = harbor_widget::Theme::default();
     theme.tooltip = harbor_widget::TooltipStyle {
         foreground: Color::WHITE,

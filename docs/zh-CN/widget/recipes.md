@@ -164,11 +164,11 @@ fn main() {
 
 `Portal` 子节点使用根视口边界并在普通内容之上绘制，从而跳出声明位置父节点的布局槽位与裁剪区域，同时逻辑祖先与生命周期仍留在声明它的子树中。在 `Portal` 内部使用常规布局组件来定位面板；`Portal` 本身不参与命中测试，也不会自动请求焦点、点击外部关闭或建立模态作用域。
 
-下面这个无头组合在右上角构造了一个带有原生 Liquid Glass（`GlassSpec`）、半透明渐变填充和圆角的面板。这里的参数仅为示例消费端取值，**并非 Harbor 应用搜索框的预设材质参数**。
+下面这个无头组合在右上角构造了一个带有原生 Liquid Glass（`GlassStyle`）、半透明渐变填充和圆角的面板。这里的参数仅为示例消费端取值，**并非 Harbor 应用搜索框的预设材质参数**。
 
 ```rust
 use harbor_widget::{BackdropFilter, BorderRadius, BoxDecoration,
-    Column, DecoratedBox, GlassSpec, GradientStop, LinearGradient, Paint, Portal};
+    Column, DecoratedBox, GlassStyle, GradientStop, LinearGradient, Paint, Portal};
 use harbor_widget::layout::Point;
 use harbor_widget::scene::primitive::Color;
 use harbor_widget::runtime::Runtime;
@@ -185,7 +185,7 @@ fn main() {
     let radius = BorderRadius::all(12.0).expect("valid radius");
     let decoration = BoxDecoration::new().try_paint(Paint::from(gradient))
         .expect("valid paint").border_radius(radius);
-    let panel = BackdropFilter::glass(GlassSpec::regular(true))
+    let panel = BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(radius)
         .child(DecoratedBox::new(decoration)
             .child(Padding::all(12.0).unwrap().child(TextLabel::new("Saved locally"))));
@@ -203,12 +203,13 @@ fn main() {
 
 ### 可选玻璃材质预设
 
-选择 `GlassSpec::regular(dark)` 或 `GlassSpec::clear(dark)`，并按需附加 `.tint(...)` 或 `.auto_tone()`：
+选择 `GlassStyle::regular()` 或 `GlassStyle::clear()`，并按需附加 `.dark(...)`、`.tint(...)` 或 `.auto_tone()`：
 
 ```rust
-use harbor_widget::{Color, GlassSpec};
+use harbor_widget::{Color, GlassStyle};
 
-let spec = GlassSpec::regular(true)
+let style = GlassStyle::regular()
+    .dark(true)
     .tint(Some(Color { r: 0.1, g: 0.4, b: 0.9, a: 0.2 }))
     .auto_tone();
 ```

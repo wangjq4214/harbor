@@ -1,5 +1,6 @@
 use crate::{
-    BorderRadius,
+    BorderRadius, GlassStyle, GlassToneMode,
+    glass::GlassSpec,
     layout::{BoxConstraints, Point, Rect, Size},
     scene::primitive::Primitive,
     text::TextMetrics,
@@ -15,7 +16,8 @@ use crate::{
 #[derive(Clone)]
 pub struct BackdropFilter {
     radius: BorderRadius,
-    glass: crate::glass::GlassSpec,
+    spec: GlassSpec,
+    enabled: bool,
     child: Option<View>,
 }
 
@@ -23,10 +25,21 @@ impl BackdropFilter {
     /// Constructs a native iOS 27 Liquid Glass filter backed by the shared Mipmap blur pyramid.
     ///
     /// Visual outset (drop shadow and outward hairline) never alters layout size or hit-testing.
-    pub fn glass(spec: crate::glass::GlassSpec) -> Self {
+    pub fn glass(style: GlassStyle) -> Self {
         Self {
             radius: BorderRadius::default(),
-            glass: spec,
+            spec: style.to_spec(),
+            enabled: style.enabled,
+            child: None,
+        }
+    }
+
+    /// Internal constructor preserving custom optical specs (glow, lens capture, recipe overrides).
+    pub(crate) fn from_spec(spec: GlassSpec) -> Self {
+        Self {
+            radius: BorderRadius::default(),
+            spec,
+            enabled: true,
             child: None,
         }
     }
@@ -77,18 +90,21 @@ impl AnyView for BackdropFilter {
         false
     }
 
-    fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {
-        Some((self.glass.appearance, self.glass.dark))
+    fn glass_appearance(&self) -> Option<(GlassToneMode, bool)> {
+        self.enabled.then_some((
+            GlassToneMode::from_appearance(self.spec.appearance),
+            self.spec.dark,
+        ))
     }
 
     fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
-        if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
+        if !self.enabled || rect.size().width <= 0.0 || rect.size().height <= 0.0 {
             return Vec::new();
         }
         let Ok(radius) = self.radius.normalize(rect.size()) else {
             return Vec::new();
         };
-        vec![Primitive::glass(rect, radius.as_array(), self.glass)]
+        vec![Primitive::glass(rect, radius.as_array(), self.spec)]
     }
 }
 
@@ -99,8 +115,8 @@ mod tests {
 
     #[test]
     fn glass_filter_is_layout_and_hit_test_neutral_despite_visual_outset() {
-        let spec = crate::glass::GlassSpec::regular(true);
-        let filter = BackdropFilter::glass(spec).border_radius(BorderRadius::all(16.0).unwrap());
+        let style = GlassStyle::regular().dark(true);
+        let filter = BackdropFilter::glass(style).border_radius(BorderRadius::all(16.0).unwrap());
         let size = Size::new(120.0, 64.0);
         let rect = Rect::from_min_size(Point::new(20.0, 20.0), size);
         assert_eq!(
@@ -115,9 +131,9 @@ mod tests {
             prims[0],
             Primitive::Glass {
                 rect: r,
-                spec: s,
+                spec,
                 ..
-            } if r == rect && s == spec
+            } if r == rect && spec == style
         ));
     }
 }

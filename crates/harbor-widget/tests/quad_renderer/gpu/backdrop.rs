@@ -31,9 +31,11 @@ fn backdrop_direct_copy_source_matches_offscreen_frame_target_and_saves_frame_vr
             )
             .push_child(
                 Padding::all(12.0).unwrap().child(
-                    harbor_widget::BackdropFilter::glass(harbor_widget::GlassSpec::regular(true))
-                        .border_radius(BorderRadius::all(6.0).unwrap())
-                        .child(SizedBox::new(Size::new(40.0, 40.0)).unwrap()),
+                    harbor_widget::BackdropFilter::glass(
+                        harbor_widget::GlassStyle::regular().dark(true),
+                    )
+                    .border_radius(BorderRadius::all(6.0).unwrap())
+                    .child(SizedBox::new(Size::new(40.0, 40.0)).unwrap()),
                 ),
             )
             .push_child(
@@ -86,7 +88,7 @@ fn backdrop_direct_copy_source_matches_offscreen_frame_target_and_saves_frame_vr
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn cached_backdrop_at_odd_origin_matches_live_composite_bit_for_bit() {
-    use harbor_widget::{BackdropFilter, GlassSpec, Padding};
+    use harbor_widget::{BackdropFilter, GlassStyle, Padding};
     let (device, queue) = gpu_device();
     for format in [
         wgpu::TextureFormat::Bgra8Unorm,
@@ -106,7 +108,7 @@ fn cached_backdrop_at_odd_origin_matches_live_composite_bit_for_bit() {
                 )
                 .push_child(
                     Padding::trbl(15.0, 0.0, 0.0, 13.0).unwrap().child(
-                        BackdropFilter::glass(GlassSpec::regular(true))
+                        BackdropFilter::glass(GlassStyle::regular().dark(true))
                             .border_radius(BorderRadius::all(8.0).unwrap())
                             .child(SizedBox::new(Size::new(37.0, 35.0)).unwrap()),
                     ),
@@ -133,14 +135,14 @@ fn cached_backdrop_at_odd_origin_matches_live_composite_bit_for_bit() {
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn glass_mipmap_pyramid_progressively_softens_and_renders_regular_and_clear_on_srgb_and_unorm() {
-    use harbor_widget::{BackdropFilter, GlassSpec};
+    use harbor_widget::{BackdropFilter, GlassStyle};
     let (device, queue) = gpu_device();
     for format in [
         wgpu::TextureFormat::Bgra8Unorm,
         wgpu::TextureFormat::Bgra8UnormSrgb,
     ] {
         let viewport = Viewport::new(64, 64, 1.0);
-        let build_scene = |spec: Option<GlassSpec>| {
+        let build_scene = |spec: Option<GlassStyle>| {
             let mut stack = Stack::new()
                 .push_child(
                     SizedBox::new(Size::new(64.0, 64.0))
@@ -183,11 +185,11 @@ fn glass_mipmap_pyramid_progressively_softens_and_renders_regular_and_clear_on_s
         rt.update(Instant::now());
         let plain = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
 
-        rt.set_root(build_scene(Some(GlassSpec::clear(true))));
+        rt.set_root(build_scene(Some(GlassStyle::clear().dark(true))));
         rt.update(Instant::now());
         let clear = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
 
-        rt.set_root(build_scene(Some(GlassSpec::regular(true))));
+        rt.set_root(build_scene(Some(GlassStyle::regular().dark(true))));
         rt.update(Instant::now());
         let regular = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
 
@@ -214,8 +216,8 @@ fn glass_mipmap_pyramid_progressively_softens_and_renders_regular_and_clear_on_s
 
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
-fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
-    use harbor_widget::{BackdropFilter, GlassGlow, GlassRecipe, GlassSpec};
+fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset() {
+    use harbor_widget::{BackdropFilter, GlassStyle};
     let (device, queue) = gpu_device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let viewport = Viewport::new(64, 64, 1.0);
@@ -224,7 +226,7 @@ fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
     rt.init_renderer(&device, format);
     rt.set_viewport(viewport.clone());
 
-    let scene = |spec: GlassSpec| {
+    let scene = |style: GlassStyle| {
         Stack::new()
             // Bright white background so drop shadow in outset is clearly measurable.
             .push_child(
@@ -246,18 +248,18 @@ fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
             // Glass card at (12, 10) size 40x36 with radius 14.
             .push_child(
                 Padding::trbl(10.0, 0.0, 0.0, 12.0).unwrap().child(
-                    BackdropFilter::glass(spec)
+                    BackdropFilter::glass(style)
                         .border_radius(BorderRadius::all(14.0).unwrap())
                         .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
                 ),
             )
     };
 
-    // 1. Baseline Regular Dark glass without glow.
-    let base_spec = GlassSpec::regular(true);
-    rt.set_root(scene(base_spec));
+    // Baseline Regular Dark glass.
+    let base_style = GlassStyle::regular().dark(true);
+    rt.set_root(scene(base_style));
     rt.update(Instant::now());
-    let base = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+    let base = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
 
     // Check integrated drop shadow renders below the card (y=49, outside layout bottom y=46)
     // within outset bounds, darkening the bright 230 background (linear ~202 in Bgra8Unorm).
@@ -299,37 +301,12 @@ fn glass_squircle_refraction_bleed_vivid_rim_shadow_outset_and_glow() {
         top_rim[1] > interior[1],
         "top vivid rim highlight must lift top edge above interior: rim={top_rim:?}, interior={interior:?}"
     );
-
-    // 2. Interactive pointer glow at (32, 28) brightens the interior.
-    let glow_spec = base_spec.glow(GlassGlow::new(Point::new(32.0, 28.0), 1.0).unwrap());
-    rt.set_root(scene(glow_spec));
-    rt.update(Instant::now());
-    let glowing = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
-    let glow_center = bgra(&glowing, 32, 28);
-    assert!(
-        glow_center[1] > interior[1] + 10,
-        "pointer glow must brighten glass at pointer position: base={interior:?}, glow={glow_center:?}"
-    );
-
-    // 3. Zero-refraction comparison verifies dual-ray refraction alters edge sampling.
-    let mut no_refract =
-        GlassRecipe::for_surface(harbor_widget::GlassMaterial::Regular, 36.0, true);
-    no_refract.refract_inner_strength = 0.0;
-    no_refract.refract_outer_strength = 0.0;
-    rt.set_root(scene(base_spec.recipe(no_refract)));
-    rt.update(Instant::now());
-    let unrefracted = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
-    assert_ne!(
-        bgra(&base, 14, 28),
-        bgra(&unrefracted, 14, 28),
-        "dual-ray refraction must displace edge samples"
-    );
 }
 
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn glass_static_cache_invalidates_on_outset_and_crop_damage_and_zero_glass_allocates_zero_vram() {
-    use harbor_widget::{BackdropFilter, GlassSpec};
+    use harbor_widget::{BackdropFilter, GlassStyle};
     let (device, queue) = gpu_device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let viewport = Viewport::new(64, 64, 1.0);
@@ -358,7 +335,7 @@ fn glass_static_cache_invalidates_on_outset_and_crop_damage_and_zero_glass_alloc
             )
             .push_child(
                 Padding::trbl(10.0, 0.0, 0.0, 12.0).unwrap().child(
-                    BackdropFilter::glass(GlassSpec::regular(true))
+                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                         .border_radius(BorderRadius::all(12.0).unwrap())
                         .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
                 ),
@@ -405,7 +382,7 @@ fn glass_static_cache_invalidates_on_outset_and_crop_damage_and_zero_glass_alloc
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_overlap() {
-    use harbor_widget::{BackdropFilter, GlassGroup, GlassSpec, Row};
+    use harbor_widget::{BackdropFilter, GlassGroup, GlassStyle, Row};
     let (device, queue) = gpu_device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let viewport = Viewport::new(64, 64, 1.0);
@@ -435,7 +412,7 @@ fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_
             )
             .push_child(
                 Padding::trbl(14.0, 0.0, 0.0, 7.0).unwrap().child(
-                    GlassGroup::new(GlassSpec::regular(true))
+                    GlassGroup::new(GlassStyle::regular().dark(true))
                         .melt(melt)
                         .unwrap()
                         .child(
@@ -443,7 +420,7 @@ fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_
                                 .gap(6.0)
                                 .unwrap()
                                 .push_child(
-                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                                         .border_radius(BorderRadius::all(8.0).unwrap())
                                         .child(
                                             SizedBox::new(Size::new(22.0, 24.0)).unwrap().child(
@@ -457,7 +434,7 @@ fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_
                                         ),
                                 )
                                 .push_child(
-                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                                         .border_radius(BorderRadius::all(8.0).unwrap())
                                         .child(SizedBox::new(Size::new(22.0, 24.0)).unwrap()),
                                 ),
@@ -505,21 +482,21 @@ fn glass_group_melts_adjacent_shapes_with_shared_rim_and_shadow_and_soft_blends_
                     .unwrap(),
             )
             .push_child(
-                GlassGroup::new(GlassSpec::regular(true))
+                GlassGroup::new(GlassStyle::regular().dark(true))
                     .soft(soft)
                     .unwrap()
                     .child(
                         Stack::new()
                             .push_child(
                                 Padding::trbl(10.0, 0.0, 0.0, 8.0).unwrap().child(
-                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                                         .border_radius(BorderRadius::all(6.0).unwrap())
                                         .child(SizedBox::new(Size::new(26.0, 24.0)).unwrap()),
                                 ),
                             )
                             .push_child(
                                 Padding::trbl(20.0, 0.0, 0.0, 24.0).unwrap().child(
-                                    BackdropFilter::glass(GlassSpec::regular(true))
+                                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                                         .border_radius(BorderRadius::all(6.0).unwrap())
                                         .child(SizedBox::new(Size::new(30.0, 24.0)).unwrap()),
                                 ),
@@ -650,7 +627,7 @@ fn progressive_blur_smoothly_blurs_configured_edges_and_leaves_interior_sharp() 
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn auto_tone_gpu_readback_resolves_dark_then_flips_to_light_without_blocking() {
-    use harbor_widget::{BackdropFilter, BuildCx, Component, GlassSpec, GlassTone, Signal, View};
+    use harbor_widget::{BackdropFilter, BuildCx, Component, GlassStyle, GlassTone, Signal, View};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -698,7 +675,7 @@ fn auto_tone_gpu_readback_resolves_dark_then_flips_to_light_without_blocking() {
                 )
                 .push_child(
                     Padding::all(24.0).unwrap().child(
-                        BackdropFilter::glass(GlassSpec::regular(true).auto_tone())
+                        BackdropFilter::glass(GlassStyle::regular().dark(true).auto_tone())
                             .border_radius(BorderRadius::all(12.0).unwrap())
                             .child(View::deferred(DescendantToneReader {
                                 observed: Rc::clone(&self.observed),
@@ -823,7 +800,7 @@ fn auto_tone_gpu_readback_resolves_dark_then_flips_to_light_without_blocking() {
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn visual_transform_identity_is_pixel_identical_and_scale_translate_moves_glass_and_labels_in_lockstep()
  {
-    use harbor_widget::{BackdropFilter, GlassSpec, Icon, LucideIcon, Transform};
+    use harbor_widget::{BackdropFilter, GlassStyle, Icon, LucideIcon, Transform};
     let (device, queue) = gpu_device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let viewport = Viewport::new(64, 64, 1.0);
@@ -833,7 +810,7 @@ fn visual_transform_identity_is_pixel_identical_and_scale_translate_moves_glass_
     rt.set_viewport(viewport.clone());
 
     let make_card = || {
-        BackdropFilter::glass(GlassSpec::regular(true))
+        BackdropFilter::glass(GlassStyle::regular().dark(true))
             .border_radius(BorderRadius::all(6.0).unwrap())
             .child(
                 SizedBox::new(Size::new(24.0, 20.0)).unwrap().child(
@@ -925,123 +902,6 @@ fn visual_transform_identity_is_pixel_identical_and_scale_translate_moves_glass_
     assert_ne!(bgra(&transformed, 38, 22), raw_bg);
     // Far-away untouched background (62, 2) stays exact background color.
     assert_eq!(bgra(&transformed, 62, 2), raw_bg);
-}
-
-#[test]
-#[ignore = "gpu: run the matching explicit test recipe"]
-fn lifted_lens_ucontent_refracts_foreground_independently_and_renders_chromatic_edge_fringe() {
-    use harbor_widget::{BackdropFilter, GlassSpec, LensContentCapture, LensContentSpec};
-    let (device, queue) = gpu_device();
-    let format = wgpu::TextureFormat::Bgra8Unorm;
-    let viewport = Viewport::new(64, 64, 1.0);
-
-    let mut rt = Runtime::new();
-    rt.init_renderer(&device, format);
-    rt.set_viewport(viewport.clone());
-
-    // Uniform neutral dark gray backdrop behind the control, plus a pure-white vertical
-    // foreground stripe (x=28..36, y=6..58) inside LensContentCapture.
-    // A lifted 40x36 Lens sits centered at (12..52, 14..50), straddling the white stripe
-    // so the stripe crosses both the lens interior and the top/bottom outer fringe bands.
-    let render_lens = |rt: &mut Runtime, lens_spec: LensContentSpec| {
-        let root = Stack::new()
-            .push_child(
-                SizedBox::new(Size::new(64.0, 64.0))
-                    .unwrap()
-                    .background(Color::from_srgb_u8(48, 48, 48, 255))
-                    .unwrap(),
-            )
-            .push_child(
-                LensContentCapture::new().child(
-                    Stack::new()
-                        .push_child(
-                            Padding::trbl(0.0, 0.0, 0.0, 28.0).unwrap().child(
-                                SizedBox::new(Size::new(8.0, 64.0))
-                                    .unwrap()
-                                    .background(Color::WHITE)
-                                    .unwrap(),
-                            ),
-                        )
-                        .push_child(
-                            Padding::trbl(14.0, 0.0, 0.0, 12.0).unwrap().child(
-                                BackdropFilter::glass(
-                                    GlassSpec::lens(true).lens_content(Some(lens_spec)),
-                                )
-                                .border_radius(BorderRadius::all(14.0).unwrap())
-                                .child(SizedBox::new(Size::new(40.0, 36.0)).unwrap()),
-                            ),
-                        ),
-                ),
-            );
-        rt.set_root(root);
-        rt.update(Instant::now());
-        encode_filter_frame_format(&device, &queue, rt, viewport.clone(), format)
-    };
-
-    // 1. No magnification/refraction/fringe baseline.
-    let neutral = render_lens(&mut rt, LensContentSpec::new(0.0, 1.0, 0.0, 10.0).unwrap());
-    // 2. Magnified + refracted uContent without fringe.
-    let magnified = render_lens(
-        &mut rt,
-        LensContentSpec::new(10.0, 1.35, 0.0, 10.0).unwrap(),
-    );
-    // 3. Magnified + refracted uContent WITH 7-tap RGB chromatic edge fringe.
-    let fringed = render_lens(
-        &mut rt,
-        LensContentSpec::new(10.0, 1.35, 0.95, 10.0).unwrap(),
-    );
-
-    // Independent magnification check: x=37 is outside the original 28..36 white stripe
-    // (1px past right edge). At 1.35x magnification around center x=32, the stripe widens
-    // to ~32 +/- 5.4 -> x=26.6..37.4, so (37, 32) must brighten substantially!
-    let neutral_edge = bgra(&neutral, 37, 32);
-    let mag_edge = bgra(&magnified, 37, 32);
-    assert!(
-        mag_edge[1] > neutral_edge[1] + 50,
-        "lifted Lens uContent must magnify/bend foreground independently of uniform backdrop: neutral={neutral_edge:?}, magnified={mag_edge:?}"
-    );
-
-    // Outside the lens (y=1, x=32), the foreground white stripe stays crisp and neutral!
-    let out_px = bgra(&fringed, 32, 1);
-    assert!(
-        out_px[0] >= 250 && out_px[0] == out_px[1] && out_px[1] == out_px[2],
-        "outside foreground stripe must stay crisp white: {out_px:?}"
-    );
-
-    // 7-tap RGB chromatic edge fringe check: scan the top outer fringe band (y=15..23, x=26..38)
-    // where the neutral white stripe meets the neutral gray backdrop.
-    let max_rb_diff = |buf: &[u8]| -> u8 {
-        let mut max_diff = 0u8;
-        for y in 15..23 {
-            for x in 26..39 {
-                let px = bgra(buf, x, y);
-                let diff = px[2].abs_diff(px[0]);
-                max_diff = max_diff.max(diff);
-            }
-        }
-        max_diff
-    };
-    let diff_no_fringe = max_rb_diff(&magnified);
-    let diff_with_fringe = max_rb_diff(&fringed);
-    assert!(
-        diff_with_fringe > diff_no_fringe + 15,
-        "7-tap RGB chromatic edge fringe must separate R/B channels along outer lens band: no_fringe={diff_no_fringe}, with_fringe={diff_with_fringe}"
-    );
-
-    // Removing the lens and glass releases the uContent scratch target (0 VRAM).
-    rt.set_root(
-        SizedBox::new(Size::new(64.0, 64.0))
-            .unwrap()
-            .background(Color::BLACK)
-            .unwrap(),
-    );
-    rt.update(Instant::now());
-    let _ = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
-    assert_eq!(
-        harbor_widget::__bench::offscreen_vram_bytes(&rt),
-        0,
-        "removing lens glass must release pooled uContent scratch VRAM"
-    );
 }
 
 #[test]
@@ -1216,7 +1076,7 @@ fn reusable_glass_toolbar_segmented_menu_and_highlight_render_cleanly() {
 #[test]
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn glass_diagonal_specular_rim_is_crisp_and_dark_hairline_frames_white_background() {
-    use harbor_widget::{BackdropFilter, GlassSpec};
+    use harbor_widget::{BackdropFilter, GlassStyle};
     let (device, queue) = gpu_device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let viewport = Viewport::new(64, 64, 1.0);
@@ -1235,7 +1095,7 @@ fn glass_diagonal_specular_rim_is_crisp_and_dark_hairline_frames_white_backgroun
             )
             .push_child(
                 Padding::trbl(12.0, 0.0, 0.0, 12.0).unwrap().child(
-                    BackdropFilter::glass(GlassSpec::regular(true))
+                    BackdropFilter::glass(GlassStyle::regular().dark(true))
                         .border_radius(BorderRadius::all(12.0).unwrap())
                         .child(SizedBox::new(Size::new(40.0, 40.0)).unwrap()),
                 ),

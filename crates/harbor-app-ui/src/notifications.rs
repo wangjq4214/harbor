@@ -184,7 +184,7 @@ mod tests {
                         corner_radii,
                         spec,
                         ..
-                    } if Some(spec) == appearance.glass_spec
+                    } if Some(spec.style()) == appearance.glass_style
                         && corner_radii == [design_system::PANEL_RADIUS; 4] =>
                     {
                         Some((i, rect))

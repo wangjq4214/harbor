@@ -110,9 +110,9 @@ mod tests {
 
     #[test]
     fn hover_backdrop_is_opt_in_local_and_subordinate_to_selection_and_disabled() {
-        use crate::{ControlBackdrop, GlassMaterial, GlassSpec};
-        let hover_spec = GlassSpec::clear(true);
-        let selected_spec = GlassSpec::regular(true);
+        use crate::{ControlBackdrop, GlassStyle, GlassVariant};
+        let hover_spec = GlassStyle::clear().dark(true);
+        let selected_spec = GlassStyle::regular().dark(true);
         let mut style = crate::Theme::default().button;
         let hover = ControlBackdrop::glass(hover_spec);
         let selected = ControlBackdrop::glass(selected_spec);
@@ -141,15 +141,15 @@ mod tests {
                         rect: actual, spec, ..
                     } => {
                         assert_eq!(*actual, rect, "optics stay inside the individual control");
-                        Some(spec.material)
+                        Some(spec.variant())
                     }
                     _ => None,
                 })
                 .collect();
             let expected = if state.selected {
-                vec![GlassMaterial::Regular]
+                vec![GlassVariant::Regular]
             } else if state.hovered && !state.disabled {
-                vec![GlassMaterial::Clear]
+                vec![GlassVariant::Clear]
             } else {
                 vec![]
             };
@@ -174,15 +174,15 @@ mod tests {
 
     #[test]
     fn normal_backdrop_is_opt_in_and_respects_state_precedence() {
-        use crate::{ControlBackdrop, GlassSpec};
+        use crate::{ControlBackdrop, GlassStyle};
         let mut style = crate::Theme::default().button;
         assert!(
             style.normal_backdrop.is_none(),
             "generic defaults stay flat"
         );
-        let normal_spec = GlassSpec::clear(true);
-        let hover_spec = GlassSpec::clear(false);
-        let selected_spec = GlassSpec::regular(true);
+        let normal_spec = GlassStyle::clear().dark(true);
+        let hover_spec = GlassStyle::clear().dark(false);
+        let selected_spec = GlassStyle::regular().dark(true);
         style.normal_backdrop = Some(ControlBackdrop::glass(normal_spec));
         style.hovered_backdrop = Some(ControlBackdrop::glass(hover_spec));
         style.selected_backdrop = Some(ControlBackdrop::glass(selected_spec));
@@ -205,7 +205,7 @@ mod tests {
                 .paint(PaintPhase::BeforeChildren, rect, state, metrics)
                 .into_iter()
                 .filter_map(|p| match p {
-                    Primitive::Glass { spec, .. } => Some(spec),
+                    Primitive::Glass { spec, .. } => Some(spec.style()),
                     _ => None,
                 })
                 .collect();
@@ -239,7 +239,7 @@ mod tests {
             )
             .into_iter()
             .filter_map(|p| match p {
-                Primitive::Glass { spec, .. } => Some(spec),
+                Primitive::Glass { spec, .. } => Some(spec.style()),
                 _ => None,
             })
             .collect();
@@ -248,9 +248,9 @@ mod tests {
 
     #[test]
     fn pressed_backdrop_overrides_hover_and_respects_pressed_feedback() {
-        use crate::{ControlBackdrop, GlassSpec};
-        let hover_spec = GlassSpec::clear(true);
-        let pressed_spec = GlassSpec::regular(true);
+        use crate::{ControlBackdrop, GlassStyle};
+        let hover_spec = GlassStyle::clear().dark(true);
+        let pressed_spec = GlassStyle::regular().dark(true);
         let mut style = crate::Theme::default().button;
         style.hovered_backdrop = Some(ControlBackdrop::glass(hover_spec));
         style.pressed_backdrop = Some(ControlBackdrop::glass(pressed_spec));
@@ -266,7 +266,7 @@ mod tests {
             .paint(PaintPhase::BeforeChildren, rect, state, metrics)
             .into_iter()
             .find_map(|p| match p {
-                Primitive::Glass { spec, .. } => Some(spec),
+                Primitive::Glass { spec, .. } => Some(spec.style()),
                 _ => None,
             })
         };

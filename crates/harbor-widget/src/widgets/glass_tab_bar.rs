@@ -24,10 +24,11 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
 use crate::effects::CursorShape;
-use crate::glass::{GlassMaterial, GlassSpec, Lens, LensConfig, LensInput, PointerKind};
+use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
 use crate::icon::LucideIcon;
 use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
@@ -90,7 +91,7 @@ impl GlassTabItem {
 pub struct GlassTabBar {
     items: Vec<GlassTabItem>,
     selected: String,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     height: f32,
     disabled: bool,
@@ -116,7 +117,7 @@ impl GlassTabBar {
         Self {
             items: unique,
             selected: selected.into(),
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             height: 46.0,
             disabled: false,
@@ -135,8 +136,8 @@ impl GlassTabBar {
         self
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -168,7 +169,7 @@ impl GlassTabBar {
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -283,9 +284,11 @@ impl Component for GlassTabBar {
         let target_center = Point::new(target_cx, track_h * 0.5);
         let lifted = !self.disabled && (cur.pressed || self.preview_lifted);
 
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Lens,
-            dark: self.spec.dark,
+            dark,
             rest_size: Size::new(slot_w.max(16.0), rest_h),
             lifted_size: Size::new(lifted_w.max(20.0), lifted_h),
             rest_radius: rest_h * 0.5,
@@ -311,7 +314,7 @@ impl Component for GlassTabBar {
         let tabs_row = TabItemsRow {
             items: self.items.clone(),
             selected_index,
-            default_dark: self.spec.dark,
+            default_dark: dark,
             bar_disabled: self.disabled,
             height: track_h,
         }
@@ -322,11 +325,11 @@ impl Component for GlassTabBar {
 
         let content_layer: View = if count == 0 {
             tabs_row
-        } else if self.glass_enabled {
-            let lens_pill = BackdropFilter::glass(
+        } else if glass_enabled {
+            let lens_pill = BackdropFilter::from_spec(
                 lens_out
-                    .glass_spec(GlassMaterial::Lens, self.spec.dark)
-                    .tint(self.spec.tint),
+                    .glass_spec(GlassMaterial::Lens, dark)
+                    .tint(self.style.tint),
             )
             .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
             .child(SizedBox::new(lens_out.size).expect("valid tab lens size"));
@@ -374,8 +377,8 @@ impl Component for GlassTabBar {
             .expect("valid tab track height")
             .child(content_layer);
 
-        let track_surface: View = if self.glass_enabled {
-            let glass = BackdropFilter::glass(self.spec)
+        let track_surface: View = if glass_enabled {
+            let glass = BackdropFilter::glass(self.style)
                 .border_radius(track_radius)
                 .child(track_box)
                 .into_child_view();
@@ -393,12 +396,14 @@ impl Component for GlassTabBar {
         } else {
             let fill = self
                 .opaque_fill
-                .unwrap_or_else(|| default_opaque_fill(self.spec.dark));
+                .or(self.style.fallback_fill)
+                .unwrap_or_else(|| default_opaque_fill(dark));
             let border = if cur.focused {
                 Border::all(focus_ring, 2.0).expect("valid focus ring")
             } else {
                 self.opaque_border
-                    .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                    .or(self.style.fallback_border)
+                    .unwrap_or_else(|| default_opaque_border(dark))
             };
             DecoratedBox::new(
                 BoxDecoration::new()

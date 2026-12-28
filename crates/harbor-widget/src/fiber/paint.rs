@@ -377,7 +377,7 @@ impl PaintPass<'_> {
                     } else if collected_shapes.len() + shapes.len()
                         <= crate::glass::MAX_GLASS_SHAPES
                     {
-                        collected_shapes.extend_from_slice(shapes);
+                        collected_shapes.extend_from_slice(shapes.as_slice());
                         remove_indices.push(start_len + offset);
                     }
                 }
@@ -484,7 +484,7 @@ fn append_scene_items(
         } else {
             lens_scope.and_then(|scope_id| match &primitive {
                 crate::scene::primitive::Primitive::Glass { spec, .. }
-                    if spec.lens_content.is_some() =>
+                    if spec.inner().lens_content.is_some() =>
                 {
                     Some(LensCaptureMarker::Lens { scope_id })
                 }

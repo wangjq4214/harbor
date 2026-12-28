@@ -24,6 +24,7 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+pub use crate::glass_style::GlassTone;
 use crate::scene::primitive::Color;
 use std::time::Instant;
 
@@ -53,36 +54,6 @@ pub enum GlassAppearanceMode {
     Light,
     /// Fixed dark glass appearance.
     Dark,
-}
-
-/// Resolved light/dark tone of an enclosing glass surface, exposed to descendants via
-/// [`crate::view::BuildCx::glass_tone`] so foreground labels and icons maintain contrast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum GlassTone {
-    /// Light glass surface (prefer dark foreground text/icons).
-    Light,
-    /// Dark glass surface (prefer light foreground text/icons).
-    Dark,
-}
-
-impl GlassTone {
-    /// Converts a boolean `dark` flag into a [`GlassTone`].
-    pub const fn from_dark(dark: bool) -> Self {
-        if dark { Self::Dark } else { Self::Light }
-    }
-
-    /// Returns `true` when this tone is [`GlassTone::Dark`].
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
-    }
-
-    /// Returns the target `darkness` blend factor (`0.0` for `Light`, `1.0` for `Dark`).
-    pub const fn darkness(self) -> f32 {
-        match self {
-            Self::Light => 0.0,
-            Self::Dark => 1.0,
-        }
-    }
 }
 
 /// Returns `true` when a glass surface is eligible for asynchronous local luminance metering:

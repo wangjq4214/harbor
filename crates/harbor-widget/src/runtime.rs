@@ -521,9 +521,9 @@ impl Runtime {
         self.apply_luminance_readings(&[(surface_id, luma)])
     }
 
-    /// Returns the currently resolved [`crate::glass::GlassTone`] and `darkness` (`0.0..=1.0`)
+    /// Returns the currently resolved [`crate::GlassTone`] and `darkness` (`0.0..=1.0`)
     /// for a metered `Auto Tone` glass surface, if tracked.
-    pub fn auto_tone_state(&self, surface_id: u64) -> Option<(crate::glass::GlassTone, f32)> {
+    pub fn auto_tone_state(&self, surface_id: u64) -> Option<(crate::GlassTone, f32)> {
         self.auto_tones
             .entries
             .get(&surface_id)
@@ -540,7 +540,7 @@ impl Runtime {
         if readings.is_empty() {
             return effects;
         }
-        let mut flipped_fibers: Vec<(FiberId, crate::glass::GlassTone)> = Vec::new();
+        let mut flipped_fibers: Vec<(FiberId, crate::GlassTone)> = Vec::new();
         for &(surface_id, luma) in readings {
             let Some(entry) = self.auto_tones.entries.get_mut(&surface_id) else {
                 continue;
@@ -568,11 +568,7 @@ impl Runtime {
         effects
     }
 
-    fn propagate_glass_tone(
-        &mut self,
-        root_glass_fiber: FiberId,
-        new_tone: crate::glass::GlassTone,
-    ) {
+    fn propagate_glass_tone(&mut self, root_glass_fiber: FiberId, new_tone: crate::GlassTone) {
         if let Some(fiber) = self.arena.get_mut(root_glass_fiber) {
             fiber.resolved_auto_tone = Some(new_tone);
             fiber.glass_tone = Some(new_tone);
@@ -611,14 +607,19 @@ impl Runtime {
             owner_by_item.insert(item_id, fiber_id);
         }
         let mut live_ids: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
-        let mut flipped_fibers: Vec<(FiberId, crate::glass::GlassTone)> = Vec::new();
+        let mut flipped_fibers: Vec<(FiberId, crate::GlassTone)> = Vec::new();
         for item in self.scene_graph.items() {
             let crate::scene::primitive::Primitive::Glass { rect, spec, .. } = &item.primitive
             else {
                 continue;
             };
+            let inner_spec = spec.inner();
             let shortest_side = rect.size().width.min(rect.size().height);
-            if !crate::glass::is_auto_tone_eligible(spec.appearance, shortest_side, spec.tint) {
+            if !crate::glass::is_auto_tone_eligible(
+                inner_spec.appearance,
+                shortest_side,
+                inner_spec.tint,
+            ) {
                 continue;
             }
             let Some(&fiber_id) = owner_by_item.get(&item.id) else {
@@ -631,14 +632,14 @@ impl Runtime {
                 .map(|f| (f.theme.reduced_motion, f.resolved_auto_tone))
                 .unwrap_or((false, None));
             let entry = self.auto_tones.entries.entry(item.id).or_insert_with(|| {
-                let mut state = crate::glass::AutoToneState::new(spec.dark);
+                let mut state = crate::glass::AutoToneState::new(inner_spec.dark);
                 if let Some(existing_tone) = fiber_tone {
                     state.force_tone(existing_tone, true);
                 }
                 AutoToneEntry { fiber_id, state }
             });
             entry.fiber_id = fiber_id;
-            if entry.state.set_base_dark(spec.dark, reduced_motion) {
+            if entry.state.set_base_dark(inner_spec.dark, reduced_motion) {
                 flipped_fibers.push((fiber_id, entry.state.tone()));
             }
             self.auto_tones

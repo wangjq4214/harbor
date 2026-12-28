@@ -83,18 +83,18 @@ pub struct ControlColors {
 /// It does not change layout, hits, or timing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlBackdrop {
-    spec: crate::GlassSpec,
+    style: crate::GlassStyle,
 }
 
 impl ControlBackdrop {
-    /// Creates a native iOS 27 Liquid Glass backdrop using `spec`.
-    pub const fn glass(spec: crate::GlassSpec) -> Self {
-        Self { spec }
+    /// Creates a native iOS 27 Liquid Glass backdrop using `style`.
+    pub const fn glass(style: crate::GlassStyle) -> Self {
+        Self { style }
     }
 
     pub(crate) fn filter(self, radius: f32) -> crate::BackdropFilter {
         let border_radius = crate::BorderRadius::all(radius).expect("validated control radius");
-        crate::BackdropFilter::glass(self.spec).border_radius(border_radius)
+        crate::BackdropFilter::glass(self.style).border_radius(border_radius)
     }
 
     pub(crate) fn primitive(
@@ -102,7 +102,7 @@ impl ControlBackdrop {
         rect: crate::layout::Rect,
         corner_radii: [f32; 4],
     ) -> crate::scene::primitive::Primitive {
-        crate::scene::primitive::Primitive::glass(rect, corner_radii, self.spec)
+        crate::scene::primitive::Primitive::glass(rect, corner_radii, self.style.to_spec())
     }
 }
 

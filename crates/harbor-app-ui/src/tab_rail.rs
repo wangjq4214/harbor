@@ -24,7 +24,7 @@ use harbor_widget::{
     Align, Alignment2D, Axis, BuildCx, Column, Component, ComponentExt as _, ControlStyle,
     CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver,
     LucideIcon, MouseRegion, OverflowBox, Padding, Portal, ScrollController, ScrollView, Separator,
-    Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View, glass::MorphConfig,
+    Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View, animation::MorphConfig,
 };
 
 use crate::appearance::design_system as app_design;

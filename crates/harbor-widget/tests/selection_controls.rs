@@ -559,8 +559,8 @@ fn segment_labels_are_centered_and_do_not_move_when_selection_changes() {
 
 #[test]
 fn segmented_material_is_theme_injected_local_and_retained_across_states() {
-    use harbor_widget::{ControlBackdrop, GlassSpec, ThemeProvider};
-    let expected_spec = GlassSpec::regular(true);
+    use harbor_widget::{ControlBackdrop, GlassStyle, ThemeProvider};
+    let expected_spec = GlassStyle::regular().dark(true);
     let mut theme = Theme::default();
     theme.button.selected_backdrop = Some(ControlBackdrop::glass(expected_spec));
     theme.button.selected.background.a = 0.1;

@@ -164,11 +164,11 @@ See the full [input contract](widget-input.md).
 
 Portal children use root bounds and paint above ordinary content, escaping the declaring parent's ordinary layout slot and clips. Logical ancestry and lifetime stay with the declaring subtree. Use ordinary layout inside the Portal to position a panel; Portal itself is not hit-testable and does not request focus, dismiss on outside clicks or establish modality.
 
-This headless composition constructs a top-right panel with native Liquid Glass (`GlassSpec`), a translucent gradient fill, and rounded corners. The values are illustrative consumer choices, **not Harbor's application search material preset**.
+This headless composition constructs a top-right panel with native Liquid Glass (`GlassStyle`), a translucent gradient fill, and rounded corners. The values are illustrative consumer choices, **not Harbor's application search material preset**.
 
 ```rust
 use harbor_widget::{BackdropFilter, BorderRadius, BoxDecoration,
-    Column, DecoratedBox, GlassSpec, GradientStop, LinearGradient, Paint, Portal};
+    Column, DecoratedBox, GlassStyle, GradientStop, LinearGradient, Paint, Portal};
 use harbor_widget::layout::Point;
 use harbor_widget::scene::primitive::Color;
 use harbor_widget::runtime::Runtime;
@@ -185,7 +185,7 @@ fn main() {
     let radius = BorderRadius::all(12.0).expect("valid radius");
     let decoration = BoxDecoration::new().try_paint(Paint::from(gradient))
         .expect("valid paint").border_radius(radius);
-    let panel = BackdropFilter::glass(GlassSpec::regular(true))
+    let panel = BackdropFilter::glass(GlassStyle::regular().dark(true))
         .border_radius(radius)
         .child(DecoratedBox::new(decoration)
             .child(Padding::all(12.0).unwrap().child(TextLabel::new("Saved locally"))));
@@ -203,12 +203,13 @@ The sample constructs descriptions only; it does not render a screenshot. A real
 
 ### Optional glass material presets
 
-Choose `GlassSpec::regular(dark)` or `GlassSpec::clear(dark)` and optionally apply `.tint(...)` or `.auto_tone()`:
+Choose `GlassStyle::regular()` or `GlassStyle::clear()` and optionally configure `.dark(...)`, `.tint(...)`, or `.auto_tone()`:
 
 ```rust
-use harbor_widget::{Color, GlassSpec};
+use harbor_widget::{Color, GlassStyle};
 
-let spec = GlassSpec::regular(true)
+let style = GlassStyle::regular()
+    .dark(true)
     .tint(Some(Color { r: 0.1, g: 0.4, b: 0.9, a: 0.2 }))
     .auto_tone();
 ```

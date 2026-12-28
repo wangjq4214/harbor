@@ -618,6 +618,84 @@ impl Default for ExternalScheduleDemand {
 /// Providers may only report demand — they must not acquire, submit, or present.
 pub type ExternalScheduleFn = dyn Fn(ExternalDrawId, std::time::Instant) -> ExternalScheduleDemand;
 
+/// Opaque multi-shape list attached to a merged [`Primitive::Glass`] item.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GlassShapes(pub(crate) Vec<crate::glass::GlassShape>);
+
+impl GlassShapes {
+    /// Number of melted shapes in this glass primitive (`0` for single-shape primitives).
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` when no multi-shape entries are attached (single-shape primitive).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn as_slice(&self) -> &[crate::glass::GlassShape] {
+        &self.0
+    }
+}
+
+/// Opaque Liquid Glass surface specification carried by [`Primitive::Glass`].
+///
+/// Exposes high-level semantic inspection without leaking internal optical recipes
+/// or shader parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassSurfaceSpec(pub(crate) crate::glass::GlassSpec);
+
+impl GlassSurfaceSpec {
+    pub(crate) const fn inner(self) -> crate::glass::GlassSpec {
+        self.0
+    }
+
+    /// High-level semantic [`crate::GlassStyle`] equivalent of this surface.
+    pub const fn style(self) -> crate::GlassStyle {
+        crate::GlassStyle::from_spec(self.0)
+    }
+
+    /// Optical density variant (`Regular` or `Clear`).
+    pub const fn variant(self) -> crate::GlassVariant {
+        self.style().variant
+    }
+
+    /// Tone mode (`Auto`, `Light`, or `Dark`).
+    pub const fn tone_mode(self) -> crate::GlassToneMode {
+        self.style().tone
+    }
+
+    /// Whether the surface targets a dark base appearance.
+    pub const fn is_dark(self) -> bool {
+        self.0.dark
+    }
+
+    /// Optional tint color applied to the surface.
+    pub const fn tint(self) -> Option<Color> {
+        self.0.tint
+    }
+
+    /// Visual outset (drop shadow and outward hairline) in logical dp for `rect`
+    /// at `scale_factor`. Never alters layout or hit-test bounds.
+    pub fn visual_outset(self, rect: Rect, scale_factor: f32) -> crate::Insets {
+        let side = rect.size().width.min(rect.size().height);
+        let recipe = self.0.resolve_recipe(side);
+        let out = crate::glass::outset(&recipe, scale_factor);
+        crate::Insets {
+            top: out.top,
+            right: out.right,
+            bottom: out.bottom,
+            left: out.left,
+        }
+    }
+}
+
+impl PartialEq<crate::GlassStyle> for GlassSurfaceSpec {
+    fn eq(&self, other: &crate::GlassStyle) -> bool {
+        self.style() == *other
+    }
+}
+
 /// Standardized draw input produced by widgets during the paint pass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
@@ -667,15 +745,15 @@ pub enum Primitive {
     /// hairline) extends beyond `rect` without changing layout or hit-testing bounds.
     ///
     /// When `shapes` is empty, `(rect, corner_radii)` defines the single glass shape.
-    /// When `shapes` is non-empty (up to [`crate::glass::MAX_GLASS_SHAPES`] = 8),
-    /// `rect` is the union bounding box and `shapes` are melted/softened together in one SDF.
+    /// When `shapes` is non-empty (up to 8 shapes), `rect` is the union bounding box
+    /// and `shapes` are melted/softened together in one SDF.
     Glass {
         rect: Rect,
         corner_radii: [f32; 4],
-        shapes: Vec<crate::glass::GlassShape>,
+        shapes: GlassShapes,
         melt: f32,
         soft: f32,
-        spec: crate::glass::GlassSpec,
+        spec: GlassSurfaceSpec,
     },
     /// Directional 5-band smooth progressive blur sampling the shared Mipmap pyramid
     /// along configured `(top, right, bottom, left)` edge distances (in logical dp).
@@ -784,19 +862,23 @@ impl Primitive {
     }
 
     /// Creates a native iOS 27 Liquid Glass primitive backed by the shared Mipmap pyramid.
-    pub const fn glass(rect: Rect, corner_radii: [f32; 4], spec: crate::glass::GlassSpec) -> Self {
+    pub(crate) const fn glass(
+        rect: Rect,
+        corner_radii: [f32; 4],
+        spec: crate::glass::GlassSpec,
+    ) -> Self {
         Self::Glass {
             rect,
             corner_radii,
-            shapes: Vec::new(),
+            shapes: GlassShapes(Vec::new()),
             melt: 0.0,
             soft: 0.0,
-            spec,
+            spec: GlassSurfaceSpec(spec),
         }
     }
 
     /// Creates a multi-shape melted Liquid Glass primitive (up to 8 shapes).
-    pub fn glass_group(
+    pub(crate) fn glass_group(
         rect: Rect,
         shapes: Vec<crate::glass::GlassShape>,
         melt: f32,
@@ -806,10 +888,10 @@ impl Primitive {
         Self::Glass {
             rect,
             corner_radii: [0.0; 4],
-            shapes,
+            shapes: GlassShapes(shapes),
             melt,
             soft,
-            spec,
+            spec: GlassSurfaceSpec(spec),
         }
     }
 

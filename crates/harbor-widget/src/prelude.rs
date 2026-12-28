@@ -8,7 +8,8 @@
 //! keyboard key enum (`crate::input::event::Key` / `crate::ext::Key`).
 
 pub use crate::animation::{
-    AnimatedValue, Curve, Presence, SpringSpec, TransitionSpec, band, soft,
+    AnimatedValue, Curve, Morph, MorphConfig, MorphInput, MorphOutput, MorphShape, Presence,
+    SpringSpec, TransitionSpec, band, soft,
 };
 pub use crate::construction::{ComponentExt, IntoChildView, Keyed, WithChildren};
 pub use crate::effects::{CursorEffect, CursorShape};
@@ -23,11 +24,10 @@ pub use crate::state::{
 };
 pub use crate::style::{
     AppearanceError, Border, BorderRadius, BoxDecoration, BoxShadow, ClipBehavior, Color,
-    ColorConfigError, ColorMatrix3x4, ControlBackdrop, ControlColors, ControlStyle,
-    ControlVisualState, DecorationError, GlassAppearanceMode, GlassGlow, GlassMaterial,
-    GlassOutset, GlassRecipe, GlassShape, GlassSpec, GlassTone, GradientError, GradientStop,
-    LensContentSpec, LinearGradient, LucideIcon, MAX_GLASS_SHAPES, NormalizedBorderRadius, Paint,
-    Theme, TooltipStyle, VisualTransform,
+    ColorConfigError, ControlBackdrop, ControlColors, ControlStyle, ControlVisualState,
+    DecorationError, GlassStyle, GlassTone, GlassToneMode, GlassVariant, GradientError,
+    GradientStop, LinearGradient, LucideIcon, NormalizedBorderRadius, Paint, Theme, TooltipStyle,
+    VisualTransform,
 };
 pub use crate::view::{BuildCx, Component, Key, View};
 pub use crate::widgets::{

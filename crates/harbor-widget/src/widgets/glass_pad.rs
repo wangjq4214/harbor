@@ -24,10 +24,11 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration, ClipBehavior, DecorationError};
 use crate::effects::CursorShape;
-use crate::glass::{GlassMaterial, GlassSpec, Lens, LensConfig, LensInput, PointerKind};
+use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
 use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{BoxConstraints, Point, Rect, Size};
@@ -104,7 +105,7 @@ pub struct GlassPad {
     corner_radius: f32,
     fill: Option<Paint>,
     step: f32,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     disabled: bool,
     preview_lifted: bool,
@@ -126,7 +127,7 @@ impl GlassPad {
             corner_radius: DEFAULT_CORNER_RADIUS_DP,
             fill: None,
             step: DEFAULT_STEP,
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             disabled: false,
             preview_lifted: false,
@@ -207,8 +208,8 @@ impl GlassPad {
         Ok(self)
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -234,7 +235,7 @@ impl GlassPad {
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -266,9 +267,11 @@ impl Component for GlassPad {
         let center = pad_values_to_center(disp_x, disp_y, size);
         let lifted = !self.disabled && (cur.pressed || self.preview_lifted);
 
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Knob,
-            dark: self.spec.dark,
+            dark,
             rest_size: Size::new(HANDLE_REST_SIZE_DP, HANDLE_REST_SIZE_DP),
             lifted_size: Size::new(HANDLE_LIFTED_SIZE_DP, HANDLE_LIFTED_SIZE_DP),
             rest_radius: HANDLE_REST_SIZE_DP * 0.5,
@@ -290,8 +293,8 @@ impl Component for GlassPad {
         let focus_ring = theme.button.focus_ring;
         let radius = BorderRadius::all(self.corner_radius).expect("valid pad radius");
 
-        let default_surface_fill = if self.glass_enabled {
-            if self.spec.dark {
+        let default_surface_fill = if glass_enabled {
+            if dark {
                 Paint::Solid(Color::from_srgb_u8(28, 34, 48, 172))
             } else {
                 Paint::Solid(Color::from_srgb_u8(228, 234, 246, 184))
@@ -299,15 +302,16 @@ impl Component for GlassPad {
         } else {
             Paint::Solid(
                 self.opaque_fill
-                    .unwrap_or_else(|| default_opaque_fill(self.spec.dark)),
+                    .or(self.style.fallback_fill)
+                    .unwrap_or_else(|| default_opaque_fill(dark)),
             )
         };
         let pad_paint = self.fill.unwrap_or(default_surface_fill);
         let pad_border = if cur.focused {
             Border::all(focus_ring, 2.0).expect("valid focus ring")
-        } else if self.glass_enabled {
+        } else if glass_enabled {
             Border::all(
-                if self.spec.dark {
+                if dark {
                     Color::from_srgb_u8(255, 255, 255, 42)
                 } else {
                     Color::from_srgb_u8(20, 28, 44, 42)
@@ -317,7 +321,8 @@ impl Component for GlassPad {
             .expect("valid pad border")
         } else {
             self.opaque_border
-                .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                .or(self.style.fallback_border)
+                .unwrap_or_else(|| default_opaque_border(dark))
         };
 
         let pad_box = DecoratedBox::new(
@@ -335,7 +340,7 @@ impl Component for GlassPad {
         let handle_top = (lens_out.center.y - lens_out.size.height * 0.5)
             .clamp(0.0, (size.height - lens_out.size.height).max(0.0));
 
-        let content: View = if self.glass_enabled {
+        let content: View = if glass_enabled {
             let disc_alpha =
                 (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
             let handle_disc = DecoratedBox::new(
@@ -346,10 +351,10 @@ impl Component for GlassPad {
             )
             .child(SizedBox::new(lens_out.size).expect("valid handle size"));
 
-            let handle_glass = BackdropFilter::glass(
+            let handle_glass = BackdropFilter::from_spec(
                 lens_out
-                    .glass_spec(GlassMaterial::Knob, self.spec.dark)
-                    .tint(self.spec.tint),
+                    .glass_spec(GlassMaterial::Knob, dark)
+                    .tint(self.style.tint),
             )
             .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
             .child(handle_disc);
@@ -389,7 +394,7 @@ impl Component for GlassPad {
             let handle_deco = BoxDecoration::new()
                 .try_paint(Paint::Solid(handle_fill))
                 .expect("valid opaque handle fill")
-                .border(default_opaque_border(self.spec.dark))
+                .border(default_opaque_border(dark))
                 .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
             let positioned_handle = LoosePosition::new(Point::new(handle_left, handle_top)).child(
                 DecoratedBox::new(handle_deco)

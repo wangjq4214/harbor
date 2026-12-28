@@ -989,7 +989,8 @@ mod tests {
             assert_eq!(
                 themed.tooltip.backdrop,
                 Some(harbor_widget::ControlBackdrop::glass(
-                    harbor_widget::GlassSpec::regular(preset != ResolvedAppearancePreset::Light)
+                    harbor_widget::GlassStyle::regular()
+                        .dark(preset != ResolvedAppearancePreset::Light)
                 ))
             );
             assert!(themed.tooltip.shadow.is_none());

@@ -1,6 +1,9 @@
 //! Platform-neutral non-linear easing curves, spring physics, and
 //! runtime-driven declarative transition state.
 
+pub mod morph;
+pub use morph::{Morph, MorphConfig, MorphInput, MorphOutput, MorphShape};
+
 use crate::fiber::FiberId;
 use crate::signal::{Hook, RuntimeId, mark_dirty_for};
 use std::cell::RefCell;

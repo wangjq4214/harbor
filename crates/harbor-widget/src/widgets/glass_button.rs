@@ -23,12 +23,13 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::construction::{
     ChildConstructionError, Children, IntoChildView, SingleChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, BoxDecoration, DecorationError};
 use crate::effects::CursorShape;
-use crate::glass::{GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, GlassSpec, PointerKind};
+use crate::glass::{GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, PointerKind};
 use crate::icon::LucideIcon;
 use crate::input::event::{
     FocusEvent, Key, KeyboardEvent, PointerBoundaryKind, PointerButton, PointerPhase, UiEvent,
@@ -107,7 +108,7 @@ impl Default for GlassButtonState {
 /// and opaque/HighContrast degradation.
 #[derive(Clone)]
 pub struct GlassButton {
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     shape: GlassButtonShape,
     padding: Insets,
@@ -133,7 +134,7 @@ impl GlassButton {
     /// Creates an empty single-slot `GlassButton`.
     pub fn new() -> Self {
         Self {
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             shape: GlassButtonShape::Capsule,
             padding: Insets::symmetric(14.0, 8.0),
@@ -182,9 +183,9 @@ impl GlassButton {
         self
     }
 
-    /// Sets the optical [`GlassSpec`].
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    /// Sets the semantic [`GlassStyle`].
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -235,12 +236,12 @@ impl GlassButton {
         self
     }
 
-    pub const fn flex_config(mut self, config: GlassFlexConfig) -> Self {
+    pub(crate) const fn flex_config(mut self, config: GlassFlexConfig) -> Self {
         self.flex_config = config;
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -362,7 +363,7 @@ impl Component for GlassButton {
         let inner_content: View = if let Some(builtin) = &self.builtin {
             GlassButtonBuiltinView {
                 content: builtin.clone(),
-                default_dark: self.spec.dark,
+                default_dark: self.style.is_dark(),
                 disabled: self.disabled,
                 icon_size,
                 gap,
@@ -378,8 +379,8 @@ impl Component for GlassButton {
             .expect("validated GlassButton padding")
             .child(inner_content);
 
-        let surface: View = if self.glass_enabled {
-            let mut spec = self.spec.glow(if self.disabled {
+        let surface: View = if self.glass_enabled && self.style.enabled {
+            let mut spec = self.style.to_spec().glow(if self.disabled {
                 GlassGlow::NONE
             } else {
                 flex_out.glow
@@ -387,7 +388,7 @@ impl Component for GlassButton {
             if self.selected && spec.tint.is_none() {
                 spec = spec.tint(Some(Color::from_srgb_u8(64, 148, 255, 72)));
             }
-            let glass_view = BackdropFilter::glass(spec)
+            let glass_view = BackdropFilter::from_spec(spec)
                 .border_radius(radius)
                 .child(padded)
                 .into_child_view();
@@ -403,9 +404,11 @@ impl Component for GlassButton {
                 glass_view
             }
         } else {
+            let dark = self.style.is_dark();
             let base_fill = self
                 .opaque_fill
-                .unwrap_or_else(|| default_opaque_fill(self.spec.dark));
+                .or(self.style.fallback_fill)
+                .unwrap_or_else(|| default_opaque_fill(dark));
             let fill = if self.disabled {
                 theme.button.disabled.background
             } else if cur.pressed {
@@ -421,7 +424,8 @@ impl Component for GlassButton {
                 Border::all(focus_ring, 2.0).expect("valid focus ring")
             } else {
                 self.opaque_border
-                    .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                    .or(self.style.fallback_border)
+                    .unwrap_or_else(|| default_opaque_border(dark))
             };
             let deco = BoxDecoration::new()
                 .try_paint(Paint::Solid(fill))

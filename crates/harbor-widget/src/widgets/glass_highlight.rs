@@ -22,12 +22,12 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::animation::{SpringSpec, TransitionSpec};
 use crate::construction::{
     ChildConstructionError, Children, IntoChildView, SingleChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
-use crate::glass::GlassSpec;
 use crate::layout::{Point, Rect, Size};
 use crate::paint::Paint;
 use crate::scene::primitive::Color;
@@ -82,7 +82,7 @@ impl GlassHighlightController {
 /// Honors `Theme.reduced_motion` by snapping immediately with `0` `Poll` frames.
 #[derive(Clone)]
 pub struct GlassHighlight {
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     border_radius: BorderRadius,
     spring: SpringSpec,
@@ -102,7 +102,7 @@ impl Default for GlassHighlight {
 impl GlassHighlight {
     pub fn new() -> Self {
         Self {
-            spec: GlassSpec::clear(true),
+            style: GlassStyle::clear().dark(true),
             glass_enabled: true,
             border_radius: BorderRadius::all(12.0).expect("valid highlight radius"),
             spring: SpringSpec::from_response_damping(0.24, 0.84),
@@ -114,8 +114,8 @@ impl GlassHighlight {
         }
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -205,25 +205,28 @@ impl Component for GlassHighlight {
 
         let capsule_layer: View = if alpha > 0.02 && w > 0.5 && h > 0.5 {
             let capsule_box = SizedBox::new(Size::new(w, h)).expect("valid highlight size");
-            let surface: View = if self.glass_enabled {
-                BackdropFilter::glass(self.spec)
+            let surface: View = if self.glass_enabled && self.style.enabled {
+                BackdropFilter::glass(self.style)
                     .border_radius(self.border_radius)
                     .child(capsule_box)
                     .into_child_view()
             } else {
-                let mut fill = self.opaque_fill.unwrap_or_else(|| {
-                    if self.spec.dark {
-                        Color::from_srgb_u8(74, 96, 136, 220)
-                    } else {
-                        Color::from_srgb_u8(198, 214, 240, 220)
-                    }
-                });
+                let mut fill = self
+                    .opaque_fill
+                    .or(self.style.fallback_fill)
+                    .unwrap_or_else(|| {
+                        if self.style.is_dark() {
+                            Color::from_srgb_u8(74, 96, 136, 220)
+                        } else {
+                            Color::from_srgb_u8(198, 214, 240, 220)
+                        }
+                    });
                 fill.a = (fill.a * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                 let mut deco = BoxDecoration::new()
                     .try_paint(Paint::Solid(fill))
                     .expect("valid highlight fill")
                     .border_radius(self.border_radius);
-                if let Some(border) = self.opaque_border {
+                if let Some(border) = self.opaque_border.or(self.style.fallback_border) {
                     deco = deco.border(border);
                 }
                 DecoratedBox::new(deco).child(capsule_box).into_child_view()

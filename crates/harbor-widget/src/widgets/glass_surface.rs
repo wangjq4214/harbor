@@ -27,9 +27,7 @@ use crate::construction::{
     ChildConstructionError, Children, IntoChildView, SingleChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, BoxDecoration};
-use crate::glass::{
-    GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, GlassSpec, GlassTone, PointerKind,
-};
+use crate::glass::{GlassFlex, GlassFlexConfig, GlassFlexInput, GlassGlow, PointerKind};
 use crate::input::event::{PointerButton, PointerPhase};
 use crate::input::event_ctx::EventHandled;
 use crate::layout::{BoxConstraints, Insets, Point, Rect, Size};
@@ -41,6 +39,7 @@ use crate::view::{AnyView, BuildCx, Component, View};
 use crate::widgets::{
     BackdropFilter, DecoratedBox, LayoutObserver, Padding, PointerListener, Transform,
 };
+use crate::{GlassStyle, GlassTone};
 
 /// Layout-compact overlay positioner that passes **loose** constraints to its child
 /// (preventing tight `Stack` parents from stretching floating pills/menus) while
@@ -183,7 +182,7 @@ impl Default for SurfacePointerState {
 /// interaction and automatic opaque fallback when glass is disabled.
 #[derive(Clone)]
 pub struct GlassSurface {
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     border_radius: BorderRadius,
     padding: Insets,
@@ -205,7 +204,7 @@ impl GlassSurface {
     /// Creates a `Regular` dark Liquid Glass surface with 16 dp Squircle corners.
     pub fn new() -> Self {
         Self {
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             border_radius: BorderRadius::all(16.0).expect("valid default radius"),
             padding: Insets::all(0.0),
@@ -218,17 +217,17 @@ impl GlassSurface {
         }
     }
 
-    /// Creates a `GlassSurface` configured with the given [`GlassSpec`].
-    pub fn with_spec(spec: GlassSpec) -> Self {
+    /// Creates a `GlassSurface` configured with the given [`GlassStyle`].
+    pub fn with_style(style: GlassStyle) -> Self {
         Self {
-            spec,
+            style,
             ..Self::new()
         }
     }
 
-    /// Sets the optical [`GlassSpec`].
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    /// Sets the semantic [`GlassStyle`].
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -260,13 +259,13 @@ impl GlassSurface {
     }
 
     /// Overrides the [`GlassFlexConfig`] used when `interactive` is enabled.
-    pub const fn flex_config(mut self, config: GlassFlexConfig) -> Self {
+    pub(crate) const fn flex_config(mut self, config: GlassFlexConfig) -> Self {
         self.flex_config = config;
         self
     }
 
     /// Sets the pointer modality (`Mouse` 50% attenuation vs `Touch` 100% give).
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -426,17 +425,17 @@ impl Component for GlassSurface {
 
 impl GlassSurface {
     fn wrap_surface(&self, inner: View, glow: GlassGlow) -> View {
-        if self.glass_enabled {
-            BackdropFilter::glass(self.spec.glow(glow))
+        if self.glass_enabled && self.style.enabled {
+            BackdropFilter::from_spec(self.style.to_spec().glow(glow))
                 .border_radius(self.border_radius)
                 .child(inner)
                 .into_child_view()
         } else {
             let deco = opaque_surface_decoration(
-                self.spec.dark,
+                self.style.is_dark(),
                 self.border_radius,
-                self.opaque_fill,
-                self.opaque_border,
+                self.opaque_fill.or(self.style.fallback_fill),
+                self.opaque_border.or(self.style.fallback_border),
             );
             DecoratedBox::new(deco).child(inner).into_child_view()
         }

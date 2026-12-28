@@ -167,9 +167,9 @@ mod tests {
 
     #[test]
     fn non_focusable_icon_button_skips_tab_and_paints_full_hitbox_backdrop() {
-        use crate::{ControlBackdrop, GlassSpec};
-        let hover_spec = GlassSpec::clear(true);
-        let pressed_spec = GlassSpec::regular(true);
+        use crate::{ControlBackdrop, GlassStyle};
+        let hover_spec = GlassStyle::clear().dark(true);
+        let pressed_spec = GlassStyle::regular().dark(true);
         let hover = ControlBackdrop::glass(hover_spec);
         let pressed = ControlBackdrop::glass(pressed_spec);
         let first_focus = FocusHandle::new();

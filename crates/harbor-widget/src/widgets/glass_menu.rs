@@ -24,12 +24,13 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
+use crate::animation::{Morph, MorphConfig, MorphInput};
 use crate::construction::{
     ChildConstructionError, Children, IntoChildView, SingleChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, BoxDecoration, ClipBehavior};
 use crate::effects::CursorShape;
-use crate::glass::{GlassSpec, Morph, MorphConfig, MorphInput};
 use crate::icon::LucideIcon;
 use crate::input::event::{Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
@@ -295,7 +296,7 @@ pub struct GlassMenu {
     trigger_label: String,
     trigger_child: Option<View>,
     entries: Vec<GlassMenuEntry>,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     menu_width: f32,
     morph_config: MorphConfig,
@@ -320,7 +321,7 @@ impl GlassMenu {
             trigger_label: trigger_label.into(),
             trigger_child: None,
             entries: Vec::new(),
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             menu_width: 220.0,
             morph_config: MorphConfig::default(),
@@ -354,8 +355,8 @@ impl GlassMenu {
         self
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -690,7 +691,7 @@ impl Component for GlassMenu {
         let trigger_inner: View = self.trigger_child.clone().unwrap_or_else(|| {
             TriggerLabelView {
                 label: self.trigger_label.clone(),
-                default_dark: self.spec.dark,
+                default_dark: self.style.is_dark(),
             }
             .into_child_view()
         });
@@ -704,17 +705,19 @@ impl Component for GlassMenu {
         })
         .child(trigger_inner);
 
-        let trigger_surface: View = if self.glass_enabled {
-            BackdropFilter::glass(self.spec)
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
+        let trigger_surface: View = if glass_enabled {
+            BackdropFilter::glass(self.style)
                 .border_radius(trigger_radius)
                 .child(trigger_observed)
                 .into_child_view()
         } else {
             let deco = opaque_surface_decoration(
-                self.spec.dark,
+                dark,
                 trigger_radius,
-                self.opaque_fill,
-                self.opaque_border,
+                self.opaque_fill.or(self.style.fallback_fill),
+                self.opaque_border.or(self.style.fallback_border),
             );
             DecoratedBox::new(deco)
                 .child(trigger_observed)
@@ -773,12 +776,12 @@ impl Component for GlassMenu {
                 entries: active_entries.to_vec(),
                 submenu_title: submenu_title.map(str::to_string),
                 active_index: cur.active_index,
-                default_dark: self.spec.dark,
+                default_dark: dark,
                 opacity: morph_out.content_opacity,
                 on_back: Rc::clone(&on_back),
                 on_activate_index: Rc::clone(&on_activate_index),
             };
-            let menu_surface: View = if self.glass_enabled {
+            let menu_surface: View = if glass_enabled {
                 let clipped_content =
                     DecoratedBox::new(BoxDecoration::new().border_radius(m_radius))
                         .clip_behavior(ClipBehavior::AntiAlias)
@@ -787,16 +790,16 @@ impl Component for GlassMenu {
                                 .expect("valid morph size")
                                 .child(content),
                         );
-                BackdropFilter::glass(self.spec)
+                BackdropFilter::glass(self.style)
                     .border_radius(m_radius)
                     .child(clipped_content)
                     .into_child_view()
             } else {
                 let deco = opaque_surface_decoration(
-                    self.spec.dark,
+                    dark,
                     m_radius,
-                    self.opaque_fill,
-                    self.opaque_border,
+                    self.opaque_fill.or(self.style.fallback_fill),
+                    self.opaque_border.or(self.style.fallback_border),
                 );
                 DecoratedBox::new(deco)
                     .clip_behavior(ClipBehavior::AntiAlias)
@@ -820,8 +823,8 @@ impl Component for GlassMenu {
             .push_child(menu_layer)
             .push_child(LoosePosition::new(Point::ZERO).child(trigger_surface));
 
-        let grouped: View = if self.glass_enabled {
-            GlassGroup::new(self.spec)
+        let grouped: View = if glass_enabled {
+            GlassGroup::new(self.style)
                 .melt(morph_out.melt)
                 .expect("valid morph melt")
                 .soft(morph_out.soft)
@@ -1156,7 +1159,7 @@ struct ContextMenuState {
 #[derive(Clone)]
 pub struct GlassContextMenu {
     entries: Vec<GlassMenuEntry>,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     menu_width: f32,
     border_radius: BorderRadius,
@@ -1176,7 +1179,7 @@ impl GlassContextMenu {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             menu_width: 220.0,
             border_radius: BorderRadius::all(16.0).expect("valid context menu radius"),
@@ -1207,8 +1210,8 @@ impl GlassContextMenu {
         self
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -1354,7 +1357,7 @@ impl Component for GlassContextMenu {
             entries: active_entries.to_vec(),
             submenu_title: submenu_title.map(str::to_string),
             active_index: cur.active_index,
-            default_dark: self.spec.dark,
+            default_dark: self.style.is_dark(),
             opacity: 1.0,
             on_back,
             on_activate_index: on_activate,
@@ -1364,17 +1367,17 @@ impl Component for GlassContextMenu {
             .expect("valid context menu size")
             .child(content);
 
-        let panel: View = if self.glass_enabled {
-            BackdropFilter::glass(self.spec)
+        let panel: View = if self.glass_enabled && self.style.enabled {
+            BackdropFilter::glass(self.style)
                 .border_radius(self.border_radius)
                 .child(sized_content)
                 .into_child_view()
         } else {
             let deco = opaque_surface_decoration(
-                self.spec.dark,
+                self.style.is_dark(),
                 self.border_radius,
-                self.opaque_fill,
-                self.opaque_border,
+                self.opaque_fill.or(self.style.fallback_fill),
+                self.opaque_border.or(self.style.fallback_border),
             );
             DecoratedBox::new(deco)
                 .child(sized_content)

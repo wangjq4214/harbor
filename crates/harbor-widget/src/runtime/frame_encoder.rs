@@ -208,7 +208,7 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
             };
             let scale_s = if is_identity { 1.0 } else { t.min_scale() };
             let side = eff_rect.size().width.min(eff_rect.size().height);
-            let recipe = spec.resolve_recipe(side);
+            let recipe = spec.inner().resolve_recipe(side);
             let mut out = crate::glass::outset(&recipe, viewport.scale_factor);
             let extra = ((melt.max(0.0) * 0.25 + soft.max(0.0) * 0.5) * scale_s).min(64.0);
             if extra.is_finite() && extra > 0.0 {

@@ -219,7 +219,7 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
                     corner_radii,
                     ..
                 } => {
-                    assert_eq!(Some(spec), palette.glass_spec);
+                    assert_eq!(Some(spec.style()), palette.glass_style);
                     assert_eq!(corner_radii, [12.0; 4]);
                     Some(rect)
                 }

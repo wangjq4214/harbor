@@ -228,8 +228,7 @@ impl AnyView for Transform {
 /// Scoped foreground content capture wrapper (`uContent`) for lifted `Lens` controls.
 ///
 /// Wrap a control's foreground labels/icons together with its lifted
-/// [`crate::BackdropFilter::glass`] (configured with [`crate::GlassSpec::lens_content`])
-/// inside `LensContentCapture`. During GPU encoding, `frame_encoder` rasterizes the
+/// [`crate::BackdropFilter::from_spec`] lens layer inside `LensContentCapture`. During GPU encoding, `frame_encoder` rasterizes the
 /// foreground content items into a pooled `uContent` scratch texture aligned with the
 /// backdrop area so `backdrop.wgsl` refracts/magnifies the labels independently of the
 /// background behind the control and renders 7-tap RGB chromatic edge fringe.
@@ -483,7 +482,7 @@ mod tests {
                             .child(SizedBox::new(Size::new(80.0, 40.0)).unwrap()),
                     )
                     .push_child(
-                        BackdropFilter::glass(
+                        BackdropFilter::from_spec(
                             GlassSpec::lens(true).lens_content(Some(LensContentSpec::default())),
                         )
                         .border_radius(BorderRadius::all(12.0).unwrap())

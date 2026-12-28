@@ -7,18 +7,17 @@
 
 pub mod flex;
 pub mod lens;
-pub mod morph;
 
 pub use flex::{
     DESKTOP_MOUSE_ATTENUATION, Drift, DriftConfig, DriftInput, DriftOutput, Flex, FlexConfig,
     FlexInput, FlexOutput, PointerKind,
 };
 pub use lens::{Lens, LensConfig, LensInput, LensOutput, lowered_recipe};
-pub use morph::{Morph, MorphConfig, MorphInput, MorphOutput};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::{Morph, MorphConfig, MorphInput, MorphOutput};
     use crate::effects::ControlFlowEffect;
     use crate::glass::{GlassGlow, GlassMaterial, GlassRecipe};
     use crate::layout::{Point, Rect, Size};

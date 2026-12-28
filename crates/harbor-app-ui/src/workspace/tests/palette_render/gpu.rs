@@ -160,12 +160,7 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                             spec,
                             ..
                         } if corner_radii == [6.0; 4] && !rect.contains(hint_rect.min) => {
-                            let outset = harbor_widget::outset(
-                                &spec.resolve_recipe(
-                                    hint_rect.size().width.min(hint_rect.size().height),
-                                ),
-                                1.0,
-                            );
+                            let outset = spec.visual_outset(hint_rect, 1.0);
                             Some(Rect::from_min_size(
                                 Point::new(
                                     hint_rect.min.x - outset.left,
@@ -288,22 +283,19 @@ fn notification_material_pixels_are_local_rounded_and_retained_at_multiple_dpi()
                 .find_map(|item| match item.primitive {
                     Primitive::Glass { rect, spec, .. } => {
                         assert_eq!(
-                            Some(spec),
+                            Some(spec.style()),
                             crate::appearance::GlassAppearance::for_appearance(
                                 harbor_app::workspace::ResolvedAppearance::default(),
                                 false
                             )
-                            .glass_spec
+                            .glass_style
                         );
                         Some((rect, spec))
                     }
                     _ => None,
                 })
                 .expect("the actual notification must consume the shared material");
-            let panel_outset = harbor_widget::outset(
-                &panel_spec.resolve_recipe(panel.size().width.min(panel.size().height)),
-                1.0,
-            );
+            let panel_outset = panel_spec.visual_outset(panel, 1.0);
             let actual = render(&device, &queue, &mut runtime, viewport.clone(), format);
             let mut changed_inside = 0;
             for (index, (before, after)) in background
@@ -798,12 +790,12 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     .iter()
                     .find_map(|item| match item.primitive {
                         Primitive::Glass { rect, spec, .. }
-                            if Some(spec)
+                            if Some(spec.style())
                                 == GlassAppearance::for_appearance(
                                     harbor_app::workspace::ResolvedAppearance::default(),
                                     true,
                                 )
-                                .glass_spec =>
+                                .glass_style =>
                         {
                             Some(rect)
                         }

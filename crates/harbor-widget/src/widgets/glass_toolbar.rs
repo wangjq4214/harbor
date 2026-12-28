@@ -23,11 +23,11 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::construction::{
     ChildConstructionError, Children, IntoChildView, Keyed, MultiChild, WithChildren,
 };
 use crate::decoration::{Border, BorderRadius, DecorationError};
-use crate::glass::GlassSpec;
 use crate::layout::{CrossAxisAlignment, Insets, LayoutConfigError, Size};
 use crate::scene::primitive::Color;
 use crate::theme::ColorConfigError;
@@ -126,7 +126,7 @@ impl Component for GlassToolbarSeparator {
 /// `GlassGroup` islands separated by flexible space.
 #[derive(Clone)]
 pub struct GlassToolbar {
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     melt: f32,
     soft: f32,
@@ -147,7 +147,7 @@ impl Default for GlassToolbar {
 impl GlassToolbar {
     pub fn new() -> Self {
         Self {
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             melt: 6.0,
             soft: 0.0,
@@ -160,8 +160,8 @@ impl GlassToolbar {
         }
     }
 
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -172,13 +172,13 @@ impl GlassToolbar {
     }
 
     pub fn melt(mut self, melt: f32) -> Result<Self, DecorationError> {
-        let validated = GlassGroup::new(self.spec).melt(melt)?;
+        let validated = GlassGroup::new(self.style).melt(melt)?;
         self.melt = validated.melt_radius();
         Ok(self)
     }
 
     pub fn soft(mut self, soft: f32) -> Result<Self, DecorationError> {
-        let validated = GlassGroup::new(self.spec).soft(soft)?;
+        let validated = GlassGroup::new(self.style).soft(soft)?;
         self.soft = validated.soft_radius();
         Ok(self)
     }
@@ -256,8 +256,8 @@ impl GlassToolbar {
         let padded = Padding::new(self.padding)
             .expect("validated toolbar padding")
             .child(row);
-        if self.glass_enabled {
-            GlassGroup::new(self.spec)
+        if self.glass_enabled && self.style.enabled {
+            GlassGroup::new(self.style)
                 .melt(self.melt)
                 .expect("validated toolbar melt")
                 .soft(self.soft)
@@ -266,10 +266,10 @@ impl GlassToolbar {
                 .into_child_view()
         } else {
             let deco = opaque_surface_decoration(
-                self.spec.dark,
+                self.style.is_dark(),
                 self.border_radius,
-                self.opaque_fill,
-                self.opaque_border,
+                self.opaque_fill.or(self.style.fallback_fill),
+                self.opaque_border.or(self.style.fallback_border),
             );
             DecoratedBox::new(deco).child(padded).into_child_view()
         }

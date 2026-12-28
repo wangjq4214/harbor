@@ -1,35 +1,26 @@
-//! `Morph` motion controller driving two-shape `GlassGroup` liquid menu open/close
-//! transitions (`trigger` + `menu` shapes, Clark `soft` parameter, smooth-union
-//! `melt`, and softened menu content cut geometry).
+//! `Morph` spring-driven two-shape open/close geometry controller.
 //!
 //! Motion model adapted from Glass-HQ/liquid-glass (MIT).
-//!
-//! Copyright (c) 2026 Glass HQ
-//!
-//! Permission is hereby granted, free of charge, to any person obtaining a copy
-//! of this software and associated documentation files (the "Software"), to deal
-//! in the Software without restriction, including without limitation the rights
-//! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//! copies of the Software, and to permit persons to whom the Software is
-//! furnished to do so, subject to the following conditions:
-//!
-//! The above copyright notice and this permission notice shall be included in all
-//! copies or substantial portions of the Software.
-//!
-//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//! SOFTWARE.
+//! Copyright (c) 2026 Glass HQ.
 
 use crate::animation::{SpringSpec, TransitionSpec};
-use crate::glass::GlassShape;
 use crate::layout::{Point, Rect};
 use crate::view::BuildCx;
 
-/// Configuration for [`Morph`] two-shape liquid menu open/close transitions.
+/// Rounded rectangle shape emitted by [`Morph`] (`rect` + per-corner `corner_radii`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphShape {
+    pub rect: Rect,
+    pub corner_radii: [f32; 4],
+}
+
+impl MorphShape {
+    pub const fn new(rect: Rect, corner_radii: [f32; 4]) -> Self {
+        Self { rect, corner_radii }
+    }
+}
+
+/// Configuration for [`Morph`] two-shape menu/popover open/close transitions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MorphConfig {
     /// Spring used when opening (`0.0 -> 1.0`).
@@ -64,33 +55,33 @@ impl Default for MorphConfig {
 /// Per-frame geometry and open/close target for [`Morph`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MorphInput {
-    /// Whether the liquid menu should be open.
+    /// Whether the morphing panel should be open.
     pub open: bool,
     /// Layout bounds of the trigger button/pill in logical coordinates.
     pub trigger_rect: Rect,
-    /// Target layout bounds of the expanded menu panel in logical coordinates.
+    /// Target layout bounds of the expanded panel in logical coordinates.
     pub menu_rect: Rect,
 }
 
-/// Evaluated two-shape `GlassGroup` geometry and softened content cut for [`Morph`].
+/// Evaluated two-shape geometry and softened content cut for [`Morph`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MorphOutput {
-    /// Clamped morph progress (`0.0` = collapsed into trigger, `1.0` = open menu).
+    /// Clamped morph progress (`0.0` = collapsed into trigger, `1.0` = open panel).
     pub progress: f32,
-    /// Whether the morphing menu subtree should remain mounted this frame
+    /// Whether the morphing subtree should remain mounted this frame
     /// (stays `true` while closing until settled, then unmounts cleanly).
     pub mounted: bool,
-    /// Trigger glass shape (`shapes[0]`).
-    pub trigger_shape: GlassShape,
-    /// Interpolated menu glass shape (`shapes[1]`), flowing from `trigger_rect` to `menu_rect`.
-    pub menu_shape: GlassShape,
-    /// Convenience two-shape pair `[trigger_shape, menu_shape]` for `GlassGroup` / `Primitive::Glass`.
-    pub shapes: [GlassShape; 2],
+    /// Trigger shape (`shapes[0]`).
+    pub trigger_shape: MorphShape,
+    /// Interpolated panel shape (`shapes[1]`), flowing from `trigger_rect` to `menu_rect`.
+    pub menu_shape: MorphShape,
+    /// Convenience two-shape pair `[trigger_shape, menu_shape]`.
+    pub shapes: [MorphShape; 2],
     /// Clark-formula `soft` parameter (in logical dp) for `GlassGroup::soft`.
     pub soft: f32,
     /// Smooth-union `melt` parameter (in logical dp) for `GlassGroup::melt`.
     pub melt: f32,
-    /// Softened clip/cut rectangle constraining menu content to the morphing contour.
+    /// Softened clip/cut rectangle constraining panel content to the morphing contour.
     pub content_clip: Rect,
     /// Corner radii matching `content_clip`.
     pub content_clip_radii: [f32; 4],
@@ -100,7 +91,7 @@ pub struct MorphOutput {
     pub is_animating: bool,
 }
 
-/// Two-shape SDF liquid menu open/close controller driven by `Runtime::update(now)`.
+/// Two-shape spring open/close geometry controller driven by `Runtime::update(now)`.
 pub struct Morph;
 
 impl Morph {
@@ -119,10 +110,10 @@ impl Morph {
             0.0
         };
 
-        let trigger_shape = GlassShape::new(input.trigger_rect, config.trigger_radii);
+        let trigger_shape = MorphShape::new(input.trigger_rect, config.trigger_radii);
         let menu_rect = lerp_rect(input.trigger_rect, input.menu_rect, p);
         let menu_radii = lerp_radii(config.trigger_radii, config.menu_radii, p);
-        let menu_shape = GlassShape::new(menu_rect, menu_radii);
+        let menu_shape = MorphShape::new(menu_rect, menu_radii);
 
         // Smooth bell curve peaking at p = 0.5 and vanishing cleanly at rest endpoints (0 and 1).
         let bridge = 4.0 * p * (1.0 - p);
@@ -140,7 +131,7 @@ impl Morph {
         let melt = peak_melt * bridge;
 
         // Softened content cut: inset slightly while Clark `soft` is active so menu
-        // items stay inside the liquid contour without hard clipping pops.
+        // items stay inside the contour without hard clipping pops.
         let cut_inset = (soft * 0.2).min(
             (menu_rect.size().width * 0.25)
                 .min(menu_rect.size().height * 0.25)
@@ -154,7 +145,7 @@ impl Morph {
             (menu_radii[3] - cut_inset).max(0.0),
         ];
 
-        // Reveal content smoothly once the menu expands past the trigger footprint.
+        // Reveal content smoothly once the panel expands past the trigger footprint.
         let content_opacity = if p <= 0.0 {
             0.0
         } else if p >= 1.0 {

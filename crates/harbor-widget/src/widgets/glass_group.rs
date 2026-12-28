@@ -1,6 +1,6 @@
 use crate::{
-    DecorationError,
-    glass::{GlassSpec, MAX_GLASS_SHAPES},
+    DecorationError, GlassStyle, GlassToneMode,
+    glass::MAX_GLASS_SHAPES,
     layout::{BoxConstraints, Point, Rect, Size},
     text::TextMetrics,
     view::{AnyView, BuildCx, Component, GlassGroupConfig, View},
@@ -19,7 +19,7 @@ pub const MAX_GLASS_BLEND_DP: f32 = 128.0;
 /// individual glass primitives rather than being dropped.
 #[derive(Clone)]
 pub struct GlassGroup {
-    spec: GlassSpec,
+    style: GlassStyle,
     melt: f32,
     soft: f32,
     child: Option<View>,
@@ -27,15 +27,15 @@ pub struct GlassGroup {
 
 impl Default for GlassGroup {
     fn default() -> Self {
-        Self::new(GlassSpec::default())
+        Self::new(GlassStyle::default())
     }
 }
 
 impl GlassGroup {
-    /// Creates a new `GlassGroup` with the given optical [`GlassSpec`] and zero `melt`/`soft`.
-    pub const fn new(spec: GlassSpec) -> Self {
+    /// Creates a new `GlassGroup` with the given semantic [`GlassStyle`] and zero `melt`/`soft`.
+    pub const fn new(style: GlassStyle) -> Self {
         Self {
-            spec,
+            style,
             melt: 0.0,
             soft: 0.0,
             child: None,
@@ -79,9 +79,9 @@ impl GlassGroup {
         Ok(self)
     }
 
-    /// Replaces the optical [`GlassSpec`] used for the merged contour.
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    /// Replaces the semantic [`GlassStyle`] used for the merged contour.
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -91,9 +91,9 @@ impl GlassGroup {
         self
     }
 
-    /// Configured optical spec.
-    pub const fn glass_spec(&self) -> GlassSpec {
-        self.spec
+    /// Configured glass style.
+    pub const fn glass_style_config(&self) -> GlassStyle {
+        self.style
     }
 
     /// Effective smooth-union `melt` radius in logical dp.
@@ -148,14 +148,14 @@ impl AnyView for GlassGroup {
 
     fn glass_group_config(&self) -> Option<GlassGroupConfig> {
         Some(GlassGroupConfig {
-            spec: self.spec,
+            spec: self.style.to_spec(),
             melt: self.melt,
             soft: self.soft,
         })
     }
 
-    fn glass_appearance(&self) -> Option<(crate::glass::GlassAppearanceMode, bool)> {
-        Some((self.spec.appearance, self.spec.dark))
+    fn glass_appearance(&self) -> Option<(GlassToneMode, bool)> {
+        Some((self.style.tone, self.style.base_dark))
     }
 }
 
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn validates_melt_and_soft_and_preserves_layout_and_hit_testing() {
-        let base = GlassGroup::new(GlassSpec::regular(true));
+        let base = GlassGroup::new(GlassStyle::regular().dark(true));
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(
                 base.clone().melt(invalid).err(),
@@ -220,7 +220,7 @@ mod tests {
             let mut row = Row::new().gap(6.0).unwrap();
             for i in 0..count {
                 row = row.push_child(
-                    BackdropFilter::glass(GlassSpec::clear(true))
+                    BackdropFilter::glass(GlassStyle::clear().dark(true))
                         .border_radius(BorderRadius::all(10.0).unwrap())
                         .child(
                             SizedBox::new(Size::new(30.0, 30.0))
@@ -229,8 +229,8 @@ mod tests {
                         ),
                 );
             }
-            let group_spec = GlassSpec::regular(true);
-            let root = GlassGroup::new(group_spec)
+            let group_style = GlassStyle::regular().dark(true);
+            let root = GlassGroup::new(group_style)
                 .melt(12.0)
                 .unwrap()
                 .soft(2.0)
@@ -277,7 +277,7 @@ mod tests {
                     assert_eq!(shapes.len(), count.min(MAX_GLASS_SHAPES));
                     assert_eq!(*melt, 12.0);
                     assert_eq!(*soft, 2.0);
-                    assert_eq!(*spec, group_spec);
+                    assert_eq!(spec, &group_style);
                 }
                 _ => unreachable!(),
             }

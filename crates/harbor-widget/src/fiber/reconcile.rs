@@ -111,7 +111,7 @@ fn create_fiber_from_view_with_externals(
     view: View,
     changes: &mut ReconcileChanges,
     inherited_theme: Arc<Theme>,
-    inherited_glass_tone: Option<crate::glass::GlassTone>,
+    inherited_glass_tone: Option<crate::GlassTone>,
 ) -> FiberId {
     let key = view.key().cloned();
     let widget_type = view.widget_type();
@@ -284,15 +284,11 @@ fn reconcile_concrete_fiber(
         .and_then(|t| t.theme_override())
         .unwrap_or(inherited_theme);
     let (effective_glass_tone, next_auto_tone) = match inner.glass_appearance() {
-        Some((crate::glass::GlassAppearanceMode::Light, _)) => {
-            (Some(crate::glass::GlassTone::Light), None)
-        }
-        Some((crate::glass::GlassAppearanceMode::Dark, _)) => {
-            (Some(crate::glass::GlassTone::Dark), None)
-        }
-        Some((crate::glass::GlassAppearanceMode::Auto, base_dark)) => {
+        Some((crate::GlassToneMode::Light, _)) => (Some(crate::GlassTone::Light), None),
+        Some((crate::GlassToneMode::Dark, _)) => (Some(crate::GlassTone::Dark), None),
+        Some((crate::GlassToneMode::Auto, base_dark)) => {
             let resolved =
-                existing_auto_tone.unwrap_or_else(|| crate::glass::GlassTone::from_dark(base_dark));
+                existing_auto_tone.unwrap_or_else(|| crate::GlassTone::from_dark(base_dark));
             (Some(resolved), Some(resolved))
         }
         None => (inherited_glass_tone, None),

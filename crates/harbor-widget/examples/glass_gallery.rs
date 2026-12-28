@@ -6,10 +6,6 @@
 //! Organized into modular sections (`GallerySection`) so engine and control tickets
 //! (T0001–T0006, T0009) can register independent showcases without rewriting earlier sections.
 
-use harbor_widget::glass::motion::{
-    DriftConfig, Flex as GlassFlex, FlexConfig, FlexInput, Lens, LensConfig, LensInput, Morph,
-    MorphConfig, MorphInput, PointerKind,
-};
 use harbor_widget::input::event::PointerPhase;
 use harbor_widget::prelude::*;
 use harbor_widget::winit::{
@@ -105,15 +101,13 @@ struct GalleryState {
     appearance: AppearanceMode,
     reduced_transparency: bool,
     reduced_motion: bool,
-    pointer_pos: Point,
-    pointer_active: bool,
     melt: f32,
     soft: f32,
     prog_edge: f32,
     auto_tone_bright_backdrop: bool,
     transform_preset: u8,
     lens_segment: usize,
-    lens_fringe_enabled: bool,
+    lens_lifted: bool,
 }
 
 impl Default for GalleryState {
@@ -124,15 +118,13 @@ impl Default for GalleryState {
             appearance: AppearanceMode::Dark,
             reduced_transparency: false,
             reduced_motion: false,
-            pointer_pos: Point::new(360.0, 260.0),
-            pointer_active: false,
             melt: 16.0,
             soft: 0.0,
             prog_edge: 44.0,
             auto_tone_bright_backdrop: false,
             transform_preset: 0,
             lens_segment: 1,
-            lens_fringe_enabled: true,
+            lens_lifted: true,
         }
     }
 }
@@ -203,36 +195,16 @@ impl Component for GlassGalleryApp {
             .into_child_view(),
         };
 
-        let state_move = state;
-        let interactive_canvas = PointerListener::new()
-            .on_pointer(move |event, _rect, _ctx| {
-                let mut next = *state_move.read();
-                match event.phase {
-                    PointerPhase::Move | PointerPhase::Down | PointerPhase::Up => {
-                        next.pointer_pos = event.position;
-                        next.pointer_active = true;
-                        state_move.set(next);
-                    }
-                    PointerPhase::Cancel => {
-                        next.pointer_active = false;
-                        state_move.set(next);
-                    }
-                    PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {}
-                }
-                EventHandled::Ignored
-            })
-            .child(
-                Stack::new()
-                    .push_child(build_backdrop(cur.backdrop, dark))
-                    .push_child(
-                        Padding::all(20.0).unwrap().child(
-                            Column::new()
-                                .gap(16.0)
-                                .unwrap()
-                                .push_child(controls_bar)
-                                .push_child(section_body),
-                        ),
-                    ),
+        let interactive_canvas = Stack::new()
+            .push_child(build_backdrop(cur.backdrop, dark))
+            .push_child(
+                Padding::all(20.0).unwrap().child(
+                    Column::new()
+                        .gap(16.0)
+                        .unwrap()
+                        .push_child(controls_bar)
+                        .push_child(section_body),
+                ),
             );
 
         ThemeProvider::new(theme)
@@ -480,7 +452,7 @@ fn glass_card(
     subtitle: &str,
     size: Size,
     radius_dp: f32,
-    spec: GlassSpec,
+    style: GlassStyle,
     opaque: bool,
     dark: bool,
     fg: Color,
@@ -517,31 +489,25 @@ fn glass_card(
         .into_child_view();
     }
 
-    BackdropFilter::glass(spec)
+    BackdropFilter::glass(style)
         .border_radius(radius)
         .child(SizedBox::new(size).unwrap().child(content))
         .into_child_view()
 }
 
 fn build_optics_section(
-    cur: GalleryState,
+    _cur: GalleryState,
     opaque: bool,
     dark: bool,
     fg: Color,
     muted: Color,
 ) -> View {
-    let glow = if cur.pointer_active && !cur.reduced_motion {
-        GlassGlow::new(cur.pointer_pos, 0.85).unwrap_or(GlassGlow::NONE)
-    } else {
-        GlassGlow::NONE
-    };
-
     let regular_card = glass_card(
         "Regular Glass (Large Panel)",
         "13-tap Mipmap pyramid, Squircle corners, dual-ray refraction, edge bleed, vivid rim & shadow",
         Size::new(340.0, 190.0),
         26.0,
-        GlassSpec::regular(dark).glow(glow),
+        GlassStyle::regular().dark(dark),
         opaque,
         dark,
         fg,
@@ -550,10 +516,10 @@ fn build_optics_section(
 
     let clear_card = glass_card(
         "Clear Glass (High Clarity)",
-        "Lighter depth blur, crisper dual-ray refraction + ovalization, interactive pointer glow",
+        "Lighter depth blur, crisper dual-ray refraction + ovalization",
         Size::new(340.0, 190.0),
         26.0,
-        GlassSpec::clear(dark).glow(glow),
+        GlassStyle::clear().dark(dark),
         opaque,
         dark,
         fg,
@@ -562,48 +528,48 @@ fn build_optics_section(
 
     let tinted_card = glass_card(
         "Tinted Regular Glass",
-        "Luminance-adaptive 3x4 tint_matrix over colorful backdrops",
+        "Luminance-adaptive 3x4 tint matrix over colorful backdrops",
         Size::new(280.0, 190.0),
         24.0,
-        GlassSpec::regular(dark)
-            .tint(Some(Color::from_srgb_u8(56, 189, 248, 86)))
-            .glow(glow),
+        GlassStyle::regular()
+            .dark(dark)
+            .tint(Some(Color::from_srgb_u8(56, 189, 248, 86))),
         opaque,
         dark,
         fg,
         muted,
     );
 
-    let lens_chip = glass_card(
-        "Lens",
-        "High ovalization dome",
-        Size::new(170.0, 74.0),
-        20.0,
-        GlassSpec::new(GlassMaterial::Lens, dark).glow(glow),
-        opaque,
-        dark,
-        fg,
-        muted,
-    );
+    let interactive_chip = GlassSurface::with_style(GlassStyle::regular().dark(dark))
+        .glass_enabled(!opaque)
+        .interactive(true)
+        .border_radius(BorderRadius::all(20.0).unwrap())
+        .padding(16.0)
+        .unwrap()
+        .child(
+            SizedBox::new(Size::new(220.0, 42.0)).unwrap().child(
+                Column::new()
+                    .gap(4.0)
+                    .unwrap()
+                    .push_child(
+                        TextLabel::new("Interactive GlassSurface")
+                            .foreground(fg)
+                            .unwrap(),
+                    )
+                    .push_child(
+                        TextLabel::new("Press & drag for Flex + Glow")
+                            .foreground(muted)
+                            .unwrap(),
+                    ),
+            ),
+        );
 
-    let knob_chip = glass_card(
-        "Knob",
-        "Tactile handle optics",
-        Size::new(170.0, 74.0),
+    let clear_chip = glass_card(
+        "Clear Chip",
+        "High-clarity accent",
+        Size::new(190.0, 74.0),
         20.0,
-        GlassSpec::new(GlassMaterial::Knob, dark).glow(glow),
-        opaque,
-        dark,
-        fg,
-        muted,
-    );
-
-    let thumb_chip = glass_card(
-        "Thumb",
-        "Compact pill optics",
-        Size::new(170.0, 74.0),
-        20.0,
-        GlassSpec::new(GlassMaterial::Thumb, dark).glow(glow),
+        GlassStyle::clear().dark(dark),
         opaque,
         dark,
         fg,
@@ -615,7 +581,7 @@ fn build_optics_section(
         "Size-interpolated optics",
         Size::new(220.0, 64.0),
         18.0,
-        GlassSpec::regular(dark).glow(glow),
+        GlassStyle::regular().dark(dark),
         opaque,
         dark,
         fg,
@@ -637,9 +603,8 @@ fn build_optics_section(
             Row::new()
                 .gap(20.0)
                 .unwrap()
-                .push_child(lens_chip)
-                .push_child(knob_chip)
-                .push_child(thumb_chip)
+                .push_child(interactive_chip)
+                .push_child(clear_chip)
                 .push_child(small_regular),
         )
         .into_child_view()
@@ -654,12 +619,7 @@ fn build_group_and_blur_section(
     fg: Color,
     muted: Color,
 ) -> View {
-    let glow = if cur.pointer_active && !cur.reduced_motion {
-        GlassGlow::new(cur.pointer_pos, 0.75).unwrap_or(GlassGlow::NONE)
-    } else {
-        GlassGlow::NONE
-    };
-    let group_spec = GlassSpec::regular(dark).glow(glow);
+    let group_spec = GlassStyle::regular().dark(dark);
 
     // Parameter presets for live melt, soft, and progressive blur band tuning.
     let mut param_row = Row::new()
@@ -831,7 +791,7 @@ fn build_group_and_blur_section(
         .child(scroll_list)
         .into_child_view()
     } else {
-        BackdropFilter::glass(GlassSpec::regular(dark))
+        BackdropFilter::glass(GlassStyle::regular().dark(dark))
             .border_radius(BorderRadius::all(20.0).unwrap())
             .child(
                 ProgressiveBlur::vertical(cur.prog_edge, cur.prog_edge)
@@ -920,7 +880,7 @@ impl Component for AutoToneAdaptiveLabel {
 
 fn build_auto_tone_badge(
     title: &'static str,
-    spec: GlassSpec,
+    style: GlassStyle,
     opaque: bool,
     dark: bool,
     size: Size,
@@ -950,7 +910,7 @@ fn build_auto_tone_badge(
         SizedBox::new(size)
             .unwrap()
             .child(
-                BackdropFilter::glass(spec)
+                BackdropFilter::glass(style)
                     .border_radius(BorderRadius::all(22.0).unwrap())
                     .child(content),
             )
@@ -990,7 +950,7 @@ fn build_auto_tone_section(
             .unwrap(),
         );
 
-    let auto_spec = GlassSpec::regular(dark).auto_tone();
+    let auto_spec = GlassStyle::regular().dark(dark).auto_tone();
     let live_bg = if cur.auto_tone_bright_backdrop {
         Color::from_srgb_u8(248, 250, 255, 255)
     } else {
@@ -1068,7 +1028,8 @@ fn build_auto_tone_section(
             ),
     );
 
-    let tinted_spec = GlassSpec::regular(dark)
+    let tinted_spec = GlassStyle::regular()
+        .dark(dark)
         .auto_tone()
         .tint(Some(Color::from_srgb(0.18, 0.48, 0.96, 0.35)));
     let ineligible_tinted = SizedBox::new(Size::new(280.0, 128.0)).unwrap().child(
@@ -1181,7 +1142,7 @@ fn build_transform_and_lens_section(
             .child(card_body)
             .into_child_view()
         } else {
-            BackdropFilter::glass(GlassSpec::regular(dark))
+            BackdropFilter::glass(GlassStyle::regular().dark(dark))
                 .border_radius(BorderRadius::all(22.0).unwrap())
                 .child(card_body)
                 .into_child_view()
@@ -1202,8 +1163,6 @@ fn build_transform_and_lens_section(
         make_transform_card("Layout-Neutral Transform", active_label, active_transform);
 
     let segments = ["Day", "Week", "Month", "Year"];
-    let seg_w = 104.0f32;
-    let seg_h = 46.0f32;
     let mut lens_controls = Row::new().gap(8.0).unwrap();
     for (i, &seg) in segments.iter().enumerate() {
         let label = if cur.lens_segment == i {
@@ -1218,79 +1177,39 @@ fn build_transform_and_lens_section(
             st.set(next);
         }));
     }
-    let st_fringe = state;
+    let st_fringe = state.clone();
     lens_controls = lens_controls.push_child(
-        Button::text(if cur.lens_fringe_enabled {
-            "* 7-Tap RGB Fringe: ON"
+        Button::text(if cur.lens_lifted {
+            "* Preview Lifted Lens: ON"
         } else {
-            "7-Tap RGB Fringe: OFF"
+            "Preview Lifted Lens: OFF"
         })
         .on_click(move |_| {
             let mut next = *st_fringe.read();
-            next.lens_fringe_enabled = !next.lens_fringe_enabled;
+            next.lens_lifted = !next.lens_lifted;
             st_fringe.set(next);
         }),
     );
 
-    let mut labels_row = Row::new();
-    for &seg in &segments {
-        labels_row = labels_row.push_child(
-            SizedBox::new(Size::new(seg_w, seg_h)).unwrap().child(
-                Padding::symmetric(24.0, 14.0)
-                    .unwrap()
-                    .child(TextLabel::new(seg).foreground(fg).unwrap()),
-            ),
-        );
-    }
-
-    let lens_offset_x = (cur.lens_segment.min(segments.len() - 1) as f32) * seg_w;
-    let mut lens_content = LensContentSpec::default();
-    if !cur.lens_fringe_enabled {
-        lens_content.fringe = 0.0;
-    }
-    let lens_spec = GlassSpec::lens(dark).lens_content(Some(lens_content));
-    let lifted_lens: View = if opaque {
-        Padding::trbl(0.0, 0.0, 0.0, lens_offset_x)
-            .unwrap()
-            .child(
-                DecoratedBox::new(
-                    BoxDecoration::new()
-                        .try_paint(Paint::Solid(Color::from_srgb_u8(90, 140, 255, 80)))
-                        .unwrap()
-                        .border_radius(BorderRadius::all(22.0).unwrap()),
-                )
-                .child(SizedBox::new(Size::new(seg_w, seg_h)).unwrap()),
-            )
-            .into_child_view()
-    } else {
-        Padding::trbl(0.0, 0.0, 0.0, lens_offset_x)
-            .unwrap()
-            .child(
-                Transform::scale_xy(1.06, 1.12).unwrap().child(
-                    BackdropFilter::glass(lens_spec)
-                        .border_radius(BorderRadius::all(22.0).unwrap())
-                        .child(SizedBox::new(Size::new(seg_w, seg_h)).unwrap()),
-                ),
-            )
-            .into_child_view()
-    };
-
-    let track_w = seg_w * segments.len() as f32;
-    let track_bg = DecoratedBox::new(
-        BoxDecoration::new()
-            .try_paint(Paint::Solid(if dark {
-                Color::from_srgb_u8(24, 28, 38, 170)
-            } else {
-                Color::from_srgb_u8(230, 236, 246, 190)
-            }))
-            .unwrap()
-            .border_radius(BorderRadius::all(24.0).unwrap()),
-    )
-    .child(SizedBox::new(Size::new(track_w, seg_h)).unwrap());
-
-    let lens_demo = Stack::new().push_child(track_bg).push_child(
-        LensContentCapture::new()
-            .child(Stack::new().push_child(labels_row).push_child(lifted_lens)),
+    let st_seg = state;
+    let lens_demo = SizedBox::width(416.0).unwrap().child(
+        GlassSegmentedControl::new(
+            segments
+                .iter()
+                .enumerate()
+                .map(|(i, seg)| (i.to_string(), (*seg).to_string())),
+            cur.lens_segment.to_string(),
+        )
+        .glass_style(GlassStyle::regular().dark(dark))
+        .glass_enabled(!opaque)
+        .preview_lifted(cur.lens_lifted)
+        .on_change(move |val| {
+            if let Ok(idx) = val.parse::<usize>() {
+                let mut next = *st_seg.read();
+                next.lens_segment = idx;
+                st_seg.set(next);
+            }
+        }),
     );
 
     Column::new()
@@ -1321,35 +1240,11 @@ fn build_transform_and_lens_section(
         .into_child_view()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct MotionPlaygroundState {
-    pointer_kind: PointerKind,
-    flex_pressed: bool,
-    flex_hovered: bool,
-    flex_press_origin: Point,
-    flex_pointer_pos: Point,
-    flex_drag_delta: Point,
     lens_segment: usize,
     lens_lifted: bool,
-    lens_dragging: bool,
     morph_open: bool,
-}
-
-impl Default for MotionPlaygroundState {
-    fn default() -> Self {
-        Self {
-            pointer_kind: PointerKind::Mouse,
-            flex_pressed: false,
-            flex_hovered: false,
-            flex_press_origin: Point::ZERO,
-            flex_pointer_pos: Point::ZERO,
-            flex_drag_delta: Point::ZERO,
-            lens_segment: 1,
-            lens_lifted: false,
-            lens_dragging: false,
-            morph_open: false,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1369,222 +1264,52 @@ impl Component for MotionPlayground {
         let fg = self.fg;
         let muted = self.muted;
 
-        // 1. Flex controller (press growth, drag lean/stretch, pointer glow, 50% mouse attenuation)
-        let flex_out = GlassFlex::use_motion(
-            cx,
-            FlexConfig::default(),
-            FlexInput {
-                pressed: cur.flex_pressed,
-                hovered: cur.flex_hovered,
-                pointer_position: cur.flex_pointer_pos,
-                drag_delta: cur.flex_drag_delta,
-                origin: Point::ZERO,
-                pointer_kind: cur.pointer_kind,
-                release_impulse: None,
-            },
-        );
+        let style = GlassStyle::regular().dark(dark);
 
-        let flex_tf = if flex_out.transform.is_identity() {
-            Transform::identity()
-        } else {
-            Transform::scale_xy(flex_out.transform.scale_x, flex_out.transform.scale_y)
-                .unwrap()
-                .with_translate(
-                    flex_out.transform.translate_x,
-                    flex_out.transform.translate_y,
-                )
-                .unwrap()
-        };
-
-        let st_flex = state.clone();
-        let flex_status = format!(
-            "scale=({:.3}, {:.3}) lean=({:.1}, {:.1}) glow={:.2}",
-            flex_out.transform.scale_x,
-            flex_out.transform.scale_y,
-            flex_out.transform.translate_x,
-            flex_out.transform.translate_y,
-            flex_out.glow.intensity,
-        );
-        let flex_inner = SizedBox::new(Size::new(280.0, 112.0)).unwrap().child(
-            Padding::symmetric(18.0, 16.0).unwrap().child(
-                Column::new()
-                    .gap(6.0)
-                    .unwrap()
-                    .push_child(
-                        TextLabel::new("Flex Card (Press & Drag Me)")
-                            .foreground(fg)
-                            .unwrap(),
-                    )
-                    .push_child(TextLabel::new(flex_status).foreground(muted).unwrap()),
-            ),
-        );
-        let flex_surface: View = if opaque {
-            DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::Solid(if dark {
-                        Color::from_srgb_u8(34, 40, 52, 255)
-                    } else {
-                        Color::from_srgb_u8(236, 240, 248, 255)
-                    }))
-                    .unwrap()
-                    .border_radius(BorderRadius::all(22.0).unwrap()),
-            )
-            .child(flex_inner)
-            .into_child_view()
-        } else {
-            BackdropFilter::glass(GlassSpec::regular(dark).glow(flex_out.glow))
-                .border_radius(BorderRadius::all(22.0).unwrap())
-                .child(flex_inner)
-                .into_child_view()
-        };
-        let flex_card = PointerListener::new()
-            .on_pointer(move |event, _ctx, _rect| {
-                let mut next = *st_flex.read();
-                next.flex_pointer_pos = event.position;
-                next.flex_hovered = true;
-                match event.phase {
-                    PointerPhase::Down => {
-                        next.flex_pressed = true;
-                        next.flex_press_origin = event.position;
-                        next.flex_drag_delta = Point::ZERO;
-                        st_flex.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Move => {
-                        if next.flex_pressed {
-                            next.flex_drag_delta = Point::new(
-                                event.position.x - next.flex_press_origin.x,
-                                event.position.y - next.flex_press_origin.y,
-                            );
-                        }
-                        st_flex.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Up | PointerPhase::Cancel => {
-                        next.flex_pressed = false;
-                        next.flex_drag_delta = Point::ZERO;
-                        st_flex.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
-                        EventHandled::Ignored
-                    }
-                }
-            })
-            .child(flex_tf.child(flex_surface));
-
-        // 2. Lens + Drift controller (rest <-> lifted recipe/size/radius + velocity squash/stretch)
-        let segments = ["Day", "Week", "Month", "Year"];
-        let seg_w = 104.0f32;
-        let seg_h = 46.0f32;
-        let target_center = Point::new(
-            (cur.lens_segment.min(segments.len() - 1) as f32 + 0.5) * seg_w,
-            seg_h * 0.5,
-        );
-        let lens_out = Lens::use_motion(
-            cx,
-            LensConfig {
-                dark,
-                rest_size: Size::new(seg_w - 8.0, seg_h - 6.0),
-                lifted_size: Size::new(seg_w + 4.0, seg_h + 4.0),
-                rest_radius: 18.0,
-                lifted_radius: 23.0,
-                drift: DriftConfig::default(),
-                ..LensConfig::default()
-            },
-            LensInput {
-                lifted: cur.lens_lifted || cur.lens_dragging,
-                target_center,
-                pointer_kind: cur.pointer_kind,
-                acceleration: None,
-            },
-        );
-
-        let lens_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
-        let lens_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
-        let lens_tf = if lens_out.transform.is_identity() {
-            Transform::identity()
-        } else {
-            Transform::scale_xy(lens_out.transform.scale_x, lens_out.transform.scale_y).unwrap()
-        };
-        let lens_pill: View = if opaque {
-            DecoratedBox::new(
-                BoxDecoration::new()
-                    .try_paint(Paint::Solid(Color::from_srgb_u8(90, 140, 255, 96)))
-                    .unwrap()
-                    .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap()),
-            )
-            .child(SizedBox::new(lens_out.size).unwrap())
-            .into_child_view()
-        } else {
-            BackdropFilter::glass(lens_out.glass_spec(GlassMaterial::Lens, dark))
-                .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap())
-                .child(SizedBox::new(lens_out.size).unwrap())
-                .into_child_view()
-        };
-
-        let mut labels_row = Row::new();
-        for &seg in &segments {
-            labels_row = labels_row.push_child(
-                SizedBox::new(Size::new(seg_w, seg_h)).unwrap().child(
-                    Padding::symmetric(24.0, 14.0)
-                        .unwrap()
-                        .child(TextLabel::new(seg).foreground(fg).unwrap()),
-                ),
-            );
-        }
-        let track_w = seg_w * segments.len() as f32;
-        let track_bg = DecoratedBox::new(
-            BoxDecoration::new()
-                .try_paint(Paint::Solid(if dark {
-                    Color::from_srgb_u8(24, 28, 38, 170)
-                } else {
-                    Color::from_srgb_u8(230, 236, 246, 190)
-                }))
-                .unwrap()
-                .border_radius(BorderRadius::all(24.0).unwrap()),
-        )
-        .child(SizedBox::new(Size::new(track_w, seg_h)).unwrap());
-
-        let st_lens_drag = state.clone();
-        let lens_track = PointerListener::new()
-            .on_pointer(move |event, _ctx, rect| {
-                let mut next = *st_lens_drag.read();
-                let local_x = (event.position.x - rect.min.x).clamp(0.0, track_w - 1.0);
-                let idx = ((local_x / seg_w) as usize).min(segments.len() - 1);
-                match event.phase {
-                    PointerPhase::Down => {
-                        next.lens_dragging = true;
-                        next.lens_segment = idx;
-                        st_lens_drag.set(next);
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Move if next.lens_dragging => {
-                        if next.lens_segment != idx {
-                            next.lens_segment = idx;
-                            st_lens_drag.set(next);
-                        }
-                        EventHandled::Handled
-                    }
-                    PointerPhase::Up | PointerPhase::Cancel if next.lens_dragging => {
-                        next.lens_dragging = false;
-                        st_lens_drag.set(next);
-                        EventHandled::Handled
-                    }
-                    _ => EventHandled::Ignored,
-                }
-            })
+        // 1. Interactive Flex + Glow surface (press growth, drag lean/stretch, pointer glow)
+        let flex_card = GlassSurface::with_style(style)
+            .glass_enabled(!opaque)
+            .interactive(true)
+            .border_radius(BorderRadius::all(22.0).unwrap())
+            .padding(18.0)
+            .unwrap()
             .child(
-                Stack::new().push_child(track_bg).push_child(
-                    LensContentCapture::new().child(
-                        Stack::new().push_child(labels_row).push_child(
-                            Padding::trbl(lens_top, 0.0, 0.0, lens_left)
-                                .unwrap()
-                                .child(lens_tf.child(lens_pill)),
+                SizedBox::new(Size::new(244.0, 76.0)).unwrap().child(
+                    Column::new()
+                        .gap(6.0)
+                        .unwrap()
+                        .push_child(
+                            TextLabel::new("Flex Card (Press & Drag Me)")
+                                .foreground(fg)
+                                .unwrap(),
+                        )
+                        .push_child(
+                            TextLabel::new("Tactile Flex deformation + pointer glow")
+                                .foreground(muted)
+                                .unwrap(),
                         ),
-                    ),
                 ),
             );
+
+        // 2. Lifted Lens + Drift segmented bar
+        let st_seg = state.clone();
+        let lens_track = SizedBox::width(416.0).unwrap().child(
+            GlassSegmentedControl::new(
+                [("0", "Day"), ("1", "Week"), ("2", "Month"), ("3", "Year")]
+                    .map(|(k, v)| (k.to_string(), v.to_string())),
+                cur.lens_segment.to_string(),
+            )
+            .glass_style(style)
+            .glass_enabled(!opaque)
+            .preview_lifted(cur.lens_lifted)
+            .on_change(move |val| {
+                if let Ok(idx) = val.parse::<usize>() {
+                    let mut next = *st_seg.read();
+                    next.lens_segment = idx;
+                    st_seg.set(next);
+                }
+            }),
+        );
 
         // 3. Morph liquid menu controller (two-shape GlassGroup + soft/melt + content cut)
         let trigger_rect = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(150.0, 40.0));
@@ -1628,7 +1353,7 @@ impl Component for MotionPlayground {
             )
             .into_child_view()
         } else {
-            BackdropFilter::glass(GlassSpec::regular(dark))
+            BackdropFilter::glass(style)
                 .border_radius(BorderRadius::all(14.0).unwrap())
                 .child(
                     SizedBox::new(trigger_rect.size())
@@ -1671,7 +1396,7 @@ impl Component for MotionPlayground {
                 .child(SizedBox::new(m_size).unwrap().child(menu_items))
                 .into_child_view()
             } else {
-                BackdropFilter::glass(GlassSpec::regular(dark))
+                BackdropFilter::glass(style)
                     .border_radius(BorderRadius::all(m_radius).unwrap())
                     .child(SizedBox::new(m_size).unwrap().child(menu_items))
                     .into_child_view()
@@ -1694,7 +1419,7 @@ impl Component for MotionPlayground {
         let morph_demo: View = if opaque {
             morph_stack.into_child_view()
         } else {
-            GlassGroup::new(GlassSpec::regular(dark))
+            GlassGroup::new(style)
                 .melt(morph_out.melt)
                 .unwrap()
                 .soft(morph_out.soft)
@@ -1703,57 +1428,21 @@ impl Component for MotionPlayground {
                 .into_child_view()
         };
 
-        // Top controls for pointer attenuation and lens lift toggle
-        let st_mouse = state.clone();
-        let st_touch = state.clone();
         let st_lift = state;
-        let controls = Row::new()
-            .gap(8.0)
-            .unwrap()
-            .push_child(
-                Button::text(if cur.pointer_kind == PointerKind::Mouse {
-                    "* Pointer: Mouse (0.5x)"
-                } else {
-                    "Pointer: Mouse (0.5x)"
-                })
-                .on_click(move |_| {
-                    let mut next = *st_mouse.read();
-                    next.pointer_kind = PointerKind::Mouse;
-                    st_mouse.set(next);
-                }),
-            )
-            .push_child(
-                Button::text(if cur.pointer_kind == PointerKind::Touch {
-                    "* Pointer: Touch (1.0x)"
-                } else {
-                    "Pointer: Touch (1.0x)"
-                })
-                .on_click(move |_| {
-                    let mut next = *st_touch.read();
-                    next.pointer_kind = PointerKind::Touch;
-                    st_touch.set(next);
-                }),
-            )
-            .push_child(
-                Button::text(if cur.lens_lifted {
-                    "* Lens Lifted: ON"
-                } else {
-                    "Lens Lifted: OFF"
-                })
-                .on_click(move |_| {
-                    let mut next = *st_lift.read();
-                    next.lens_lifted = !next.lens_lifted;
-                    st_lift.set(next);
-                }),
-            );
-
-        let lens_status = format!(
-            "lift={:.2} uContent={} drift=({:.3}, {:.3})",
-            lens_out.lift,
-            lens_out.u_content_active,
-            lens_out.transform.scale_x,
-            lens_out.transform.scale_y,
+        let controls = Row::new().gap(8.0).unwrap().push_child(
+            Button::text(if cur.lens_lifted {
+                "* Lens Lifted: ON"
+            } else {
+                "Lens Lifted: OFF"
+            })
+            .on_click(move |_| {
+                let mut next = *st_lift.read();
+                next.lens_lifted = !next.lens_lifted;
+                st_lift.set(next);
+            }),
         );
+
+        let lens_status = format!("lifted_preview={}", cur.lens_lifted);
 
         Column::new()
             .gap(16.0)
@@ -1837,8 +1526,8 @@ impl Component for ReusableControlsShowcase {
         cx.track(&state);
         let cur = state.read().clone();
         let glass_enabled = !self.opaque;
-        let regular = GlassSpec::regular(self.dark);
-        let clear = GlassSpec::clear(self.dark);
+        let regular = GlassStyle::regular().dark(self.dark);
+        let clear = GlassStyle::clear().dark(self.dark);
 
         // 1. GlassToolbar with GlassToolbarSeparator + GlassToolbarSpacer splitting into 2 GlassGroups
         let st_new = state.clone();
@@ -1846,7 +1535,7 @@ impl Component for ReusableControlsShowcase {
         let st_search = state.clone();
         let st_settings = state.clone();
         let toolbar = GlassToolbar::new()
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .melt(6.0)
             .expect("valid melt")
@@ -1854,7 +1543,7 @@ impl Component for ReusableControlsShowcase {
             .expect("valid gap")
             .push_child(
                 GlassButton::icon(LucideIcon::Plus, "New Tab")
-                    .spec(regular)
+                    .glass_style(regular)
                     .glass_enabled(glass_enabled)
                     .on_click(move |_| {
                         let mut next = st_new.read().clone();
@@ -1866,7 +1555,7 @@ impl Component for ReusableControlsShowcase {
             .push_child(GlassToolbarSeparator::new())
             .push_child(
                 GlassButton::icon(LucideIcon::Columns2, "Split")
-                    .spec(regular)
+                    .glass_style(regular)
                     .glass_enabled(glass_enabled)
                     .shape(GlassButtonShape::Rounded(12.0))
                     .expect("valid radius")
@@ -1880,7 +1569,7 @@ impl Component for ReusableControlsShowcase {
             .push_child(GlassToolbarSpacer::new())
             .push_child(
                 GlassButton::icon_only(LucideIcon::Bell)
-                    .spec(clear)
+                    .glass_style(clear)
                     .glass_enabled(glass_enabled)
                     .on_click(move |_| {
                         let mut next = st_search.read().clone();
@@ -1891,7 +1580,7 @@ impl Component for ReusableControlsShowcase {
             )
             .push_child(
                 GlassButton::icon_only(LucideIcon::Ellipsis)
-                    .spec(clear)
+                    .glass_style(clear)
                     .glass_enabled(glass_enabled)
                     .on_click(move |_| {
                         let mut next = st_settings.read().clone();
@@ -1912,7 +1601,7 @@ impl Component for ReusableControlsShowcase {
                 ],
                 cur.selected_tab.clone(),
             )
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .on_select(move |id| {
                 let mut next = st_tab.read().clone();
@@ -1932,7 +1621,7 @@ impl Component for ReusableControlsShowcase {
                 ],
                 cur.selected_segment.clone(),
             )
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .on_change(move |val| {
                 let mut next = st_seg.read().clone();
@@ -1943,7 +1632,7 @@ impl Component for ReusableControlsShowcase {
         );
 
         // 3. Interactive GlassSurface + GlassMenu (Morph + press-drag-release + in-place submenu)
-        let interactive_surface = GlassSurface::with_spec(regular)
+        let interactive_surface = GlassSurface::with_style(regular)
             .glass_enabled(glass_enabled)
             .interactive(true)
             .padding(14.0)
@@ -1969,7 +1658,7 @@ impl Component for ReusableControlsShowcase {
         let st_sub1 = state.clone();
         let st_sub2 = state.clone();
         let glass_menu = GlassMenu::new("Actions")
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .item(
                 GlassMenuItem::new("New Window")
@@ -2048,7 +1737,7 @@ impl Component for ReusableControlsShowcase {
             );
         }
         let highlight_demo = GlassHighlight::new()
-            .spec(clear)
+            .glass_style(clear)
             .glass_enabled(glass_enabled)
             .target_rect(highlight_rect)
             .child(highlight_rows);
@@ -2056,7 +1745,7 @@ impl Component for ReusableControlsShowcase {
         let st_ctx1 = state.clone();
         let st_ctx2 = state;
         let context_menu = GlassContextMenu::new()
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .item(GlassMenuItem::new("Copy Selection").on_select(move || {
                 let mut next = st_ctx1.read().clone();
@@ -2069,7 +1758,7 @@ impl Component for ReusableControlsShowcase {
                 st_ctx2.set(next);
             }))
             .child(
-                GlassSurface::with_spec(clear)
+                GlassSurface::with_style(clear)
                     .glass_enabled(glass_enabled)
                     .padding(14.0)
                     .expect("pad")
@@ -2151,11 +1840,11 @@ impl Component for FollowUpControlsShowcase {
         cx.track(&state);
         let cur = state.read().clone();
         let glass_enabled = !self.opaque;
-        let regular = GlassSpec::regular(self.dark);
+        let regular = GlassStyle::regular().dark(self.dark);
 
         let st_sw1 = state.clone();
         let switch_on = GlassSwitch::new(cur.switch_a)
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .on_change(move |val| {
                 let mut next = st_sw1.read().clone();
@@ -2166,7 +1855,7 @@ impl Component for FollowUpControlsShowcase {
 
         let st_sw2 = state.clone();
         let switch_off = GlassSwitch::new(cur.switch_b)
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .on_change(move |val| {
                 let mut next = st_sw2.read().clone();
@@ -2176,12 +1865,12 @@ impl Component for FollowUpControlsShowcase {
             });
 
         let switch_lifted_preview = GlassSwitch::new(true)
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .preview_lifted(true);
 
         let switch_disabled = GlassSwitch::new(true)
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .disabled(true);
 
@@ -2189,7 +1878,7 @@ impl Component for FollowUpControlsShowcase {
         let st_sl1_cmt = state.clone();
         let continuous_slider = SizedBox::width(320.0).expect("width").child(
             GlassSlider::new(cur.continuous_slider)
-                .spec(regular)
+                .glass_style(regular)
                 .glass_enabled(glass_enabled)
                 .on_change(move |v| {
                     let mut next = st_sl1_chg.read().clone();
@@ -2213,7 +1902,7 @@ impl Component for FollowUpControlsShowcase {
                 .step(5.0)
                 .expect("step")
                 .ticks([0.0, 25.0, 50.0, 75.0, 100.0])
-                .spec(regular)
+                .glass_style(regular)
                 .glass_enabled(glass_enabled)
                 .on_change(move |v| {
                     let mut next = st_sl2_chg.read().clone();
@@ -2230,7 +1919,7 @@ impl Component for FollowUpControlsShowcase {
 
         let slider_disabled = SizedBox::width(320.0).expect("width").child(
             GlassSlider::new(0.6)
-                .spec(regular)
+                .glass_style(regular)
                 .glass_enabled(glass_enabled)
                 .disabled(true),
         );
@@ -2253,7 +1942,7 @@ impl Component for FollowUpControlsShowcase {
             .expect("size")
             .fill(Paint::LinearGradient(pad_gradient))
             .expect("fill")
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .on_change(move |x, y| {
                 let mut next = st_pad_chg.read().clone();
@@ -2272,14 +1961,14 @@ impl Component for FollowUpControlsShowcase {
         let pad_lifted_preview = GlassPad::new(0.5, 0.5)
             .size(Size::new(180.0, 130.0))
             .expect("size")
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .preview_lifted(true);
 
         let pad_disabled = GlassPad::new(0.3, 0.7)
             .size(Size::new(140.0, 130.0))
             .expect("size")
-            .spec(regular)
+            .glass_style(regular)
             .glass_enabled(glass_enabled)
             .disabled(true);
 
@@ -2295,7 +1984,7 @@ impl Component for FollowUpControlsShowcase {
                 .expect("fg"),
             )
             .push_child(
-                GlassSurface::with_spec(regular)
+                GlassSurface::with_style(regular)
                     .glass_enabled(glass_enabled)
                     .padding(14.0)
                     .expect("pad")
@@ -2326,7 +2015,7 @@ impl Component for FollowUpControlsShowcase {
                     ),
             )
             .push_child(
-                GlassSurface::with_spec(regular)
+                GlassSurface::with_style(regular)
                     .glass_enabled(glass_enabled)
                     .padding(14.0)
                     .expect("pad")
@@ -2379,7 +2068,7 @@ impl Component for FollowUpControlsShowcase {
                     ),
             )
             .push_child(
-                GlassSurface::with_spec(regular)
+                GlassSurface::with_style(regular)
                     .glass_enabled(glass_enabled)
                     .padding(14.0)
                     .expect("pad")

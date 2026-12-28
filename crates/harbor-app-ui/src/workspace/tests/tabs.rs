@@ -2311,19 +2311,19 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
-    fn glass_material(rt: &Runtime) -> Option<harbor_widget::GlassMaterial> {
+    fn glass_material(rt: &Runtime) -> Option<harbor_widget::GlassVariant> {
         rt.pending_delta()
             .into_iter()
             .flat_map(|delta| delta.added.iter().chain(&delta.modified))
             .find_map(|item| match item.primitive {
-                Primitive::Glass { spec, .. } => Some(spec.material),
+                Primitive::Glass { spec, .. } => Some(spec.variant()),
                 _ => None,
             })
     }
 
     fn glass_material_and_icon_alpha(
         rt: &Runtime,
-    ) -> (Option<harbor_widget::GlassMaterial>, Option<f32>) {
+    ) -> (Option<harbor_widget::GlassVariant>, Option<f32>) {
         let mut material = None;
         let mut icon_alpha = None;
         for item in rt
@@ -2333,7 +2333,7 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
         {
             match &item.primitive {
                 Primitive::Glass { spec, .. } if material.is_none() => {
-                    material = Some(spec.material)
+                    material = Some(spec.variant())
                 }
                 Primitive::Icon { color, .. } if icon_alpha.is_none() => icon_alpha = Some(color.a),
                 _ => {}
@@ -2355,7 +2355,7 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
     let mut rt = mount(ctrl.clone(), 1000, 480);
     let (active_material, active_icon_alpha) = glass_material_and_icon_alpha(&rt);
     let active_material = active_material.expect("active hidden button must emit Glass");
-    assert_eq!(active_material, harbor_widget::GlassMaterial::Regular);
+    assert_eq!(active_material, harbor_widget::GlassVariant::Regular);
     let active_icon_alpha = active_icon_alpha.expect("active hidden button must emit Icon");
     let t0 = Instant::now();
     assert_eq!(
@@ -2382,7 +2382,7 @@ fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention(
     );
     let (ghost_material, ghost_icon_alpha) = glass_material_and_icon_alpha(&rt);
     let ghost_material = ghost_material.expect("settled ghost button must retain Clear Glass");
-    assert_eq!(ghost_material, harbor_widget::GlassMaterial::Clear);
+    assert_eq!(ghost_material, harbor_widget::GlassVariant::Clear);
     let ghost_icon_alpha = ghost_icon_alpha.expect("settled ghost button must emit Icon");
     let ratio = ghost_icon_alpha / active_icon_alpha;
     assert!(

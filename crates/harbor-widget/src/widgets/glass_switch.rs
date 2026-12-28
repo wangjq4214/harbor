@@ -24,11 +24,12 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use crate::GlassStyle;
 use crate::animation::{SpringSpec, TransitionSpec, band};
 use crate::construction::IntoChildView;
 use crate::decoration::{Border, BorderRadius, BoxDecoration, ClipBehavior};
 use crate::effects::CursorShape;
-use crate::glass::{GlassMaterial, GlassSpec, Lens, LensConfig, LensInput, PointerKind};
+use crate::glass::{GlassMaterial, Lens, LensConfig, LensInput, PointerKind};
 use crate::input::event::{FocusEvent, Key, KeyboardEvent, PointerButton, PointerPhase, UiEvent};
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{BoxConstraints, Point, Rect, Size};
@@ -95,7 +96,7 @@ pub(crate) fn switch_knob_centers(width: f32, height: f32) -> (f32, f32) {
 #[derive(Clone)]
 pub struct GlassSwitch {
     checked: bool,
-    spec: GlassSpec,
+    style: GlassStyle,
     glass_enabled: bool,
     width: f32,
     height: f32,
@@ -115,7 +116,7 @@ impl GlassSwitch {
     pub fn new(checked: bool) -> Self {
         Self {
             checked,
-            spec: GlassSpec::regular(true),
+            style: GlassStyle::regular().dark(true),
             glass_enabled: true,
             width: DEFAULT_WIDTH_DP,
             height: DEFAULT_HEIGHT_DP,
@@ -137,9 +138,9 @@ impl GlassSwitch {
         self
     }
 
-    /// Sets the optical [`GlassSpec`].
-    pub const fn spec(mut self, spec: GlassSpec) -> Self {
-        self.spec = spec;
+    /// Sets the semantic [`GlassStyle`].
+    pub const fn glass_style(mut self, style: GlassStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -193,7 +194,7 @@ impl GlassSwitch {
         self
     }
 
-    pub const fn pointer_kind(mut self, kind: PointerKind) -> Self {
+    pub(crate) const fn pointer_kind(mut self, kind: PointerKind) -> Self {
         self.pointer_kind = kind;
         self
     }
@@ -252,10 +253,12 @@ impl Component for GlassSwitch {
         );
         let fill_progress = fill_anim.value().clamp(0.0, 1.0);
 
+        let dark = self.style.is_dark();
+        let glass_enabled = self.glass_enabled && self.style.enabled;
         let lifted = !self.disabled && (cur.pressed || self.preview_lifted);
         let lens_cfg = LensConfig {
             lifted_material: GlassMaterial::Knob,
-            dark: self.spec.dark,
+            dark,
             rest_size,
             lifted_size: Size::new(lifted_w, lifted_h),
             rest_radius: rest_size.height * 0.5,
@@ -278,7 +281,7 @@ impl Component for GlassSwitch {
         let track_radius = BorderRadius::all(height * 0.5).expect("valid track radius");
 
         let mut inactive_track = self.inactive_color.unwrap_or_else(|| {
-            if self.spec.dark {
+            if dark {
                 Color::from_srgb_u8(120, 126, 138, 96)
             } else {
                 Color::from_srgb_u8(142, 150, 166, 92)
@@ -312,20 +315,22 @@ impl Component for GlassSwitch {
         let mut track_stack = Stack::new().push_child(
             DecoratedBox::new(
                 BoxDecoration::new()
-                    .try_paint(Paint::Solid(if self.glass_enabled {
+                    .try_paint(Paint::Solid(if glass_enabled {
                         inactive_track
                     } else {
                         self.opaque_fill
-                            .unwrap_or_else(|| default_opaque_fill(self.spec.dark))
+                            .or(self.style.fallback_fill)
+                            .unwrap_or_else(|| default_opaque_fill(dark))
                     }))
                     .expect("valid inactive track color")
                     .border(if cur.focused {
                         Border::all(focus_ring, 2.0).expect("valid focus ring")
-                    } else if self.glass_enabled {
+                    } else if glass_enabled {
                         Border::all(Color::TRANSPARENT, 0.0).expect("valid border")
                     } else {
                         self.opaque_border
-                            .unwrap_or_else(|| default_opaque_border(self.spec.dark))
+                            .or(self.style.fallback_border)
+                            .unwrap_or_else(|| default_opaque_border(dark))
                     })
                     .border_radius(track_radius),
             )
@@ -348,7 +353,7 @@ impl Component for GlassSwitch {
         let knob_left = (lens_out.center.x - lens_out.size.width * 0.5).max(0.0);
         let knob_top = (lens_out.center.y - lens_out.size.height * 0.5).max(0.0);
 
-        let switch_layers: View = if self.glass_enabled {
+        let switch_layers: View = if glass_enabled {
             let disc_alpha =
                 (1.0 - lens_out.lift).max(0.0) * if self.disabled { 0.55 } else { 0.94 };
             let knob_disc = DecoratedBox::new(
@@ -359,10 +364,10 @@ impl Component for GlassSwitch {
             )
             .child(SizedBox::new(lens_out.size).expect("valid knob size"));
 
-            let knob_glass = BackdropFilter::glass(
+            let knob_glass = BackdropFilter::from_spec(
                 lens_out
-                    .glass_spec(GlassMaterial::Knob, self.spec.dark)
-                    .tint(self.spec.tint),
+                    .glass_spec(GlassMaterial::Knob, dark)
+                    .tint(self.style.tint),
             )
             .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default())
             .child(knob_disc);
@@ -404,7 +409,7 @@ impl Component for GlassSwitch {
             let knob_deco = BoxDecoration::new()
                 .try_paint(Paint::Solid(knob_fill))
                 .expect("valid opaque knob fill")
-                .border(default_opaque_border(self.spec.dark))
+                .border(default_opaque_border(dark))
                 .border_radius(BorderRadius::all(lens_out.corner_radius).unwrap_or_default());
             let positioned_knob = LoosePosition::new(Point::new(knob_left, knob_top)).child(
                 DecoratedBox::new(knob_deco)
