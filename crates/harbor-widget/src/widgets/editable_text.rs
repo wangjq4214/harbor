@@ -537,10 +537,8 @@ impl AnyView for EditorView {
             origin,
             if empty {
                 Color {
-                    r: 0.5,
-                    g: 0.5,
-                    b: 0.5,
-                    a: 1.0,
+                    a: self.config.color.a * 0.52,
+                    ..self.config.color
                 }
             } else {
                 self.config.color

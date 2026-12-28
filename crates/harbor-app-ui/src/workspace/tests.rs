@@ -269,31 +269,26 @@ fn search_panel_rect(runtime: &Runtime) -> Rect {
 fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
     let delta = runtime.pending_delta().unwrap();
     let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+    assert!(
+        !items.iter().any(|item| matches!(
+            item.primitive,
+            Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. }
+                if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0)
+        )),
+        "interior search buttons must not emit nested glass or backdrop primitives"
+    );
     items
         .iter()
         .filter_map(|item| match item.primitive {
-            Primitive::Backdrop {
+            Primitive::Quad {
                 rect,
-                sigma: 2.0,
-                refraction,
+                paint: harbor_widget::Paint::Solid(color),
                 corner_radii,
-                material: Some(_),
-            } if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0) => {
-                assert_eq!(refraction.width(), 6.0);
-                assert_eq!(refraction.displacement(), 2.0);
-                assert_eq!(corner_radii, [7.0; 4]);
-                let alpha = items
-                    .iter()
-                    .find_map(|item| match item.primitive {
-                        Primitive::Quad {
-                            rect: surface,
-                            paint: harbor_widget::Paint::Solid(color),
-                            ..
-                        } if surface == rect && color.a > 0.0 => Some(color.a),
-                        _ => None,
-                    })
-                    .expect("glass has a translucent surface");
-                Some((rect, alpha))
+            } if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0)
+                && corner_radii == [7.0; 4]
+                && color.a > 0.0 =>
+            {
+                Some((rect, color.a))
             }
             _ => None,
         })
@@ -2053,4 +2048,125 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
     assert!(has_keyed(&rt_narrow, "pane-close-button-1"));
     assert!(!has_keyed(&rt_narrow, "pane-pill-divider-1"));
     assert!(!has_keyed(&rt_narrow, "pane-layout-equalize-1"));
+}
+
+#[test]
+fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_reduced_motion() {
+    use harbor_app::pane_layout::PaneLayout;
+    use harbor_app::tab_manager::RailItem;
+    use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
+    use harbor_widget::{SplitAxis, SplitController};
+
+    let b1 = bridge(1);
+    let b2 = bridge(2);
+    let layout = PaneLayout::Split {
+        path: Vec::new(),
+        axis: SplitAxis::Horizontal,
+        ratio: SplitController::new(0.5),
+        first: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(1),
+                session: SessionId(1),
+            },
+            bridge: b1.clone(),
+        }),
+        second: Box::new(PaneLayout::Leaf {
+            binding: PaneBinding {
+                workspace: TabId(1),
+                pane: PaneId(2),
+                session: SessionId(2),
+            },
+            bridge: b2,
+        }),
+    };
+    let mut tab1 = snapshot(1, true, false);
+    tab1.pane_count = 2;
+    let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1200.0);
+    ui.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::Disabled,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![tab1],
+        groups: Vec::new(),
+        rail_order: vec![RailItem::Tab(TabId(1))],
+        active_bridge: Some(b1),
+        layout: Some(layout),
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+
+    let mut rt = mount(ui, 1200, 700);
+    let hover_rect = fiber_ids(&rt)
+        .into_iter()
+        .find_map(|id| {
+            let fiber = rt.arena().get(id)?;
+            fiber
+                .key()
+                .is_some_and(|k| k.text() == "pane-hover-region-1")
+                .then(|| fiber.layout_rect())
+                .flatten()
+        })
+        .expect("pane hover region 1");
+    let center = Point::new(
+        (hover_rect.min.x + hover_rect.max.x) * 0.5,
+        (hover_rect.min.y + hover_rect.max.y) * 0.5,
+    );
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        center,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    let effect = rt.update(Instant::now());
+    assert_ne!(
+        effect.control_flow,
+        Some(harbor_widget::ControlFlowEffect::Poll),
+        "reduced_motion must snap PaneHoverPill expansion immediately with 0 Poll frames"
+    );
+
+    let pill_rect = fiber_ids(&rt)
+        .into_iter()
+        .find_map(|id| {
+            let fiber = rt.arena().get(id)?;
+            fiber
+                .key()
+                .is_some_and(|k| k.text() == "pane-indicator-bar-1")
+                .then(|| fiber.layout_rect())
+                .flatten()
+        })
+        .expect("expanded pane-indicator-bar-1");
+    let delta = rt.pending_delta().expect("expanded pane pill delta");
+    let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+    let glass_items: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.primitive,
+                Primitive::Glass { rect, corner_radii, .. }
+                    if rect == pill_rect && corner_radii == [14.0; 4]
+            )
+        })
+        .collect();
+    assert_eq!(
+        glass_items.len(),
+        1,
+        "expanded PaneHoverPill must emit exactly 1 outer 14dp Liquid Glass surface"
+    );
+    assert!(
+        !items.iter().any(|item| matches!(
+            item.primitive,
+            Primitive::Backdrop { rect, .. } if pill_rect.contains(rect.min)
+        )),
+        "expanded PaneHoverPill buttons must not emit nested backdrop glass"
+    );
+
+    let follow_up = rt.update(Instant::now());
+    assert!(
+        !follow_up.request_redraw
+            && follow_up.control_flow != Some(harbor_widget::ControlFlowEffect::Poll),
+        "snapped PaneHoverPill must require zero follow-up animation frames"
+    );
 }

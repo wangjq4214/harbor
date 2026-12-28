@@ -154,6 +154,29 @@ fn search_button_hover_pixels_are_visible_local_and_revert_at_multiple_dpi() {
                     .into_iter()
                     .flat_map(|d| d.added.iter().chain(&d.modified))
                     .filter_map(|item| match item.primitive {
+                        Primitive::Glass {
+                            rect: hint_rect,
+                            corner_radii,
+                            spec,
+                            ..
+                        } if corner_radii == [6.0; 4] && !rect.contains(hint_rect.min) => {
+                            let outset = harbor_widget::outset(
+                                &spec.resolve_recipe(
+                                    hint_rect.size().width.min(hint_rect.size().height),
+                                ),
+                                1.0,
+                            );
+                            Some(Rect::from_min_size(
+                                Point::new(
+                                    hint_rect.min.x - outset.left,
+                                    hint_rect.min.y - outset.top,
+                                ),
+                                Size::new(
+                                    hint_rect.size().width + outset.left + outset.right,
+                                    hint_rect.size().height + outset.top + outset.bottom,
+                                ),
+                            ))
+                        }
                         Primitive::Quad {
                             rect: hint_rect,
                             corner_radii,
@@ -558,16 +581,22 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
             );
             runtime.update(Instant::now());
             let delta = runtime.pending_delta().unwrap();
-            let surfaces: Vec<_> = delta
-                .added
+            let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+            assert!(
+                !items.iter().any(|item| matches!(
+                    item.primitive,
+                    Primitive::Backdrop { .. } | Primitive::Glass { .. }
+                )),
+                "interior SegmentedControl must not emit nested backdrop or glass primitives"
+            );
+            let surfaces: Vec<_> = items
                 .iter()
-                .chain(&delta.modified)
                 .filter_map(|item| match item.primitive {
-                    Primitive::Backdrop {
+                    Primitive::Quad {
                         rect,
-                        material: Some(_),
+                        paint: harbor_widget::Paint::Solid(color),
                         ..
-                    } => Some(rect),
+                    } if color.a > 0.0 && rect.size().height < 40.0 => Some(rect),
                     _ => None,
                 })
                 .collect();
@@ -602,7 +631,6 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
             );
             let width = viewport.physical_size.0 as usize;
             let mut hover_changed = false;
-            let mut rim_changed = false;
             for (index, (actual, idle)) in hovered
                 .as_chunks::<4>()
                 .0
@@ -624,7 +652,6 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                     && point.y <= wsl.max.y;
                 if on_wsl {
                     hover_changed = true;
-                    rim_changed |= point.y < wsl.min.y + 4.0 || point.y > wsl.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, idle,
@@ -633,8 +660,8 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 }
             }
             assert!(
-                hover_changed && rim_changed,
-                "hover glass and its optical edge must be visible"
+                hover_changed,
+                "hover highlight must be visible inside segment bounds"
             );
             row_pointer(&mut runtime, center, PointerPhase::Down);
             let pressed = render(&device, &queue, &mut runtime, viewport.clone(), format);
@@ -649,14 +676,13 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 restored == glass,
                 "leaving hover restores the original pixels"
             );
-            // Keep exactly the same tint, labels, focus and geometry; remove only the optics.
-            theme.button.selected_backdrop = None;
+            // Keep exactly the same labels, focus and geometry; remove only selection tint.
+            theme.button.selected.background = Color::TRANSPARENT;
             injected.set(theme);
             runtime.update(Instant::now());
             let flat = render(&device, &queue, &mut runtime, viewport.clone(), format);
             let width = viewport.physical_size.0 as usize;
             let mut changed_inside = false;
-            let mut changed_edge = false;
             for (index, (actual, reference)) in glass
                 .as_chunks::<4>()
                 .0
@@ -676,21 +702,16 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                     && y <= selection.max.y;
                 if on_selection {
                     changed_inside = true;
-                    changed_edge |= y < selection.min.y + 4.0 || y > selection.max.y - 4.0;
                 } else {
                     assert_eq!(
                         actual, reference,
-                        "material must stay inside the selected block"
+                        "selection fill must stay inside the selected block"
                     );
                 }
             }
             assert!(
                 changed_inside,
-                "alpha-only paint cannot satisfy material acceptance"
-            );
-            assert!(
-                changed_edge,
-                "the selected block needs an actual optical rim"
+                "selected segment fill must be visibly painted"
             );
         }
     }
@@ -802,8 +823,8 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     })
                     .count();
                 assert_eq!(
-                    pill_button_backdrops, 2,
-                    "both Cancel/Deny and Paste/Allow buttons must render native liquid-glass pill backdrops"
+                    pill_button_backdrops, 0,
+                    "interior Cancel/Deny and Paste/Allow buttons must not emit nested backdrop passes inside glass confirmation"
                 );
                 let icon_rect = items
                     .iter()
@@ -1039,10 +1060,11 @@ fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi
                 let has_glass = items.iter().any(|item| {
                     matches!(
                         item.primitive,
-                        Primitive::Backdrop {
-                            material: Some(_),
-                            ..
-                        }
+                        Primitive::Glass { .. }
+                            | Primitive::Backdrop {
+                                material: Some(_),
+                                ..
+                            }
                     )
                 });
                 if active {
@@ -1154,15 +1176,15 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
         runtime.update(Instant::now());
         let delta = runtime.pending_delta().unwrap();
         let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
-        let has_backdrop = items.iter().any(|item| {
+        let has_glass = items.iter().any(|item| {
             matches!(
                 item.primitive,
-                Primitive::Backdrop {
-                    material: Some(_),
-                    ..
-                }
+                Primitive::Glass { corner_radii, .. } if corner_radii == [6.0; 4]
             )
         });
+        let has_legacy_backdrop = items
+            .iter()
+            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. }));
         let has_shadow = items
             .iter()
             .any(|item| matches!(item.primitive, Primitive::OuterShadow { .. }));
@@ -1176,18 +1198,22 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
             )
         });
         assert!(has_text, "{label}: tooltip text should be emitted");
+        assert!(
+            !has_legacy_backdrop,
+            "{label}: tooltip must not emit legacy Primitive::Backdrop"
+        );
         assert_eq!(
             has_border, !expect_glass,
             "{label}: glass tooltips rely on the shader rim without a duplicate border"
         );
         assert_eq!(
-            has_backdrop, expect_glass,
-            "{label}: unexpected backdrop emission"
+            has_glass, expect_glass,
+            "{label}: unexpected native glass emission"
         );
         if expect_glass {
             assert!(
-                has_shadow,
-                "{label}: glass tooltip should emit outer shadow"
+                !has_shadow,
+                "{label}: native glass tooltip integrates shadow into shader rather than emitting separate OuterShadow"
             );
         } else if appearance.preset == ResolvedAppearancePreset::HighContrast {
             assert!(

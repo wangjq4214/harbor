@@ -219,23 +219,87 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
             .collect();
         assert_eq!(
             materials.len(),
-            2,
-            "translucent {mode:?} command palette must emit only outer panel + single selected row glass (got {})",
+            1,
+            "translucent {mode:?} command palette must emit only the outer floating panel glass with 0 nested glass (got {})",
             materials.len()
         );
-        for radii in materials {
-            assert_eq!(
-                radii, [12.0; 4],
-                "translucent {mode:?} BackdropMaterial corner radii must match 12dp panel radius"
-            );
-        }
+        assert_eq!(
+            materials[0], [12.0; 4],
+            "translucent {mode:?} outer palette glass corner radii must match 12dp panel radius"
+        );
 
         assert!(
             items
                 .iter()
-                .all(|item| !matches!(item.primitive, Primitive::Backdrop { material: None, .. })),
-            "translucent {mode:?} command palette uses Backdrop material rather than bare blur"
+                .all(|item| !matches!(item.primitive, Primitive::Backdrop { .. })),
+            "translucent {mode:?} command palette must emit 0 legacy/nested Backdrop primitives"
         );
+    }
+}
+
+#[test]
+fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_nested_glass() {
+    use harbor_app::confirmation::ConfirmationRequest;
+
+    for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+        let configured = AppearanceSettings {
+            mode,
+            reduced_transparency: AccessibilityOverride::Disabled,
+            reduced_motion: AccessibilityOverride::Enabled,
+        };
+        let (_engine, controller, mut runtime) = appearance_controller(configured, true);
+
+        let assert_outer_glass_only = |rt: &Runtime, label: &str, expected_glass: usize| {
+            let delta = rt.pending_delta().unwrap();
+            let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
+            let glass_count = items
+                .iter()
+                .filter(|item| matches!(item.primitive, Primitive::Glass { .. }))
+                .count();
+            let backdrop_count = items
+                .iter()
+                .filter(|item| matches!(item.primitive, Primitive::Backdrop { .. }))
+                .count();
+            assert_eq!(
+                glass_count, expected_glass,
+                "{mode:?} {label}: expected {expected_glass} outer floating Glass primitive(s), got {glass_count}"
+            );
+            assert_eq!(
+                backdrop_count, 0,
+                "{mode:?} {label}: expected 0 nested Backdrop primitives, got {backdrop_count}"
+            );
+        };
+
+        // SearchBar: 1 outer glass capsule, 0 nested glass on toggle/nav buttons.
+        controller.open_search(SessionId(1));
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "SearchBar", 1);
+        controller.close_search();
+        runtime.update(Instant::now());
+
+        // Confirmation: 1 outer glass modal, 0 nested glass on Cancel/Confirm buttons.
+        let (confirmation_gen, _focus) =
+            controller.open_confirmation(ConfirmationRequest::paste(2, "echo 1\necho 2".into()));
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "Confirmation", 1);
+        assert!(controller.close_confirmation(confirmation_gen));
+        runtime.update(Instant::now());
+
+        // GroupEditor: 1 outer glass modal, 0 nested glass on inputs/checkbox/buttons.
+        let _focus = controller.open_create_group_editor();
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "GroupEditor", 1);
+        let group_gen = controller.store.state().read().popups.generation().unwrap();
+        assert!(controller.close_group_popup(group_gen));
+        runtime.update(Instant::now());
+
+        // Notifications: 1 outer glass card, 0 nested glass on close button.
+        controller.publish_configuration_notice(
+            ConfigurationNoticeSource::Reload,
+            Some("Test notice".into()),
+        );
+        runtime.update(Instant::now());
+        assert_outer_glass_only(&runtime, "Notifications", 1);
     }
 }
 

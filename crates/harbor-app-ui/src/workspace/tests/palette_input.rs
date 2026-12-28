@@ -17,14 +17,15 @@ fn palette_hover_is_lighter_transient_glass_and_preserves_keyboard_selection_and
     assert_eq!(row_surface(&runtime, 0.10), Some(selected));
     let delta = runtime.pending_delta().unwrap();
     assert!(
-        delta
+        !delta
             .added
             .iter()
             .chain(&delta.modified)
             .any(|item| matches!(
-                item.primitive, Primitive::Backdrop { rect, corner_radii, material: Some(_), .. }
-                    if rect == hovered && corner_radii == [12.0; 4]
-            ))
+                item.primitive,
+                Primitive::Backdrop { rect, .. } | Primitive::Glass { rect, .. } if rect == hovered
+            )),
+        "hovered palette row must use flat translucent highlight without nested glass"
     );
     assert_eq!(runtime.input().focused(), focus);
     assert_eq!(

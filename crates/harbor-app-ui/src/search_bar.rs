@@ -124,8 +124,12 @@ pub(crate) fn search_bar_panel(
         dispatch,
         resolved_appearance,
     } = props;
-    let tokens = ProductTokens::resolve(resolved_appearance);
-    let appearance = GlassAppearance::for_appearance(resolved_appearance, false);
+    let effective_appearance = crate::appearance::terminal_overlay_appearance(
+        resolved_appearance,
+        controller.terminal_palette().background,
+    );
+    let tokens = ProductTokens::resolve(effective_appearance);
+    let appearance = GlassAppearance::for_appearance(effective_appearance, false);
     let is_error = matches!(
         status,
         "Invalid regex" | "Regex too large" | "Query exceeds 128 UTF-8 bytes"
@@ -180,7 +184,7 @@ pub(crate) fn search_bar_panel(
         Some(key) => harbor_widget::view! { entry.keyed(key); },
         None => harbor_widget::view! { entry; },
     };
-    let style = search_icon_button_style(cx, resolved_appearance);
+    let style = search_icon_button_style(cx, effective_appearance);
     let icon_button = |icon, label: String, selected: bool, command, key: Option<&'static str>| {
         let dispatcher = controller.dispatcher();
         let button = IconButton::new(icon, label.clone())

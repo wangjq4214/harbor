@@ -566,7 +566,7 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
             .find_map(|item| match &item.primitive {
                 Primitive::Glass {
                     rect, corner_radii, ..
-                } if *corner_radii == [6.0; 4] => Some(rect.min.y),
+                } if *corner_radii == [12.0; 4] && rect.size().height > 50.0 => Some(rect.min.y),
                 _ => None,
             })
             .unwrap()

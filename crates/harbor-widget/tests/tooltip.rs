@@ -664,6 +664,47 @@ fn translucent_glass_tooltip_style_emits_expected_z_order_without_opaque_fallbac
 }
 
 #[test]
+fn native_glass_tooltip_backdrop_emits_glass_primitive_without_legacy_backdrop() {
+    use harbor_widget::{Border, ControlBackdrop, GlassSpec, Insets, Paint};
+
+    let spec = GlassSpec::regular(true);
+    let mut theme = harbor_widget::Theme::default();
+    theme.tooltip = harbor_widget::TooltipStyle {
+        foreground: Color::WHITE,
+        background: Paint::Solid(Color::TRANSPARENT),
+        border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
+        radius: 6.0,
+        padding: Insets::symmetric(10.0, 5.0),
+        shadow: None,
+        backdrop: Some(ControlBackdrop::glass(spec)),
+    };
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(Viewport::new(400, 160, 1.0));
+    runtime.set_root(
+        harbor_widget::ThemeProvider::new(theme)
+            .unwrap()
+            .child(Tooltip::new("Native glass help").child(target())),
+    );
+    update(&mut runtime);
+    pointer(&mut runtime, Point::new(10.0, 10.0), PointerPhase::Move);
+
+    let all = items(&runtime);
+    assert!(all.iter().any(|item| matches!(
+        item.primitive,
+        Primitive::Glass {
+            corner_radii,
+            spec: actual_spec,
+            ..
+        } if corner_radii == [6.0; 4] && actual_spec == spec
+    )));
+    assert!(
+        !all.iter()
+            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
+        "native glass tooltip must not emit legacy Primitive::Backdrop"
+    );
+}
+
+#[test]
 fn per_instance_style_override_and_reduced_motion_instant_toggle() {
     let custom = harbor_widget::TooltipStyle {
         foreground: Color::BLACK,
