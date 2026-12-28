@@ -1,9 +1,11 @@
 # Full Native Liquid Glass Engine, Subtree Transforms, and Lens Capture
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-26
 **Supersedes:** [0076-native-liquid-glass-material-port](./0076-native-liquid-glass-material-port.md)
 **Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-widget/src/renderer/backdrop.wgsl`, `crates/harbor-widget/src/glass/optics.rs`, `crates/harbor-widget/src/glass/motion.rs`, `crates/harbor-widget/src/glass/tone.rs`, `crates/harbor-widget/src/widgets/`
+**Enforced by:** `crates/harbor-widget/tests/auto_tone.rs`, `crates/harbor-widget/tests/glass_controls.rs`, `crates/harbor-widget/tests/glass_followup_controls.rs`, `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs`
+**Revisit when:** `harbor-widget` replaces the shared wgpu Mipmap blur pyramid or removes native in-window Liquid Glass optics, transforms, or motion controls.
 **Related:** [0070-shared-application-glass-presets-with-local-overrides](./0070-shared-application-glass-presets-with-local-overrides.md), [0121-application-appearance-presets-and-accessibility-fallbacks](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [0130-widget-runtime-driven-animation-api](./0130-widget-runtime-driven-animation-api.md), [0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget](./0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
 
 ## Context
