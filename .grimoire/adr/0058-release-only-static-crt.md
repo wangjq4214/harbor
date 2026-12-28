@@ -1,7 +1,10 @@
 # Release-Only Static CRT
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-10-14
+**Applies to:** `scripts/packaging/package_windows.ps1`
+**Enforced by:** `scripts/tests/test_package_windows.ps1`
+**Revisit when:** Windows distributions switch to shipping app-local CRT DLLs or require a VC++ Redistributable prerequisite.
 **Source:** User selected release-only static CRT during Windows MSI/portable packaging implementation.
 
 ## Context

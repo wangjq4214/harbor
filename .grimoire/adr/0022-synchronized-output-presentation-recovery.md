@@ -1,7 +1,10 @@
 # Synchronized Output Presentation Recovery
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-08-17
+**Applies to:** `crates/harbor-terminal/src/screen/synchronized_output.rs`, `crates/harbor-widget/src/winit/scheduler.rs`
+**Enforced by:** `crates/harbor-terminal/src/terminal/tests/scheduling.rs`, `crates/harbor-widget/src/winit/scheduler/tests.rs`
+**Revisit when:** Synchronized-output batching moves away from a saturating nesting counter or the 100 ms runtime recovery cadence.
 
 ## Context
 

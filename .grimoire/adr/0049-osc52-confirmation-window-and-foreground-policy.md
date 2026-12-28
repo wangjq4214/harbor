@@ -1,7 +1,10 @@
 # OSC 52 Foreground Policy, Write Subset, and Request Delivery
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-09-30
+**Applies to:** `crates/harbor-terminal/src/parser/osc52.rs`, `src/remote_session/commands.rs`, `crates/harbor-app/src/confirmation.rs`
+**Enforced by:** `crates/harbor-terminal/tests/osc52_contract.rs`, `crates/harbor-app-ui/src/workspace/tests/popups.rs`
+**Revisit when:** OSC 52 reads become permitted or host foreground/single-pending confirmation rules change.
 **Superseded in part by:** [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) (replaced the independent OS confirmation window and its secondary-window focus exception with an in-window liquid-glass overlay under strict main-window-only foreground eligibility).
 
 ## Context

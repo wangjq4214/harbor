@@ -1,7 +1,10 @@
 # Root-Composable Portal Escape and Quiet Three-Second Notices
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-15
+**Applies to:** `crates/harbor-widget/src/widgets/portal.rs`, `crates/harbor-widget/src/widgets/notification_card.rs`, `crates/harbor-app/src/notifications.rs`
+**Enforced by:** `crates/harbor-widget/src/runtime/portal_tests.rs`, `crates/harbor-app-ui/src/workspace/tests/notifications.rs`
+**Revisit when:** Floating notices stop auto-expiring at 3 seconds or move out of root-level Portal overlays.
 **Supersedes in part:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md) (quiet notification policy for absent files and routine reloads); [ADR 0064](./0064-widget-and-application-component-ownership.md) (notification auto-expiry override, formerly ADR 0071).
 **Related:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md).
 

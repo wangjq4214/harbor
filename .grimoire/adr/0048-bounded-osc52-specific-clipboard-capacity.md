@@ -1,7 +1,10 @@
 # Bounded OSC 52-Specific Clipboard Capacity
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-09-30
+**Applies to:** `crates/harbor-terminal/src/parser/osc52.rs`, `crates/harbor-parser/src/params.rs`
+**Enforced by:** `crates/harbor-terminal/src/parser/osc52_tests.rs`, `crates/harbor-terminal/tests/osc52_contract.rs`
+**Revisit when:** OSC 52 decoded clipboard limit changes from 4 MiB or becomes user-configurable.
 
 ## Context
 

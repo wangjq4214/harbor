@@ -1,7 +1,10 @@
 # Whole-Chrome Liquid-Glass Gate and Degradation Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-21
+**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
+**Revisit when:** BackdropRenderer adopts a shared downsampled blur pyramid meeting <=1.0 ms p95 and <=32 MiB VRAM at 2560x1440@2.0x in bench_liquid_glass.ps1.
 **Related:** [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0076](./0076-native-liquid-glass-material-port.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md), [Issue #248](https://github.com/wangjq4214/harbor/issues/248).
 **Evidence (local verification record, gitignored):** `docs/verification/0248-whole-chrome-liquid-glass-gate.md` (key numbers summarized below).
 

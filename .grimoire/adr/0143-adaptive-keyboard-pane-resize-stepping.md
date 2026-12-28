@@ -1,7 +1,10 @@
 # Adaptive Keyboard Pane Resize Stepping
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-24
+**Applies to:** `crates/harbor-server/src/workspace/pane_tree.rs`, `crates/harbor-ipc/src/protocol/session.rs`, `src/remote_session/convert.rs`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-ipc/src/protocol/tests.rs`
+**Revisit when:** Keyboard pane resize switches away from 40.0 dp viewport-adaptive stepping clamped to [0.01, 0.05].
 **Extends:** [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md)
 
 ## Context

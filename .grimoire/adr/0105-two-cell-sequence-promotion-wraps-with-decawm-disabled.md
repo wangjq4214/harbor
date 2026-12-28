@@ -1,7 +1,10 @@
 # Two-cell sequence promotion wraps with DECAWM disabled
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-11-01
+**Applies to:** `crates/harbor-terminal/src/screen/edit/cell_writer.rs`
+**Enforced by:** `crates/harbor-terminal/src/screen/tests/wide_cells.rs`, `crates/harbor-terminal/src/screen/tests/wrapping.rs`
+**Revisit when:** Right-edge two-cell emoji promotion stops wrapping or falls back to single-cell rendering under DECAWM disabled.
 **Refines:** [ADR 0044](./0044-unicode-text-unit-and-presentation-width-policy.md), the right-edge placement of a sequence promoted from one cell to two.
 
 ## Context

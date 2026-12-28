@@ -1,7 +1,10 @@
 # Native Liquid Glass Material Port
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-22
+**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-widget/src/widgets/backdrop_filter.rs`
+**Enforced by:** `crates/harbor-widget/tests/backdrop_material.rs`, `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs`
+**Revisit when:** Liquid glass material switches away from native wgpu in-window BackdropFilter sampling.
 **Related:** [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md).
 
 ## Context

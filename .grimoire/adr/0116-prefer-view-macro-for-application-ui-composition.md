@@ -1,7 +1,10 @@
 # Prefer view! Macro for Application UI Composition
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-14
+**Applies to:** `crates/harbor-app-ui/src/`, `crates/harbor-app/src/`
+**Enforced by:** `AGENTS.md`, `crates/harbor-widget-macros/tests/ui.rs`
+**Revisit when:** Automated CI lint replaces review guidance or UI composition moves off view!.
 
 ## Context
 

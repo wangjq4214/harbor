@@ -1,7 +1,10 @@
 # Layered External API Design for `harbor-terminal`
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-24
+**Applies to:** `crates/harbor-terminal/src/lib.rs`, `crates/harbor-terminal/src/render.rs`, `crates/harbor-server/src/workspace/session.rs`
+**Enforced by:** `crates/harbor-terminal/tests/boundary_contract.rs`, `scripts/docs/check_examples.py`
+**Revisit when:** harbor-terminal reaches 1.0 semver stability or changes its 4-layer embedder module layout.
 **Amended:** 2026-12-24 (Refined builder entry point, removed legacy constructors, cleaned up `appearance_rgba` and `scroll_viewport_*`, and removed Harbor-specific `project_recognition` leakage from `harbor-terminal`)
 
 ## Context

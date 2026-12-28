@@ -1,7 +1,10 @@
 # ConPTY Live Primary Producer Geometry and Styled-Tail Clipping
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-09
+**Applies to:** `crates/harbor-terminal/src/primary_reflow.rs`, `crates/harbor-terminal/src/screen/resize.rs`
+**Enforced by:** `crates/harbor-terminal/tests/conpty_styled_tail_resize.rs`
+**Revisit when:** Bundled Windows ConPTY adopts Harbor-aligned reflow for trailing styled blanks.
 **Supersedes in part:** [ADR 0046](./0046-trim-ordinary-trailing-spaces-during-primary-reflow.md) and [ADR 0051](./0051-modern-sgr-decoration-and-blank-retention-policy.md) (Windows ConPTY live-primary tail retention only).
 
 ## Context

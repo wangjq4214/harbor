@@ -1,7 +1,10 @@
 # Layered External API Design for `harbor-widget`
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-24
+**Applies to:** `crates/harbor-widget/src/lib.rs`, `crates/harbor-widget/src/prelude.rs`, `crates/harbor-widget/src/style.rs`, `crates/harbor-widget/src/state.rs`, `crates/harbor-widget/src/ext.rs`
+**Enforced by:** `crates/harbor-widget/tests/public_contract.rs`, `scripts/docs/check_examples.py`
+**Revisit when:** harbor-widget reaches 1.0 semver stability or removes legacy flat widget re-exports.
 
 ## Context
 

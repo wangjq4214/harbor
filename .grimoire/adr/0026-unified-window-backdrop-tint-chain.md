@@ -1,7 +1,10 @@
 # Unified Window Backdrop Tint Chain
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-09-01
+**Applies to:** `src/backdrop.rs`, `src/backdrop/wasdk.rs`
+**Enforced by:** `src/backdrop/opaque_backend_tests.rs`
+**Revisit when:** WASDK WindowBackdropStyle tinting is dropped or DWM exposes custom tint parameters.
 
 ## Context
 

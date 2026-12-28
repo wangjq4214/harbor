@@ -1,7 +1,10 @@
 # Unicode text unit and presentation-width policy
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-09-26
+**Applies to:** `crates/harbor-terminal/src/model.rs`, `crates/harbor-terminal/src/screen/edit/cell_writer.rs`, `crates/harbor-text/src/`
+**Enforced by:** `crates/harbor-terminal/src/screen/tests/wide_cells.rs`, `crates/harbor-text/tests/sequence_presentation.rs`
+**Revisit when:** Cell width or combining/emoji sequence boundaries diverge across edit, copy, reflow, and rendering.
 - Only the unqualified source-text retention of exceptionally large text units beyond a fixed protective limit is superseded in part by [ADR 0073](./0073-session-history-accounting-and-text-unit-overflow.md) and parameterized by [ADR 0075](./0075-calibrated-history-and-text-unit-limits.md).
 **Refined by:** [ADR 0105](./0105-two-cell-sequence-promotion-wraps-with-decawm-disabled.md), which wraps right-edge two-cell sequence promotion even with DECAWM disabled.
 

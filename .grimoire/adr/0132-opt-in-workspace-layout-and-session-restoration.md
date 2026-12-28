@@ -1,7 +1,10 @@
 # Opt-In Workspace Layout Persistence and Cold-Start Session Restoration
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-22
+**Applies to:** `crates/harbor-server/src/workspace_state.rs`, `crates/harbor-server/src/workspace/restore.rs`, `crates/harbor-server/src/workspace/persistence.rs`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `tests/client_server_e2e.rs`
+**Revisit when:** Workspace session restoration becomes enabled by default or merges into config.toml / window-state.json.
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md)
 
 ## Context

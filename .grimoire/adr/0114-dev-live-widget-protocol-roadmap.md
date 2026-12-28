@@ -1,7 +1,10 @@
 # Dev-Only Live Incremental Widget Rendering Protocol Roadmap
 
-**Status:** Proposed
+**Status:** Active
 **Date:** 2026-12-11
+**Applies to:** `crates/harbor-widget/src/winit/`, `crates/harbor-app-ui/`
+**Enforced by:** review guardrail
+**Revisit when:** A dedicated Spec proposes implementing the dev-only live widget WebSocket/IPC protocol after Phase 1 HMR evaluation.
 **Related:** [ADR 0113](./0113-reloadable-app-ui-crate-and-fast-dev-hmr-build.md)
 
 ## Context

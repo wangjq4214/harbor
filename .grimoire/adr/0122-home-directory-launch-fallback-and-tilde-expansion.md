@@ -1,7 +1,10 @@
 # Home Directory Launch Fallback and Tilde Expansion
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-18
+**Applies to:** `crates/harbor-config/src/paths.rs`, `crates/harbor-server/src/workspace/launch.rs`
+**Enforced by:** `crates/harbor-config/tests/launch_settings.rs`, `crates/harbor-config/tests/profiles.rs`
+**Revisit when:** Default unconfigured launch directories stop resolving to ~ or tilde expansion semantics change.
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md).
 **Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (prioritizes validated active-pane CWD over `[shell].directory` on splits and same-group new tabs).
 

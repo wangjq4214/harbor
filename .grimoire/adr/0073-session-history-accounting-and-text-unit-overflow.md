@@ -1,7 +1,10 @@
 # Session History Accounting and Text-Unit Overflow
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-20
+**Applies to:** `crates/harbor-terminal/src/history_calibration.rs`, `crates/harbor-terminal/src/normal_buf.rs`, `crates/harbor-terminal/src/screen/edit/cell_writer.rs`
+**Enforced by:** `crates/harbor-terminal/src/screen/history_tests.rs`, `crates/harbor-terminal/src/screen/text_admission_tests.rs`
+**Revisit when:** Primary scrollback drops dual row/byte ceilings or text-unit overflow becomes non-destructive.
 **Supersedes in part:** [ADR 0044](./0044-unicode-text-unit-and-presentation-width-policy.md) (only unqualified source-text retention for exceptionally large text units exceeding the calibrated protective limit).
 **Parameterized by:** [ADR 0075](./0075-calibrated-history-and-text-unit-limits.md).
 

@@ -1,7 +1,10 @@
 # Reusable Shell Definitions and Launch Overrides
 
-**Status:** Completed
+**Status:** Active
 **Date:** 2026-12-23
+**Applies to:** `crates/harbor-config/src/shells.rs`, `crates/harbor-config/src/profiles.rs`, `crates/harbor-config/src/parse.rs`
+**Enforced by:** `crates/harbor-config/tests/shells.rs`, `crates/harbor-config/tests/profiles.rs`, `crates/harbor-config/tests/live_candidates.rs`
+**Revisit when:** [shells.<id>] becomes directly launchable in Profile Chooser or permits shell-to-shell chaining.
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md).
 
 ## Context

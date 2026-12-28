@@ -1,7 +1,10 @@
 # Session Preset Quick Save, Agent Relaunch, and Safe Configuration Writes
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-11-04
+**Applies to:** `crates/harbor-config/src/profile_save.rs`, `crates/harbor-config/src/project.rs`, `crates/harbor-app/src/workspace/quick_save.rs`, `crates/harbor-server/src/profile_save.rs`
+**Enforced by:** `crates/harbor-config/src/project/tests.rs`, `crates/harbor-app-ui/src/workspace/tests/quick_save.rs`
+**Revisit when:** Quick Save scrapes live shell environments, adds synthetic resume flags, or auto-writes config.toml without confirmation.
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0057](./0057-windows-installation-and-portable-isolation.md).
 
 ## Context

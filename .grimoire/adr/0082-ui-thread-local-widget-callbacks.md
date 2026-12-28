@@ -1,7 +1,10 @@
 # UI-Thread-Local Widget Callbacks
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-23
+**Applies to:** `crates/harbor-widget/src/widgets/button.rs`, `crates/harbor-widget/src/widgets/icon_button.rs`, `crates/harbor-widget/src/widgets/mouse_region.rs`, `crates/harbor-widget/src/widgets/notification_card.rs`
+**Enforced by:** `crates/harbor-widget/tests/local_control_callbacks.rs`
+**Revisit when:** Widget callbacks need cross-thread invocation instead of UI-thread execution.
 
 ## Context
 

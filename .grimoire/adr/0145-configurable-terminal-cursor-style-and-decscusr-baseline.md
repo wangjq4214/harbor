@@ -1,7 +1,10 @@
 # Configurable Terminal Cursor Style and DECSCUSR Baseline Policy
 
-**Status:** Proposed
+**Status:** Active
 **Date:** 2026-12-25
+**Applies to:** `crates/harbor-config/src/lib.rs`, `crates/harbor-terminal/src/screen/cursor.rs`, `crates/harbor-terminal/src/render/cursor.rs`, `crates/harbor-ipc/src/protocol/session.rs`
+**Enforced by:** `crates/harbor-terminal/src/terminal/tests/appearance.rs`, `crates/harbor-config/tests/live_candidates.rs`, `crates/harbor-ipc/src/protocol/tests.rs`
+**Revisit when:** Cursor styling adds custom unfocused colors, configurable blink rates, or per-profile overrides.
 **Extends:** [ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md), [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0141](./0141-harbor-terminal-layered-external-api-design.md)
 
 ## Context

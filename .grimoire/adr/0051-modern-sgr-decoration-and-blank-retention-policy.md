@@ -1,7 +1,10 @@
 # Modern SGR Decoration and Blank Retention Policy
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-09
+**Applies to:** `crates/harbor-terminal/src/render/decoration.rs`, `crates/harbor-terminal/src/screen/edit/pen_state.rs`
+**Enforced by:** `crates/harbor-terminal/tests/modern_sgr_acceptance.rs`, `crates/harbor-terminal/tests/conceal_overline.rs`
+**Revisit when:** SGR underline/overline/conceal rules or XTGETTCAP Su reporting change.
 **Superseded in part by:** [ADR 0052](./0052-conpty-live-primary-producer-geometry-and-styled-tail-clipping.md) (Windows ConPTY live-primary tail retention only).
 
 ## Context

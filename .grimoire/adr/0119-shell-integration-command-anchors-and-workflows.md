@@ -1,7 +1,10 @@
 # Shell Integration Command Anchors and Workflows
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-15
+**Applies to:** `crates/harbor-terminal/src/command_tracker.rs`, `crates/harbor-terminal/src/parser/osc133.rs`, `crates/harbor-server/src/workspace/`
+**Enforced by:** `crates/harbor-terminal/tests/command_workflows.rs`, `crates/harbor-server/src/workspace/tests.rs`
+**Revisit when:** OSC 133 command tracking alters terminal cell row rendering or expands past the 256-record primary-buffer cap.
 **Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (adds OSC 9;9 and prioritizes active-pane CWD over `[shell].directory` on splits and same-group new tabs).
 
 ## Context

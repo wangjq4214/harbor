@@ -24,6 +24,6 @@ Internal development notes for contributors to Harbor. For using Harbor or embed
 
 - [Progress](progress.md): implemented scope, known gaps and outstanding validation.
 - [Roadmap](roadmap.md): delivery order and the retained N01–N17 work-package identifiers.
-- [Grimoire](../../.grimoire/README.md): domain terminology, architectural decisions and detailed requirements.
+- [Grimoire context](../../.grimoire/CONTEXT.md): domain terminology and constraints (see also `.grimoire/adr/` for architectural decisions and `.grimoire/spec/` for living specifications).
 
 Keep these pages concise and current. Do not store test reports, screenshots, run logs or copied acceptance tables here. Run `python scripts/docs/check_docs.py` for documentation checks; the separate Rust example compiler also remains available. The checklist-statistics script has been removed.

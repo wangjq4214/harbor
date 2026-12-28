@@ -1,7 +1,10 @@
 # Command Palette Source-Aware Availability, Focus, and Disabled Items
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-18
+**Applies to:** `crates/harbor-app/src/workspace/palette.rs`, `crates/harbor-app-ui/src/palette.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/palette_commands.rs`, `crates/harbor-app-ui/src/workspace/tests/palette_input.rs`
+**Revisit when:** Unavailable palette items display reason text/tooltips or palette input stops isolating from the PTY.
 **Related:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0064](./0064-widget-and-application-component-ownership.md).
 
 ## Context

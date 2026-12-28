@@ -1,7 +1,10 @@
 # GPU-Independent Terminal Core Boundary
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-09-27
+**Applies to:** `crates/harbor-terminal/Cargo.toml`, `crates/harbor-terminal/src/`
+**Enforced by:** `crates/harbor-terminal/tests/boundary_contract.rs`, `.github/workflows/windows-quality-gates.yml`
+**Revisit when:** Terminal core requires wgpu/winit/arboard directly or splits into a separate Cargo crate.
 
 ## Context
 

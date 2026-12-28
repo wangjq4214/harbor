@@ -1,7 +1,10 @@
 # Defer Root Construction and Unify Content Slot Boundaries
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-23
+**Applies to:** `crates/harbor-widget/src/view.rs`, `crates/harbor-widget/src/fiber/`, `crates/harbor-widget-macros/src/`
+**Enforced by:** `crates/harbor-widget/tests/single_child_lifecycle.rs`, `crates/harbor-widget-macros/tests/view_macro_pass.rs`
+**Revisit when:** view! reintroduces explicit BuildCx root parameters or stops isolating content-slot Fibers.
 
 ## Context
 

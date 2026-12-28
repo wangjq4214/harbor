@@ -1,7 +1,10 @@
 # Dev and Named-Instance Server Isolation
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-22
+**Applies to:** `crates/harbor-ipc/src/endpoint.rs`, `crates/harbor-server/src/tray.rs`, `scripts/dev/run_harbor.ps1`
+**Enforced by:** `crates/harbor-ipc/src/endpoint/tests.rs`, `crates/harbor-server/src/tray/tests.rs`, `scripts/tests/test_run_harbor.ps1`
+**Revisit when:** Endpoint precedence changes or dev/named instances stop sharing ~/.harbor/config.toml.
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md)
 
 ## Context

@@ -1,7 +1,10 @@
 # Agent Progress, Program Status, Notifications, and Attention Navigation
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-20
+**Applies to:** `crates/harbor-terminal/src/parser/osc9.rs`, `crates/harbor-terminal/src/parser/osc7501.rs`, `crates/harbor-server/src/tray.rs`, `src/taskbar.rs`
+**Enforced by:** `crates/harbor-terminal/src/parser/osc_action_tests.rs`, `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/src/workspace/tests/tabs.rs`
+**Revisit when:** OS notifications migrate from Shell_NotifyIconW to MSI-registered ToastNotificationManager or OSC 7501 expands beyond its strict allowlist.
 **Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (additionally reserves `OSC 9;9;...` for working-directory reporting so malformed `9;9;...` never falls back to `OSC 9` notifications).
 **Amended by:** [ADR 0141](./0141-harbor-terminal-layered-external-api-design.md) (moved `OSC 777;harbor;` `ProjectRecognition` out of `harbor-terminal` into `harbor-server` via host-neutral `TerminalOutputEvent::Osc777Extension`).
 

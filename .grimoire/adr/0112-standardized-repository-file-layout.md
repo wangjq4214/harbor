@@ -1,7 +1,10 @@
 # Standardized Repository File Layout
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-11-26
+**Applies to:** `scripts/ci/check_layout.py`, `src/`, `crates/`
+**Enforced by:** `scripts/ci/check_layout.py`, `scripts/tests/test_check_layout.py`
+**Revisit when:** The repository converts to a pure virtual workspace or permits mod.rs / flat *_tests.rs files.
 
 ## Context
 

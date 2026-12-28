@@ -1,7 +1,10 @@
 # Reloadable Application UI Crate and Fast Dev HMR Build
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-11
+**Applies to:** `crates/harbor-app-ui/`, `crates/harbor-dev-dylib/`, `crates/harbor-dev-windows-dylib/`
+**Enforced by:** `.github/workflows/windows-quality-gates.yml`, `crates/harbor-widget/src/winit/hmr.rs`
+**Revisit when:** Application UI moves back into harbor-app or release builds enable dynamic HMR linking.
 **Supersedes in part:** [ADR 0064](./0064-widget-and-application-component-ownership.md) (Decision 5's constraint that `harbor-app-ui` stay a thin entry with no separate application UI crate; component ownership boundaries remain unchanged).
 **Related:** [ADR 0114](./0114-dev-live-widget-protocol-roadmap.md).
 

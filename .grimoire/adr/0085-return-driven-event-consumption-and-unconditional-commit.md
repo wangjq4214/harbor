@@ -1,7 +1,10 @@
 # Return-Driven Event Consumption and Unconditional Commit
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-25
+**Applies to:** `crates/harbor-widget/src/runtime/event_router.rs`, `crates/harbor-widget/src/input/`
+**Enforced by:** `crates/harbor-widget/tests/event_consumption.rs`, `crates/harbor-widget/tests/input_routing.rs`
+**Revisit when:** Event propagation reintroduces a mutable stop flag alongside EventHandled return values.
 
 ## Context
 

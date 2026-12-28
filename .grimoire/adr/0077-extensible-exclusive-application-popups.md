@@ -1,7 +1,10 @@
 # Extensible Exclusive Application Popups
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-10-22
+**Applies to:** `crates/harbor-app/src/popups.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/popups.rs`
+**Revisit when:** Application popups adopt a restoration stack or allow concurrent modal overlays.
 **Amended in part by:** [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md) (in-window confirmation overlays participate in `PopupSlot`).
 **Related:** [ADR 0064](./0064-widget-and-application-component-ownership.md), [ADR 0069](./0069-command-palette-source-aware-availability-and-focus.md), [ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md).
 

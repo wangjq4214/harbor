@@ -1,7 +1,10 @@
 # Client-Server Architecture and Resident Tray Daemon
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-13
+**Applies to:** `crates/harbor-server/`, `crates/harbor-ipc/`, `src/ipc_client.rs`, `src/remote_session.rs`
+**Enforced by:** `tests/client_server_e2e.rs`, `crates/harbor-ipc/tests/named_pipe_roundtrip.rs`, `crates/harbor-server/tests/server_runtime.rs`
+**Revisit when:** Harbor reverts to a single-process desktop architecture or changes the dual-binary local Named Pipe boundary.
 **Extended by:** [ADR 0131](./0131-dev-and-named-instance-server-isolation.md) (adds debug-build directory-scoped isolation, explicit named instances, isolated `tab-groups.json` state, and distinct dev tray labeling while preserving release Installed single-instance behavior).
 
 ## Context

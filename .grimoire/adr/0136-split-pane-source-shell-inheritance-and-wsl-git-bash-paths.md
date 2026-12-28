@@ -1,7 +1,10 @@
 # Split-Pane Source-Shell Inheritance and WSL/Git Bash Path Handling
 
-**Status:** Accepted
+**Status:** Active
 **Date:** 2026-12-23
+**Applies to:** `crates/harbor-server/src/workspace/shell_inherit.rs`, `crates/harbor-terminal/src/parser/osc9.rs`, `crates/harbor-server/src/workspace/session.rs`
+**Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-terminal/src/parser/osc_action_tests.rs`
+**Revisit when:** Split-pane shell inheritance, Project Recipe/OSC 7577 non-cloning, or WSL/Git Bash path translation rules change.
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0110](./0110-last-recognized-agent-launch-with-original-arguments.md), [ADR 0119](./0119-shell-integration-command-anchors-and-workflows.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0132](./0132-opt-in-workspace-layout-and-session-restoration.md), [ADR 0133](./0133-osc7577-program-resume-protocol-and-trust-policy.md).
 
 ## Context
