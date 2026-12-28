@@ -246,7 +246,6 @@ impl Component for PaneHoverPill {
                     .map(|spec| {
                         let dispatcher = self.ui.dispatcher();
                         let style = button_style.clone();
-                        let tooltip_style = tooltip_style.clone();
                         let preset = spec.preset;
                         let icon = spec.icon;
                         let label = spec.label;
@@ -300,7 +299,7 @@ impl Component for PaneHoverPill {
                                     .keyed(format!("pane-pill-divider-{pane_id}"));
                         }
                         Tooltip::new(maximize_label.clone())
-                            .style(tooltip_style.clone())
+                            .style(tooltip_style)
                             => IconButton::new(LucideIcon::Square, &maximize_label)
                                 .style(button_style)
                                 .expect("valid pane maximize button style")

@@ -778,23 +778,21 @@ impl Runtime {
             .collect()
     }
 
+    /// Maximum cascading rebuild passes within a single `update` or `set_root`
+    /// turn so build-time sibling `Signal::set` calls settle before layout and
+    /// paint without risking an infinite loop from cyclic `build()` mutations.
+    const MAX_REBUILD_PASSES: usize = 8;
+
     /// Commits geometry before either painting or routing subsequent input.
     /// Schedule providers are deliberately only polled by `update`, not here.
     fn flush_pending_work(&mut self) -> RuntimeEffects {
-        let dirty = take_dirty(self.runtime_id);
         let mut did_tree_work = false;
         if let Some(root_id) = self.root_id {
-            let targets = if dirty.is_empty() {
-                Vec::new()
-            } else {
-                self.collect_rebuild_targets(dirty, root_id)
-            };
-            if !targets.is_empty() {
-                if targets.len() == 1 && targets[0] == root_id {
-                    self.rebuild_root(root_id);
-                } else {
-                    self.rebuild_subtrees(root_id, &targets);
-                }
+            let focused_handle = self.events.focused_handle(&self.arena);
+            if self.settle_dirty_rebuilds(root_id, Self::MAX_REBUILD_PASSES) {
+                self.events
+                    .clear_dead_targets(&self.arena, self.root_id, focused_handle);
+                self.layout_and_paint(root_id);
                 did_tree_work = true;
             } else if self
                 .arena
@@ -873,9 +871,44 @@ impl Runtime {
         effects
     }
 
-    /// Shared rebuild → reconcile → layout → paint sequence.
+    /// Shared rebuild → reconcile → settle → layout → paint sequence.
     fn rebuild_root(&mut self, root_id: FiberId) {
         let focused_handle = self.events.focused_handle(&self.arena);
+        self.rebuild_root_pass(root_id);
+        let _ = self.settle_dirty_rebuilds(root_id, Self::MAX_REBUILD_PASSES - 1);
+
+        // Resolve stale input identities before painting so fallback focus and
+        // cursor state are reflected in the same frame.
+        self.events
+            .clear_dead_targets(&self.arena, self.root_id, focused_handle);
+
+        self.layout_and_paint(root_id);
+    }
+
+    /// Rebuilds dirty deferred fibers across cascading passes until no new
+    /// build-time signal writes remain or `max_passes` is reached.
+    fn settle_dirty_rebuilds(&mut self, root_id: FiberId, max_passes: usize) -> bool {
+        let mut rebuilt = false;
+        for _ in 0..max_passes {
+            let dirty = take_dirty(self.runtime_id);
+            if dirty.is_empty() {
+                break;
+            }
+            let targets = self.collect_rebuild_targets(dirty, root_id);
+            if targets.is_empty() {
+                break;
+            }
+            if targets.len() == 1 && targets[0] == root_id {
+                self.rebuild_root_pass(root_id);
+            } else {
+                self.rebuild_subtrees_pass(&targets);
+            }
+            rebuilt = true;
+        }
+        rebuilt
+    }
+
+    fn rebuild_root_pass(&mut self, root_id: FiberId) {
         self.events.set_layout_available(false);
         let _scope = RuntimeScope::enter(self.runtime_id);
         let view = self
@@ -886,19 +919,11 @@ impl Runtime {
         self.reconcile_changes.clear();
         rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
         self.apply_reconcile_changes();
-
-        // Resolve stale input identities before painting so fallback focus and
-        // cursor state are reflected in the same frame.
-        self.events
-            .clear_dead_targets(&self.arena, self.root_id, focused_handle);
-
-        self.layout_and_paint(root_id);
     }
 
     /// Rebuilds only the deduplicated dirty deferred subtrees, preserving
     /// sibling fibers, external handlers, and animations.
-    fn rebuild_subtrees(&mut self, root_id: FiberId, targets: &[FiberId]) {
-        let focused_handle = self.events.focused_handle(&self.arena);
+    fn rebuild_subtrees_pass(&mut self, targets: &[FiberId]) {
         self.events.set_layout_available(false);
         let _scope = RuntimeScope::enter(self.runtime_id);
         self.reconcile_changes.clear();
@@ -923,11 +948,6 @@ impl Runtime {
             );
         }
         self.apply_reconcile_changes();
-
-        self.events
-            .clear_dead_targets(&self.arena, self.root_id, focused_handle);
-
-        self.layout_and_paint(root_id);
     }
 
     fn layout_and_paint(&mut self, root_id: FiberId) -> LayoutOutcome {
