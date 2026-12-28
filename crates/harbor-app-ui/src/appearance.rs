@@ -346,6 +346,12 @@ impl GlassAppearance {
         }
     }
 
+    /// Liquid-glass surface shared by floating Tab Rail overlays (`CompactFlyout`
+    /// and `HiddenPopover`), or opaque solid fallback when disabled.
+    pub fn floating_rail_for(appearance: ResolvedAppearance) -> Self {
+        Self::for_appearance(appearance, false)
+    }
+
     /// Liquid-glass surface for per-pane hover pills and the maximized status pill.
     pub fn pane_pill_for(appearance: ResolvedAppearance) -> Self {
         let mut surface = Self::for_appearance(appearance, false);
@@ -1137,5 +1143,42 @@ mod tests {
         assert!(high_contrast.material.is_none());
         assert!(high_contrast.glass_spec.is_none());
         assert_eq!(high_contrast.panel_border.width(), 2.0);
+    }
+
+    #[test]
+    fn floating_rail_recipes_match_compact_flyout_and_degrade_to_zero_glass_when_opaque() {
+        for preset in [
+            ResolvedAppearancePreset::Dark,
+            ResolvedAppearancePreset::Light,
+            ResolvedAppearancePreset::HighContrast,
+        ] {
+            for (reduced_transparency, software_renderer) in
+                [(false, false), (true, false), (false, true)]
+            {
+                let appearance = ResolvedAppearance {
+                    preset,
+                    reduced_transparency,
+                    software_renderer,
+                    ..ResolvedAppearance::default()
+                };
+                let rail = GlassAppearance::floating_rail_for(appearance);
+                assert_eq!(rail, GlassAppearance::for_appearance(appearance, false));
+                assert_eq!(
+                    rail.radius,
+                    BorderRadius::all(design_system::PANEL_RADIUS).unwrap()
+                );
+
+                if appearance.opaque_surfaces() {
+                    assert_eq!(rail.blur_sigma, 0.0);
+                    assert!(rail.material.is_none());
+                    assert!(rail.glass_spec.is_none());
+                } else {
+                    let expected_dark = preset != ResolvedAppearancePreset::Light;
+                    assert_eq!(rail.glass_spec, Some(GlassSpec::regular(expected_dark)));
+                    assert_eq!(rail.panel_fill, Paint::Solid(Color::TRANSPARENT));
+                    assert_eq!(rail.panel_border.width(), 0.0);
+                }
+            }
+        }
     }
 }

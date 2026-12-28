@@ -1,4 +1,4 @@
-# Whole-Chrome Benchmark, Full GPU/DPI Verification, and ADR Closure
+# Floating-Overlay Benchmark, Full GPU/DPI Verification, and ADR Closure
 
 **Ticket ID:** T0010
 **Source:** [Spec 0089](../../spec/0089-liquid-glass-engine-and-ui-redesign.md) (R7.1–R7.3), [ADR 0146](../../adr/0146-full-native-liquid-glass-engine-and-compositing.md), [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
@@ -6,25 +6,25 @@
 
 ## Goal
 
-Update Harbor's whole-chrome Liquid Glass benchmark to measure the redesigned floating-island workspace layout on discrete hardware against [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)'s soft target budgets (`<= 2.5 ms` p95 added GPU frame time and `<= 64 MiB` total offscreen backdrop VRAM at `2560x1440@2.0x`), run full WARP GPU regression, multi-DPI/readability/degradation audits, and advance [ADR 0146](../../adr/0146-full-native-liquid-glass-engine-and-compositing.md) and [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md) to `Completed`.
+Update Harbor's Liquid Glass benchmark to measure concurrent floating overlays (multi-pane control islands, floating rail overlays, `ProgressiveBlur`, and active overlays) on discrete hardware against [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)'s soft target budgets (`<= 2.5 ms` p95 added GPU frame time and `<= 64 MiB` total offscreen backdrop VRAM at `2560x1440@2.0x`), verify docked Tab Rail emits `0` glass passes and `0` backdrop VRAM at rest, run full WARP GPU regression, multi-DPI/readability/degradation audits, and advance [ADR 0146](../../adr/0146-full-native-liquid-glass-engine-and-compositing.md) and [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md) to `Completed`.
 
 ## Affected Surfaces
 
-- `crates/harbor-widget/examples/glass_chrome_bench.rs` & `scripts/profiling/bench_liquid_glass.ps1` (update `whole_chrome_sim` to reflect the shared Mipmap pyramid, floating side island Tab Rail, multi-pane `GlassGroup` control islands, `ProgressiveBlur`, and active overlays)
+- `crates/harbor-widget/examples/glass_chrome_bench.rs` & `scripts/profiling/bench_liquid_glass.ps1` (update benchmark scenarios to reflect the shared Mipmap pyramid, clean flat docked rail at `0` VRAM, floating rail/pane control overlays, `ProgressiveBlur`, and active popups)
 - `crates/harbor-widget/tests/quad_renderer/gpu/backdrop.rs` & `crates/harbor-app-ui/src/workspace/tests/palette_render/gpu.rs`
 - `.grimoire/adr/0146-full-native-liquid-glass-engine-and-compositing.md` & `.grimoire/adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md` (status `Proposed` → `Completed`, with measured hardware evidence)
 - `.grimoire/spec/0089-liquid-glass-engine-and-ui-redesign.md` (status updated upon verified delivery)
 
 ## Approach
 
-- Update `glass_chrome_bench.rs` so scenarios measure `opaque_baseline`, `overlay_single`, `overlay_dual`, and the new `floating_island_whole_chrome` layout across `1280x800@1.0x`, `1920x1080@1.5x`, and `2560x1440@2.0x` (live background) plus WARP opaque-fallback verification (`0` glass passes, `0` VRAM).
+- Update `glass_chrome_bench.rs` so scenarios measure `opaque_baseline`, `overlay_single`, `overlay_dual`, and concurrent `floating_overlays_sim` across `1280x800@1.0x`, `1920x1080@1.5x`, and `2560x1440@2.0x` (live background) plus docked-rail resting `0`-pass/`0`-VRAM and WARP opaque-fallback verification.
 - Execute `scripts/profiling/bench_liquid_glass.ps1` on hardware GPU and verify whether p95 added GPU time `<= 2.5 ms` and total offscreen backdrop VRAM `<= 64 MiB`; if exceeded, profile and optimize pyramid sharing/caching or document the evidence and follow-up optimization triggers per ADR 0147.
 - Run the full WARP GPU test suite, `scripts/dev/check_quick.ps1`, `scripts/docs/check_examples.py --include-readmes` (for public `harbor-widget` API additions), and confirm the permanently retained `crates/harbor-widget/examples/glass_gallery.rs` still builds cleanly with `--features winit`.
 - Perform manual visual inspection across `1.0x`, `1.5x`, `2.0x` DPI, Dark/Light/HighContrast/Reduced Transparency/Reduced Motion, active/inactive window states, and terminal text sharpness.
 
 ## Dependencies and Coordination
 
-- **Blocked by:** T0007, T0008 (whole-chrome floating island Tab Rail, pane control islands, and overlays must all be implemented before end-to-end benchmarking and ADR closure).
+- **Blocked by:** T0007, T0008 (clean docked rail + floating rail overlays, pane control islands, and overlays must all be implemented before end-to-end benchmarking and ADR closure).
 - **Blocks:** None.
 - **Coordination risks:** T0009 (follow-up `GlassSwitch`/`GlassSlider`/`GlassPad`) is not a blocker for whole-chrome workspace verification or ADR 0147 closure; note its status accurately when closing ADR 0146.
 

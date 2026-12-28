@@ -1726,21 +1726,36 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
-    // Persistent docked rail emits 0 Backdrop primitives even in translucent dark mode.
-    let translucent = controller(800.0, vec![snapshot(1, true, false)], 1);
-    let rt_translucent = mount(translucent, 800, 480);
-    let delta = rt_translucent.pending_delta().unwrap();
-    assert!(
-        !delta
-            .added
-            .iter()
-            .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-        "persistent docked rail must not emit Backdrop primitives"
-    );
+    // Persistent docked rail emits 0 glass/backdrop/progressive-blur primitives and 0 VRAM
+    // even in translucent dark mode (overlay-only Liquid Glass policy).
+    for width in [800.0, 1000.0] {
+        let translucent = controller(width, vec![snapshot(1, true, false)], 1);
+        let rt_translucent = mount(translucent, width as u32, 480);
+        let delta = rt_translucent.pending_delta().unwrap();
+        assert!(
+            !delta.added.iter().any(|item| matches!(
+                item.primitive,
+                Primitive::Backdrop { .. }
+                    | Primitive::Glass { .. }
+                    | Primitive::ProgressiveBlur { .. }
+            )),
+            "persistent docked rail (width={width}) must emit 0 glass/backdrop/progressive-blur primitives"
+        );
+        assert_eq!(
+            harbor_widget::__bench::offscreen_vram_bytes(&rt_translucent),
+            0,
+            "persistent docked rail (width={width}) must allocate 0 offscreen backdrop VRAM"
+        );
+    }
 
-    for (mode, reduced_transparency) in [
-        (AppearanceMode::Dark, AccessibilityOverride::Enabled),
-        (AppearanceMode::HighContrast, AccessibilityOverride::System),
+    for (mode, reduced_transparency, software_renderer) in [
+        (AppearanceMode::Dark, AccessibilityOverride::Enabled, false),
+        (
+            AppearanceMode::HighContrast,
+            AccessibilityOverride::System,
+            false,
+        ),
+        (AppearanceMode::Dark, AccessibilityOverride::Disabled, true),
     ] {
         let ctrl = controller(800.0, vec![snapshot(1, true, false)], 1);
         ctrl.publish_appearance_config(AppearanceSettings {
@@ -1748,6 +1763,7 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
             reduced_transparency,
             reduced_motion: AccessibilityOverride::System,
         });
+        ctrl.set_software_renderer(software_renderer);
         let mut rt = mount(ctrl.clone(), 800, 480);
         let t0 = Instant::now();
         ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
@@ -1767,12 +1783,30 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
                     .chain(&delta.modified)
                     .any(|item| matches!(
                         item.primitive,
-                        Primitive::Backdrop { .. } | Primitive::Glass { .. }
+                        Primitive::Backdrop { .. }
+                            | Primitive::Glass { .. }
+                            | Primitive::ProgressiveBlur { .. }
                     )),
-                "opaque mode ({mode:?}) must emit 0 glass/backdrop primitives on compact flyout at {at}ms"
+                "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on compact flyout at {at}ms"
             );
+            assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&rt), 0);
         }
     }
+}
+
+fn settle_rail_motion(
+    rt: &mut Runtime,
+    mut now: Instant,
+) -> (Instant, Option<harbor_widget::ControlFlowEffect>) {
+    let mut fx = rt.update(now);
+    for _ in 0..120 {
+        if fx.control_flow != Some(harbor_widget::ControlFlowEffect::Poll) {
+            return (now, fx.control_flow);
+        }
+        now += std::time::Duration::from_millis(16);
+        fx = rt.update(now);
+    }
+    (now, fx.control_flow)
 }
 
 #[test]
@@ -1872,8 +1906,50 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
     assert_eq!(start_rect.min.x, collapsed_rect.min.x);
     assert_eq!(start_rect.min.y, collapsed_rect.min.y);
     assert_eq!(start_rect.size().height, collapsed_rect.size().height);
+    let start_delta = rt.pending_delta().unwrap();
+    assert!(
+        start_delta
+            .added
+            .iter()
+            .chain(&start_delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Icon {
+                    icon: harbor_widget::LucideIcon::Layers,
+                    rect,
+                    color,
+                } if start_rect.contains(rect.min) && color.a > 0.0
+            )),
+        "start of morph must keep Layers icon visible inside collapsed pill (no blank glass flash)"
+    );
     rt.update(t0 + Duration::from_millis(200));
+    let mid_delta = rt.pending_delta().unwrap();
     let mid_rect = keyed_rect(&rt, "hidden-rail-popover");
+    assert!(
+        mid_delta
+            .added
+            .iter()
+            .chain(&mid_delta.modified)
+            .any(|item| {
+                matches!(
+                    &item.primitive,
+                    Primitive::Glass {
+                        rect,
+                        corner_radii,
+                        shapes,
+                        ..
+                    } if *rect == mid_rect
+                        && *corner_radii == [crate::appearance::design_system::PANEL_RADIUS; 4]
+                        && shapes.is_empty()
+                )
+            }),
+        "mid-morph hidden popover must emit single continuous 12dp Glass primitive matching mid_rect without SDF bloat"
+    );
+    assert_eq!(
+        keyed_rect(&rt, "hidden-rail-trigger"),
+        mid_rect,
+        "trigger MouseRegion must never expand past morphed popover bounds during GlassGroup morph"
+    );
     assert_eq!(mid_rect.min.x, collapsed_rect.min.x);
     assert_eq!(mid_rect.min.y, collapsed_rect.min.y);
     assert!(
@@ -1886,7 +1962,8 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         "expected non-linear popover morph height, got {}",
         mid_rect.size().height
     );
-    rt.update(t0 + Duration::from_millis(350));
+    let (settled_t, settle_flow) = settle_rail_motion(&mut rt, t0 + Duration::from_millis(216));
+    assert_eq!(settle_flow, Some(harbor_widget::ControlFlowEffect::Wait));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
     assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_none());
     assert_eq!(keyed_rect(&rt, "hidden-rail-popover").size().width, 200.0);
@@ -1919,7 +1996,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
             PointerButton::Left,
             21,
         )));
-        rt.update(t0 + Duration::from_millis(360));
+        rt.update(settled_t + Duration::from_millis(10));
     }
     assert_eq!(
         ctrl.drain_actions(),
@@ -1933,23 +2010,22 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
     );
 
     // Group context menu holds popover open; Escape and exclusive popup dismiss immediately.
-    let t1 = t0 + Duration::from_millis(500);
+    let t1 = settled_t + Duration::from_millis(200);
     ctrl.tabs().hover().set_trigger_hovered(true, t1, false);
     assert_eq!(
         ctrl.advance_rail_hover(t1 + Duration::from_millis(150)),
         (true, None)
     );
-    rt.update(t1 + Duration::from_millis(150));
-    rt.update(t1 + Duration::from_millis(350));
+    let (t1_settled, _) = settle_rail_motion(&mut rt, t1 + Duration::from_millis(150));
     ctrl.open_group_context_menu(harbor_app::tab_manager::TabGroupId(7), (40.0, 40.0));
     ctrl.tabs()
         .hover()
-        .set_trigger_hovered(false, t1 + Duration::from_millis(360), true);
+        .set_trigger_hovered(false, t1_settled + Duration::from_millis(10), true);
     assert_eq!(
-        ctrl.advance_rail_hover(t1 + Duration::from_secs(1)),
+        ctrl.advance_rail_hover(t1_settled + Duration::from_secs(1)),
         (false, None)
     );
-    rt.update(t1 + Duration::from_secs(1));
+    rt.update(t1_settled + Duration::from_secs(1));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_some());
     let menu_generation = ctrl
         .store
@@ -1963,18 +2039,17 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         Key::Escape,
         Modifiers::default(),
     )));
-    rt.update(t1 + Duration::from_secs(1) + Duration::from_millis(10));
+    rt.update(t1_settled + Duration::from_secs(1) + Duration::from_millis(10));
     assert!(find_keyed_fiber(&rt, "hidden-rail-popover").is_none());
 
     // Clicking pin/restore control inside popover dispatches ToggleTabRailHidden and dismisses popover.
-    let t2 = t1 + Duration::from_secs(2);
+    let t2 = t1_settled + Duration::from_secs(2);
     ctrl.tabs().hover().set_trigger_hovered(true, t2, false);
     assert_eq!(
         ctrl.advance_rail_hover(t2 + Duration::from_millis(150)),
         (true, None)
     );
-    rt.update(t2 + Duration::from_millis(150));
-    rt.update(t2 + Duration::from_millis(350));
+    settle_rail_motion(&mut rt, t2 + Duration::from_millis(150));
     let pin_rect = keyed_rect(&rt, "popover-pin-rail");
     let pin_center = Point::new(
         (pin_rect.min.x + pin_rect.max.x) / 2.0,
@@ -2029,9 +2104,14 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
-    for (mode, reduced_transparency) in [
-        (AppearanceMode::Dark, AccessibilityOverride::Enabled),
-        (AppearanceMode::HighContrast, AccessibilityOverride::System),
+    for (mode, reduced_transparency, software_renderer) in [
+        (AppearanceMode::Dark, AccessibilityOverride::Enabled, false),
+        (
+            AppearanceMode::HighContrast,
+            AccessibilityOverride::System,
+            false,
+        ),
+        (AppearanceMode::Dark, AccessibilityOverride::Disabled, true),
     ] {
         let mut attn = snapshot(2, false, true);
         attn.needs_attention = true;
@@ -2041,6 +2121,7 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
             reduced_transparency,
             reduced_motion: AccessibilityOverride::System,
         });
+        ctrl.set_software_renderer(software_renderer);
         assert!(ctrl.tabs().toggle_hidden());
         let mut rt = mount(ctrl.clone(), 1000, 480);
         assert!(find_keyed_fiber(&rt, "hidden-rail-button").is_some());
@@ -2051,9 +2132,15 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
                 .added
                 .iter()
                 .chain(&button_delta.modified)
-                .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-            "opaque mode ({mode:?}) must emit 0 Backdrop primitives on floating button"
+                .any(|item| matches!(
+                    item.primitive,
+                    Primitive::Backdrop { .. }
+                        | Primitive::Glass { .. }
+                        | Primitive::ProgressiveBlur { .. }
+                )),
+            "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on floating button"
         );
+        assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&rt), 0);
 
         let t0 = Instant::now();
         ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
@@ -2071,9 +2158,15 @@ fn hidden_rail_button_and_popover_emit_zero_backdrop_primitives_when_opaque() {
                     .added
                     .iter()
                     .chain(&pop_delta.modified)
-                    .any(|item| matches!(item.primitive, Primitive::Backdrop { .. })),
-                "opaque mode ({mode:?}) must emit 0 Backdrop primitives on hidden popover at {at}ms"
+                    .any(|item| matches!(
+                        item.primitive,
+                        Primitive::Backdrop { .. }
+                            | Primitive::Glass { .. }
+                            | Primitive::ProgressiveBlur { .. }
+                    )),
+                "opaque/WARP mode ({mode:?}, warp={software_renderer}) must emit 0 glass/backdrop primitives on hidden popover at {at}ms"
             );
+            assert_eq!(harbor_widget::__bench::offscreen_vram_bytes(&rt), 0);
         }
     }
 }
@@ -2139,11 +2232,10 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
         hctrl.advance_rail_hover(h0 + Duration::from_millis(150)),
         (true, None)
     );
-    hrt.update(h0 + Duration::from_millis(150));
-    hrt.update(h0 + Duration::from_millis(350));
+    let (h0_settled, _) = settle_rail_motion(&mut hrt, h0 + Duration::from_millis(150));
     assert_eq!(keyed_rect(&hrt, "hidden-rail-popover").size().width, 200.0);
 
-    let h1 = h0 + Duration::from_millis(400);
+    let h1 = h0_settled + Duration::from_millis(50);
     hctrl.tabs().hover().set_trigger_hovered(false, h1, false);
     assert_eq!(
         hctrl.advance_rail_hover(h1 + Duration::from_millis(150)),
@@ -2157,11 +2249,17 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
     hrt.update(h1 + Duration::from_millis(150));
     hrt.update(h1 + Duration::from_millis(200));
     assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_some());
-    let closing_pop_width = keyed_rect(&hrt, "hidden-rail-popover").size().width;
-    assert!(closing_pop_width > 32.0 && closing_pop_width < 200.0);
-    let pop_settled = hrt.update(h1 + Duration::from_millis(350));
+    let closing_pop_rect = keyed_rect(&hrt, "hidden-rail-popover");
     assert_eq!(
-        pop_settled.control_flow,
+        keyed_rect(&hrt, "hidden-rail-trigger"),
+        closing_pop_rect,
+        "trigger MouseRegion must stay bounded to closing popover during GlassGroup collapse"
+    );
+    let closing_pop_width = closing_pop_rect.size().width;
+    assert!(closing_pop_width > 32.0 && closing_pop_width < 200.0);
+    let (_, pop_settled_flow) = settle_rail_motion(&mut hrt, h1 + Duration::from_millis(216));
+    assert_eq!(
+        pop_settled_flow,
         Some(harbor_widget::ControlFlowEffect::Wait)
     );
     assert!(find_keyed_fiber(&hrt, "hidden-rail-popover").is_none());

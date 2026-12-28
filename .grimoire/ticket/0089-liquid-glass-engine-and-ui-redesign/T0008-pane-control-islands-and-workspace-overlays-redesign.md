@@ -18,7 +18,7 @@ Redesign multi-pane top controls into hover-expanding `GlassGroup` control islan
 
 ## Approach
 
-- Redesign `PaneHoverPill` and resting top-center indicator into a sleek, compact multi-pane control island: unobtrusive at rest, smoothly expanding into a `GlassGroup`-melted action cluster on hover without stealing vertical terminal space; visually unify `Broadcast` (high-visibility warning tint preserving ADR 0124 safety) and `Maximized` pills.
+- Redesign `PaneHoverPill` and resting top-center indicator into a sleek, compact multi-pane floating control island (`0` vertical terminal space stolen; smooth hover expansion into a `GlassGroup` cluster); visually unify `Broadcast` (high-visibility warning tint preserving ADR 0124 safety) and `Maximized` pills, keeping all Liquid Glass strictly on floating overlay layers per revised ADR 0147.
 - Upgrade `SearchBar` with balanced Squircle geometry, crisp input well separation, and `GlassGroup`-grouped `Aa` / `.*` / scope / prev-next controls with `Flex` + `Glow` feedback.
 - Upgrade `CommandPalette`, `ProfileChooser`, and `GroupPopup` with `ProgressiveBlur` over scrollable lists, `GlassHighlight` sliding row selection, and `Morph` liquid opening for anchored popups and context menus.
 - Apply the unified `GlassAppearance` recipes and refined spacing/typography hierarchy to `Confirmation` (preserving `Confirmation Input Gate` and `PopupSlot` exclusivity per ADR 0111), `QuickSave`, `Resume`, `Scratchpad` (floating terminal glass frame + minimized corner pill preserving ADR 0137 layering), `Notifications` (top-right non-focus-stealing), and `Tooltip`.

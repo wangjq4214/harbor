@@ -24,8 +24,10 @@ use harbor_widget::{
     Align, Alignment2D, Axis, BuildCx, Column, Component, ComponentExt as _, ControlStyle,
     CrossAxisAlignment, Curve, Dispatcher, Expanded, Flex, FlexOptions, Insets, LayoutObserver,
     LucideIcon, MouseRegion, OverflowBox, Padding, Portal, ScrollController, ScrollView, Separator,
-    Signal, Size, SizedBox, Stack, TransitionSpec, View,
+    Signal, Size, SizedBox, SpringSpec, Stack, TransitionSpec, View, glass::MorphConfig,
 };
+
+use crate::appearance::design_system as app_design;
 
 /// Snappy non-linear transition for transient tab rail floating overlays.
 const RAIL_OVERLAY_TRANSITION: TransitionSpec =
@@ -34,6 +36,17 @@ const RAIL_OVERLAY_TRANSITION: TransitionSpec =
 /// Smooth fade transition for the `Hidden` floating button idle ghost state.
 const RAIL_GHOST_TRANSITION: TransitionSpec =
     TransitionSpec::tween(Duration::from_millis(220), Curve::EaseInOut);
+
+fn hidden_popover_morph_config() -> MorphConfig {
+    MorphConfig {
+        open_spring: SpringSpec::from_response_damping(0.30, 0.84),
+        close_spring: SpringSpec::from_response_damping(0.24, 0.92),
+        peak_soft: 0.0,
+        peak_melt: 0.0,
+        trigger_radii: [app_design::PANEL_RADIUS; 4],
+        menu_radii: [app_design::PANEL_RADIUS; 4],
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RailSurface {
@@ -259,7 +272,7 @@ impl Component for CompactFlyoutOverlayView {
             },
             overlay_scroll,
         );
-        let surface = GlassAppearance::for_appearance(self.appearance, false);
+        let surface = GlassAppearance::floating_rail_for(self.appearance);
         let ui_ov_enter = self.ui.clone();
         let ui_ov_exit = self.ui.clone();
         harbor_widget::view! {
@@ -310,8 +323,20 @@ impl Component for HiddenRailView {
             state.presentation == RailPresentation::Hidden && controller.hover().is_visible();
         let overlay_snap =
             presentation_changed || (!overlay_open && controller.hover().last_close_immediate());
-        let overlay_presence =
-            cx.use_presence_immediate(overlay_open, overlay_snap, RAIL_OVERLAY_TRANSITION);
+        let morph_cfg = hidden_popover_morph_config();
+        let morph_spring = TransitionSpec::spring(if overlay_open {
+            morph_cfg.open_spring
+        } else {
+            morph_cfg.close_spring
+        });
+        let morph_anim = cx.use_animated_f32_immediate(
+            if overlay_open { 1.0 } else { 0.0 },
+            overlay_snap,
+            morph_spring,
+        );
+        let morph_progress = morph_anim.value();
+        let morph_animating = morph_anim.is_animating();
+        let morph_mounted = overlay_open || morph_animating || morph_progress > 1e-3;
         let attention_count = state.snapshots.iter().filter(|s| s.needs_attention).count();
         let portal_viewport = cx
             .use_state(|| Signal::new(Size::new(1000.0, 480.0)))
@@ -319,8 +344,7 @@ impl Component for HiddenRailView {
             .clone();
         cx.track(&portal_viewport);
         let ghost_target = if state.presentation == RailPresentation::Hidden
-            && !overlay_open
-            && !overlay_presence.is_mounted()
+            && !morph_mounted
             && controller.hover().is_idle()
             && attention_count == 0
         {
@@ -345,7 +369,10 @@ impl Component for HiddenRailView {
                 appearance: self.appearance,
                 tokens: &tokens,
                 overlay_scroll,
-                popover_presence: overlay_presence,
+                morph_cfg,
+                morph_open: overlay_open,
+                morph_progress,
+                morph_animating,
                 ghost_progress,
                 attention_count,
                 portal_viewport,
