@@ -718,3 +718,135 @@ fn boundary_shift_accepts_fragments_on_a_single_column_screen() {
         }
     }
 }
+
+#[test]
+fn scrolled_up_wide_viewport_does_not_corrupt_live_ascii_writes() {
+    let mut screen = Screen::new(2, 26);
+    screen.line_feed();
+    for ch in "你好世界测试文本说明内容".chars() {
+        screen.write_char(ch);
+    }
+    screen.carriage_return();
+    screen.line_feed();
+    screen.line_feed();
+    assert_eq!(screen.scroll_count(), 2);
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (1, 0));
+
+    // Scroll up so the CJK scrollback row aligns with live row 1.
+    screen.scroll_up(2);
+    assert_eq!(screen.view_offset(), 2);
+    assert!(screen.cell(1, 1).wide_continuation);
+
+    let msg = "Commit with this message?";
+    for ch in msg.chars() {
+        screen.write_char(ch);
+    }
+
+    screen.scroll_to_bottom();
+    assert_eq!(screen.view_offset(), 0);
+    assert_eq!(screen.row_text(1), format!("{msg} "));
+    assert!(screen.content_projection().is_ok());
+
+    let live_gen = screen.active.normal.live_top_generation() + 1;
+    let copied = screen.selected_text(SelectionBounds {
+        start_row: live_gen,
+        start_col: 0,
+        end_row: live_gen,
+        end_col: msg.len() - 1,
+    });
+    assert_eq!(copied, msg);
+}
+
+#[test]
+fn scrolled_up_ascii_viewport_does_not_orphan_live_wide_cells() {
+    let mut screen = Screen::new(2, 10);
+    screen.line_feed();
+    for ch in "abcdefghij".chars() {
+        screen.write_char(ch);
+    }
+    screen.carriage_return();
+    screen.line_feed();
+    screen.line_feed();
+    assert_eq!(screen.scroll_count(), 2);
+    assert_eq!((screen.cursor_y(), screen.cursor_x()), (1, 0));
+
+    // Put two CJK wide chars on live row 1 (cols 0..2 and 2..4).
+    screen.write_char('你');
+    screen.write_char('好');
+
+    // Scroll up so the ASCII scrollback row aligns with live row 1.
+    screen.scroll_up(2);
+    assert_eq!(screen.view_offset(), 2);
+    assert_eq!(screen.row_text(1), "abcdefghij");
+    assert!(!screen.cell(1, 1).wide_continuation);
+
+    // Overwrite lead half (col 0) of '你' and continuation half (col 3) of '好'.
+    screen.set_cursor_position(2, 1);
+    screen.write_char('A');
+    screen.set_cursor_position(2, 4);
+    screen.write_char('B');
+
+    assert!(screen.content_projection().is_ok());
+
+    screen.scroll_to_bottom();
+    assert_eq!(screen.view_offset(), 0);
+    assert_eq!(screen.row_text(1), "A  B      ");
+
+    let live_gen = screen.active.normal.live_top_generation() + 1;
+    assert_eq!(
+        screen.selected_text(SelectionBounds {
+            start_row: live_gen,
+            start_col: 0,
+            end_row: live_gen,
+            end_col: 3,
+        }),
+        "A  B"
+    );
+}
+
+#[test]
+fn scrolled_up_cell_ops_operate_on_live_rows_not_viewport_rows() {
+    let mut parser = TerminalParser::default();
+    let mut screen = Screen::new(2, 10);
+    screen.line_feed();
+    for ch in "0123456789".chars() {
+        screen.write_char(ch);
+    }
+    screen.carriage_return();
+    screen.line_feed();
+    screen.line_feed();
+    assert_eq!(screen.scroll_count(), 2);
+
+    // Live row 1 has "中" at cols 0..2 and "文" at cols 2..4.
+    screen.write_char('中');
+    screen.write_char('文');
+    assert_eq!(screen.row_text(1), "中 文       ");
+
+    // Scroll up so row 1 displays the ASCII scrollback row "0123456789".
+    screen.scroll_up(2);
+    assert_eq!(screen.view_offset(), 2);
+    assert_eq!(screen.row_text(1), "0123456789");
+
+    // Erase col 0 on live row 1 via ECH (CSI 1 X): must clear both halves of '中'.
+    screen.set_cursor_position(2, 1);
+    parser.put_bytes(&mut screen, b"\x1b[1X");
+    assert!(screen.content_projection().is_ok());
+
+    // Copy live row 1 cols 3..5 ('文') into live row 0 col 1 via DECCRA.
+    parser.put_bytes(&mut screen, b"\x1b[2;3;2;4;;1;1$v");
+    assert!(screen.content_projection().is_ok());
+
+    screen.scroll_to_bottom();
+    assert_eq!(screen.row_text(1), "  文       ");
+    assert_eq!(screen.row_text(0), "文         ");
+    // Original scrollback row must be untouched.
+    assert_eq!(
+        (0..10)
+            .map(|c| screen
+                .cell_at_generation(screen.history_start() + 1, c)
+                .unwrap()
+                .ch)
+            .collect::<String>(),
+        "0123456789"
+    );
+}
