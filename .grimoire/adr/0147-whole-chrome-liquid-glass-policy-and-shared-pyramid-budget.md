@@ -1,8 +1,10 @@
 # Whole-Chrome Liquid Glass Policy and Shared Pyramid Budget
 
-**Status:** Proposed (Revised 2026-12-28: Overlay-Only Liquid Glass Policy)
-**Date:** 2026-12-26
+**Status:** Completed
+**Date:** 2026-12-26 (Revised 2026-12-28: Overlay-Only Liquid Glass Policy)
 **Supersedes:** [0129-whole-chrome-liquid-glass-gate-and-degradation-policy](./0129-whole-chrome-liquid-glass-gate-and-degradation-policy.md)
+**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-app-ui/src/tab_rail.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
+**Enforced by:** `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
 **Related:** [0026-unified-window-backdrop-tint-chain](./0026-unified-window-backdrop-tint-chain.md), [0070-shared-application-glass-presets-with-local-overrides](./0070-shared-application-glass-presets-with-local-overrides.md), [0121-application-appearance-presets-and-accessibility-fallbacks](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [0146-full-native-liquid-glass-engine-and-compositing](./0146-full-native-liquid-glass-engine-and-compositing.md)
 
 ## Context
@@ -42,3 +44,14 @@ Alternatives considered:
 - Persistent docked workspace chrome stays clean, lightweight, and zero-VRAM over host Acrylic while every floating overlay shares cohesive iOS 27 Liquid Glass optics on hardware GPUs.
 - Concurrent floating-overlay rendering efficiency depends on the shared Mipmap pyramid and accurate damage/cache invalidation in `BackdropRenderer` and `frame_encoder`.
 - `crates/harbor-widget/examples/glass_chrome_bench.rs` and `scripts/profiling/bench_liquid_glass.ps1` remain the repeatable regression gate for the revised `2.5 ms` / `64 MiB` target budgets (and verify docked rail at rest allocates `0` backdrop VRAM).
+
+## Verification Evidence
+
+Measured via `pwsh -NoProfile -File scripts/profiling/bench_liquid_glass.ps1` (commit `6f7b0763` + benchmark/MIT updates on 2026-12-28) across discrete hardware (**AMD Radeon RX 7900 XT**, DX12, driver `32.0.32031.5009`) and **WARP** (`Microsoft Basic Render Driver`, DX12 CPU):
+
+- **Docked Rail / Opaque Baseline (`opaque_baseline`):** `0` glass passes and `0.00 MiB` offscreen backdrop VRAM across all viewports (`1280x800@1.0x`, `1920x1080@1.5x`, `2560x1440@2.0x`) on both hardware GPU and WARP.
+- **RX 7900 XT, `1280x800@1.0x`, live:** `opaque_baseline` `0.471 ms` med / `0.749 ms` p95 (`0.00 MiB`); `overlay_single` `0.883 ms` med / `1.116 ms` p95 (`2.00 MiB`); `overlay_dual` `1.083 ms` med / `1.379 ms` p95 (`2.00 MiB`); `floating_overlays_sim` (6 passes: floating rail overlay, two `GlassGroup` pane islands, Command Palette with `ProgressiveBlur`, Notification) `2.091 ms` med / `2.558 ms` p95 (`+1.808 ms` p95 over opaque, `2.00 MiB`).
+- **RX 7900 XT, `1920x1080@1.5x`, live:** `opaque_baseline` `0.988 ms` med / `1.043 ms` p95 (`0.00 MiB`); `overlay_single` `1.390 ms` med / `1.614 ms` p95 (`4.00 MiB`); `overlay_dual` `1.226 ms` med / `1.857 ms` p95 (`4.00 MiB`); `floating_overlays_sim` `2.334 ms` med / `3.730 ms` p95 (`+2.687 ms` p95 over opaque, `4.00 MiB`).
+- **RX 7900 XT, `2560x1440@2.0x` (5K physical), live (ADR 0147 target viewport):** `opaque_baseline` `0.721 ms` med / `1.024 ms` p95 (`0.00 MiB`); `overlay_single` `1.226 ms` med / `1.492 ms` p95 (`6.67 MiB`); `overlay_dual` `1.446 ms` med / `2.033 ms` p95 (`6.67 MiB`); `floating_overlays_sim` `2.564 ms` med / `3.304 ms` p95 (`+2.280 ms` p95 over opaque <= `2.5 ms` target; `6.67 MiB` live / `15.41 MiB` static cached <= `64 MiB` target, down from `>= 181.21 MiB` under the legacy renderer).
+- **WARP CPU rasterizer, `1280x800@1.0x`, live:** `opaque_baseline` `4.804 ms` med / `5.058 ms` p95; `overlay_single` `14.389 ms` med; `overlay_dual` `19.592 ms` med; `floating_overlays_sim` `43.627 ms` med / `44.768 ms` p95 (`+39.710 ms` p95), confirming the necessity of mandatory opaque fallback on `wgpu::DeviceType::Cpu`.
+- **Automated & manual verification:** Full WARP `gpu::` suite (`HARBOR_TEST_GPU=dx12-warp`, `test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1`), `check_examples.py --include-readmes` (`45 passed`), `cargo check --locked -p harbor-widget --features winit --example glass_gallery`, `check_quick.ps1`, and user-verified visual/multi-DPI (`1.0x`/`1.5x`/`2.0x`), Dark/Light/HighContrast/Reduced Transparency/Reduced Motion, active/inactive window, and terminal text sharpness inspection all passed.

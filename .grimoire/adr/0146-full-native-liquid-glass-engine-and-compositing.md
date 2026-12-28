@@ -1,8 +1,9 @@
 # Full Native Liquid Glass Engine, Subtree Transforms, and Lens Capture
 
-**Status:** Proposed
+**Status:** Completed
 **Date:** 2026-12-26
 **Supersedes:** [0076-native-liquid-glass-material-port](./0076-native-liquid-glass-material-port.md)
+**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-widget/src/renderer/backdrop.wgsl`, `crates/harbor-widget/src/glass/optics.rs`, `crates/harbor-widget/src/glass/motion.rs`, `crates/harbor-widget/src/glass/tone.rs`, `crates/harbor-widget/src/widgets/`
 **Related:** [0070-shared-application-glass-presets-with-local-overrides](./0070-shared-application-glass-presets-with-local-overrides.md), [0121-application-appearance-presets-and-accessibility-fallbacks](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [0130-widget-runtime-driven-animation-api](./0130-widget-runtime-driven-animation-api.md), [0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget](./0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
 
 ## Context
@@ -25,7 +26,7 @@ Alternatives considered:
 - **Scene-level 2D visual `Transform` and lens foreground capture (`uContent`):** Extend `harbor-widget`'s scene/render pipeline (resolving [ADR 0130](./0130-widget-runtime-driven-animation-api.md)'s deferred compositing boundary) with:
   1. Layout-neutral visual 2D `Transform` (`scale_x`, `scale_y`, `translate`) that bypasses raster resampling when identity (`scale == 1.0`, zero resting text blur) and transforms both glass and foreground children together during `Flex` press/drag physics.
   2. Scoped foreground content capture (`uContent`) for lifted `Lens` controls so the lens shader can bend/magnify underlying labels and apply 7-tap chromatic edge fringe independently of the background behind the control.
-- **Physics & desktop-calibrated interaction controls:** Extend `SpringSpec` with iOS `(response, damping_ratio)`, impulse velocity preservation, and rubber-band damping (`soft`/`band`), and build `Flex`, `Drift`, `Lens`, and `Morph` controllers (with desktop mouse attenuation at 50% of touch give and full `reduced_motion` snap-off). Deliver Harbor's practical control set first (`GlassSurface`, `GlassButton`, `GlassToolbar`, `GlassTabBar`, `GlassSegmentedControl`, `GlassMenu`, `GlassContextMenu`, `GlassHighlight`), keeping `GlassSwitch`, `GlassSlider`, and `GlassPad` as follow-up reusable primitives in `harbor-widget`.
+- **Physics & desktop-calibrated interaction controls:** Extend `SpringSpec` with iOS `(response, damping_ratio)`, impulse velocity preservation, and rubber-band damping (`soft`/`band`), and build `Flex`, `Drift`, `Lens`, and `Morph` controllers (with desktop mouse attenuation at 50% of touch give and full `reduced_motion` snap-off). Deliver Harbor's practical control set (`GlassSurface`, `GlassButton`, `GlassToolbar`, `GlassTabBar`, `GlassSegmentedControl`, `GlassMenu`, `GlassContextMenu`, `GlassHighlight`) alongside the follow-up reusable primitives (`GlassSwitch`, `GlassSlider`, `GlassPad`, delivered in T0009) in `harbor-widget`.
 - **Preserved boundaries:** Sample already-drawn in-window GPU content only (never port `src/capture/` or perform cross-window desktop capture); keep host Windows Acrylic ([ADR 0026](./0026-unified-window-backdrop-tint-chain.md)), code-level recipes with zero TOML shader knobs ([ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md)), terminal palette isolation ([ADR 0058](./0058-terminal-themes-separate-from-application-appearance.md)), and upstream MIT copyright/permission notices intact.
 
 ## Consequences

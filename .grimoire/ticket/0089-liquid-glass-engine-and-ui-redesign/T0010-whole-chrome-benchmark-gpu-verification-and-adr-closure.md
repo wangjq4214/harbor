@@ -2,7 +2,7 @@
 
 **Ticket ID:** T0010
 **Source:** [Spec 0089](../../spec/0089-liquid-glass-engine-and-ui-redesign.md) (R7.1–R7.3), [ADR 0146](../../adr/0146-full-native-liquid-glass-engine-and-compositing.md), [ADR 0147](../../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md)
-**Status:** Todo
+**Status:** Done
 
 ## Goal
 
@@ -30,11 +30,11 @@ Update Harbor's Liquid Glass benchmark to measure concurrent floating overlays (
 
 ## Acceptance
 
-- [ ] `scripts/profiling/bench_liquid_glass.ps1` runs cleanly on discrete GPU and records median/p95 GPU frame time and offscreen backdrop VRAM across `1.0x`, `1.5x`, and `2.0x` against ADR 0147's `<= 2.5 ms` p95 / `<= 64 MiB` soft targets (with any overrun investigated and documented).
-- [ ] `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1` passes completely.
-- [ ] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` and `python scripts/docs/check_examples.py --include-readmes` pass cleanly, and the permanently retained `crates/harbor-widget/examples/glass_gallery.rs` builds cleanly (`cargo check -p harbor-widget --features winit --example glass_gallery`).
-- [ ] Visual/DPI (`1.0x`/`1.5x`/`2.0x`), Dark/Light/HighContrast/Reduced Transparency/Reduced Motion, inactive-window, and terminal-sharpness checks are verified and recorded.
-- [ ] Upstream `Glass-HQ/liquid-glass` MIT attribution notices are verified on all adapted files, and ADR 0146 / ADR 0147 metadata is updated accurately.
+- [x] `scripts/profiling/bench_liquid_glass.ps1` runs cleanly on discrete GPU and records median/p95 GPU frame time and offscreen backdrop VRAM across `1.0x`, `1.5x`, and `2.0x` against ADR 0147's `<= 2.5 ms` p95 / `<= 64 MiB` soft targets (with any overrun investigated and documented).
+- [x] `$env:HARBOR_TEST_GPU='dx12-warp'; pwsh -NoProfile -File scripts/dev/test_cargo.ps1 --locked --workspace gpu:: -- --ignored --test-threads=1` passes completely.
+- [x] `pwsh -NoProfile -File scripts/dev/check_quick.ps1` and `python scripts/docs/check_examples.py --include-readmes` pass cleanly, and the permanently retained `crates/harbor-widget/examples/glass_gallery.rs` builds cleanly (`cargo check -p harbor-widget --features winit --example glass_gallery`).
+- [x] Visual/DPI (`1.0x`/`1.5x`/`2.0x`), Dark/Light/HighContrast/Reduced Transparency/Reduced Motion, inactive-window, and terminal-sharpness checks are verified and recorded.
+- [x] Upstream `Glass-HQ/liquid-glass` MIT attribution notices are verified on all adapted files, and ADR 0146 / ADR 0147 metadata is updated accurately.
 
 ## Out of Scope
 

@@ -1,7 +1,7 @@
 # Full Native Liquid Glass Engine and Floating-Island UI Redesign
 
 **Spec ID:** 0089
-**Status:** Draft
+**Status:** Completed
 **Date:** 2026-12-26
 **Sources:** User `/grimoire-refine` request (full native port of `Glass-HQ/liquid-glass` + whole-chrome floating-island UI polish redesign), [ADR 0070](../adr/0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0121](../adr/0121-application-appearance-presets-and-accessibility-fallbacks.md), [ADR 0130](../adr/0130-widget-runtime-driven-animation-api.md), [ADR 0146](../adr/0146-full-native-liquid-glass-engine-and-compositing.md), [ADR 0147](../adr/0147-whole-chrome-liquid-glass-policy-and-shared-pyramid-budget.md).
 
