@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod animation_tests;
+mod auto_tone;
 mod event_router;
 mod frame_encoder;
 #[cfg(test)]
@@ -44,63 +45,14 @@ use hashbrown::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use auto_tone::AutoToneRegistry;
+
 // ── Runtime ─────────────────────────────────────────────────────────────────
 
 struct PendingLayoutNotification {
     fiber: FiberId,
     rect: Rect,
     callback: Arc<dyn Fn(Rect) + 'static>,
-}
-
-struct AutoToneEntry {
-    fiber_id: FiberId,
-    state: crate::glass::AutoToneState,
-}
-
-/// Tracks eligible `Auto Tone` glass surfaces across frames so `Runtime` can feed
-/// asynchronous GPU luminance readings into hysteresis state machines, tick `0.3 s`
-/// `darkness` transitions, and propagate resolved `GlassTone` to descendants.
-#[derive(Default)]
-struct AutoToneRegistry {
-    entries: HashMap<u64, AutoToneEntry>,
-    darkness_map: HashMap<u64, f32>,
-    was_polling: bool,
-}
-
-impl AutoToneRegistry {
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.darkness_map.clear();
-        self.was_polling = false;
-    }
-
-    fn any_transitioning(&self) -> bool {
-        self.entries.values().any(|e| e.state.is_transitioning())
-    }
-
-    fn tick(&mut self, arena: &FiberArena, now: Instant) -> (bool, bool) {
-        let mut changed = false;
-        let mut any_active = false;
-        for (&surface_id, entry) in &mut self.entries {
-            let reduced_motion = arena
-                .get(entry.fiber_id)
-                .is_some_and(|fiber| fiber.theme.reduced_motion);
-            if entry.state.tick(now, reduced_motion) {
-                changed = true;
-                self.darkness_map.insert(surface_id, entry.state.darkness());
-            }
-            if entry.state.is_transitioning() {
-                any_active = true;
-            }
-        }
-        (changed, any_active)
-    }
-
-    fn update_poll_state(&mut self, active: bool) -> bool {
-        let settled_edge = self.was_polling && !active;
-        self.was_polling = active;
-        settled_edge
-    }
 }
 
 /// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
@@ -512,149 +464,26 @@ impl Runtime {
     /// descendant components dirty on tone flips, and returns any resulting effects.
     pub fn poll_luminance_readings(&mut self, device: &wgpu::Device) -> RuntimeEffects {
         let readings = self.encoder.poll_luminance_readings(device);
-        self.apply_luminance_readings(&readings)
+        self.auto_tones
+            .apply_readings(self.runtime_id, &mut self.arena, &readings)
     }
 
     /// Feeds a single measured backdrop luminance (`0.0..=1.0`) for `surface_id` into
     /// the `Auto Tone` hysteresis state machine, returning resulting effects.
     pub fn apply_luminance_reading(&mut self, surface_id: u64, luma: f32) -> RuntimeEffects {
-        self.apply_luminance_readings(&[(surface_id, luma)])
+        self.auto_tones
+            .apply_readings(self.runtime_id, &mut self.arena, &[(surface_id, luma)])
     }
 
     /// Returns the currently resolved [`crate::GlassTone`] and `darkness` (`0.0..=1.0`)
     /// for a metered `Auto Tone` glass surface, if tracked.
     pub fn auto_tone_state(&self, surface_id: u64) -> Option<(crate::GlassTone, f32)> {
-        self.auto_tones
-            .entries
-            .get(&surface_id)
-            .map(|entry| (entry.state.tone(), entry.state.darkness()))
+        self.auto_tones.state(surface_id)
     }
 
     /// Returns all currently tracked eligible `Auto Tone` glass surface IDs.
     pub fn metered_glass_surface_ids(&self) -> Vec<u64> {
-        self.auto_tones.entries.keys().copied().collect()
-    }
-
-    fn apply_luminance_readings(&mut self, readings: &[(u64, f32)]) -> RuntimeEffects {
-        let mut effects = RuntimeEffects::default();
-        if readings.is_empty() {
-            return effects;
-        }
-        let mut flipped_fibers: Vec<(FiberId, crate::GlassTone)> = Vec::new();
-        for &(surface_id, luma) in readings {
-            let Some(entry) = self.auto_tones.entries.get_mut(&surface_id) else {
-                continue;
-            };
-            let reduced_motion = self
-                .arena
-                .get(entry.fiber_id)
-                .is_some_and(|fiber| fiber.theme.reduced_motion);
-            let flipped = entry.state.apply_luma(luma, reduced_motion);
-            self.auto_tones
-                .darkness_map
-                .insert(surface_id, entry.state.darkness());
-            if flipped {
-                flipped_fibers.push((entry.fiber_id, entry.state.tone()));
-                effects.request_redraw = true;
-            }
-        }
-        for (fiber_id, new_tone) in flipped_fibers {
-            self.propagate_glass_tone(fiber_id, new_tone);
-        }
-        if self.auto_tones.any_transitioning() {
-            effects.request_redraw = true;
-            effects.control_flow = Some(ControlFlowEffect::Poll);
-        }
-        effects
-    }
-
-    fn propagate_glass_tone(&mut self, root_glass_fiber: FiberId, new_tone: crate::GlassTone) {
-        if let Some(fiber) = self.arena.get_mut(root_glass_fiber) {
-            fiber.resolved_auto_tone = Some(new_tone);
-            fiber.glass_tone = Some(new_tone);
-        } else {
-            return;
-        }
-        self.traverse_scratch.clear();
-        if let Some(fiber) = self.arena.get(root_glass_fiber) {
-            self.traverse_scratch.extend_from_slice(&fiber.children);
-        }
-        while let Some(child_id) = self.traverse_scratch.pop() {
-            let Some(child) = self.arena.get_mut(child_id) else {
-                continue;
-            };
-            // Stop at nested glass surfaces that establish their own GlassTone.
-            if child
-                .view
-                .as_ref()
-                .is_some_and(|v| v.glass_appearance().is_some())
-            {
-                continue;
-            }
-            if child.glass_tone != Some(new_tone) {
-                child.glass_tone = Some(new_tone);
-                if child.component.is_some() {
-                    mark_dirty_for(self.runtime_id, child_id);
-                }
-            }
-            self.traverse_scratch.extend_from_slice(&child.children);
-        }
-    }
-
-    fn sync_auto_tones(&mut self) {
-        let mut owner_by_item: HashMap<u64, FiberId> = HashMap::new();
-        for &(item_id, fiber_id) in self.paint_scratch.glass_owners() {
-            owner_by_item.insert(item_id, fiber_id);
-        }
-        let mut live_ids: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
-        let mut flipped_fibers: Vec<(FiberId, crate::GlassTone)> = Vec::new();
-        for item in self.scene_graph.items() {
-            let crate::scene::primitive::Primitive::Glass { rect, spec, .. } = &item.primitive
-            else {
-                continue;
-            };
-            let inner_spec = spec.inner();
-            let shortest_side = rect.size().width.min(rect.size().height);
-            if !crate::glass::is_auto_tone_eligible(
-                inner_spec.appearance,
-                shortest_side,
-                inner_spec.tint,
-            ) {
-                continue;
-            }
-            let Some(&fiber_id) = owner_by_item.get(&item.id) else {
-                continue;
-            };
-            live_ids.insert(item.id);
-            let (reduced_motion, fiber_tone) = self
-                .arena
-                .get(fiber_id)
-                .map(|f| (f.theme.reduced_motion, f.resolved_auto_tone))
-                .unwrap_or((false, None));
-            let entry = self.auto_tones.entries.entry(item.id).or_insert_with(|| {
-                let mut state = crate::glass::AutoToneState::new(inner_spec.dark);
-                if let Some(existing_tone) = fiber_tone {
-                    state.force_tone(existing_tone, true);
-                }
-                AutoToneEntry { fiber_id, state }
-            });
-            entry.fiber_id = fiber_id;
-            if entry.state.set_base_dark(inner_spec.dark, reduced_motion) {
-                flipped_fibers.push((fiber_id, entry.state.tone()));
-            }
-            self.auto_tones
-                .darkness_map
-                .insert(item.id, entry.state.darkness());
-        }
-        self.auto_tones
-            .entries
-            .retain(|id, _| live_ids.contains(id));
-        self.auto_tones
-            .darkness_map
-            .retain(|id, _| live_ids.contains(id));
-        for (fiber_id, new_tone) in flipped_fibers {
-            self.propagate_glass_tone(fiber_id, new_tone);
-        }
+        self.auto_tones.metered_surface_ids()
     }
     #[cfg(test)]
     pub(crate) fn external_schedule_ids(&self) -> Vec<ExternalDrawId> {
@@ -1164,7 +993,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
-                auto_tone_darkness: &self.auto_tones.darkness_map,
+                auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },
         );
@@ -1192,7 +1021,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
-                auto_tone_darkness: &self.auto_tones.darkness_map,
+                auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },
         );
@@ -1356,7 +1185,12 @@ impl Runtime {
         );
         let (delta, recycled) = self.scene_graph.diff_reuse(items);
         self.paint_scratch.return_items(recycled);
-        self.sync_auto_tones();
+        self.auto_tones.sync_from_scene(
+            self.runtime_id,
+            &mut self.arena,
+            self.paint_scratch.glass_owners(),
+            &self.scene_graph,
+        );
 
         let text_dirty = delta
             .added

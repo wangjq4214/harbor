@@ -50,23 +50,6 @@ pub(super) fn pool_bounds(active: (u32, u32), pool: (u32, u32)) -> [f32; 4] {
     ]
 }
 
-pub(super) fn pool_target_size(
-    current: Option<(u32, u32)>,
-    required: (u32, u32),
-) -> Option<(u32, u32)> {
-    match current {
-        None => Some(required),
-        Some(cur) if required.0 > cur.0 || required.1 > cur.1 => {
-            Some((cur.0.max(required.0), cur.1.max(required.1)))
-        }
-        Some(cur) => {
-            let cur_area = u64::from(cur.0) * u64::from(cur.1);
-            let req_area = u64::from(required.0) * u64::from(required.1);
-            (cur_area > req_area.saturating_mul(4)).then_some(required)
-        }
-    }
-}
-
 pub(super) fn build_mip_steps(
     device: &wgpu::Device,
     mip_layout: &wgpu::BindGroupLayout,

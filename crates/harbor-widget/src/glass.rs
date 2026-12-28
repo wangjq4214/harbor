@@ -15,7 +15,8 @@ pub use motion::{
 pub use optics::{
     DEFAULT_PROGRESSIVE_BLUR_RADIUS, GlassGlow, GlassMaterial, GlassRecipe, GlassRecipeCache,
     GlassShape, GlassSpec, LensContentSpec, MAX_GLASS_SHAPES, bleed_matrix_for_darkness,
-    mix_recipes, outset, pyramid_mip_levels, reach, tint_matrix, tone_matrix, union_shape_bounds,
+    expanded_outset, extra_outset_for_effects, mix_recipes, outset, pyramid_mip_levels, reach,
+    tint_matrix, tone_matrix, union_shape_bounds,
 };
 pub use tone::{
     AutoToneState, GlassAppearanceMode, compute_premultiplied_luma, is_auto_tone_eligible,
