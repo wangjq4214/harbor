@@ -25,6 +25,7 @@ mod shell;
 #[cfg(windows)]
 mod taskbar;
 mod telemetry;
+mod temp_store;
 mod window_helpers;
 mod window_state;
 

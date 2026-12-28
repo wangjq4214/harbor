@@ -15,12 +15,11 @@ use harbor_terminal::TerminalSize;
 use harbor_terminal::events::{ProgramStatusKind, ProgressState};
 
 use super::pane_tree::{
-    apply_layout_preset, collect_preorder, dock_pane, preset_supports_pane_count, remove_from_tree,
-    resize_split_direction, select_directional_pane, set_split_ratio, split_tree, swap_leaves,
+    apply_layout_preset, collect_preorder, dock_pane, preset_supports_pane_count,
+    resize_split_direction, select_directional_pane, set_split_ratio,
 };
 use super::{
-    DEFAULT_COLS, DEFAULT_ROWS, ServerPane, ServerSession, ServerTab, ServerTabGroup,
-    ServerWorkspace,
+    DEFAULT_COLS, DEFAULT_ROWS, ServerSession, ServerTab, ServerTabGroup, ServerWorkspace,
 };
 use crate::group_state::{normalize_group_directory, normalize_group_name};
 use crate::runtime::ServerControl;
@@ -168,16 +167,10 @@ impl ServerWorkspace {
             self.retire_session(new_session, true);
             return Err(anyhow!("tab {} missing", tab_id.0));
         };
-        if !split_tree(&mut tab.tree, target_pane, new_pane, new_session, axis) {
+        if !tab.split_pane(target_pane, new_pane, new_session, axis) {
             self.retire_session(new_session, true);
             return Err(anyhow!("failed to split pane {}", target_pane.0));
         }
-        tab.panes.push(ServerPane {
-            id: new_pane,
-            session_id: new_session,
-        });
-        tab.focused_pane = new_pane;
-        tab.maximized_pane = None;
         self.mark_workspace_state_dirty(Instant::now());
         Ok((new_pane, new_session))
     }
@@ -872,10 +865,7 @@ impl ServerWorkspace {
                 {
                     return Ok((false, false));
                 }
-                let changed = swap_leaves(&mut tab.tree, source, target);
-                if changed {
-                    tab.sync_panes_from_tree();
-                }
+                let changed = tab.swap_panes(source, target);
                 Ok((changed, false))
             }
             PaneActionDto::DockPane {
@@ -905,8 +895,7 @@ impl ServerWorkspace {
                 else {
                     return Ok((false, false));
                 };
-                tab.tree = next_tree;
-                tab.sync_panes_from_tree();
+                tab.replace_tree(next_tree);
                 Ok((true, false))
             }
             PaneActionDto::ApplyLayoutPreset {
@@ -927,8 +916,7 @@ impl ServerWorkspace {
                 let was_maximized = tab.maximized_pane.take().is_some();
                 let tree_changed = next_tree != tab.tree;
                 if tree_changed {
-                    tab.tree = next_tree;
-                    tab.sync_panes_from_tree();
+                    tab.replace_tree(next_tree);
                 }
                 Ok((tree_changed || was_maximized, false))
             }
@@ -951,7 +939,7 @@ impl ServerWorkspace {
                 {
                     return Ok((false, false));
                 }
-                let Some(moved_pane) = self.topology.tabs[source_idx].detach_pane(pane) else {
+                let Some(moved_pane) = self.topology.tabs[source_idx].remove_pane(pane) else {
                     return Ok((false, false));
                 };
                 let moved_session_id = moved_pane.session_id;
@@ -987,7 +975,7 @@ impl ServerWorkspace {
                 {
                     return Ok((false, false));
                 }
-                let Some(moved_pane) = self.topology.tabs[source_idx].detach_pane(pane) else {
+                let Some(moved_pane) = self.topology.tabs[source_idx].remove_pane(pane) else {
                     return Ok((false, false));
                 };
 
@@ -996,18 +984,13 @@ impl ServerWorkspace {
                     self.topology.expand_group_if_collapsed(target_group);
                 let target = &mut self.topology.tabs[target_idx];
                 // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
-                target.maximized_pane = None;
                 let anchor = target.focused_pane;
-                split_tree(
-                    &mut target.tree,
+                target.split_pane(
                     anchor,
                     moved_pane.id,
                     moved_pane.session_id,
                     SplitAxisDto::Horizontal,
                 );
-                target.sync_panes_from_tree();
-                target.focused_pane = moved_pane.id;
-                target.clear_broadcast_if_single_or_maximized();
 
                 if expanded_persistent {
                     self.sync_persisted_groups();
@@ -1099,25 +1082,22 @@ impl ServerWorkspace {
         };
         self.retire_session(session_id, true);
         let tab = &mut self.topology.tabs[tab_idx];
-        let Some(pane_idx) = tab.panes.iter().position(|p| p.session_id == session_id) else {
+        let Some(pane_id) = tab
+            .panes()
+            .iter()
+            .find(|p| p.session_id == session_id)
+            .map(|p| p.id)
+        else {
             return (false, self.topology.tabs.is_empty());
         };
-        let removed_pane = tab.panes.remove(pane_idx);
-        if tab.panes.is_empty() {
+        let Some(_removed_pane) = tab.remove_pane(pane_id) else {
+            return (false, self.topology.tabs.is_empty());
+        };
+        if tab.panes().is_empty() {
             let tab_id = tab.id;
             let last_closed = self.close_tab(tab_id);
             return (true, last_closed);
         }
-        if let Some(new_tree) = remove_from_tree(tab.tree.clone(), removed_pane.id) {
-            tab.tree = new_tree;
-        }
-        if tab.focused_pane == removed_pane.id {
-            tab.focused_pane = tab.panes[pane_idx.min(tab.panes.len() - 1)].id;
-        }
-        if tab.maximized_pane == Some(removed_pane.id) {
-            tab.maximized_pane = None;
-        }
-        tab.clear_broadcast_if_single_or_maximized();
         self.mark_workspace_state_dirty(Instant::now());
         (true, false)
     }

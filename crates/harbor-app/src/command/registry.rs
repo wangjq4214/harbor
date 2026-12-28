@@ -73,45 +73,30 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
     }
 
     // Fallback for parameterized non-registry commands and internal intents.
+    // Non-parameterized variants live in `build_registry_entries()`.
     match command {
-        AppCommand::Tab(tab_cmd) => match tab_cmd {
-            TabCommand::New | TabCommand::NewInGroup(_) => AvailabilityPolicy::Always,
-            TabCommand::Numeric(index) => AvailabilityPolicy::TabNumeric(index),
-            TabCommand::Activate(id) | TabCommand::Close(id) => AvailabilityPolicy::TabExists(id),
-            TabCommand::Next | TabCommand::Previous => AvailabilityPolicy::TabMultiple,
-            TabCommand::CloseActive => AvailabilityPolicy::ActiveTerminal,
-        },
-        AppCommand::Pane(pane_cmd) => match pane_cmd {
-            PaneCommand::FocusLeft
-            | PaneCommand::FocusRight
-            | PaneCommand::FocusUp
-            | PaneCommand::FocusDown
-            | PaneCommand::ResizeLeft
-            | PaneCommand::ResizeRight
-            | PaneCommand::ResizeUp
-            | PaneCommand::ResizeDown => AvailabilityPolicy::MultiPane,
-            PaneCommand::ToggleBroadcastInput => AvailabilityPolicy::MultiPaneUnmaximized,
-            PaneCommand::ApplyLayoutPreset { preset, .. } => {
-                let (min, max) = preset.pane_count_range();
-                AvailabilityPolicy::PaneCountRange { min, max }
-            }
-            PaneCommand::SplitHorizontal
-            | PaneCommand::SplitVertical
-            | PaneCommand::Next
-            | PaneCommand::Previous
-            | PaneCommand::Maximize
-            | PaneCommand::MaximizePane(_)
-            | PaneCommand::Close
+        AppCommand::Tab(TabCommand::NewInGroup(_)) => AvailabilityPolicy::Always,
+        AppCommand::Tab(TabCommand::Activate(id) | TabCommand::Close(id)) => {
+            AvailabilityPolicy::TabExists(id)
+        }
+        AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+            preset,
+            anchor: Some(_),
+        }) => {
+            let (min, max) = preset.pane_count_range();
+            AvailabilityPolicy::PaneCountRange { min, max }
+        }
+        AppCommand::Pane(
+            PaneCommand::MaximizePane(_)
             | PaneCommand::ClosePane(_)
             | PaneCommand::Focus(_)
             | PaneCommand::SwapPanes { .. }
             | PaneCommand::DockPane { .. }
             | PaneCommand::DetachToNewTab { .. }
-            | PaneCommand::MergeIntoTab { .. } => AvailabilityPolicy::ActiveTerminal,
-        },
-        AppCommand::Group(group_cmd) => match group_cmd {
-            TabGroupCommand::OpenCreateEditor
-            | TabGroupCommand::OpenContextMenu { .. }
+            | PaneCommand::MergeIntoTab { .. },
+        ) => AvailabilityPolicy::ActiveTerminal,
+        AppCommand::Group(
+            TabGroupCommand::OpenContextMenu { .. }
             | TabGroupCommand::MoveTab { .. }
             | TabGroupCommand::CreateFromTabs { .. }
             | TabGroupCommand::CommitEditor
@@ -119,12 +104,8 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | TabGroupCommand::OpenEditEditor(Some(_))
             | TabGroupCommand::ToggleCollapse(Some(_))
             | TabGroupCommand::TogglePersistent(Some(_))
-            | TabGroupCommand::Delete(Some(_)) => AvailabilityPolicy::Always,
-            TabGroupCommand::OpenEditEditor(None)
-            | TabGroupCommand::ToggleCollapse(None)
-            | TabGroupCommand::TogglePersistent(None)
-            | TabGroupCommand::Delete(None) => AvailabilityPolicy::ActiveTabGroup,
-        },
+            | TabGroupCommand::Delete(Some(_)),
+        ) => AvailabilityPolicy::Always,
         _ => AvailabilityPolicy::Internal,
     }
 }

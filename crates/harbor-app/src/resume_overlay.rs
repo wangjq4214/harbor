@@ -61,6 +61,19 @@ impl crate::popups::Popup for ResumeOverlayState {
     fn blocks_shortcuts(&self) -> bool {
         true
     }
+
+    fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
+        use crate::command::{AppCommand, CommandSource};
+        matches!(request.source, CommandSource::Popup { .. })
+            && matches!(
+                request.command,
+                AppCommand::ResumePendingRecord(_)
+                    | AppCommand::ResumeAllPendingRecords
+                    | AppCommand::DiscardPendingRecord(_)
+                    | AppCommand::DiscardAllPendingRecords
+                    | AppCommand::CloseResumeOverlay
+            )
+    }
 }
 
 impl crate::workspace::WorkspaceUiController {

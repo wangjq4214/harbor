@@ -168,16 +168,13 @@ impl ServerWorkspace {
                 .filter(|pid| restored_panes.len() > 1 && pane_sessions.contains_key(pid));
 
             restored_tab_ids.insert(ptab.id);
-            restored_tabs.push(ServerTab {
-                id: ptab.id,
+            restored_tabs.push(ServerTab::from_tree(
+                ptab.id,
                 group_id,
                 focused_pane,
                 maximized_pane,
-                // Always reset broadcast_input on restore (ADR 0124).
-                broadcast_input: false,
                 tree,
-                panes: restored_panes,
-            });
+            ));
         }
 
         if restored_tabs.is_empty() {
